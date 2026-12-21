@@ -4960,10 +4960,15 @@ contract, stated with named predicates.
   cells at `0x1000` (and `0x1010`) in an otherwise empty memory, held by the base registers
   (`holds_sat`, `holdsX_sat`, `casHolds_sat`, the last for distinct base registers, which
   every accepted request has).
-* **libatomic** (`libRoute`): every call runs its setup and its linked `bl` to the entry point,
-  where its named callee contract (`LibSpec.Callee`) can be met, and every return meeting it is
-  back in the caller with the named outcome (`LibSpec.After`). The callee contract is a
-  premise of the inner implication only, as in `Link.load_through` and the others.
+* **libatomic** (`libRoute`): when the link premises (`Call26At`, `Veneer`) and the caller's
+  (`BuffersOk`, readiness, `MemApart`, the operands' lengths) hold, a call runs its setup and its
+  linked `bl` to the entry point, where its named callee contract (`LibSpec.Callee`) can be met,
+  and every return meeting it is back in the caller with the named outcome (`LibSpec.After`).
+  Acceptance does not imply those premises: `BuffersOk` can be unsatisfiable for an accepted
+  call (an exchange of `2^54 + 1` bytes at `[x9]`, `[x9, #2^55]` and `[x10]` leaves no room for
+  the third buffer), so the callee witness shows non-vacuity only once they hold. The callee
+  contract is a premise of the inner implication only, as in `Link.load_through` and the
+  others.
 * **Not yet.** The 16-byte blocks are not routed. The byte bridge for a `Progressing`
   contract, to the decoded instructions of a link image, waits on step 20.20a's bytes module,
   which carries the `Verified` contracts.

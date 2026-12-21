@@ -48,19 +48,28 @@ libatomic calls. The 16-byte inline blocks are not routed here yet.
   exclusive compare-exchange has neither. So a block's contract is `Progressing` exactly when its
   shape has a back edge (`contract_backEdge`).
 * **The program, roles and clobbers** are the shape table's (`contract_prog`, `contract_roles`,
-  `contract_clobbers`), from `Mapping.prog_eq`, `roles_eq` and `clobbers_eq`. The contracts'
-  `Clobbers.Agree` already says that nothing else changes.
+  `contract_clobbers`), from `Mapping.prog_eq`, `roles_eq` and `clobbers_eq`. Each contract's
+  `Clobbers.Agree` relates the entry and exit states in the model: the registers outside the
+  clobbers, and `sp`, NZCV, the monitor and the UNKNOWN bytes where not clobbered, are as at
+  entry, and so are `pauth` and `tpidr_el0`. It says nothing about the known data memory, which
+  the named postcondition's frame describes, or about the program counter. The monitor it keeps
+  is Kraken's sequential model: under the monitor relation of the section Linux EL0 platform of
+  docs/ASM-aarch64.md (#178), the hardware may drop a reservation the model keeps.
 * **Non-vacuity** (`pre_sat`): every narrow block's named precondition holds of some ghost and
   state. The lemmas are stronger: for every value of the object (and of the expected slot), a
   canonical state meets it (`holdsX_sat`, `holds_sat`, `casHolds_sat`): the object (and the slot)
   as cells in an otherwise empty memory, at aligned untagged addresses held by the base
   registers. A compare-exchange's needs its two base registers distinct, which every accepted
   request has (`InlineSpec.Valid`).
-* **libatomic** (`libRoute`): every libatomic call (`LibCall`, which is exactly what `libCall`
-  accepts, `libCall_eq_ok_iff`) runs its setup (`setupV`) and its linked `bl` to the entry point
-  (`Link.libCall_through`), where its named callee contract (`LibSpec.Callee`: `LoadRet`,
-  `StoreRet`, `ExchangeRet` or `CasRet`) can be met (the `*Ret_exists` theorems), and every
-  return meeting it is back in the caller with the named outcome (`LibSpec.After`). The
+* **libatomic** (`libRoute`): for every libatomic call (`LibCall`, which is exactly what
+  `libCall` accepts, `libCall_eq_ok_iff`) whose link premises (`Call26At`, `Veneer`) and caller
+  premises (`BuffersOk`, `Ready`, `MemApart`, the operands' lengths) hold, the setup (`setupV`)
+  and the linked `bl` reach the entry point (`Link.libCall_through`), where its named callee
+  contract (`LibSpec.Callee`: `LoadRet`, `StoreRet`, `ExchangeRet` or `CasRet`) can be met (the
+  `*Ret_exists` theorems), and every return meeting it is back in the caller with the named
+  outcome (`LibSpec.After`). Those premises are not implied by acceptance: `BuffersOk` can be
+  unsatisfiable for an accepted call (`Atomic.Lib`, "Soundness of the per-base span rule"), so
+  the callee witness shows non-vacuity only once they hold. The
   callee contract is a premise of the inner implication only, as in `Link.load_through` and the
   others: that GCC's libatomic meets it is a platform assumption, tested by step 20.20b.
 * **Not here.** The 16-byte arms, and the byte bridge of a `Progressing` contract to the decoded
@@ -298,7 +307,8 @@ theorem objOk_obj (w : Width) (s : MachineData) (hu : s.unknownMem = ∅) :
 
 /-- **An exchange's or fetch-op's precondition is met** for every value of the object. -/
 theorem holdsX_sat (w : Width) (a : XReg) (v : BitVec w.mem.bits) :
-    (⟨v, Std.ExtHashMap.emp⟩ : CellG w.mem).HoldsX (xval (cellState w a v) a) (cellState w a v) := by
+    (⟨v, Std.ExtHashMap.emp⟩ : CellG w.mem).HoldsX (xval (cellState w a v) a)
+      (cellState w a v) := by
   have hx : xval (cellState w a v) a = objAddr := by simp [cellState, xval]
   rw [hx]
   refine ⟨objOk_obj w _ rfl, ?_⟩

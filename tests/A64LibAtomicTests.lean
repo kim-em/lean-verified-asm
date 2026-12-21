@@ -720,7 +720,7 @@ theorem route_nv {cur ex de : List UInt8} (h1 : cur.length = 24) (h2 : ex.length
     (h3 : de.length = 24) :
     let g : nvCall.spec.Ghost := (cur, ex, de, emp)
     Eventually (step1 (Executable.withResolver nvUnit.toExecutable cfModel.resolver))
-      (fun st => (∃ t', nvCall.spec.Callee (nvRt ws) ∅ 4096 g 0x101c st t') ∧
+      (fun st => st.pc = 0x2000 ∧ (∃ t', nvCall.spec.Callee (nvRt ws) ∅ 4096 g 0x101c st t') ∧
         ∀ t', nvCall.spec.Callee (nvRt ws) ∅ 4096 g 0x101c st t' →
           nvCall.spec.After (nvRt ws) ∅ 4096 g (nvSt cur ex de) 0x101c t')
       ⟨nvSt cur ex de, 0x1000⟩ := by
@@ -735,7 +735,7 @@ theorem route_nv {cur ex de : List UInt8} (h1 : cur.length = 24) (h2 : ex.length
       have hP : (nvCall.unit [] 0xFE8 []).toExecutable.addrOf
           ([] ++ setupProg nvCall.args).length + 0xFE8 = (0x2000 : Int64) := by decide
       exact Eq.subst (motive := fun x => Veneer _ x _ _) hP.symm (Veneer.refl _ _ _))
-  exact eventually_weaken _ _ _ _ (fun _ hst => hst.2) h
+  exact eventually_weaken _ _ _ _ (fun _ hst => ⟨hst.1.1, hst.2⟩) h
 
 /-- From `nvState` itself, the state `nv_buffersOk` is about (all buffers zero, so equal). -/
 theorem cas_nvState :
