@@ -295,6 +295,12 @@ srcDir = "tests"
 name = "A64ProgressingTests"
 srcDir = "tests"
 
+# The trace-level frame contracts (milestone 20, step 20.14b): `CallExample`'s function over raw
+# runs, through `functionP_correct` and `callRuleP_correct`.
+[[lean_lib]]
+name = "A64FrameTraceTests"
+srcDir = "tests"
+
 # The atomic step lemmas and the retry rule (milestone 20, step 20.14): an end-to-end retry
 # loop proved `Progressing`, and the lemmas' shapes at 20.15's directives; the directed-run
 # helpers of the atomic block tests, with their self-tests.

@@ -18,6 +18,7 @@ public import AArch64Asm.Feasibility.Frame
 public import AArch64Asm.Frame.Layout
 public import AArch64Asm.Frame.Code
 public import AArch64Asm.Frame.Spec
+public import AArch64Asm.Frame.Trace
 public import AArch64Asm.Frame.Proof.Step
 public import AArch64Asm.Frame.Proof.Mem
 public import AArch64Asm.Frame.Proof.Varargs
@@ -25,6 +26,9 @@ public import AArch64Asm.Frame.Proof.Enter
 public import AArch64Asm.Frame.Proof.Call
 public import AArch64Asm.Frame.Proof.Function
 public import AArch64Asm.Frame.Proof.Progressing
+public import AArch64Asm.Frame.Proof.Falls
+public import AArch64Asm.Frame.Proof.CallP
+public import AArch64Asm.Frame.Proof.FunctionP
 public import AArch64Asm.Frame.Proof.CallExample
 public import AArch64Asm.Block.Code
 public import AArch64Asm.Builtin

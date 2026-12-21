@@ -31,7 +31,9 @@ The pre- and postconditions are `AArch64Asm.Atomic.CodeStep`'s, shared with the 
 the same requests on the other paths. **The precondition** (`CellG.HoldsX`, `CasG.Holds`): the
 object at `A = a` is untagged and naturally aligned, its bytes are not UNKNOWN (`ObjOk`), and
 memory is the object's cell framed off from `F` (for the compare-exchange, also the expected
-slot's cell at `E = e`). **The invariant**, at every state: the object (and the slot)
+slot's cell at `E = e`, its span untagged though not necessarily aligned, `SlotUntagged`: under
+Top Byte Ignore a tagged slot address can name the object's bytes, which the model keeps
+apart). **The invariant**, at every state: the object (and the slot)
 hold some values, framed off from `F`, and the state agrees with the entry outside the clobbers
 (`LoopInv`, `CasInv`). A caller that puts its own resources in `F`
 and keeps its live registers out of the clobbers keeps them through every prefix of the run.
@@ -686,7 +688,7 @@ theorem casLoop_spec (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : Well
     Seg R p (atEnd (M := machine) p l) (CasInv w.mem c a e s₀ g)
       (fun y => atEnd (M := machine) p l y.1 ∧ CasPost w g a e des obs res s₀ y.1.data ∧
         c.Agree s₀ y.1.data) (⟨s₀, p.toExecutable.addrOf 0⟩, n) := by
-  obtain ⟨⟨htag, hal, hkn⟩, hm⟩ := hpre
+  obtain ⟨⟨htag, hal, hkn⟩, -, hm⟩ := hpre
   have hmE : s₀.dmem =⋆ Cell w.mem (xval s₀ e) g.exp ⋆ (Cell w.mem (xval s₀ a) g.cur ⋆ g.F) := by
     rw [Std.ExtHashMap.sep_comm_l, ← Std.ExtHashMap.sep_assoc]; exact hm
   have hk : p[0]? = some (ldrW w exp e) := by subst hp; rfl
@@ -710,9 +712,10 @@ end Cas
 /-- **Strong `atomic_compare_exchange` by the exclusive loop** (`casLoop`, on a path without
 `lse`), as a `Progressing` fragment with the rely `FinFail`: from an untagged, naturally aligned
 object at `A = a` holding `cur`, its bytes not UNKNOWN, and the expected slot at `E = e` holding
-`exp`, every run keeps the frame invariant, and every run in which the invocation's
-store-exclusives fail finitely often ends with `CasResult` (on success the object holds `des`'s
-low bits; otherwise the slot holds `cur`), the flag in `res` and `cur` in `obs`, zero-extended. -/
+`exp`, its span untagged (`SlotUntagged`; it need not be aligned), every run keeps the frame
+invariant, and every run in which the invocation's store-exclusives fail finitely often ends
+with `CasResult` (on success the object holds `des`'s low bits; otherwise the slot holds `cur`),
+the flag in `res` and `cur` in `obs`, zero-extended. -/
 def compareExchangeP (p : Path) (hp : p.lse = false) (w : Width) (sOrd fOrd : Order)
     (a e des exp obs st res : XReg) (retry fail done : Kraken.Label)
     (h : (InlineSpec.compareExchange w false sOrd fOrd a e des exp obs st res retry fail

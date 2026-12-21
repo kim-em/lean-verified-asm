@@ -428,13 +428,12 @@ theorem cells_disjoint (cur exp : BitVec 128) : (cell16 objW cur).inter (cell16 
   omega
 
 theorem holds_seed2 (cur exp : BitVec 128) :
-    (g2 cur exp).Holds (xval (seed2 cur exp) .X20) (xval (seed2 cur exp) .X21) (seed2 cur exp) ∧
-      SlotUntagged (xval (seed2 cur exp) .X21) 16 :=
-  ⟨⟨objOk_seed _ rfl rfl, by
-    rw [g2, Std.ExtHashMap.sep_emp]
-    exact ⟨_, _, rfl, cells_disjoint cur exp, rfl, rfl⟩⟩, by
+    (g2 cur exp).Holds (xval (seed2 cur exp) .X20) (xval (seed2 cur exp) .X21) (seed2 cur exp) :=
+  ⟨objOk_seed _ rfl rfl, by
     show (xval (seed2 cur exp) .X21).toNat + 16 ≤ 2 ^ 56
-    rw [show xval (seed2 cur exp) .X21 = slotW from rfl]; decide⟩
+    rw [show xval (seed2 cur exp) .X21 = slotW from rfl]; decide, by
+    rw [g2, Std.ExtHashMap.sep_emp]
+    exact ⟨_, _, rfl, cells_disjoint cur exp, rfl, rfl⟩⟩
 
 /-! ### The `lse` values -/
 

@@ -2951,6 +2951,21 @@ this library at `076f3f98` (the milestone-13 split):
     register or a non-`sp` base, CONSTRAINED UNPREDICTABLE); an exclusive pair load into one
     register is `pairOverlap`, and a `casp` whose registers are not two even-numbered pairs is
     `invalidOperands`.
+- **The trace-level frame contracts (milestone 20, step 20.14b).** Additive: no existing
+  statement changes.
+  - New: AArch64's frame contracts over raw runs, for bodies and callees that retry (the
+    veneer phase stays total) (`AArch64Asm.Frame.Trace`): `CalleeContractP`, `EntersValidCalleeP`, `BodyInvP`, `CallRuleP`
+    (with `CallSegInv`, `CalleeSegInv`, `CalleeAt`, `CallEntry`, `callSeqLen`, `callChain`, `CallRoute`,
+    `CallRouted`, `EntryFrom`, `CallBack`, `CallTrace`), `ReturnsOnce`,
+    `ProState`, `EpiState`, `FnSegInv`, `FnSegments` and `FunctionContractP`. They are proved by
+    `callRuleP_correct` and `functionP_correct` (`AArch64Asm.Frame.Proof.CallP`,
+    `Proof.FunctionP`, `Proof.Falls`), with `ReturnsOnce.of_frame`,
+    `EntersValidCalleeP.of_bl`/`of_blr`, `callSeq_chain`, `CalleeContractP.routed`, `CallRouted.of_step`,
+    `Reach.falls_count`, and the adapters `CalleeContract.toP`,
+    `EntersValidCallee.toP` and `BodyInv.toP`.
+  - New in the core: `VerifiedAsm.Segments` (splitting raw prefixes at first stops and chains
+    of determined steps by count, continuing from the final state reached, changing a
+    guarantee's stop, `Run.failsOn`, `Live.of_cover`, `Guarantee.total`).
 - **Raw traces and `Progressing` fragments (milestone 20, step 20.14a).** Breaking, with no
   compatibility path:
   - `Always`, `Always.mono`, `Always.trans` and `Always.init` move from `AArch64Asm`
@@ -2993,8 +3008,7 @@ this library at `076f3f98` (the milestone-13 split):
   - `AArch64Asm.Atomic.Wide`: `load16P`, `store16P`, `exchange16P`, `fetchOp16P` and
     `compareExchange16P` (without `lse`, `Progressing` with the rely `FinFail`) and `load16V`,
     `store16V`, `exchange16V`, `fetchOp16V` and `compareExchange16V` (with `lse`, `Verified`),
-    each taking `InlineSpec.Valid` (the compare-exchange also an untagged expected slot,
-    `SlotUntagged`) and tied to `inlineBlock` by its `*_eq_ok`
+    each taking `InlineSpec.Valid` and tied to `inlineBlock` by its `*_eq_ok`
     (`docs/ASM-aarch64.md`, "The 16-byte blocks' contracts", with the write matrix for 20.22).
   - Tests: `tests/A64AtomicWideTests.lean` (directed runs of every accepted 16-byte request on
     every path, code mutants each rejected, each contract applied at a seed meeting its
