@@ -2951,6 +2951,24 @@ this library at `076f3f98` (the milestone-13 split):
     register or a non-`sp` base, CONSTRAINED UNPREDICTABLE); an exclusive pair load into one
     register is `pairOverlap`, and a `casp` whose registers are not two even-numbered pairs is
     `invalidOperands`.
+- **The AArch64 atomic blocks' bytes (milestone 20, step 20.20a, A4).** Additive: no existing
+  statement changes.
+  - New: `AArch64Asm.Atomic.Bytes`, on the pattern of `Link/Tls.lean`'s image premise. The block
+    sits at index `i` of an arbitrary link unit `W` whose bytes `img` match it
+    (`ImageMatchL`: `ImageMatch` with label directives) and whose symbol map resolves the
+    block's labels to their places under the branch relocation kinds (`LabelsAt`,
+    `BranchResolves`). Then `W` holds the block decoded (`block_resolved`; `normDir_prog`:
+    every non-branch directive of every block is its own normal form), the block's labels have
+    their places as addresses (`block_labels`), and its branches carry the displacements to
+    them (`block_branch`). In an AArch64 layout (`Link.A64Layout`), a terminating
+    specification or `Verified` contract the block meets holds of the decoded image in its
+    unit, linked against any resolver (`block_runs`, `block_runs_verified`), at the AArch64
+    layout the image's place induces on the block. `Progressing` contracts are not carried.
+  - Tests: `tests/A64AtomicBytesTests.lean`, the premises met on a baseline exchange and a
+    fence, and the 8-byte and misaligned layouts refused.
+  - New, generic: `IsNormal`, `inducedWF`, `labels_induced`, `interp_normal`,
+    `eventually_transfer`, `runs_normal` and `runs_unit` (a run of a resolver-free program is
+    one of its decoded image).
 - **The AArch64 atomics roster and shape table (milestone 20, step 20.20a, first part).**
   Additive: no existing statement changes.
   - New: `AArch64Asm.Atomic.Roster`, the legal requests as a finite roster of keys (942 narrow
