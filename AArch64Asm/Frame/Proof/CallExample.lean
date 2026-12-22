@@ -152,7 +152,7 @@ theorem exParts_function : ∃ items, Frame.function exCfg.cfg "ex_fn" exParts =
   revert h
   cases Frame.function exCfg.cfg "ex_fn" exParts <;> simp [Except.isOk, Except.toBool]
 
-theorem exParts_linked (off : Int64) : LinkedAs (fnProg exCfg exParts) (exFl off) := by
+theorem exParts_linked (off : Int64) : LinkedAs (fnProg exCfg "ex_fn" exParts) (exFl off) := by
   have h := linkedAs_call CodeModel.nonPic false "ex_helper" ".Lex_skip" off
   refine LinkedAs.append (LinkedAs.refl _) (LinkedAs.append ?_ (LinkedAs.refl _))
   simp only [linkedCall, CodeModel.callAccess] at h
@@ -369,7 +369,7 @@ theorem ex_correct (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkMo
   have hin : ∀ pc, inFn pc → ∃ k, k ≤ 4 ∧ pc = addr (off := off) k := by
     rintro pc ⟨j, hj, hpc⟩
     rw [toExecutable_cast hU l] at hpc
-    have hlen : (fnFrag exCfg exParts).prog.length = 5 := by rw [fnFrag_prog]; rfl
+    have hlen : (fnFrag exCfg exParts).prog.length = 5 := by decide
     rw [hlen, List.mem_range] at hj
     rw [hpc, List.length_nil, Nat.zero_add]
     exact ⟨j, by omega, rfl⟩

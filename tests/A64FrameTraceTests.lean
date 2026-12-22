@@ -207,7 +207,7 @@ theorem ex_rule (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel
   have hin : ∀ pc, inFn pc → ∃ k, k ≤ 4 ∧ pc = addr (off := off) k := by
     rintro pc ⟨j, hj, hpc⟩
     rw [toExecutable_cast hU l] at hpc
-    have hlen : (fnFrag exCfg exParts).prog.length = 5 := by rw [fnFrag_prog]; rfl
+    have hlen : (fnFrag exCfg exParts).prog.length = 5 := by decide
     rw [hlen, List.mem_range] at hj
     rw [hpc, List.length_nil, Nat.zero_add]
     exact ⟨j, by omega, rfl⟩
@@ -354,8 +354,12 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
     e R R ra (fun _ _ => True) {} t "ex_fn" (· = addr (off := off) 5) (fun _ _ => True)
   simp only [toExecutable_cast hU l] at hfn
   -- `ReturnsOnce`, from the addresses: `ra` is none of the function's.
+  have hroom' :
+      (geometry exCfg.cfg).N + exCfg.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat := by
+    have : (geometry exCfg.cfg).N + exCfg.cfg.realignMax = 16 := rfl
+    omega
   have hro := @ReturnsOnce.of_frame exCfg exParts [] (exFl off) helper (castLayout hU l)
-    M.resolver e R ra t (exParts_linked off) (by decide)
+    M.resolver e R ra t "ex_fn" R hroom' hcall (exParts_linked off) (by decide)
     (fun n hn => by
       rw [toExecutable_cast hU l, List.length_nil, Nat.zero_add]
       exact hra n (by have : (enter exCfg).prog.length = 2 := rfl; omega))
@@ -375,8 +379,7 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
     have : (exFl off).length = 5 := rfl
     rw [List.length_nil, Nat.zero_add]
     exact addr_ne h4 (Nat.le_refl 5) (by omega) (by omega)
-  · have : (geometry exCfg.cfg).N + exCfg.cfg.realignMax = 16 := rfl
-    omega
+  · exact hroom'
   -- The body premise, by the call rule at trace level.
   intro s hinv _
   have hst := exStop_facts off h4 ra t hra
@@ -389,7 +392,7 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
       pc → ∃ k, k ≤ 4 ∧ pc = addr (off := off) k := by
     rintro pc ⟨j, hj, hpc⟩
     rw [toExecutable_cast hU l] at hpc
-    have hlen : (fnFrag exCfg exParts).prog.length = 5 := by rw [fnFrag_prog]; rfl
+    have hlen : (fnFrag exCfg exParts).prog.length = 5 := by decide
     rw [hlen, List.mem_range] at hj
     rw [hpc, Nat.zero_add]
     exact ⟨j, by omega, rfl⟩

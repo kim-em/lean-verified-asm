@@ -7,7 +7,7 @@ module
 public import AArch64Asm.Frame.Proof.CallP
 public import AArch64Asm.Frame.Proof.Progressing
 public import AArch64Asm.Frame.Proof.Falls
-public import AArch64Asm.Frame.Proof.EnterStates
+public import AArch64Asm.Frame.Proof.FnStates
 
 /-!
 # The function's contract, at trace level
@@ -22,15 +22,17 @@ prologue state by `enter_states`).
 
 The run, from the entry, in three phases sequenced at their first stops (`Guarantee.seq`):
 * **the prologue** (`enterAt`): `enterProgressing` lifted into the unit, to its end, in
-  `FrameInv` with the arguments; every state of it is at one of its addresses
-  (`Reach.falls`, the prologue falling through) and, by `ReturnsOnce`, not the return;
+  `FrameInv` with the arguments; every state of it is at one of its addresses (`enter_at`, from
+  its run's states, `enter_states`: a looping prologue does not fall through) and, by
+  `ReturnsOnce`, not the return;
 * **the body**, the body premise, to its first exit;
 * **the epilogue** at that exit and its `ret` (`exitAt`): `leaveProgressing` lifted, to its end,
   at its addresses and, by `ReturnsOnce`, not the return, then the `ret`, to `Returned ra E`.
 
 The trace decomposition (`FnSegments`) is the same two splits on traces, at first stops
 (`Reach.splitFirst`), with each phase's guarantee giving the invariant on its part, and the
-prologue's step count from its falling through (`Reach.falls_count`). A state at the
+prologue's step count, `enterSteps`, from its run's states (`enter_count`: before them, the run
+is at an instruction of the prologue). A state at the
 prologue's end is a prologue stop, so its invariant is the body's first (`withPost` and the body's
 guarantee at its empty prefix).
 -/
@@ -52,12 +54,12 @@ theorem atEnd_sub {p W : Code} {lv : WellFormedLayout p} [WellFormedLayout W] {i
   letI := lv.toLayout
   exact Iff.of_eq (congrArg (st.pc = ·) (hsub.addr _ (Nat.le_refl _)))
 
-/-- **The prologue in a unit**, over the raw machine: from the entry `t`, with room and
-`AAPCS64.Call`, every raw run is aligned at every state and stops first at the prologue's end,
-in `FrameInv` with the arguments. -/
+/-- **The prologue in a unit** (`lbl` its probe loop's label), over the raw machine: from the
+entry `t`, with room and `AAPCS64.Call`, every raw run is aligned at every state and stops first
+at the prologue's end, in `FrameInv` with the arguments. -/
 theorem enterAt (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
-    {i : Nat} {lv : WellFormedLayout (enter c).prog}
-    (hsub : @Sub _ _ (enter c).prog lv.toLayout W _ i) {e : Nat} {R : Mem 64 → Prop}
+    {lbl : Kraken.Label} {i : Nat} {lv : WellFormedLayout (enter c lbl).prog}
+    (hsub : @Sub _ _ (enter c lbl).prog lv.toLayout W _ i) {e : Nat} {R : Mem 64 → Prop}
     {ra : Int64} {t : MachineData}
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t) :
@@ -66,8 +68,9 @@ theorem enterAt (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellF
       (fun st => SpAligned st.data)
       (fun st => FrameInv c.cfg e R ra t st.data ∧ SameArgs t st.data)
       ⟨t, W.toExecutable.addrOf i⟩ :=
-  ((Progressing.«at» (enterProgressing c) (by exact enter_closed c) (R := Rs) trivial hsub
-    ⟨e, R, ra, t⟩ t ⟨rfl, hroom, hcall⟩).congrStop (atEnd_sub hsub)).weaken (fun _ h => h)
+  ((Progressing.«at» (enterProgressing c lbl) (by exact enter_closed c lbl) (R := Rs) trivial
+    hsub ⟨e, R, ra, t⟩ t ⟨rfl, hroom, hcall⟩).congrStop fun st =>
+      (atEnd_sub hsub st).trans (by rw [enter_length])).weaken (fun _ h => h)
     (fun _ _ h => ⟨h.1.2.1, h.1.2.2.1⟩)
 
 /-- **An epilogue and its `ret` in a unit**, over the raw machine: the epilogue at index `i` of
@@ -150,6 +153,50 @@ theorem Reach.falls_count {W : Code} [WellFormedLayout W] (R : SymbolResolver) {
     (by omega) ?_
   rw [show i + tr.length + (p.length - tr.length) = i + p.length by omega, ← hu, hpc]
 
+/-- **A prologue state at the prologue's end has run all of it**: with the prologue at index `i`
+of `W` (`lbl` its loop's label), a raw prefix from the entry, with room and `AAPCS64.Call`, that
+ends at the address past the prologue took its run's steps (`enterSteps`): before them, the run
+is at an instruction of the prologue (`enter_states`, `proPc_instr`), whose address is not the
+end's. -/
+theorem enter_count (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
+    {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog) {e : Nat}
+    {R : Mem 64 → Prop} {ra : Int64} {t : MachineData}
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
+    (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t) {tr : List (MachineState × List Bool)}
+    {u : MachineState}
+    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+      (fun st => st.pc = W.toExecutable.addrOf (i + (enter c).prog.length))
+      ⟨t, W.toExecutable.addrOf i⟩ tr u)
+    (hu : u.pc = W.toExecutable.addrOf (i + (enter c).prog.length)) : tr.length = enterSteps c := by
+  obtain ⟨hle, hpc, -⟩ := enter_states c Rs hW hroom hcall
+    (fun _ h => by rw [enter_length] at h; exact h) hr
+  refine Classical.byContradiction fun hne => ?_
+  obtain ⟨hk, ins, hins⟩ := (geometry c.cfg).proPc_instr lbl (Nat.lt_of_le_of_ne hle hne)
+  change proPc c tr.length < (enter c lbl).prog.length at hk
+  change (enter c lbl).prog[proPc c tr.length]? = _ at hins
+  have hWd : W[i + proPc c tr.length]? = some (.instr ins) :=
+    (hW _ hk).trans (by rw [← List.getElem?_eq_getElem hk]; exact hins)
+  have hlen : (enter c lbl).prog.length = (enter c).prog.length := enter_length c lbl
+  refine addrOf_ne_of_pos hWd (size_pos_of_instr hWd)
+    (n := (enter c).prog.length - proPc c tr.length) (by omega) ?_
+  rw [show i + proPc c tr.length + ((enter c).prog.length - proPc c tr.length) =
+    i + (enter c).prog.length by omega, ← hu, hpc]
+
+/-- **A prologue state before the prologue's end is at one of its instructions**. -/
+theorem enter_at (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
+    {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog) {e : Nat}
+    {R : Mem 64 → Prop} {ra : Int64} {t : MachineData}
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
+    (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t) {tr : List (MachineState × List Bool)}
+    {u : MachineState}
+    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+      (fun st => st.pc = W.toExecutable.addrOf (i + (enter c).prog.length))
+      ⟨t, W.toExecutable.addrOf i⟩ tr u)
+    (hne : ¬u.pc = W.toExecutable.addrOf (i + (enter c).prog.length)) :
+    ∃ n < (enter c).prog.length, u.pc = W.toExecutable.addrOf (i + n) := by
+  obtain ⟨n, hn, hpc, -⟩ := pro_stateAt c Rs hW hroom hcall hr hne
+  exact ⟨_, ((geometry c.cfg).proPc_instr defaultProbeLabel hn).1, hpc⟩
+
 /-- **The function meets its trace-level contract, with what the prologue keeps**
 (`FunctionContractPK`, stated in `AArch64Asm.Frame.Trace`), for every checked configuration and
 every body. The prologue's states keep the entry's thread pointer and UNKNOWN bytes
@@ -162,8 +209,10 @@ theorem functionPK_correct (c : CheckedFrameConfig) (parts : List FnPart) :
     targets I bodyStop _hok hlink _hvalid hd hQ hroom hro hbody hcall
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
   obtain ⟨hpro, hepi⟩ := hro
-  obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before) (p := (enter c).prog)
+  obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before) (p := (enter c (probeLabel name)).prog)
     (C := bfl ++ (epilogue c).prog ++ after) (by simp [W])
+  have hWp : CodeAt W before.length (enter c (probeLabel name)).prog := fun k hk => by
+    rw [hle.get k hk]; simp
   let Inv := FnSegInv c parts W before.length e R R' ra Q t I Jb
   let Post : MachineState → Prop := fun st => Returned ra E st ∧ SpAligned st.data ∧
     AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data
@@ -175,25 +224,22 @@ theorem functionPK_correct (c : CheckedFrameConfig) (parts : List FnPart) :
         ∃ n < (enter c).prog.length, st.pc = W.toExecutable.addrOf (before.length + n)) ∧
       EnterKeeps t st.data)
     fun tr st hr => by
-      refine ⟨hpro tr st hr, fun hne => ⟨tr.length, ?_, ?_⟩, ?_⟩
-      rotate_right
-      · obtain ⟨-, -, -, h⟩ := enter_states c Rs (fun k hk => by rw [hle.get k hk]; simp) hroom
-          hcall (fun _ h => h) hr
-        exact ⟨h.2.2.1, h.2.2.2.2.1⟩
-      · have ⟨hle', hpc⟩ := Reach.falls Rs (enter_falls c) hle.get (fun _ h => h) rfl hr
-        refine Nat.lt_of_le_of_ne hle' fun heq => hne ?_
-        rw [hpc, heq]
-      · exact (Reach.falls Rs (enter_falls c) hle.get (fun _ h => h) rfl hr).2).withPost
+      refine ⟨hpro tr st hr, fun hne => enter_at c Rs hWp hroom hcall hr hne, ?_⟩
+      obtain ⟨-, -, -, h⟩ := enter_states c Rs hWp hroom hcall
+        (fun _ h => by rw [enter_length] at h; exact h) hr
+      exact ⟨h.2.2.1, h.2.2.2.2.1⟩).withPost
   -- The epilogue at each exit.
   have hX : ∀ j ∈ exits c parts, ∀ s, FrameInv c.cfg e R' ra t s → Q t s →
       Guarantee machine X (Returned ra E) (EpiState c W before.length j ra E) Post
         ⟨s, W.toExecutable.addrOf (base + j)⟩ := by
     intro j hj s hs hq
-    obtain ⟨A, C, hW, hA⟩ := exit_split (before := before) (after := after) hb hj
+    obtain ⟨A, C, hW, hA⟩ := exit_split (before := before) (after := after)
+      (lbl := probeLabel name) hb hj
     obtain ⟨ll, hll⟩ := sub_of_eq (W := W) (A := A) (p := (leave c).prog) (C := [retInstr] ++ C)
       hW
     have hk : W[A.length + (leave c).prog.length]? = some retInstr := by
-      show (before ++ (((enter c).prog ++ (bfl ++ (epilogue c).prog)) ++ after))[_]? = _
+      show (before ++ (((enter c (probeLabel name)).prog ++ (bfl ++ (epilogue c).prog)) ++
+        after))[_]? = _
       rw [hW, List.getElem?_append_right (by omega), Nat.add_sub_cancel_left]
       simp
     rw [hA] at hll hk
@@ -266,7 +312,7 @@ theorem functionPK_correct (c : CheckedFrameConfig) (parts : List FnPart) :
         obtain ⟨_, hr', -⟩ := h.mem_src p hp
         exact hB.safe.inv _ _ hr'
       refine .inr ⟨tr₁, _, tr₂, rfl, h₁,
-        Reach.falls_count Rs (enter_falls c) hle.get (fun _ h => h) rfl h₁ rfl,
+        enter_count c Rs hWp hroom hcall h₁ rfl,
         hprosrc _ _ h₁, rfl, hs, ha, ?_⟩
       rcases h₂.splitFirst (S₁ := bodyStop) with ⟨h, hne⟩ | ⟨tr₂', m', tr₃, rfl, h₂', hm', h₃⟩
       · exact .inl ⟨h, hbsrc _ _ h, hB.safe.inv _ _ h, hne⟩
@@ -304,14 +350,21 @@ theorem bodySp_ne {cfg : FrameConfig} {E : BitVec 64} (hN : 0 < (geometry cfg).N
 /-- **The activation returns once, from the code's addresses** (`ReturnsOnce`, a premise of
 `FunctionContractP`), for a frame with a positive size (`N`, so the body's `sp` is not the
 entry's) when the return address `ra` is none of the prologue's addresses and none of an
-epilogue's past its first. The prologue and the epilogue fall through (`Reach.falls`), so each of
-their states is at one of their addresses, the next after each transition; an epilogue's first
-state, at an exit with `sp` at the body's, is not the return whatever its address. So `ra` may be
-an exit's address: a recursive call `bl f` right before an epilogue. -/
+epilogue's past its first. The two phases are covered separately. The prologue's states come
+from its run (`enter_at`, from the entry `t` with room and `AAPCS64.Call`): each is at one of
+the prologue's instructions, the probe loop's repeatedly, one per iteration (a prologue whose
+body area `A_b` is 64 KiB or more loops, so it does not fall through; the cutoff is on `A_b`,
+not on the whole descent). The epilogue falls through (`Reach.falls`),
+so each of its states is at one of its addresses, the next after each transition; its first
+state, at an exit with `sp` at the body's, is not the return whatever its address. So `ra` may
+be an exit's address: a recursive call `bl f` right before an epilogue. -/
 theorem ReturnsOnce.of_frame (c : CheckedFrameConfig) (parts : List FnPart)
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))] (Rs : SymbolResolver)
-    (e : Nat) (R' : Mem 64 → Prop) (ra : Int64) (t : MachineData)
-    (hlink : LinkedAs (fnProg c parts) fl) (hN : 0 < (geometry c.cfg).N)
+    (e : Nat) (R' : Mem 64 → Prop) (ra : Int64) (t : MachineData) {name : String}
+    {R : Mem 64 → Prop}
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
+    (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t)
+    (hlink : LinkedAs (fnProg c name parts) fl) (hN : 0 < (geometry c.cfg).N)
     (hpro : ∀ n < (enter c).prog.length,
       ra ≠ (before ++ (fl ++ after)).toExecutable.addrOf (before.length + n))
     (hepi : ∀ j ∈ exits c parts, ∀ n, 0 < n → n ≤ (leave c).prog.length →
@@ -320,15 +373,15 @@ theorem ReturnsOnce.of_frame (c : CheckedFrameConfig) (parts : List FnPart)
     ReturnsOnce c parts (before ++ (fl ++ after)) before.length
       (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) e R' ra t := by
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
-  obtain ⟨le, hle⟩ := sub_of_eq (W := before ++ (((enter c).prog ++ (bfl ++ (epilogue c).prog)) ++
-    after)) (A := before) (p := (enter c).prog) (C := bfl ++ (epilogue c).prog ++ after)
-    (by simp)
+  have hW : CodeAt (before ++ (((enter c (probeLabel name)).prog ++
+      (bfl ++ (epilogue c).prog)) ++ after)) before.length (enter c (probeLabel name)).prog := by
+    have := CodeAt.mid before (enter c (probeLabel name)).prog ((bfl ++ (epilogue c).prog) ++ after)
+    simpa using this
   refine ⟨fun tr u hr hne hret => ?_, fun j hj s hs tr u hr hret => ?_⟩
-  · obtain ⟨hlen, hpc⟩ := Reach.falls Rs (enter_falls c) hle.get (fun _ h => h) rfl hr
-    have hlt : tr.length < (enter c).prog.length :=
-      Nat.lt_of_le_of_ne hlen fun heq => hne (by rw [hpc, heq])
-    exact hpro _ hlt (hret.1.symm.trans hpc)
-  · obtain ⟨A, C, hW, hA⟩ := exit_split (before := before) (after := after) hb hj
+  · obtain ⟨n, hn, hpc⟩ := enter_at c Rs hW hroom hcall hr hne
+    exact hpro _ hn (hret.1.symm.trans hpc)
+  · obtain ⟨A, C, hW, hA⟩ := exit_split (before := before) (after := after)
+      (lbl := probeLabel name) hb hj
     obtain ⟨ll, hll⟩ := sub_of_eq (A := A) (p := (leave c).prog) (C := [retInstr] ++ C) hW
     rw [hA] at hll
     obtain ⟨hlen, hpc⟩ := Reach.falls Rs (leave_falls c) hll.get (fun _ h => h) rfl hr

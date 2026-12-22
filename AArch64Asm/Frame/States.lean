@@ -16,8 +16,11 @@ addresses).
 **The ghosts.** Each instruction of the frame code has an abstract effect (`ProOp`, `EpiOp`):
 how it moves `sp`, whether it sets or restores `x29`, which slots it stores or reloads. The op
 lists (`Geometry.proOps`, `Geometry.epiOps`) follow `enterFrag` and `leaveFrag` step by step, one
-op per instruction, and their folds over the first `k` ops (`Geometry.proGhost`,
-`Geometry.epiGhost`) say what the phase has done after its first `k` instructions:
+op per executed instruction, and their folds over the first `k` ops (`Geometry.proGhost`,
+`Geometry.epiGhost`) say what the phase has done after its first `k` executed instructions. The
+epilogue is straight-line code; the prologue is too but for the probe loop (milestone 21, step
+21.3), whose ops are unrolled, one iteration after another (`iterOps`), and whose executed
+instructions' indices are `Geometry.proPcs`:
 * **the prologue** (`ProGhost`): where `sp` is (`SpAt`: `E − d`, or the realigned body's `B`),
   where `x29` was set to, whether the record is stored, and how many saved registers
   (`saveSlots` order) and general-purpose save-area registers (`gpRegs` order) are stored;
@@ -105,6 +108,10 @@ inductive ProOp where
   | saves (m : Nat)
   /-- `stp`/`str` of the next `m` registers of the general-purpose save area. -/
   | gps (m : Nat)
+  /-- `ldr xzr, [sp]`, a probe: nothing changes. -/
+  | probe
+  /-- The probe loop's `cbnz x16`: nothing changes but `pc`. -/
+  | branch
   deriving DecidableEq, Repr, Inhabited
 
 /-- **What the prologue has done**, after some of its instructions. -/
@@ -132,6 +139,8 @@ def ProOp.apply : ProOp → ProGhost → ProGhost
   | .realign, g => { g with sp := .body }
   | .saves m, g => { g with saves := g.saves + m }
   | .gps m, g => { g with gps := g.gps + m }
+  | .probe, g => g
+  | .branch, g => g
 
 /-- The ops of `subSp a`: one `down` per `sub sp`, after the register class's `movz`/`movk x16`. -/
 def subSpOps : Adjust → List ProOp
@@ -148,35 +157,93 @@ def realignOps (d : Nat) : Adjust → List ProOp
       (if lo = 0 then [] else [.scratch (.below (d + hi * 2 ^ 12 + lo))])
   | .reg n => (movScratch n).map .scratch ++ [.scratch (.below (d + n))]
 
-/-- The ops of a prologue step's code (`stepProg`), with `sp = E − d` at the realignment; none
-for the epilogue's steps. The realignment's computation of `x16` is `scratch`, its `and` the
-`realign`. -/
+/-- The ops of the probe loop's iterations, `r` of them left: per iteration `sub sp, sp, #4096`,
+the probe, `sub x16, x16, #1` (to `r − 1`) and the `cbnz`. -/
+def iterOps : Nat → List ProOp
+  | 0 => []
+  | r + 1 => [.down 4096, .probe, .scratch (.const r), .branch] ++ iterOps r
+
+/-- `iterOps`, tail-recursive: the iterations from the last (`x16` to `0`) back to the first,
+each prepended, in constant stack (a 256 MiB frame's loop runs 65536 iterations). -/
+def iterOpsTR (r : Nat) : List ProOp := go r 0 []
+where
+  /-- `n` iterations still to prepend, the next with `x16 := i`. -/
+  go : Nat → Nat → List ProOp → List ProOp
+    | 0, _, acc => acc
+    | n + 1, i, acc => go n (i + 1) ([.down 4096, .probe, .scratch (.const i), .branch] ++ acc)
+
+theorem iterOpsTR.go_eq : ∀ (n i : Nat), go n i (iterOps i) = iterOps (i + n)
+  | 0, _ => rfl
+  | n + 1, i => by
+    rw [go, show [ProOp.down 4096, .probe, .scratch (.const i), .branch] ++ iterOps i =
+      iterOps (i + 1) from rfl, go_eq n (i + 1), Nat.add_right_comm, Nat.add_assoc]
+
+/-- The compiler evaluates `iterOps` as `iterOpsTR`. -/
+@[csimp] theorem iterOps_eq_iterOpsTR : @iterOps = @iterOpsTR := by
+  funext r
+  have h := iterOpsTR.go_eq r 0
+  rw [Nat.zero_add] at h
+  exact h.symm
+
+/-- The ops of a prologue step's run (`stepProg`), with `sp = E − d` at the realignment, one per
+executed instruction (`Step.pcs`); none for the epilogue's steps. The realignment's computation
+of `x16` is `scratch`, its `and` the `realign`; the probe loop's `movz`/`movk x16, #q` are
+`scratch`, then its `q` iterations (`iterOps`). -/
 def ProOp.ofStep (d : Nat) : Step → List ProOp
   | .pushRecord n => [.push n]
   | .down n => subSpOps (Adjust.of n)
   | .setFp => [.setFp]
   | .realign a _ => realignOps d a ++ [.realign]
+  | .probe => [.probe]
+  | .probeLoop q => (movScratch q).map .scratch ++ iterOps q
   | .fromFp | .up _ | .popRecord _ => []
 
 /-- The ops of `storesProg` over `l`: one per pair, or per odd last register. -/
 def storeOps {α : Type} (mk : Nat → ProOp) (l : List α) : List ProOp :=
   (pairs l).map fun x => mk (if x.2.isSome then 2 else 1)
 
+/-- The ops of steps from `sp = E − d`, each step's at the depth the steps before it leave
+(`Step.amount`). -/
+def stepsOps : Nat → List Step → List ProOp
+  | _, [] => []
+  | d, s :: rest => ProOp.ofStep d s ++ stepsOps (d + s.amount) rest
+
 namespace Geometry
 
 variable (g : Geometry)
 
-/-- **The prologue's ops**, one per instruction of `enterProg`, in `enterFrag`'s order: the first
-step, the saves, the general-purpose save area, the other steps. The realignment (the last
-step, after the saves) has `sp` at `storeDepth`. -/
+/-- **The prologue's ops**, one per executed instruction of `enterProg` (at `proPcs`), in
+`enterFrag`'s order: the first step, the saves, the general-purpose save area, the other steps
+(`stepsOps`, from `storeDepth`: the realignment, the last step but the probe, has `sp` at
+`storeDepth` plus the probed descent before it). -/
 def proOps : List ProOp :=
   match g.prologue with
   | [] => storeOps .saves g.saveSlots ++ storeOps .gps g.gpRegs
   | s :: rest => ProOp.ofStep g.storeDepth s ++ (storeOps .saves g.saveSlots ++
-      (storeOps .gps g.gpRegs ++ rest.flatMap (ProOp.ofStep g.storeDepth)))
+      (storeOps .gps g.gpRegs ++ stepsOps g.storeDepth rest))
 
-/-- **What the prologue has done after its first `k` instructions.** -/
+/-- **What the prologue has done after its first `k` executed instructions.** -/
 def proGhost (k : Nat) : ProGhost := (g.proOps.take k).foldl (fun a o => o.apply a) {}
+
+/-- **The prologue's ghosts at every index**, `0` to `proOps.length`, in one forward pass
+(`List.scanl`, in constant stack): evaluating `proGhost` at every index refolds each prefix,
+which is quadratic in a long probe loop's iterations. -/
+def proGhosts : List ProGhost := g.proOps.scanl (fun a o => o.apply a) {}
+
+/-- **The scan is `proGhost` at every index.** -/
+theorem proGhosts_getElem? (k : Nat) :
+    g.proGhosts[k]? = if k ≤ g.proOps.length then some (g.proGhost k) else none :=
+  List.getElem?_scanl
+
+theorem proGhosts_length : g.proGhosts.length = g.proOps.length + 1 := List.length_scanl
+
+/-- The scan, by index: the `k`-th ghost is `proGhost k`. -/
+theorem proGhosts_getElem (k : Nat) (h : k < g.proGhosts.length) :
+    g.proGhosts[k] = g.proGhost k := by
+  have := g.proGhosts_getElem? k
+  have hk : k ≤ g.proOps.length := by rw [proGhosts_length] at h; omega
+  simp only [List.getElem?_eq_getElem h, hk, ↓reduceIte, Option.some.injEq] at this
+  exact this
 
 end Geometry
 
@@ -229,7 +296,7 @@ def EpiOp.ofStep (f : Nat) : Step → List EpiOp
   | .up n => addSpOps (Adjust.of n)
   | .fromFp => [.fromFp f]
   | .popRecord n => [.pop n]
-  | .pushRecord _ | .down _ | .setFp | .realign .. => []
+  | .pushRecord _ | .down _ | .setFp | .realign .. | .probe | .probeLoop _ => []
 
 namespace Geometry
 
@@ -329,8 +396,8 @@ def ProDesc (cfg : FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64) (t 
   (∀ r, r ≠ .X16 → r ≠ .X29 → s.regs.getXReg r = t.regs.getXReg r) ∧
   (s.dmem =⋆ ProParts cfg ra t g ⋆ Owned G.A_b (G.bodyAddr E) ⋆ Reserve e (G.bodySp E) ⋆ R)
 
-/-- **The prologue's state after its first `k` instructions** (`proGhost k`), for a function
-entered in `t` with `AAPCS64.Call (stackNeed c.cfg e t) R ra t`. -/
+/-- **The prologue's state after its first `k` executed instructions** (`proGhost k`), for a
+function entered in `t` with `AAPCS64.Call (stackNeed c.cfg e t) R ra t`. -/
 def ProAt (c : CheckedFrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
     (k : Nat) (s : MachineData) : Prop :=
   ProDesc c.cfg e R ra t ((geometry c.cfg).proGhost k) s
@@ -362,12 +429,12 @@ def EpiAt (c : CheckedFrameConfig) (ra : Int64) (t s : MachineData) (k : Nat)
 
 /-! ## Over the activation's trace -/
 
-/-- **A prologue state with its description**: at the prologue's index `k`, before its end, in
-`ProAt k`. -/
+/-- **A prologue state with its description**: after `n` executed instructions, before its end,
+at the `n`-th's index (`proPc`), in `ProAt n`. -/
 def ProStateAt (c : CheckedFrameConfig) (W : Code) [Layout W] (start e : Nat)
     (R : Mem 64 → Prop) (ra : Int64) (t : MachineData) (u : MachineState) : Prop :=
-  ∃ k < (enter c).prog.length, u.pc = W.toExecutable.addrOf (start + k) ∧
-    ProAt c e R ra t k u.data
+  ∃ n < enterSteps c, u.pc = W.toExecutable.addrOf (start + proPc c n) ∧
+    ProAt c e R ra t n u.data
 
 /-- **An epilogue state with its description**, at exit `j` entered in `s`: at the epilogue's
 index `k` (its `ret` included), in `EpiAt k`; or the return, after the `ret`, with the `ret`'s

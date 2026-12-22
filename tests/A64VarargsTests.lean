@@ -300,17 +300,19 @@ def negFp : StartOps := ops ⟨.reg .X29, -32⟩ ⟨.reg .X29, -70000⟩ ⟨.reg
 -- 100000 locals of 32 bytes (3.2 MB): `geometry` is computed once, and each slot's address
 -- and each `va_list`'s operands are read from it (`Geometry.slotAddr` is a table lookup), so
 -- resolving all of them is linear. Slot `i` is at `sp + 32 i`; the last one, far from `sp`,
--- uses the address scratch.
+-- uses the address scratch. The body area is over 64 KiB, so the leaf has a frame pointer
+-- (step 21.3) and the CFA is `x29 + P`.
 def manySlots : CheckedFrameConfig :=
   frameOf [.int] { leaf := true, slots := List.replicate 100000 vaSlot }
-#guard manySlots.cfg.slots.length == 100000 && manySlots.cfg.shape == .noRecord
+#guard manySlots.cfg.slots.length == 100000 && manySlots.cfg.shape == .twoStep
 #guard
   let g := geometry manySlots.cfg
   (List.range 100000).all fun i => g.slotAddr i == ⟨.SP, 32 * i⟩
 #guard
   let g := geometry manySlots.cfg
   (List.range 100000).all fun i => match g.vaOps (g.slotAddr i) sc with
-    | .ok v => v.ops.cfa == ⟨.SP, manySlots.cfg.N⟩ && v.ops.usesAddr == decide (32 * i > 16352)
+    | .ok v => v.ops.cfa == ⟨.reg .X29, manySlots.cfg.P⟩ &&
+        v.ops.usesAddr == decide (32 * i > 16352)
     | .error _ => false
 #guard (geometry manySlots.cfg).slotAddr 99999 == slotAddr manySlots 99999
 

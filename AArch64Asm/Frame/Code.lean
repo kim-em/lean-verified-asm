@@ -32,6 +32,8 @@ odd last one with `str`) and the general-purpose save area of a variadic functio
 | `down n` | `sub sp, sp, #n`; `sub sp, sp, #(n >> 12), lsl #12`; or `movz`/`movk x16` and `sub sp, sp, x16, uxtx` (`allocProg`, the class of `Adjust.of n`) |
 | `setFp` | `add x29, sp, #0` |
 | `realign a k` | `x16 := sp − n` by `a` (`sub x16, sp, …`), then `and sp, x16, #-2^k` (`realignProg`) |
+| `probe` | `ldr xzr, [sp]` (`probeInstr`) |
+| `probeLoop q` | `movz`/`movk x16, #q`, then `lbl: sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1; cbnz x16, lbl` (`loopProg`) |
 
 The epilogue lowers its steps the same way (`fromFp` is `add sp, x29, #0`, `up n` the `add`
 counterparts of `down n`, `popRecord n` is `ldp x29, x30, [sp], #n`), with the reloads of the
@@ -51,7 +53,17 @@ bracketed by `.cfi_remember_state`/`.cfi_restore_state`, so the code after it un
 body does.
 
 **Registers.** The scratch register is `x16`; the frame code never writes `x0`–`x8`, and never
-uses `x17` or `x18`. No instruction of the frame code sets NZCV.
+uses `x17` or `x18`. No instruction of the frame code sets NZCV: the probe loop counts its pages
+down in `x16` and branches with `cbnz`.
+
+**Stack probes** (milestone 21, step 21.3; `AArch64Asm.Frame.Layout`'s `descentSteps`): a body
+area of 1 KiB or more is allocated a page (`probeInterval`) at a time, each `sub sp` followed by
+`ldr xzr, [sp]`, so after the first gap (at most 1024 + 4096 below the caller's touch, which the
+caller convention bounds by `E + 1024`) each new lowest touch is at most a page below the
+previous lowest, and the descent ends on a touched address; from 64 KiB (`loopMin`, where a
+frame pointer is forced, so the CFA is on `x29`) the pages are a loop. The loop's head is a `.L`
+label (`Frame.enter`'s `lbl`; `Frame.function` uses `probeLabel name`), so the code does not
+depend on instruction sizes.
 
 **`Frame.function`.** A body is a list of `FnPart`s: code fragments, and `earlyReturn`s, which
 `Frame.function` replaces by `epilogue c (last := false)`. `FnPart.ok` is the body's
@@ -86,8 +98,10 @@ every other call (a `bl` to a name defined elsewhere, `blr`, the TLS descriptor 
 valid callee, are semantic: they are the body's obligations in the contracts of milestone 17,
 step 17.5, not checked here.
 
-There is no stack-clash probing (milestone 21): a static frame of 4 KiB or more is allocated
-without probes.
+The function's name may not start with `.Lprobe` (`probePrefix`), nor may a body define or
+call such a label: the prefix is reserved for the prologues' loop labels (`probeLabel`), so two
+`Frame.function`s of a unit never define the same label. (A raw fragment of the unit that
+defines one is reported by `Program.check` as a duplicate label.)
 -/
 
 @[expose] public section
@@ -161,6 +175,39 @@ def movInto (r : XReg) (n : Nat) : Code :=
 /-- `ret`. -/
 def retInstr : Directive := ins (.RET (xz .X30))
 
+/-- `ldr xzr, [sp]`: a stack probe, an 8-byte read at `sp` whose value is discarded. -/
+def probeInstr : Directive := ins (.LDR (.low .XZR .W64) (.addr (spAddr 0)))
+
+/-- The probe loop of `q` pages, with its head at the label `lbl`: `movz`/`movk x16, #q`, then
+`lbl: sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1; cbnz x16, lbl`. For `q > 0` it
+moves `sp` down by `q` pages, probing each, and leaves `x16 = 0`. -/
+def loopProg (lbl : Kraken.Label) (q : Nat) : Code :=
+  movInto .X16 q ++ [.label lbl, subImm spReg spReg 1 true, probeInstr,
+    subImm (xs .X16) (xs .X16) 1, ins (.CBNZ (xz .X16) (.label lbl))]
+
+/-- The prefix of the prologue's probe loop labels, reserved: `Frame.function` refuses a body
+that defines a label with it or calls one. -/
+def probePrefix : String := ".Lprobe"
+
+/-- `s` starts with the reserved prefix `probePrefix` (by characters, so `decide` evaluates it). -/
+def isProbeName (s : String) : Bool := probePrefix.toList.isPrefixOf s.toList
+
+/-- The label of the prologue's probe loop when none is given (`Frame.enter`'s default). -/
+def defaultProbeLabel : Kraken.Label := probePrefix
+
+/-- The hex digit of `n < 16`. -/
+def hexDigit (n : Nat) : Char := if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
+
+/-- The label of the probe loop in the prologue of the function `name` (`Frame.function`):
+`.Lprobe.name` when that is a plain name, otherwise `.Lprobe$` and the hex digits of `name`'s
+UTF-8 bytes. Always plain (an instruction may branch to it unquoted), and different for
+different names. -/
+def probeLabel (name : String) : Kraken.Label :=
+  let l := probePrefix ++ "." ++ name
+  if Names.isPlain l then l
+  else probePrefix ++ "$" ++ String.ofList (name.toUTF8.toList.flatMap fun b =>
+    [hexDigit (b.toNat / 16), hexDigit (b.toNat % 16)])
+
 /-! ## The steps -/
 
 /-- Move `sp` down by the adjustment `a` (`sub sp, sp, …`). -/
@@ -205,12 +252,14 @@ def pushProg (n : Nat) : Code := [stpSp .X29 .X30 (-(n : Int)) (some .Pre)]
 /-- Reload the frame record and move `sp` up by `n`: `ldp x29, x30, [sp], #n`. -/
 def popProg (n : Nat) : Code := [ldpSp .X29 .X30 n (some .Post)]
 
-/-- A step's code. -/
-def stepProg : Step → Code
+/-- A step's code, with `lbl` the probe loop's label. -/
+def stepProg (lbl : Kraken.Label) : Step → Code
   | .pushRecord n => pushProg n
   | .down n => allocProg n
   | .setFp => [addImm (xs .X29) spReg 0]
   | .realign a k => realignProg a k
+  | .probe => [probeInstr]
+  | .probeLoop q => loopProg lbl q
   | .fromFp => [addImm spReg (xs .X29) 0]
   | .up n => deallocProg n
   | .popRecord n => popProg n
@@ -220,13 +269,15 @@ def Adjust.x16 : Adjust → List XReg
   | .reg _ => [.X16]
   | _ => []
 
-/-- What a step's code writes (`stepProg`): `sp`, `x16` for a register-class amount and for the
-realignment, `x29` for `setFp`, and `x29` and `x30` for the record's reload. -/
+/-- What a step's code writes (`stepProg`): `sp`, `x16` for a register-class amount, for the
+realignment and for the probe loop, `x29` for `setFp`, and `x29` and `x30` for the record's
+reload; a probe writes nothing. -/
 def stepClobbers : Step → Clobbers
   | .pushRecord _ | .fromFp => { sp := true }
   | .down n | .up n => { xregs := (Adjust.of n).x16, sp := true }
   | .setFp => { xregs := [.X29] }
-  | .realign _ _ => { xregs := [.X16], sp := true }
+  | .realign _ _ | .probeLoop _ => { xregs := [.X16], sp := true }
+  | .probe => {}
   | .popRecord _ => { xregs := [.X29, .X30], sp := true }
 
 /-! ## Fragments from code and CFI -/
@@ -308,6 +359,40 @@ theorem concat_clobbers (l : List Fragment) :
   rw [h3, h2, ← foldr_union_xregs l]
   simp [Union.union]
 
+theorem concat_shape_aux : ∀ (l l' : List Fragment) (a a' : Array Directive)
+    (b : Array (Nat × VerifiedAsm.CfiDirective)) (c c' : Array XReg) (d d' : Clobbers),
+    l.map (fun f => (f.prog.length, f.cfi)) = l'.map (fun f => (f.prog.length, f.cfi)) →
+    a.size = a'.size →
+    let F := fun (b : Array Directive × Array (Nat × VerifiedAsm.CfiDirective) × Array XReg ×
+        Clobbers) (a : Fragment) =>
+      (List.foldl Array.push b.fst a.prog,
+        List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.fst a.cfi,
+        List.foldl Array.push b.snd.snd.fst a.clobbers.xregs,
+        b.snd.snd.snd ∪ { a.clobbers with xregs := [] })
+    (List.foldl F (a, b, c, d) l).1.size = (List.foldl F (a', b, c', d') l').1.size ∧
+      (List.foldl F (a, b, c, d) l).2.1 = (List.foldl F (a', b, c', d') l').2.1
+  | [], [], _, _, _, _, _, _, _, _, ha => ⟨ha, rfl⟩
+  | [], _ :: _, _, _, _, _, _, _, _, h, _ | _ :: _, [], _, _, _, _, _, _, _, h, _ => by
+    simp at h
+  | f :: l, f' :: l', a, a', b, c, c', d, d', h, ha => by
+    simp only [List.map_cons, List.cons.injEq, Prod.mk.injEq] at h
+    obtain ⟨⟨hl, hc⟩, h⟩ := h
+    simp only [List.foldl_cons]
+    rw [hc, ha]
+    refine concat_shape_aux l l' _ _ _ _ _ _ _ h ?_
+    rw [← Array.length_toList, ← Array.length_toList, foldl_push_toList, foldl_push_toList]
+    simp [hl, ha]
+
+/-- **`concat`'s CFI and length depend only on its parts' lengths and CFI.** -/
+theorem concat_shape {l l' : List Fragment}
+    (h : l.map (fun f => (f.prog.length, f.cfi)) = l'.map (fun f => (f.prog.length, f.cfi))) :
+    (concat l).prog.length = (concat l').prog.length ∧ (concat l).cfi = (concat l').cfi := by
+  unfold concat
+  simp only [Id.run, List.forIn_pure_yield_eq_foldl]
+  obtain ⟨h1, h2⟩ := concat_shape_aux l l' #[] #[] #[] #[] #[] {} {} h rfl
+  simp only [pure, bind] at h1 h2 ⊢
+  exact ⟨by simpa using h1, by rw [h2]⟩
+
 /-- The CFI for a change of the CFA rule from `a` to `b`: `.cfi_def_cfa` when the register
 changes, `.cfi_def_cfa_offset` when only the offset does, nothing otherwise. -/
 def cfaChange (a b : Cfa) : List CfiDirective :=
@@ -365,13 +450,13 @@ def gpSaveProg : Fragment := storesProg g.storeDepth g.gpRegs
 def reloadProg : Fragment :=
   reloadsProg g.storeDepth <| g.saveSlots.map fun (r, k) => (r.xreg, k, [.restore r.dwarf])
 
-/-- A prologue step's code, with its CFI: the CFA change from `cfaAt k` to `cfaAt (k + 1)`, and
-the record's two rules after its push. -/
-def enterStep (k : Nat) (s : Step) : Fragment :=
+/-- A prologue step's code (`lbl` the probe loop's label), with its CFI: the CFA change from
+`cfaAt k` to `cfaAt (k + 1)`, and the record's two rules after its push. -/
+def enterStep (lbl : Kraken.Label) (k : Nat) (s : Step) : Fragment :=
   let rec_ : List CfiDirective := match s, g.recordFromE with
     | .pushRecord _, some r => [.offset dwarfFp (-(r : Int)), .offset dwarfLr (-(r : Int) + 8)]
     | _, _ => []
-  piece (stepProg s) (stepClobbers s) (cfaChange (g.cfaAt k) (g.cfaAt (k + 1)) ++ rec_)
+  piece (stepProg lbl s) (stepClobbers s) (cfaChange (g.cfaAt k) (g.cfaAt (k + 1)) ++ rec_)
 
 /-- An epilogue step's code, with its CFI: the record's two restores after its reload, and the
 CFA change from `cfaLeaveAt k` to `cfaLeaveAt (k + 1)`. -/
@@ -379,13 +464,14 @@ def leaveStep (k : Nat) (s : Step) : Fragment :=
   let rec_ : List CfiDirective := match s with
     | .popRecord _ => [.restore dwarfLr, .restore dwarfFp]
     | _ => []
-  piece (stepProg s) (stepClobbers s) (rec_ ++ cfaChange (g.cfaLeaveAt k) (g.cfaLeaveAt (k + 1)))
+  piece (stepProg defaultProbeLabel s) (stepClobbers s)
+    (rec_ ++ cfaChange (g.cfaLeaveAt k) (g.cfaLeaveAt (k + 1)))
 
-/-- The prologue: the first step, the saves and the general-purpose save area, the other
-steps. Its clobbers are exactly what its code writes; `enter` reports `enterClobbers`, which
-includes them. -/
-def enterFrag : Fragment :=
-  let steps := g.prologue.zipIdx.map fun (s, k) => g.enterStep k s
+/-- The prologue (`lbl` the probe loop's label): the first step, the saves and the
+general-purpose save area, the other steps. Its clobbers are exactly what its code writes;
+`enter` reports `enterClobbers`, which includes them. -/
+def enterFrag (lbl : Kraken.Label := defaultProbeLabel) : Fragment :=
+  let steps := g.prologue.zipIdx.map fun (s, k) => g.enterStep lbl k s
   match steps with
   | [] => g.saveProg ++ g.gpSaveProg
   | first :: rest => concat (first :: g.saveProg :: g.gpSaveProg :: rest)
@@ -399,9 +485,10 @@ def leaveFrag : Fragment :=
   | last :: init => concat (init.reverse ++ [g.reloadProg, last])
 
 /-- The prologue's directives. -/
-def enterProg : Code := g.enterFrag.prog
+def enterProg (lbl : Kraken.Label := defaultProbeLabel) : Code := (g.enterFrag lbl).prog
 /-- The prologue's CFI, indexed by `enterProg`'s directives. -/
-def enterCfi : List (Nat × CfiDirective) := g.enterFrag.cfi
+def enterCfi (lbl : Kraken.Label := defaultProbeLabel) : List (Nat × CfiDirective) :=
+  (g.enterFrag lbl).cfi
 /-- The epilogue's directives (without `ret`). -/
 def leaveProg : Code := g.leaveFrag.prog
 /-- The epilogue's CFI, indexed by `leaveProg`'s directives. -/
@@ -426,8 +513,9 @@ namespace Geometry
 
 variable (g : AArch64Asm.Frame.Geometry)
 
-/-- The prologue fragment of the geometry. -/
-def enter : Fragment := { prog := g.enterProg, cfi := g.enterCfi, clobbers := g.enterClobbers }
+/-- The prologue fragment of the geometry, `lbl` its probe loop's label. -/
+def enter (lbl : Kraken.Label := defaultProbeLabel) : Fragment :=
+  { prog := g.enterProg lbl, cfi := g.enterCfi lbl, clobbers := g.enterClobbers }
 
 /-- The epilogue fragment of the geometry, without the `ret`. -/
 def leave : Fragment := { prog := g.leaveProg, cfi := g.leaveCfi, clobbers := g.leaveClobbers }
@@ -441,8 +529,12 @@ def epilogueFrag (last : Bool := true) : Fragment :=
 
 end Geometry
 
-/-- The prologue fragment, for a checked configuration. -/
-def enter (c : CheckedFrameConfig) : Fragment := (geometry c.cfg).enter
+/-- The prologue fragment, for a checked configuration, with `lbl` the label of its probe loop
+(defined by the prologue of a body area `A_b` of 64 KiB or more, which loops; `Frame.function`
+passes `probeLabel name`). Its length,
+CFI and clobbers do not depend on `lbl` (`enter_length`, `enter_cfi`). -/
+def enter (c : CheckedFrameConfig) (lbl : Kraken.Label := defaultProbeLabel) : Fragment :=
+  (geometry c.cfg).enter lbl
 
 /-- The epilogue fragment, without the `ret` (for a checked configuration). -/
 def leave (c : CheckedFrameConfig) : Fragment := (geometry c.cfg).leave
@@ -451,6 +543,89 @@ def leave (c : CheckedFrameConfig) : Fragment := (geometry c.cfg).leave
 it and restored after it, so the code that follows it unwinds as the body does. -/
 def epilogue (c : CheckedFrameConfig) (last : Bool := true) : Fragment :=
   (geometry c.cfg).epilogueFrag last
+
+/-! ## The prologue's executed indices
+
+The prologue is straight-line code but for the probe loop, whose four instructions after its head
+run `q` times. Its run is indexed by executed instruction: `Geometry.proPcs` lists, for each, the
+index of its directive in `enterProg` (the loop's head, a label, is never one: the instruction
+before it and a taken `cbnz` reach the address of the instruction after it). -/
+
+/-- The loop's iterations' indices, from the instruction after its head: `0, 1, 2, 3` per
+iteration. -/
+def iterPcs : Nat → List Nat
+  | 0 => []
+  | r + 1 => [0, 1, 2, 3] ++ iterPcs r
+
+/-- `iterPcs`, tail-recursive, in constant stack. -/
+def iterPcsTR (r : Nat) : List Nat := go r []
+where
+  /-- `n` iterations still to prepend. -/
+  go : Nat → List Nat → List Nat
+    | 0, acc => acc
+    | n + 1, acc => go n ([0, 1, 2, 3] ++ acc)
+
+theorem iterPcsTR.go_eq : ∀ (n i : Nat), go n (iterPcs i) = iterPcs (i + n)
+  | 0, _ => rfl
+  | n + 1, i => by
+    rw [go, show [0, 1, 2, 3] ++ iterPcs i = iterPcs (i + 1) from rfl, go_eq n (i + 1),
+      Nat.add_right_comm, Nat.add_assoc]
+
+/-- The compiler evaluates `iterPcs` as `iterPcsTR`. -/
+@[csimp] theorem iterPcs_eq_iterPcsTR : @iterPcs = @iterPcsTR := by
+  funext r
+  have h := iterPcsTR.go_eq r 0
+  rw [Nat.zero_add] at h
+  exact h.symm
+
+/-- **The indices of a step's code its run executes**, in order: every index, but for the probe
+loop, its `movz`/`movk`s once, then its four instructions after the head `q` times. -/
+def Step.pcs : Step → List Nat
+  | .probeLoop q => List.range (movInto .X16 q).length ++
+      (iterPcs q).map ((movInto .X16 q).length + 1 + ·)
+  | st => List.range (stepProg defaultProbeLabel st).length
+
+/-- The executed indices of consecutive code segments, each given by its own executed indices
+and its length. -/
+def segPcs : List (List Nat × Nat) → List Nat
+  | [] => []
+  | (p, n) :: rest => p ++ (segPcs rest).map (n + ·)
+
+/-- A step's segment: its executed indices and its code's length. -/
+def Step.seg (st : Step) : List Nat × Nat := (st.pcs, (stepProg defaultProbeLabel st).length)
+
+namespace Geometry
+
+variable (g : AArch64Asm.Frame.Geometry)
+
+/-- The prologue's segments, in `enterFrag`'s order: the first step, the saves, the
+general-purpose save area, the other steps. -/
+def enterSegs : List (List Nat × Nat) :=
+  let sv := g.saveProg.prog.length
+  let gp := g.gpSaveProg.prog.length
+  match g.prologue with
+  | [] => [(List.range sv, sv), (List.range gp, gp)]
+  | s :: rest => s.seg :: (List.range sv, sv) :: (List.range gp, gp) :: rest.map Step.seg
+
+/-- **The prologue's executed indices**: the `n`-th executed instruction's index in
+`enterProg`. -/
+def proPcs : List Nat := segPcs g.enterSegs
+
+/-- The number of instructions the prologue's run executes. -/
+def enterSteps : Nat := g.proPcs.length
+
+/-- The index of the prologue's `n`-th executed instruction; its end, `enterProg`'s length, from
+`enterSteps` on. -/
+def proPc (n : Nat) : Nat := g.proPcs.getD n g.enterProg.length
+
+end Geometry
+
+/-- The number of instructions the prologue's run executes, for a checked configuration (its
+length, unless it loops). -/
+def enterSteps (c : CheckedFrameConfig) : Nat := (geometry c.cfg).enterSteps
+
+/-- The index of the prologue's `n`-th executed instruction, for a checked configuration. -/
+def proPc (c : CheckedFrameConfig) (n : Nat) : Nat := (geometry c.cfg).proPc n
 
 /-! ## What an instruction writes -/
 
@@ -651,12 +826,15 @@ structure Ctx where
 /-- Why a direct call `bl t` breaks the body's obligations: its target must be exactly a label
 (no addend, literal or `.`-relative displacement), and not one this function defines, except
 its own entry `cx.entry` (a recursive call enters the function at its prologue, as any caller
-does). A call to a label of the body would run the body's code as a callee's, with the
-frame's `sp`, CFA and epilogue for a frame already set up. -/
+does), nor a prologue's probe loop label (`probePrefix`). A call to a label of the body would
+run the body's code as a callee's, with the frame's `sp`, CFA and epilogue for a frame already
+set up. -/
 def callProblem (cx : Ctx) (d : Kraken.AArch64.Directive) : Kraken.AArch64.ConstExpr →
     Option String
   | .label l =>
     if l == cx.entry then none
+    else if isProbeName l then
+      some s!"a call to {l}, a prologue's probe loop label: {Print.directive d}"
     else if cx.defs.contains l then
       some s!"a call to {l}, a label of the function's body: {Print.directive d}"
     else none
@@ -676,7 +854,11 @@ in the context `cx`; `none` if it does not. With `br` (a `dispatch` part), a `br
 def directiveProblem (cx : Ctx) (br : Bool := false) : Kraken.AArch64.Directive → Option String
   | .byteArray _ => some "data (raw bytes) in a code part"
   | .word n _ => some s!"data (a {n}-byte word) in a code part"
-  | .label _ => none
+  | .label l =>
+    if isProbeName l then
+      some s!"a definition of {l}: the prefix {probePrefix} is reserved for the prologue's probe \
+        loop"
+    else none
   | d@(.instr i) =>
     let w := Writes.ofInstr i
     if cx.leaf && isCall d then some s!"a call in a leaf function: {Print.directive d}"
@@ -744,11 +926,15 @@ def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
     { leaf := cfg.leaf, keep := FnPart.keeps g, entry := name, defs := FnPart.bodyLabels parts }
   for p in parts do
     if let some e := p.problem? cx then throw s!"Frame.function {name}: {e}"
+  if isProbeName name then
+    throw s!"Frame.function {name}: the prefix {probePrefix} is reserved for the prologue's \
+      probe loop"
   let early := (g.epilogueFrag (last := false)).items
   let body := parts.foldl (init := (#[] : Array Item)) fun acc p => match p with
     | .code f | .dispatch f _ => f.items.foldl Array.push acc
     | .earlyReturn => early.foldl Array.push acc
-  return [Item.kraken (A := aarch64) (.label name), .cfi .startproc] ++ g.enter.items ++
+  return [Item.kraken (A := aarch64) (.label name), .cfi .startproc] ++
+    (g.enter (probeLabel name)).items ++
     body.toList ++ g.epilogueFrag.items ++ [.cfi .endproc]
 
 end Frame

@@ -141,7 +141,9 @@ abbrev recUnit (off : Int64) : Code :=
 theorem recUnit_eq (off : Int64) : recUnit off = [] ++ (recFl off ++ []) := by
   simp [recFl, recRest, linkedCall, CodeModel.callAccess]
 
-theorem recParts_linked (off : Int64) : LinkedAs (fnProg recCfg recParts) (recFl off) := by
+theorem recParts_linked (off : Int64) :
+    LinkedAs (fnProg recCfg recName recParts) (recFl off) := by
+  rw [fnProg, enter_label recCfg (by decide) (probeLabel recName) defaultProbeLabel]
   have h := linkedAs_call CodeModel.nonPic false recName ".Lrec_skip" off
   simp only [linkedCall, CodeModel.callAccess] at h
   refine LinkedAs.append (LinkedAs.refl _) (LinkedAs.append ?_ (LinkedAs.refl _))
@@ -379,6 +381,8 @@ theorem rec_proGhost_1 : recG.proGhost 1 = { sp := .depth 16, record := true } :
 theorem rec_epiGhost_0 : recG.epiGhost 0 = { sp := .depth 16 } := by decide
 
 theorem rec_enterLen : (enter recCfg).prog.length = 2 := rfl
+theorem rec_enterSteps : enterSteps recCfg = 2 := by decide
+theorem rec_proPc_0 : proPc recCfg 0 = 0 := by decide
 theorem rec_leaveLen : (leave recCfg).prog.length = 1 := rfl
 
 /-- The prologue at the unit's start. -/
@@ -410,9 +414,9 @@ theorem rec_returnsOnce (M : LinkModel) {e : Nat} {R : Mem 64 → Prop} {ra : In
   refine ⟨fun tr u hr hne hret => ?_, fun j hj s hs tr u hr hret => ?_⟩
   · obtain ⟨hle, hpc, -, hat⟩ := enter_states recCfg M.resolver rec_enterAt hroom' hcall
       (fun _ h => h) hr
-    rw [rec_enterLen] at hle
+    rw [rec_enterSteps] at hle
     rcases (by omega : tr.length = 0 ∨ tr.length = 1 ∨ tr.length = 2) with h | h | h
-    · rw [h, recW_exe] at hpc
+    · rw [h, rec_proPc_0, recW_exe] at hpc
       exact h0 (hret.1.symm.trans hpc)
     · have hsp := hat.2.2.2.2.2.1
       rw [h, rec_proGhost_1] at hsp
@@ -482,7 +486,7 @@ theorem rec_actInv (M : LinkModel) {e : Nat} {F : Mem 64 → Prop} {A : BitVec 6
   rcases (h : FnSegmentsBy _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) tr u (by rw [recW_exe]; exact hr) with
     ⟨-, -, ⟨-, k, hk, hpc, hat⟩, -⟩ | ⟨tr₁, m, tr₂, rfl, -, -, -, -, -, -, hrest⟩
   · -- The prologue.
-    rw [rec_enterLen] at hk
+    rw [rec_enterSteps] at hk
     have hkeep : KeepsF F u := keepsF_of (hat.reserve hneed)
     rcases (by omega : k = 0 ∨ k = 1) with rfl | rfl
     · have hsp := hat.2.2.2.2.2.1
@@ -490,8 +494,8 @@ theorem rec_actInv (M : LinkModel) {e : Nat} {F : Mem 64 → Prop} {A : BitVec 6
       have hregs := hat.2.2.2.2.2.2.2.1
       rw [rec_proGhost_0] at hsp h29
       simp only [SpAt.value, below, BitVec.sub_zero, Option.elim] at hsp h29
-      refine ⟨by rw [hsp]; exact Nat.le_refl _, fun _ => ⟨.inl (by rw [hpc, recW_exe]), ?_, ?_⟩,
-        hkeep⟩
+      refine ⟨by rw [hsp]; exact Nat.le_refl _,
+        fun _ => ⟨.inl (by rw [hpc, rec_proPc_0, recW_exe]), ?_, ?_⟩, hkeep⟩
       · rw [show u.data.regs.X30 = t.regs.X30 from hregs .X30 (by decide) (by decide)]
         exact toInt64_of_toBitVec hcall.2.1
       · exact ⟨hregs .X19 (by decide) (by decide), hregs .X20 (by decide) (by decide),

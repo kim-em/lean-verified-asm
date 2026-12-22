@@ -57,9 +57,11 @@ def ofAligned (v : VerifiedAsm.Verified alignedMachine G) (hrf : ResolverFree ma
     exact Always.guardEnd (M := machine) R v.prog (Always.mono (fun _ h => h) (fun _ _ _ h => h)
       (fun _ _ ⟨hpc, hp, hag⟩ => ⟨hpc, ⟨hpc, hp⟩, hag⟩) h)
 
-/-- **The prologue over the raw machine**: `enterVerified`, with `sp` aligned in every state. -/
-def enterProgressing (c : CheckedFrameConfig) : Progressing machine FrameGhost :=
-  ofAligned (enterVerified c) (resolverFree_of_resolverFreeB (enter_resolverFree c))
+/-- **The prologue over the raw machine** (`lbl` its probe loop's label): `enterVerified`, with
+`sp` aligned in every state. -/
+def enterProgressing (c : CheckedFrameConfig) (lbl : Kraken.Label := defaultProbeLabel) :
+    Progressing machine FrameGhost :=
+  ofAligned (enterVerified c lbl) (resolverFree_of_resolverFreeB (enter_resolverFree c lbl))
     fun _ _ _ _ h => h.2.2
 
 /-- **The epilogue over the raw machine** (without `ret`): `leaveVerified`, with `sp` aligned in

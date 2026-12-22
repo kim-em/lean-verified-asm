@@ -20,9 +20,10 @@ instruction at a time) from many pseudo-random states and configurations of ever
 (`LXA_BLOCK_STATES` configurations, default 300, nightly 3000, with a seed varied by
 `LXA_BLOCK_SEED`; and a fixed configuration of each shape). Kraken faults on a load or store with
 base `sp` when `sp` is misaligned, and on any access to memory the state does not hold: only the 1 KiB below
-the entry `sp` `E` (and 64 bytes above it) and the `va_list` destinations are filled, with random
-bytes, so a run touching anything else fails. For every run, what `AArch64Asm.Frame.Spec`
-states:
+the entry `sp` `E` (and 64 bytes above it), the 8-byte cells the prologue's stack probes read
+(`probeCells`, from the prologue's steps, each inside the frame `[B, E)`) and the `va_list`
+destinations are filled, with random bytes, so a run touching anything else fails. For every
+run, what `AArch64Asm.Frame.Spec` states:
 
 1. **the clobbers**: every register outside the fragment's clobbers, NZCV, the exclusive monitor
    (random at entry: Open or marked), the UNKNOWN bytes (a few at random addresses outside every
@@ -591,11 +592,49 @@ structure Stats where
   pauth : Nat := 0
   deriving Inhabited
 
+/-- The 8-byte cells the prologue's stack probes (`ldr xzr, [sp]`, milestone 21, step 21.3) read,
+from its steps (`Geometry.prologue`), not from its code: `sp` after each move, `E − depth`, the
+probe loop's after each of its pages, and the realigned body base `B` after the realignment. -/
+def probeCells (g : Geometry) (E : UInt64) : List UInt64 := Id.run do
+  let mut d : Nat := 0
+  let mut realigned := false
+  let mut out : Array UInt64 := #[]
+  for st in g.prologue do
+    match st with
+    | .pushRecord n | .down n => d := d + n
+    | .probeLoop q =>
+      for i in [1:q + 1] do out := out.push (E - (d + 4096 * i).toUInt64)
+      d := d + 4096 * q
+    | .realign .. => realigned := true
+    | .probe =>
+      out := out.push (if realigned then (g.bodyFromE E.toNat).toUInt64 else E - d.toUInt64)
+    | _ => pure ()
+  return out.toList
+
+/-- Map the probes' cells below the entry window with random bytes, as windows (so a change to
+one is a write outside the region, and a load anywhere else in the frame still faults): what the
+probes may read is the frame's own footprint, `[B, E)` (`EnterContract`'s stack), and a cell
+outside it is reported. -/
+def mapProbes (g : Geometry) (ctx : Ctx) (s : MachineData) (wins : List Window) :
+    G (MachineData × List Window × List String) := do
+  let B := (g.bodyFromE ctx.E.toNat).toUInt64
+  let mut m := s.dmem
+  let mut ws := wins
+  let mut bad : List String := []
+  for a in probeCells g ctx.E do
+    unless B.toNat ≤ a.toNat && a.toNat + 8 ≤ ctx.E.toNat do
+      bad := bad ++ [s!"a probe of {a} outside the frame [{B}, {ctx.E})"]
+    unless ws.any fun w => inWin a w && inWin (a + 7) w do
+      m ← fill m a 8
+      ws := ws ++ [(a, 8)]
+  return ({ s with dmem := m }, ws, bad)
+
 /-- One scenario: a function entry, the prologue, a body state, both epilogues, `gpSaveProg`
 alone, and `va_start` at every destination with a random scratch pair. -/
 def scenario (c : CheckedFrameConfig) : G (List String × Stats) := do
   let g := geometry c.cfg
   let (ctx, s0, wins) ← entry
+  let (s0, wins, badProbes) ← mapProbes g ctx s0 wins
   let en := enter c
   let (ps, s1) := checkEnter c ctx wins s0 en
   let some s1 := s1 | return (ps, {})
@@ -603,7 +642,8 @@ def scenario (c : CheckedFrameConfig) : G (List String × Stats) := do
   let sb ← bodyRandomise g ctx wins s1
   let epi := epilogue c
   let early := epilogue c (last := false)
-  let mut out := ps ++ checkEpi c ctx wins bodyRow sb epi ++ checkEpi c ctx wins bodyRow sb early ++
+  let mut out := badProbes ++ ps ++ checkEpi c ctx wins bodyRow sb epi ++
+    checkEpi c ctx wins bodyRow sb early ++
     need ((endRow bodyRow early).same bodyRow) "the early epilogue does not restore the body's row" ++
     checkGpSave g ctx wins s0
   let mut st : Stats := { shapes := [g.shape], pauth := if s0.pauth.isSome then 1 else 0 }

@@ -13,6 +13,7 @@ public import Kraken.AArch64.Sep
 import Kraken.Tactics
 import Kraken.SeparationTactics
 import AArch64Asm.StepLemmas
+import AArch64Asm.Step
 
 /-!
 # Lowering: every code model computes the binding
@@ -321,13 +322,6 @@ theorem relocSym_call26 (M : LinkModel) (null : Kraken.Label → Bool)
     M.relocSym null T 0 P .call26 l = T l 0 P := by
   simp [LinkModel.relocSym, Encode.RelocKind.veneered, Encode.RelocKind.targetClass]
 
-/-- A label takes no space: the directive after it is at its address. -/
-theorem addrOf_label_succ {p : Code} [l : Kraken.Layout p] {k : Nat} {lbl : Kraken.Label}
-    (hk : p[k]? = some (.label lbl)) : p.toExecutable.addrOf (k + 1) = p.toExecutable.addrOf k := by
-  have hc : p.toExecutable.program[k]? = some { directive := .label lbl, size := l.size k } := by
-    simp [Kraken.Layout.apply_getElem?, hk]
-  rw [p.toExecutable.addrOf_succ hc]
-  simp [Kraken.Layout.size, hk]
 
 /-- The AArch64 layout of a program: every instruction is 4 bytes (A64's fixed instruction size),
 as `a64Layout` fixes it in `AArch64Asm.Feasibility.ConstPool`. Only indices holding an

@@ -418,7 +418,7 @@ def FnSegmentsBy (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layo
       (∀ p ∈ tr, Pro p.1) ∧ Pro u ∧ ¬proEnd u) ∨
     ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧
       VerifiedAsm.Reach machine X proEnd ⟨t, W.toExecutable.addrOf start⟩ tr₁ m ∧
-      tr₁.length = (enter c).prog.length ∧ (∀ p ∈ tr₁, Pro p.1) ∧ proEnd m ∧
+      tr₁.length = enterSteps c ∧ (∀ p ∈ tr₁, Pro p.1) ∧ proEnd m ∧
       FrameInv c.cfg e R ra t m.data ∧ SameArgs t m.data ∧
       ((VerifiedAsm.Reach machine X bodyStop m tr₂ u ∧ (∀ p ∈ tr₂, Body m.data p.1) ∧
           Body m.data u ∧ ¬bodyStop u) ∨
@@ -434,9 +434,9 @@ def FnSegmentsBy (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layo
 `t`, with each phase's invariant on its own part of the trace. Every raw prefix from the entry up
 to the return `Returned ra E` is
 * a **prologue** prefix strictly before the prologue's end, every state a `ProState`; or
-* a prologue prefix to its **first** end `m`, after its instructions' steps (the prologue falls
-  through, so the end is an event: every prologue instruction executed), in `FrameInv` with the
-  arguments, then
+* a prologue prefix to its **first** end `m`, after its run's steps (`enterSteps`: every
+  prologue instruction executed, the probe loop's once per iteration, so the end is an event), in
+  `FrameInv` with the arguments, then
   * an **unfinished body** prefix from `m`, before the body's first stop, every state aligned,
     in `I` and in `Jb m`; or
   * the body's prefix to its **first** stop `m'`, an exit `j` (`atExit`, in `FrameInv … R'` with
@@ -488,7 +488,7 @@ def FunctionContractP (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     let I := BodyInvP c.cfg ra t X inBody own ValidEntry targets
     let bodyStop : MachineState → Prop := fun st => atExit st ∨ Returned ra E st
     (∃ items, Frame.function c.cfg name parts = .ok items) →
-    LinkedAs (fnProg c parts) fl →
+    LinkedAs (fnProg c name parts) fl →
     (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →
       pc ≠ W.toExecutable.addrOf (before.length + j)) →
     d.disjoint (geometry c.cfg).leaveClobbers = true →
@@ -539,7 +539,7 @@ def FunctionContractPK (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     let I := BodyInvP c.cfg ra t X inBody own ValidEntry targets
     let bodyStop : MachineState → Prop := fun st => atExit st ∨ Returned ra E st
     (∃ items, Frame.function c.cfg name parts = .ok items) →
-    LinkedAs (fnProg c parts) fl →
+    LinkedAs (fnProg c name parts) fl →
     (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →
       pc ≠ W.toExecutable.addrOf (before.length + j)) →
     d.disjoint (geometry c.cfg).leaveClobbers = true →

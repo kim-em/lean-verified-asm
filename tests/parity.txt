@@ -80,7 +80,9 @@ type (cfg : Frame.FrameConfig) : Frame.FrameLayout
 == Frame.enter
 x86_64   X86Asm.Frame.Code
 aarch64  AArch64Asm.Frame.Code
-type (c : Frame.CheckedFrameConfig) : Fragment
+differs: AArch64's prologue probes the stack, and takes the label of its counted probe loop (by default `Frame.defaultProbeLabel`); x86-64's has no stack probes
+type@x86_64 (c : Frame.CheckedFrameConfig) : Fragment
+type@aarch64 (c : Frame.CheckedFrameConfig) (lbl : Kraken.Label := Frame.defaultProbeLabel) : Fragment
 
 == Frame.leave
 x86_64   X86Asm.Frame.Code
@@ -137,9 +139,9 @@ type (cfg : Frame.FrameConfig) (e : Nat) (S R : Kraken.Mem (@OfNat.ofNat Nat (na
 == Frame.enterVerified
 x86_64   X86Asm.Frame.Spec
 aarch64  AArch64Asm.Frame.Proof.Enter
-differs: the prologue as a `Verified` fragment, from each architecture's proof (x86-64's `enter_spec`, AArch64's `enter_correct`); x86-64's for static frames, over its machine; AArch64's for every configuration, over the aligned machine its frame contracts run on
+differs: the prologue as a `Verified` fragment, from each architecture's proof (x86-64's `enter_spec`, AArch64's `enter_correct`); x86-64's for static frames, over its machine; AArch64's for every configuration and probe-loop label (see `Frame.enter`), over the aligned machine its frame contracts run on
 type@x86_64 (c : Frame.CheckedFrameConfig) (hst : @Eq Bool c.cfg.static Bool.true) : Verified Frame.FrameGhost
-type@aarch64 (c : Frame.CheckedFrameConfig) : VerifiedAsm.Verified alignedMachine Frame.FrameGhost
+type@aarch64 (c : Frame.CheckedFrameConfig) (lbl : Kraken.Label := Frame.defaultProbeLabel) : VerifiedAsm.Verified alignedMachine Frame.FrameGhost
 
 == Frame.leaveVerified
 x86_64   X86Asm.Frame.Spec

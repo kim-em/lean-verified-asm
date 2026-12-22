@@ -3578,9 +3578,10 @@ AAPCS64 frames are built in the same three layers as x86-64's ([`FRAMES.md`](FRA
 declarative description, a layout from which everything else is generated, and the code, the
 CFI and the contracts over it. The prologue, the epilogue, the CFI, `va_start` ("Calls and
 varargs on AArch64") and the contracts all read the layout's `Geometry`, and none recomputes an
-address. This section covers static frames for integer code: the dynamic area, `alloca`, the
-stack protector, stack-clash probes, BTI and PAC-ret are milestone 21's (their layout, step 21.2,
-is described below; their code is not there yet), and the saves of `d8`–`d15` milestone 18's.
+address. This section covers static frames for integer code, with their stack-clash probes
+(step 21.3): the dynamic area, `alloca`, the stack protector, BTI and PAC-ret are milestone 21's
+(their layout, step 21.2, is described below; their code is not there yet), and the saves of
+`d8`–`d15` milestone 18's.
 
 | Module | Contents |
 |---|---|
@@ -3692,16 +3693,38 @@ it is an example, not an ABI rule. `slot_ge_outPad`, `out_slot_within` and `body
 body area's parts: the outgoing area's room, the locals and the canary, in that order and
 disjoint, with possible padding between them.
 
-**No stack-clash guarantee.** There is no stack-clash probing: a static frame of 4 KiB or more is
-allocated without probes, and a frame larger than the guard region can skip it. Probing comes
-with the dynamic area in milestone 21.
+**Stack probes** (step 21.3). The bounds are over the touches that extend the touched stack downward
+(each a new lowest address), and they differ. The caller convention bounds the incoming touch: the
+lowest address the caller has touched, `lo₀`, satisfies `lo₀ ≤ E + 1024`. The *first gap*, from
+`lo₀` to the prologue's first new lowest, is at most 1024 + 4096: a recordless leaf with no saves
+and a 4096-byte body area first probes at `E − 4096`, which can be 5120 bytes below the caller's
+touch. The *probe stride*: every later new lowest is at most 4096 (a page) below the previous one.
+The *caller's guard* (1 KiB, Q5 a) holds at actual calls: at a `bl` or `blr`, `sp` is at most 1 KiB
+below the lowest address the activation has touched. A function that calls stores a record, whose
+`stp` touches its new `sp`, and a descent of the body area of 1 KiB or more ends with a probe `ldr
+xzr, [sp]` at the new `sp` (`descentSteps`), so a body area below 1 KiB leaves `sp` less than 1 KiB
+below a touch. The guard is not kept at every prologue exit: a recordless leaf with a 1008-byte
+local emits only `sub sp, sp, #1008`, and its body starts up to 2032 bytes below the caller's touch,
+within the first gap's bound, and the leaf makes no call. Stating and proving these bounds is 21.6's
+work. For a body area `A_b` below 64 KiB the descent is page pieces, each followed by its probe; from
+64 KiB it is a counted loop (the cutoff is on `A_b`, not the whole descent: a 16-byte record and a
+65,520-byte body descend 64 KiB without a loop), `movz x16, #q; lbl: sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1; cbnz
+x16, lbl`, then the remainder and its probe. Such a body area forces a frame pointer (`fp_spec`), so
+the loop runs under the `x29`-based CFA (`probeLoop_fp`), changes no CFA (`probeLoop_cfa`) and
+carries no CFI (`Geometry.enterStep_loop_cfi`), and the body may not write `x29`. A realigned
+prologue probes its descent when the descent and the realignment's gap reach 1 KiB, and always ends
+with a probe of the realigned `sp`; a recordless frame whose save area has padding, and whose body
+area is 1 KiB or more, probes `E − P` after the saves. A probe reads 8 bytes inside the frame and
+writes nothing. The guard region itself, and that the probes cover every page, are steps 21.6 and
+21.13. GCC probes at its 64 KiB guard size; 4 KiB is stricter.
 
 ### The frame code and the CFI
 
 `Frame.enter c` and `Frame.leave c` (for a `CheckedFrameConfig`) are fragments built from
 `geometry c.cfg` alone (`AArch64Asm.Frame.Code`): each step of `Geometry.prologue` and
 `epilogue` is lowered to its instructions (`stepProg`: `pushProg`, `allocProg`, `realignProg`,
-`deallocProg`, `popProg`, `add x29, sp, #0` and `add sp, x29, #0`), the saved registers are
+`deallocProg`, `popProg`, `add x29, sp, #0`, `add sp, x29, #0`, `probeInstr` and `loopProg`), the
+saved registers are
 stored after the first step and reloaded before the last, in pairs (`stp`/`ldp`, an odd last
 one with `str`/`ldr`) at their `saveSlots` from `sp = E − storeDepth`, and a variadic
 function's `x_NGRN`–`x7` are stored likewise (`gpSaveProg`). For example, a `twoStep` frame
@@ -4149,9 +4172,9 @@ early returns, and the unwind cells at every state of a call.
 | `AArch64Asm.Frame.Proof.Call` | `callRule_correct : ∀ cfg, cfg.record = true → CallRule cfg`, from `callSeq_always`, `FrameInvS.callArgs` (the callee's `AAPCS64.CallArgs`, with the outgoing arguments at its entry `sp`) and `FrameInvS.of_retArgs` (back in `FrameInvS` at the return); `bodyInv_of_staysOut` (`BodyInv` at every state of a call, for any body), `ownState_of_bodyCode` and `CallRule.cells` (`Own := fun _ => False`) |
 | `AArch64Asm.Frame.Proof.Function` | `function_correct : ∀ c parts, FunctionContract c parts`: the prologue (`enter_correct`), the body premise, then the epilogue it reaches, final or early (`leave_correct`), and its `ret` |
 | `AArch64Asm.Frame.Proof.CallExample` | `CallExample.ex_correct`: a function with a frame pointer whose body is one `bl` to a helper, through `function_correct` with the body premise met by `callRule_correct` and `bodyInv_of_staysOut`, from `BodyInv` at the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`) |
-| `AArch64Asm.Frame.Proof.Falls` | `Reach.falls`: a raw prefix through code that falls through (`fallsB`: the frame code's operations, which continue only to the next directive; `enter_falls`, `leave_falls`) is at the address its length gives, up to the code's end |
+| `AArch64Asm.Frame.Proof.Falls` | `Reach.falls`: a raw prefix through code that falls through (`fallsB`: the frame code's operations, which continue only to the next directive; `stepProg_falls` for every step but the probe loop, `leave_falls`) is at the address its length gives, up to the code's end |
 | `AArch64Asm.Frame.Proof.CallP` | `callRuleP_correct : ∀ cfg, cfg.record = true → CallRuleP cfg`, from `callSeq_chain` (the call sequence's `callSeqLen` determined steps through `callChain`'s states), `Guarantee.chain_then`, the veneer's guarded derivation cut at its first end (`Always.cutFin`) and `Guarantee.always_then_reach`, with the trace cut by `Reach.chain` and `Reach.split_always_src`; the adapters `CalleeContract.toP`, `EntersValidCallee.toP`, `BodyInv.toP`, `CalleeContractP.routed` (the callee premise at routed entries); `EntersValidCalleeP.of_bl` and `of_blr` (the callee's guarantee at the arrivals the call actually produces, `EntryFrom` after the veneer or the `blr`'s one entry, gives the call's, with `OwnState.of_keeps` for the `blr`'s `x16`, `x17` and `x30`; `CallRouted.of_step` and `CallRouted.entryFrom` relate `EntryFrom` to `CallRouted`); `bodyInvP_of_callSeg` and `bodyInvP_of_calleeSeg` |
-| `AArch64Asm.Frame.Proof.FunctionP` | `functionPK_correct : ∀ c parts, FunctionContractPK c parts`, and `functionP_correct : ∀ c parts, FunctionContractP c parts` as its case: the prologue and each epilogue over the raw machine (`enterAt`, `exitAt`), composed with the body premise by `Guarantee.seq`, and `FnSegments` from `Reach.splitFirst` with each phase's invariant and the prologue's step count (`Reach.falls_count`); `ReturnsOnce.of_frame`; `CalleeContractP.of_guarantee`; `FnSegInv.spAligned` |
+| `AArch64Asm.Frame.Proof.FunctionP` | `functionPK_correct : ∀ c parts, FunctionContractPK c parts`, and `functionP_correct : ∀ c parts, FunctionContractP c parts` as its case: the prologue and each epilogue over the raw machine (`enterAt`, `exitAt`), composed with the body premise by `Guarantee.seq`, and `FnSegments` from `Reach.splitFirst` with each phase's invariant and the prologue's step count (`enter_count`, `enterSteps`) and states (`enter_at`), from its run's states (`enter_states`); `ReturnsOnce.of_frame`; `CalleeContractP.of_guarantee`; `FnSegInv.spAligned` |
 | `AArch64Asm.Frame.Proof.StateSteps` | the frame code's instructions as determined steps (`StepTo`, `step_at`), and chains of them (`Steps`, `GSteps` through a ghost) with `Steps.reach`: every raw prefix through a chain is at the index of its length, in the chain's invariant there |
 | `AArch64Asm.Frame.Proof.EnterStates` | `enter_states`: every state of every raw prefix of a prologue, at any index of any unit, is at its index `k`, aligned, in `ProAt k` (the frame's cells stored so far hold their entry values, `sp` where the ghost `proGhost k` says, every register but `x16` and `x29` as on entry); `ProAt.saved`, `ProAt.reserve` (the caller's `Reserve ⋆ R` at every state), `ProAt.sp_bounds` (`B ≤ sp ≤ E`) |
 | `AArch64Asm.Frame.Proof.LeaveStates` | `leave_states`: the same for an epilogue and its `ret`, from a body state in `FrameInv`, in `EpiAt k` (memory the exit's, the registers reloaded so far their entry values) or the return after the `ret`; `EpiAt.frameMem`, `EpiAt.unwindCells`, `EpiAt.sp_bounds`, `EpiAt.leaveOut`, `EpiAt.atRet` |
