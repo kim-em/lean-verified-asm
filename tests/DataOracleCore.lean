@@ -162,6 +162,9 @@ structure OracleArch (A : Arch) where
   mappingType : SectionName → String := fun _ => "NOTYPE"
   /-- The failures of the notes (`readelf -nW`) under the printing options. -/
   noteIssues : PrintOptions → String → List String
+  /-- The property-note mask for a half of the programs (the draw `cet`; x86-64: IBT), or none
+  (AArch64, which prints no note yet). -/
+  noteMask : Option UInt32 := none
 
 /-! ## Generated programs -/
 
@@ -381,7 +384,8 @@ def genProgram (oa : OracleArch A) : GenP A Unit := do
   let declsAtUse ← if (← get).printOpts then liftG (chance 1 2) else pure false
   modify fun st =>
     { st with draft := { st.draft with sections := secs, files := ["gen.c"],
-                                       opts := { cet, declsAtUse } } }
+                                       opts := { featureAnd := if cet then oa.noteMask else none,
+                                                 declsAtUse } } }
 
 /-- The random program of `seed`, with or without the printing options (`St.printOpts`). -/
 def randomDraft (oa : OracleArch A) (seed : UInt64) (printOpts : Bool := false) : Draft A :=

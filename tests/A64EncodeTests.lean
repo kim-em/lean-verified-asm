@@ -1390,7 +1390,7 @@ def statusZrSp : List (Instr × Nat) := [
 #guard statusZrSp.length == 8 && (statusZrSp.map (·.2)).eraseDups.length == 8
 -- The encoder accepts each, with `as`'s word, and the printer writes that word.
 #guard statusZrSp.all fun (i, n) => expect i == .word n &&
-  AArch64.printInstr i == s!".inst {AArch64.hexWord n}\t// {Print.instr i}"
+  AArch64.printInstr i == s!".inst {VerifiedAsm.Print.hexWord n}\t// {Print.instr i}"
 #guard AArch64.printInstr ⟨.W64, .STXR .WZR .X1 ⟨.SP⟩⟩ == ".inst 0xc81f7fe1\t// stxr wzr, x1, [sp]"
 -- The clean twins print as Kraken prints them: another status register, another base, the
 -- pairs, and the other forms with a zero register beside `sp` (which `as` accepts silently).

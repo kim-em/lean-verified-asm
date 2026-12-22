@@ -1,0 +1,52 @@
+{
+  "format": "lean-verified-asm",
+  "version": 1,
+  "target": "x86_64",
+  "symbols": [
+    {
+      "name": "f",
+      "type": "function",
+      "definition": {
+        "atLabel": {
+          "size": {
+            "untilLabel": ".Lf_end"
+          }
+        }
+      }
+    }
+  ],
+  "sections": [
+    {
+      "name": ".text",
+      "items": [
+        {
+          "label": "f"
+        },
+        {
+          "cfi": {
+            "op": "startproc"
+          }
+        },
+        {
+          "cfi": {
+            "op": "negateRaState"
+          }
+        },
+        {
+          "instr": {
+            "op": "ret",
+            "size": 64
+          }
+        },
+        {
+          "cfi": {
+            "op": "endproc"
+          }
+        },
+        {
+          "label": ".Lf_end"
+        }
+      ]
+    }
+  ]
+}

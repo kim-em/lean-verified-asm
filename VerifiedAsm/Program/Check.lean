@@ -41,7 +41,10 @@ code-model rules are separate checks (milestones 3 and 4).
   `2 ^ 63`. Within each section fragment, `.cfi_startproc`/`.cfi_endproc` alternate, starting
   with `startproc` and ending closed; other CFI directives are between them;
   `.cfi_restore_state` follows a matching `.cfi_remember_state` of the same procedure; CFI
-  register numbers are below `2 ^ 16` and offsets in `[-2 ^ 31, 2 ^ 31)`; `.cfi_offset` offsets
+  register numbers are below `2 ^ 16`, and not the column of the return-address signing state
+  (`Arch.cfiRaStateReg`, whose only rule is `.cfi_negate_ra_state`'s toggle), and offsets in
+  `[-2 ^ 31, 2 ^ 31)`; `.cfi_negate_ra_state` appears only on architectures with that state;
+  `.cfi_offset` offsets
   and negative `.cfi_def_cfa`/`.cfi_def_cfa_offset` offsets are multiples of
   `Arch.cfiOffsetAlign` (`as` rejects an unaligned register save offset, and factors an
   unaligned negative CFA offset and rounds it silently). A relative directive
@@ -137,6 +140,12 @@ inductive ErrorKind where
   | badCfiOffset (offset : Int)
   /-- A CFI register number of `2 ^ 16` or more. -/
   | badCfiRegister (reg : Nat)
+  /-- `.cfi_negate_ra_state` on an architecture without the return-address signing state
+  (`Arch.cfiRaStateReg` is `none`: x86-64). -/
+  | cfiNegateRaState
+  /-- A CFI rule for the return-address signing state's column (`Arch.cfiRaStateReg`: AArch64's
+  34), which only `.cfi_negate_ra_state` may change. -/
+  | cfiRaStateRegister (reg : Nat)
   /-- A comment whose text is not one line of printable characters (`commentOk`). -/
   | badComment (text : String)
   /-- A `.zero` count of `2 ^ 63` or more, which `as` reads as negative. -/
@@ -433,15 +442,17 @@ def itemErrors (p : Program A) : List CheckError := Id.run do
         if l == 0 || l ≥ 2 ^ 31 || c ≥ 2 ^ 32 then errs := errs.push ⟨pos, .badLocLine⟩
       | .cfi c =>
         if !code then errs := errs.push ⟨pos, .cfiOutsideCode⟩
-        let (regs, offs, negAligned) : List Nat × List Int × List Int := match c with
-          | .defCfa r o => ([r], [o], [o])
-          | .defCfaRegister r | .restore r => ([r], [], [])
-          | .defCfaOffset o => ([], [o], [o])
-          | .offset r o | .relOffset r o => ([r], [o], [])
-          | .adjustCfaOffset d => ([], [d], [])
-          | _ => ([], [], [])
-        for r in regs do
+        let (offs, negAligned) : List Int × List Int := match c with
+          | .defCfa _ o => ([o], [o])
+          | .defCfaOffset o => ([o], [o])
+          | .offset _ o | .relOffset _ o => ([o], [])
+          | .adjustCfaOffset d => ([d], [])
+          | _ => ([], [])
+        for r in c.regs do
           if r ≥ 2 ^ 16 then errs := errs.push ⟨pos, .badCfiRegister r⟩
+          if A.cfiRaStateReg == some r then errs := errs.push ⟨pos, .cfiRaStateRegister r⟩
+        if c == .negateRaState && A.cfiRaStateReg.isNone then
+          errs := errs.push ⟨pos, .cfiNegateRaState⟩
         for o in offs do
           if o < -2 ^ 31 || o ≥ 2 ^ 31 then errs := errs.push ⟨pos, .badCfiOffset o⟩
         -- `as` encodes negative CFA offsets factored by the data alignment, rounding.

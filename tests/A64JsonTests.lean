@@ -51,7 +51,6 @@ def testArch : Arch where
   cfiOffsetAlign := 8
   cfiInitialCfaOffset := 0
   commentPrefix := "//"
-  cetNote _ := []
 
 instance codec : JsonFmt.Codec testArch := codecOf testArch rfl rfl
 
