@@ -26,9 +26,11 @@ of its run, and the caller's guard at calls.
   faults, from the instruction lemmas of `AArch64Asm.Frame.Proof.Touch`.
 * **`enter_touches`**: every raw prefix of the prologue's run touches only `[B, E)`, each touch
   at most a page below the lowest so far from `E`; at the end the lowest touch is less than 1 KiB
-  above `sp` in a frame with a record, and at most `sp` in a dynamic or realigned frame. The
-  premises are alignment and no-wrap of the incoming `sp` only. The proof follows the gap model
-  of `AArch64Asm.Frame.Proof.Spacing` (`proOps_spaced`) along the run.
+  above `sp` in a frame with a record, and one of the prologue's own touches (its first op is
+  the record's push, `proOps_push`, below `E`, `proGhost_one`), and at most `sp` in a dynamic or
+  realigned frame; `sp` there is the body's `B` (`enter_end_sp`). The premises are alignment
+  and no-wrap of the incoming `sp` only. The proof follows the gap model of
+  `AArch64Asm.Frame.Proof.Spacing` (`proOps_spaced`) along the run.
 * **`enter_attempts`**: the same bounds for the touches of a logged prefix plus one attempted
   step (`ReachA`), so a probe that faults on the guard page is covered too. `enter_gaps` is the
   docs' form over `ReachA`, from any incoming touch `lo₀ ≤ E + 1024`.
@@ -36,10 +38,11 @@ of its run, and the caller's guard at calls.
   (`callerGuard_static`) and after a dynamic allocation embedded in a function
   (`callerGuard_dynAlloc`), with any later touches and any higher `sp`.
 * **The guard along a body's trace** (`guard_trace`): an invariant `Own` of the body's own
-  states, preserved by each own step, carries over calls by the callee's `Guarantee`
-  (`InCallee`): while the callee runs, the caller's state is suspended, and its return gives
-  back `sp` and the guard. `tests/A64DynRecursionTests.lean` applies it to the recursive `rd`
-  body (`rd_callerGuard_entry`).
+  states and own touches (`ReachO`), preserved by each own step, carries over calls by the
+  callee's `Guarantee` (`InCallee`): while the callee runs, the caller's state is suspended and
+  its touches are not the caller's, and its return gives back `sp` and the guard; every state is
+  own or a callee's (`CalleeRun`). `tests/A64DynRecursionTests.lean` applies it to the
+  recursive `rd` body (`rd_callerGuard_entry`).
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -948,6 +951,44 @@ theorem step_touches (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
       step_inv hS hb trivial (fun a ha => by simp at ha) ?_⟩
     simpa [ProOp.gapAfter, ProOp.apply] using hL
 
+/-- A frame with a record pushes it first. -/
+theorem proOps_push (c : CheckedFrameConfig) (hrec : c.cfg.record = true) :
+    ∃ n rest, (geometry c.cfg).proOps = .push n :: rest := by
+  have h : ∃ n rest, (geometry c.cfg).prologue = .pushRecord n :: rest := by
+    simp only [geometry_prologue, FrameConfig.prologue]
+    cases hsh : c.cfg.shape with
+    | empty => have := c.cfg.shape_spec; simp_all [FrameConfig.shape, shapeOf]
+    | noRecord => exact absurd hrec (by simp [(c.cfg.shape_noRecord hsh).1])
+    | onePush => exact ⟨_, _, rfl⟩
+    | twoStep => exact ⟨_, _, rfl⟩
+    | realigned => simp only [prologueOf]; split <;> exact ⟨_, _, rfl⟩
+  obtain ⟨n, rest, h⟩ := h
+  rw [geometry_prologue] at h
+  simp only [Geometry.proOps, geometry_prologue, h, ProOp.ofStep, List.singleton_append]
+  exact ⟨n, _, rfl⟩
+
+/-- **After the record's push**, `sp` is below the entry's, with no gap. -/
+theorem proGhost_one (c : CheckedFrameConfig) (hrec : c.cfg.record = true) {E : BitVec 64}
+    (hE : (geometry c.cfg).N ≤ E.toNat) :
+    (((geometry c.cfg).proGhost 1).sp.value (geometry c.cfg) E).toNat + proGap c 1 < E.toNat := by
+  obtain ⟨n, rest, h⟩ := proOps_push c hrec
+  have hsp := (proOps_spaced c).1
+  rw [h] at hsp
+  obtain ⟨⟨hm, h16, -⟩, -⟩ := hsp
+  have hbd := ghost_sp_bounds c 1 hE
+  simp only [Geometry.proGhost, h, proGap, List.take, gapRun, ProOp.gapAfter, List.foldl,
+    ProOp.apply] at hbd ⊢
+  simp only [SpAt.down, SpAt.value, Nat.zero_add, Nat.add_zero] at hbd ⊢
+  by_cases hn : n ≤ E.toNat
+  · rw [below_toNat hn]; omega
+  · exfalso
+    have h2 := hbd.2
+    simp only [below, BitVec.toNat_sub, BitVec.toNat_ofNat] at h2
+    have := E.isLt
+    rw [Nat.mod_eq_of_lt (show n < 2 ^ 64 by omega)] at h2
+    rw [Nat.mod_eq_of_lt (show 2 ^ 64 - n + E.toNat < 2 ^ 64 by omega)] at h2
+    omega
+
 /-- **The prologue's run invariant**: along every raw prefix, the stride from `E`, the range
 `[B, E)`, and the lowest touch within the gap model's gap of `sp` (`proOps_spaced`). -/
 theorem enter_inv (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
@@ -963,11 +1004,13 @@ theorem enter_inv (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
         ⟨t, W.toExecutable.addrOf i⟩ tr u ∧
       Stride 4096 (spN t) log ∧
       (∀ a ∈ log, ((geometry c.cfg).bodySp t.regs.SP.toBitVec).toNat ≤ a ∧ a < spN t) ∧
-      lowest (spN t) log ≤ spN u.data + proGap c tr.length := by
+      lowest (spN t) log ≤ spN u.data + proGap c tr.length ∧
+      (c.cfg.record = true → 0 < tr.length → lowest (spN t) log < spN t) := by
   refine ReachT.induct_reach (I := fun tr log st => Stride 4096 (spN t) log ∧
       (∀ a ∈ log, ((geometry c.cfg).bodySp t.regs.SP.toBitVec).toNat ≤ a ∧ a < spN t) ∧
-      lowest (spN t) log ≤ spN st.data + proGap c tr.length)
-    ⟨trivial, fun a h => by simp at h, by simp [proGap, gapRun]⟩
+      lowest (spN t) log ≤ spN st.data + proGap c tr.length ∧
+      (c.cfg.record = true → 0 < tr.length → lowest (spN t) log < spN t))
+    ⟨trivial, fun a h => by simp at h, by simp [proGap, gapRun], fun _ h => by simp at h⟩
     (fun tr log st ns st' hreach hI hns hp => ?_) hr
   obtain ⟨hk, hpc, -, hspu⟩ := enter_states_free c Rs hW hal hroom hreach
   obtain ⟨-, -, -, hspu'⟩ := enter_states_free c Rs hW hal hroom (hreach.step hns hp.resolvesTo)
@@ -976,16 +1019,22 @@ theorem enter_inv (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     rcases Nat.lt_or_ge tr.length (geometry c.cfg).enterSteps with h | h
     · exact h
     · exact absurd (by rw [hpc, proPc_of_ge c lbl h]) hns
-  obtain ⟨hS, hb, hL⟩ := hI
+  obtain ⟨hS, hb, hL, hlt⟩ := hI
   obtain ⟨T, hT, hS', hb', hL'⟩ := step_touches c Rs hW hal hroom hk' hspu hS hb hL
   obtain ⟨dt, pc⟩ := st
   simp only at hpc
   subst hpc
   rw [(hT ns _ hp).2 st' rfl]
-  refine ⟨hS', hb', ?_⟩
-  have hV' : spN st'.data = st'.data.regs.SP.toBitVec.toNat := rfl
-  rw [hV', hspu']
-  exact hL'
+  refine ⟨hS', hb', ?_, fun hrec _ => ?_⟩
+  · have hV' : spN st'.data = st'.data.regs.SP.toBitVec.toNat := rfl
+    rw [hV', hspu']
+    exact hL'
+  · rcases Nat.eq_zero_or_pos tr.length with h0 | hpos
+    · have := proGhost_one c hrec (E := t.regs.SP.toBitVec) (by omega)
+      rw [h0] at hL'
+      exact Nat.lt_of_le_of_lt hL' this
+    · rw [lowest_append]
+      exact Nat.lt_of_le_of_lt (lowest_le _ _) (hlt hrec hpos)
 
 /-- **What the prologue touches** (milestone 21, step 21.6): every raw prefix of the prologue's
 run, at index `i` of `W` and linked against any resolver, from an aligned entry `sp = E` with
@@ -1005,11 +1054,12 @@ theorem enter_touches (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     Stride 4096 (spN t) log ∧
       (∀ a ∈ log, ((geometry c.cfg).bodySp t.regs.SP.toBitVec).toNat ≤ a ∧ a < spN t) ∧
       (u.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length) →
-        (c.cfg.record = true → lowest (spN t) log < spN u.data + probeMin) ∧
+        (c.cfg.record = true → lowest (spN t) log < spN u.data + probeMin ∧
+          lowest (spN t) log ∈ log) ∧
         (c.cfg.dynamic = true ∨ c.cfg.realign = true → lowest (spN t) log ≤ spN u.data)) := by
   obtain ⟨-, hend1, hend2⟩ := proOps_spaced c
   have hlen := proOps_length c.cfg
-  obtain ⟨tr, hreach, hS, hb, hL⟩ := enter_inv c Rs hW hal hroom hr
+  obtain ⟨tr, hreach, hS, hb, hL, hlt⟩ := enter_inv c Rs hW hal hroom hr
   obtain ⟨-, hpc, -, -⟩ := enter_states_free c Rs hW hal hroom hreach
   refine ⟨hS, hb, fun hu => ?_⟩
   have hk' : tr.length = (geometry c.cfg).enterSteps := by
@@ -1026,9 +1076,55 @@ theorem enter_touches (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
       gapRun (geometry c.cfg) c.cfg.realignMax (geometry c.cfg).proOps {} 0 := by
     simp only [proGap, hk']; rw [← hlen, List.take_length]
   rw [hgp] at hL
-  refine ⟨fun h => ?_, fun h => ?_⟩
+  refine ⟨fun h => ⟨?_, lowest_mem_of_lt (hlt h ?_)⟩, fun h => ?_⟩
   · have := hend1 h; omega
+  · obtain ⟨n, rest, hops⟩ := proOps_push c h
+    have : (geometry c.cfg).proOps.length = (geometry c.cfg).enterSteps := hlen
+    rw [hops] at this
+    simp only [List.length_cons] at this
+    omega
   · have := hend2 h; omega
+
+/-- **`sp` at the prologue's end is the body's `B`**: a frame without realignment ends at
+`E − N`, a realigned one at the realignment's `B`. -/
+theorem proGhost_end_value (c : CheckedFrameConfig) {E : BitVec 64} (hN : c.cfg.N ≤ E.toNat) :
+    ((geometry c.cfg).proGhost (geometry c.cfg).enterSteps).sp.value (geometry c.cfg) E =
+      (geometry c.cfg).bodySp E := by
+  unfold Geometry.proGhost
+  rw [← proOps_length, List.take_length]
+  cases hre : c.cfg.realign with
+  | false =>
+    rw [proGhost_end_sp c hre, SpAt.value, c.cfg.bodySp_static hre hN]
+  | true =>
+    obtain ⟨X, d, hX, -, -⟩ := proOps_realigned (c.cfg.realign_shape hre)
+    rw [hX]
+    simp [List.foldl_append, ProOp.apply, SpAt.value]
+
+/-- **The prologue ends at the body's `sp`**: at the end of a raw prefix of the prologue's run
+(from an aligned entry `sp = E` with room for the frame, any memory), `sp` is the body's `B`. -/
+theorem enter_end_sp (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
+    {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
+    {log : List Nat} {u : MachineState}
+    (hr : ReachT machine (Executable.withResolver W.toExecutable Rs)
+      (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
+      ⟨t, W.toExecutable.addrOf i⟩ log u)
+    (hu : u.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length)) :
+    u.data.regs.SP.toBitVec = (geometry c.cfg).bodySp t.regs.SP.toBitVec := by
+  obtain ⟨tr, hreach, -⟩ := enter_inv c Rs hW hal hroom hr
+  obtain ⟨hle, hpc, -, hsp⟩ := enter_states_free c Rs hW hal hroom hreach
+  have hk' : tr.length = (geometry c.cfg).enterSteps := by
+    rcases Nat.lt_or_ge tr.length (geometry c.cfg).enterSteps with h | h
+    · exfalso
+      obtain ⟨o, x, ins, -, hpcx, hxl, hWx, -⟩ := enter_instr c hW h
+      rw [hpcx] at hpc
+      exact addrOf_ne_of_lt hWx (size_pos_of_instr hWx) (show i + x < i + _ by omega)
+        (hu.symm.trans hpc)
+    · have : enterSteps c = (geometry c.cfg).enterSteps := rfl
+      omega
+  rw [hsp, hk']
+  exact proGhost_end_value c (by simp only [geometry_N] at hroom; omega)
 
 /-- **What the prologue attempts**: `enter_touches`' stride and range over every attempted
 prefix (`ReachA`), whose last step may be rejected. A probe or a store that faults (on an
@@ -1045,7 +1141,7 @@ theorem enter_attempts (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
       ∀ a ∈ log, ((geometry c.cfg).bodySp t.regs.SP.toBitVec).toNat ≤ a ∧ a < spN t := by
   cases hr with
   | @mk log₀ st ns o hr hns hp =>
-  obtain ⟨tr, hreach, hS, hb, hL⟩ := enter_inv c Rs hW hal hroom hr
+  obtain ⟨tr, hreach, hS, hb, hL, -⟩ := enter_inv c Rs hW hal hroom hr
   obtain ⟨hk, hpc, -, hspu⟩ := enter_states_free c Rs hW hal hroom hreach
   have hk' : tr.length < (geometry c.cfg).enterSteps := by
     rcases Nat.lt_or_ge tr.length (geometry c.cfg).enterSteps with h | h
@@ -1105,7 +1201,7 @@ theorem callerGuard_static (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : C
     (hu : u.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
     (hrec : c.cfg.record = true) (l : List Nat) :
     CallerGuard (lowest (lowest (spN t) log) l) (spN u.data) :=
-  CallerGuard.touch (Nat.le_of_lt (((enter_touches c Rs hW hal hroom hr).2.2 hu).1 hrec)) l
+  CallerGuard.touch (Nat.le_of_lt (((enter_touches c Rs hW hal hroom hr).2.2 hu).1 hrec).1) l
 
 /-- **The guard after a dynamic allocation**: from a guard at its start `sp = C`, a descent to
 `T ≤ C` whose touches reach `T` (`dynAlloc_touches`) leaves the guard at `T`. -/
@@ -1139,8 +1235,9 @@ theorem callerGuard_dynAlloc {lbl : String} {W : Code} [WellFormedLayout W]
 /-- **A callee's run in progress**, for the guard along its caller's trace (`guard_trace`): the
 callee's guarantee from its entry `y` to its return to `ret` at the call site's `sp = C`, whose
 invariant gives `Out ret C`, a run from `y` to `st` before that return, the guard at the call
-site (`sp = C`) of the lowest touch from `lo`, and the caller's own invariant `Own` at the
-return, from the guard there (`sp` is back at `C`), whatever the callee touched below. -/
+site (`sp = C`) of the lowest of the caller's own touches from `lo`, and the caller's own
+invariant `Own` at the return, from the guard there (`sp` is back at `C`), with the same own
+touches: the callee's are not the caller's. -/
 def InCallee (X : Executable) (lo : Nat) (Own : List Nat → MachineState → Prop)
     (Out : Int64 → BitVec 64 → MachineState → Prop) (log : List Nat) (st : MachineState) :
     Prop :=
@@ -1152,6 +1249,20 @@ def InCallee (X : Executable) (lo : Nat) (Own : List Nat → MachineState → Pr
     ∀ log' st', Returned ret C st' → K st' → Q st' → CallerGuard (lowest lo log') C.toNat →
       Own log' st'
 
+/-- **A state of a callee's run before its return**: from an entry `y` with a guarantee whose
+stop is the return to `ret` at `sp = C`. -/
+def CalleeRun (X : Executable) (st : MachineState) : Prop :=
+  ∃ (ret : Int64) (C : BitVec 64) (K Q : MachineState → Prop) (y : MachineState)
+    (tr : List (MachineState × List Bool)),
+    Guarantee machine X (Returned ret C) K Q y ∧
+    VerifiedAsm.Reach machine X (Returned ret C) y tr st ∧ ¬Returned ret C st
+
+theorem InCallee.calleeRun {X : Executable} {lo : Nat} {Own : List Nat → MachineState → Prop}
+    {Out : Int64 → BitVec 64 → MachineState → Prop} {log : List Nat} {st : MachineState}
+    (h : InCallee X lo Own Out log st) : CalleeRun X st := by
+  obtain ⟨ret, C, K, Q, y, tr, hg, hr, hnr, -⟩ := h
+  exact ⟨ret, C, K, Q, y, tr, hg, hr, hnr⟩
+
 /-- A callee's state has `Out` and is before its return. -/
 theorem InCallee.out {X : Executable} {lo : Nat} {Own : List Nat → MachineState → Prop}
     {Out : Int64 → BitVec 64 → MachineState → Prop} {log : List Nat} {st : MachineState}
@@ -1160,31 +1271,37 @@ theorem InCallee.out {X : Executable} {lo : Nat} {Own : List Nat → MachineStat
   exact ⟨ret, C, hK _ (hg.safe.inv _ _ hr), hnr⟩
 
 /-- **The guard along a trace** (milestone 21, step 21.6): over every raw prefix of a run with a
-guarantee, each state is one of the caller's own (`Own`, which the caller's code keeps step by
-step, the guard at a call among it) or a callee's (`InCallee`). A callee's touches only lower
-the lowest touch, and its return puts `sp` back at the call site's, so the guard there holds at
-the return: the caller's steps (`hstep`) need only keep `Own`, or enter a callee from the guard
-at the call. -/
+guarantee, with the activation's own touches (`ReachO`, of the steps from the states `own`
+holds at), each state is one of the activation's own (`Own`, which its code keeps step by step,
+the guard at a call among it, and which has `own`) or a callee's (`InCallee`, which has `own`
+only at its return, `hout`). A callee's steps add no own touch, and its return puts `sp` back
+at the call site's, so the guard there holds at the return with the same own touches: the
+activation's steps (`hstep`) need only keep `Own`, or enter a callee from the guard at the
+call. -/
 theorem guard_trace {X : Executable} {stop inv post : MachineState → Prop} {x : MachineState}
-    (hG : Guarantee machine X stop inv post x) {lo : Nat}
+    (hG : Guarantee machine X stop inv post x) {lo : Nat} (own : MachineState → Prop)
     (Own : List Nat → MachineState → Prop) (Out : Int64 → BitVec 64 → MachineState → Prop)
+    (hown : ∀ olog st, Own olog st → own st)
+    (hout : ∀ ret C st, Out ret C st → own st → Returned ret C st)
     (h0 : Own [] x)
-    (hstep : ∀ tr log st ns st', VerifiedAsm.Reach machine X stop x tr st → inv st →
-      Own log st → ¬stop st → Path (effA X st) ns (.next st') →
-      Own (log ++ touched ns) st' ∨ InCallee X lo Own Out (log ++ touched ns) st')
-    {log : List Nat} {st : MachineState} (hr : ReachT machine X stop x log st) :
-    Own log st ∨ InCallee X lo Own Out log st := by
-  have h := ReachT.induct_reach
-    (I := fun _ log st => Own log st ∨ InCallee X lo Own Out log st) (.inl h0)
-    (fun tr log st ns st' hreach hI hns hp => by
+    (hstep : ∀ tr olog st ns st', VerifiedAsm.Reach machine X stop x tr st → inv st →
+      Own olog st → ¬stop st → Path (effA X st) ns (.next st') →
+      Own (olog ++ touched ns) st' ∨ InCallee X lo Own Out (olog ++ touched ns) st')
+    {log olog : List Nat} {st : MachineState} (hr : ReachO machine X stop own x log olog st) :
+    Own olog st ∨ InCallee X lo Own Out olog st := by
+  have h := ReachO.induct_reach
+    (I := fun _ olog st => Own olog st ∨ InCallee X lo Own Out olog st) (.inl h0)
+    (fun tr olog st ns st' hreach hI hns how hp => by
+      rcases hI with hO | ⟨ret, C, K, Q, y, tr₁, hg, hr₁, hnr, -, hK, -⟩
+      · exact hstep tr olog st ns st' hreach (hG.safe.inv tr st hreach) hO hns hp
+      · exact absurd (hout ret C st (hK _ (hg.safe.inv _ _ hr₁)) how) hnr)
+    (fun tr olog st ns st' hreach hI hns how hp => by
       rcases hI with hO | ⟨ret, C, K, Q, y, tr₁, hg, hr₁, hnr, hc, hK, hk⟩
-      · exact hstep tr log st ns st' hreach (hG.safe.inv tr st hreach) hO hns hp
+      · exact absurd (hown _ _ hO) how
       · have hr₂ := hr₁.step hnr hp.resolvesTo
-        have hc' : CallerGuard (lowest lo (log ++ touched ns)) C.toNat := by
-          rw [lowest_append]; exact hc.touch _
         by_cases hret : Returned ret C st'
-        · exact .inl (hk _ _ hret (hg.safe.inv _ _ hr₂) (hg.safe.post _ _ hr₂ hret) hc')
-        · exact .inr ⟨ret, C, K, Q, y, _, hg, hr₂, hret, hc', hK, hk⟩) hr
+        · exact .inl (hk _ _ hret (hg.safe.inv _ _ hr₂) (hg.safe.post _ _ hr₂ hret) hc)
+        · exact .inr ⟨ret, C, K, Q, y, _, hg, hr₂, hret, hc, hK, hk⟩) hr
   obtain ⟨_, -, h⟩ := h
   exact h
 

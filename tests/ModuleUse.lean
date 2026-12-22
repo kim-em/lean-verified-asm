@@ -225,7 +225,7 @@ def a64nop : AArch64Asm.Fragment := { prog := [AArch64Asm.Emit.ins (.NOP (w := .
 example : (AArch64Asm.Frame.layout { slots := [{ size := 8 }], saved := [.x19] }).frameBytes =
     48 := by decide
 example : (AArch64Asm.Frame.function { saved := [.x19] } "f" [.code a64nop, .earlyReturn]).toBool =
-    true := by decide
+    true := by decide +kernel
 example : ((AArch64Asm.Frame.enter default).prog.length, (AArch64Asm.Frame.leave default).prog.length,
     (AArch64Asm.Frame.epilogue default).prog.length) = (1, 1, 2) := by decide
 -- The frame blocks as `Verified` fragments over the aligned machine, and the epilogue's memory
@@ -571,11 +571,18 @@ example := @AArch64Asm.Frame.Nexts.op_frame
 example := @AArch64Asm.Frame.path_frame
 example := @AArch64Asm.Frame.path_call
 example := @AArch64Asm.Frame.own_row
--- The guard's code checked at emission (step 21.6), and the static frames' guard.
+-- The guard's code checked at emission for every function (step 21.6), the static frames'
+-- guard and the protector's failure call.
 example := @AArch64Asm.Frame.guardCheck_sound
 example := @AArch64Asm.Frame.function_guard
 example := @AArch64Asm.Frame.fn_callerGuard_static
-example := @AArch64Asm.Frame.fnSP_callerGuard
+example := @AArch64Asm.Frame.guard_body_s
+example := @AArch64Asm.Frame.own_callAt_record
+example := @AArch64Asm.Frame.fnSP_failGuard
+example := @AArch64Asm.Frame.enter_end_sp
+example := @AArch64Asm.Frame.mem_brTargets
+example := @VerifiedAsm.ReachT.reachO
+example := @VerifiedAsm.ReachO.induct_reach
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (name : String)
     (parts : List AArch64Asm.Frame.FnPart) : Bool :=
   AArch64Asm.Frame.guardCheck c name parts

@@ -10,24 +10,25 @@ public import Std.Data.TreeSet.Lemmas
 /-!
 # The code shape of the caller's guard
 
-Milestone 21, step 21.6: the static facts about a dynamic body that the caller's guard
-(`AArch64Asm.Frame.Proof.DynGuard`) reads its steps from, which `Frame.function` checks when it
-emits a dynamic frame (`guardCheck`, in `AArch64Asm.Frame.Function`).
+Milestone 21, step 21.6: the static facts about a body that the caller's guard
+(`AArch64Asm.Frame.Proof.DynGuard`) reads its steps from, which `Frame.function` checks for
+every function it emits (`guardCheck`, in `AArch64Asm.Frame.Function`).
 
 * `ownPosFrom`, `BodyPos`: the body's own positions (every index of a part but an early return,
   whose first is its exit, and the body's end) and their addresses. `BodyRows`: each is body-row
   code (`bodyCode`), the code `BodyInvPD` asks about.
 * `GuardCode`: at each own position that is not an exit, a label followed by an own position,
   or an instruction whose step the guard can read from `Writes.ofInstr` and its kind
-  (`InstrOk`): it does not write `x29` and is not a return; a call returns to an own position;
+  (`InstrOk`): in a dynamic frame it does not write `x29`; a call returns to an own position;
   a `br` goes to a `dispatch` part's declared targets, own labels (`TargetOk`); anything else
-  falls through to an own position, branches only to own labels (`BrOk`), and keeps `sp`,
-  lowers it onto a probe (an allocation's descent), or is a release's `mov sp, x16` after its
-  check (`relLabel`: `cmp sp, x16; b.ls l; brk; l:`), whose label no other branch targets.
+  is not a return, falls through to an own position, branches only to own labels (`BrOk`), and
+  keeps `sp`, or, in a dynamic frame only, lowers it onto a probe (an allocation's descent) or
+  is a release's `mov sp, x16` after its check (`relLabel`: `cmp sp, x16; b.ls l; brk; l:`),
+  whose label no other branch targets.
 * **The check at emission**: `guardCheck_sound`, a body `guardCheck` accepts has `GuardCode` and
   `BodyRows` (from what its tables mean, `TabsSound`: each bit and set read back as the
   property it stands for, and the releases' labels distinct, `allNew_unique`), and
-  `function_guard`, so every dynamic function `Frame.function` emits has both.
+  `function_guard`, so every function `Frame.function` emits has both.
 * The address facts: the patterns' addresses are reached only through their own code
   (`succ_ne_mov`, `succ_ne_bls`, `label_ne_mov`, `label_ne_bls`, `start_ne_rel`), and the
   pattern's steps (`path_cmp`, `path_bls`, `path_mov`, `path_trap`).
@@ -222,18 +223,20 @@ def BrTargetOk (i : Nat) : Option ConstExpr → Prop
 instance (i : Nat) (t : Option ConstExpr) : Decidable (BrTargetOk c name parts i t) := by
   unfold BrTargetOk BrOk; split <;> infer_instance
 
-/-- **The guard's shape of the instruction at own index `i`**: it does not write `x29`; a call
-returns to an own index; a `br` is read from its targets; anything else is not a return,
-falls through to an own index, branches only to `BrOk` labels, and keeps `sp`, lowers it onto a
-probe, or is a release's `mov sp, x16` after its check. -/
+/-- **The guard's shape of the instruction at own index `i`**: in a dynamic frame it does not
+write `x29`; a call is in a frame with a record and returns to an own index; a `br` is read
+from its targets; anything else is not a return, falls through to an own index, branches only
+to `BrOk` labels, and keeps `sp`, or, in a dynamic frame, lowers it onto a probe or is a
+release's `mov sp, x16` after its check. -/
 def InstrOk (i : Nat) (ins : Instr) : Prop :=
-  (∀ r ∈ (Writes.ofInstr ins).xregs, r ≠ .X29) ∧
-    if isCall (.instr ins) = true then OwnIdx c parts (i + 1)
+  (c.cfg.dynamic = true → ∀ r ∈ (Writes.ofInstr ins).xregs, r ≠ .X29) ∧
+    if isCall (.instr ins) = true then c.cfg.record = true ∧ OwnIdx c parts (i + 1)
     else if isBrDir (.instr ins) = true then True
     else isReturn ins = false ∧ OwnIdx c parts (i + 1) ∧
       BrTargetOk c name parts i (branchTarget? ins) ∧
-      ((Writes.ofInstr ins).sp = false ∨ (fnProg c name parts)[i + 1]? = some probeInstr ∨
-        ((enter c).prog.length + 4 ≤ i ∧ (relLabel (fnProg c name parts) i).isSome))
+      ((Writes.ofInstr ins).sp = false ∨ c.cfg.dynamic = true ∧
+        ((fnProg c name parts)[i + 1]? = some probeInstr ∨
+          ((enter c).prog.length + 4 ≤ i ∧ (relLabel (fnProg c name parts) i).isSome)))
 
 instance (i : Nat) (ins : Instr) : Decidable (InstrOk c name parts i ins) := by
   unfold InstrOk; infer_instance
@@ -249,13 +252,24 @@ def RowOk (i : Nat) : Prop :=
 instance (i : Nat) : Decidable (RowOk c name parts i) := by
   unfold RowOk; split <;> infer_instance
 
-/-- **The guard's code shape of a dynamic function's body** (a static fact, decided for a given
-body): every own position but an exit has its row's shape (`RowOk`), and every `dispatch`
-part's declared target is an own label (`TargetOk`). -/
+/-- **An exit's shape** at index `j`: an instruction other than a call (the epilogue's first). -/
+def ExitOk (j : Nat) : Prop :=
+  match (fnProg c name parts)[j]? with
+  | some (.instr ins) => isCall (.instr ins) = false
+  | _ => False
+
+instance (j : Nat) : Decidable (ExitOk c name parts j) := by
+  unfold ExitOk; split <;> infer_instance
+
+/-- **The guard's code shape of a function's body** (a static fact, decided for a given
+body): every own position but an exit has its row's shape (`RowOk`), every `dispatch` part's
+declared target is an own label (`TargetOk`), and every exit is an instruction other than a call
+(`ExitOk`). -/
 def GuardCode : Prop :=
   (∀ x ∈ ownPosFrom c 0 parts, x ∉ exits c parts →
       RowOk c name parts ((enter c).prog.length + x)) ∧
-    ∀ bb ∈ dispatchBrs c parts, ∀ l ∈ bb.2, TargetOk c name parts l
+    (∀ bb ∈ dispatchBrs c parts, ∀ l ∈ bb.2, TargetOk c name parts l) ∧
+    ∀ x ∈ exits c parts, ExitOk c name parts ((enter c).prog.length + x)
 
 instance : Decidable (GuardCode c name parts) := by
   unfold GuardCode TargetOk; infer_instance
@@ -317,6 +331,8 @@ variable {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
 /-- **What `guardCheck`'s tables mean** for the function, with `sites` its release checks. -/
 structure TabsSound (c : CheckedFrameConfig) (name : String) (parts : List FnPart)
     (T : GuardTabs) (sites : List (Kraken.Label × Nat)) : Prop where
+  dyn : T.dyn = c.cfg.dynamic
+  record : T.record = c.cfg.record
   code : T.code = (fnProg c name parts).toArray
   n0 : T.n0 = (enter c).prog.length
   own : ∀ j, isSet T.own j = true → OwnIdx c parts j
@@ -331,9 +347,12 @@ structure TabsSound (c : CheckedFrameConfig) (name : String) (parts : List FnPar
 theorem guardTabs_sound
     (h : allNew (relSites (fnProg c name parts).toArray (enter c).prog.length
       (ownPosFrom c 0 parts)) {} = true) :
-    TabsSound c name parts (guardTabs c name parts (ownPosFrom c 0 parts)
+    TabsSound c name parts (guardTabs c (fnProg c name parts).toArray (exits c parts)
+      (bodyIdx c parts) (ownPosFrom c 0 parts)
       (relSites (fnProg c name parts).toArray (enter c).prog.length (ownPosFrom c 0 parts)))
       (relSites (fnProg c name parts).toArray (enter c).prog.length (ownPosFrom c 0 parts)) where
+  dyn := rfl
+  record := rfl
   code := rfl
   n0 := rfl
   own j hj := by
@@ -393,8 +412,9 @@ theorem brTargetOk_sound (hT : TabsSound c name parts T sites) {i : Nat} :
 theorem instrOk_sound (hT : TabsSound c name parts T sites) {i : Nat} {ins : Instr}
     (h : T.instrOk i ins = true) : InstrOk c name parts i ins := by
   unfold GuardTabs.instrOk at h
-  rw [Bool.and_eq_true, decide_eq_true_eq] at h
-  refine ⟨h.1, ?_⟩
+  rw [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true, hT.dyn,
+    decide_eq_true_eq] at h
+  refine ⟨fun hd => h.1.resolve_left (by rw [hd]; decide), ?_⟩
   have h2 := h.2
   cases hc : isCall (.instr ins)
   · simp only [hc, Bool.false_eq_true, ↓reduceIte] at h2 ⊢
@@ -405,13 +425,13 @@ theorem instrOk_sound (hT : TabsSound c name parts T sites) {i : Nat} {ins : Ins
       obtain ⟨⟨⟨hr, ho⟩, ht⟩, hs⟩ := h2
       refine ⟨hr, hT.own _ ho, brTargetOk_sound hT ht, ?_⟩
       rw [hT.code, List.getElem?_toArray, hT.n0, relLabelA_toArray] at hs
-      rcases hs with (hs | hs) | hs
+      rcases hs with hs | ⟨hd, hs | hs⟩
       · exact .inl hs
-      · exact .inr (.inl hs)
-      · exact .inr (.inr hs)
+      · exact .inr ⟨hd, .inl hs⟩
+      · exact .inr ⟨hd, .inr hs⟩
     · simp only [↓reduceIte]
-  · simp only [hc, ↓reduceIte] at h2 ⊢
-    exact hT.own _ h2
+  · simp only [hc, ↓reduceIte, Bool.and_eq_true, hT.record] at h2 ⊢
+    exact ⟨h2.1, hT.own _ h2.2⟩
 
 theorem rowOk_sound (hT : TabsSound c name parts T sites) {i : Nat} (h : T.rowOk i = true) :
     RowOk c name parts i := by
@@ -425,6 +445,17 @@ theorem rowOk_sound (hT : TabsSound c name parts T sites) {i : Nat} (h : T.rowOk
   · rename_i ins hq
     rw [hq]
     exact instrOk_sound hT h
+  · cases h
+
+theorem exitOk_sound (hT : TabsSound c name parts T sites) {j : Nat} (h : T.exitOk j = true) :
+    ExitOk c name parts j := by
+  unfold GuardTabs.exitOk at h
+  rw [hT.code, List.getElem?_toArray] at h
+  unfold ExitOk
+  split at h
+  · rename_i ins hq
+    rw [hq]
+    simpa using h
   · cases h
 
 /-- From `rowsOk` at every own index, every own index reaches body-row code over labels. -/
@@ -448,37 +479,64 @@ theorem rows_of (hT : TabsSound c name parts T sites)
     · cases hl
 termination_by (fnProg c name parts).length - i
 
+/-- A `dispatch` `br`'s declared targets are its part's (`FnPart.brTargets`): `guardCheck`
+reads each part's list once. -/
+theorem mem_brTargets {bb : Nat × List Kraken.Label} {l : Kraken.Label} (hl : l ∈ bb.2) :
+    ∀ {k : Nat} {ps : List FnPart}, bb ∈ dispatchBrsFrom c k ps → l ∈ FnPart.brTargets ps
+  | _, [], h => by simp [dispatchBrsFrom] at h
+  | k, p :: ps, h => by
+    cases p with
+    | dispatch f ts =>
+      simp only [dispatchBrsFrom, List.mem_append, List.mem_filterMap] at h
+      simp only [FnPart.brTargets, List.mem_append]
+      rcases h with ⟨⟨d, j⟩, -, he⟩ | h
+      · split at he
+        · cases he; exact .inl hl
+        · cases he
+      · exact .inr (mem_brTargets hl h)
+    | earlyReturn =>
+      simp only [dispatchBrsFrom, FnPart.brTargets] at h ⊢; exact mem_brTargets hl h
+    | code => simp only [dispatchBrsFrom, FnPart.brTargets] at h ⊢; exact mem_brTargets hl h
+    | dynAlloc => simp only [dispatchBrsFrom, FnPart.brTargets] at h ⊢; exact mem_brTargets hl h
+    | alloca => simp only [dispatchBrsFrom, FnPart.brTargets] at h ⊢; exact mem_brTargets hl h
+    | mark => simp only [dispatchBrsFrom, FnPart.brTargets] at h ⊢; exact mem_brTargets hl h
+    | release => simp only [dispatchBrsFrom, FnPart.brTargets] at h ⊢; exact mem_brTargets hl h
+
 /-- **The check is sound**: a body `guardCheck` accepts has the guard's code shape and its own
 positions are body-row code. -/
 theorem guardCheck_sound (h : guardCheck c name parts = true) :
     GuardCode c name parts ∧ BodyRows c name parts := by
-  simp only [guardCheck, Bool.and_eq_true, List.all_eq_true] at h
-  obtain ⟨⟨hnew, hown⟩, hdisp⟩ := h
+  rw [guardCheck_eq] at h
+  simp only [guardCheckOf, Bool.and_eq_true, List.all_eq_true] at h
+  obtain ⟨⟨⟨hnew, hown⟩, hdisp⟩, hex⟩ := h
   have hT := guardTabs_sound hnew
   have hall : ∀ j, OwnIdx c parts j → GuardTabs.rowsOk _ j = true := fun j hj => by
     have := (hown _ hj.2).2
     rwa [Nat.add_sub_cancel' hj.1] at this
-  refine ⟨⟨fun x hx hne => ?_, fun bb hbb l hl => targetOk_sound hT ?_⟩, fun x hx => ?_⟩
+  refine ⟨⟨fun x hx hne => ?_, fun bb hbb l hl => targetOk_sound hT ?_,
+    fun x hx => exitOk_sound hT ?_⟩, fun x hx => ?_⟩
   · have h1 := (hown x hx).1
     rw [Bool.or_eq_true] at h1
     rcases h1 with he | hr
     · exact absurd (hT.exit _ he) hne
     · exact rowOk_sound hT hr
-  · exact hdisp bb hbb l hl
+  · exact hdisp l (mem_brTargets hl hbb)
+  · rw [← hT.n0]; exact hex x hx
   · exact rows_of hT hall _ ⟨Nat.le_add_right _ _, by rw [Nat.add_sub_cancel_left]; exact hx⟩
 
 end Check
 
-/-- **Emission checks the guard's code**: a dynamic function that `Frame.function` emits has
-the guard's code shape (`GuardCode`) and its own positions are body-row code (`BodyRows`). -/
+/-- **Emission checks the guard's code**: every function that `Frame.function` emits, static or
+dynamic, has the guard's code shape (`GuardCode`) and its own positions are body-row code
+(`BodyRows`). -/
 theorem function_guard {cfg : FrameConfig} {name : String} {parts : List FnPart}
     {items : List Item} (hf : Frame.function cfg name parts = .ok items)
-    {c : CheckedFrameConfig} (hc : cfg.checked = .ok c) (hd : cfg.dynamic = true) :
+    {c : CheckedFrameConfig} (hc : cfg.checked = .ok c) :
     GuardCode c name parts ∧ BodyRows c name parts := by
   refine guardCheck_sound ?_
   cases hg : guardCheck c name parts
   · exfalso
-    simp only [Frame.function, hc, hd, hg, Bool.true_and, Bool.not_false, ↓reduceIte, bind,
+    simp only [Frame.function, hc, hg, Bool.not_false, ↓reduceIte, bind,
       Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at hf
     repeat' split at hf
     all_goals cases hf

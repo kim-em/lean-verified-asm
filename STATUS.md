@@ -2699,11 +2699,11 @@ this library at `076f3f98` (the milestone-13 split):
 
 - **Probe coverage of AArch64 frames (milestone 21, step 21.6).** No statement of 21.5b
   changes.
-  - Changed: `Frame.function` checks a dynamic body's code against the shape the caller's
-    guard is proved for (`guardCheck`), after the other checks, and refuses a body that fails
-    with "the body is not in the shape the caller's guard is proved for". No body the other
-    checks accept is known to fail it (they keep `x29` and `sp` and make every branch target
-    a body label), and none of the tests' does. To run it, `bodyProg`, `exits`, `isBrDir`,
+  - Changed: `Frame.function` checks every body's code, static or dynamic, against the shape
+    the caller's guard is proved for (`guardCheck`), after the other checks, and refuses a body
+    that fails with "the body is not in the shape the caller's guard is proved for". No body the
+    other checks accept is known to fail it (they keep `x29` in a dynamic frame and `sp`, put no
+    call in a leaf, and make every branch target a body label), and none of the tests' does. To run it, `bodyProg`, `exits`, `isBrDir`,
     `dispatchBrs`, `fnProg`, `FnPart.frag`, `bodyFrags`, `fnFrag`, the unwind rows
     (`UnwindRow`, `cieRow`, `rowAt`, `rowsScan`, `fragRows`, `fnRows`, `bodyRow`) and
     `idxWhere`, `bodyIdx` and `cieIdx` move from `AArch64Asm.Frame.Spec` to
@@ -2713,7 +2713,9 @@ this library at `076f3f98` (the milestone-13 split):
     spans a raw path passes, and `Touches t as` says every path of `t` touches a prefix of
     `as`, and every path to a next state all of it (`Touches.next`, `Touches.prefix`).
     `ReachT` is `Reach` with the touches so far (`ReachT.induct`, `ReachT.induct_reach`,
-    `ReachT.trans`), and `ReachA` a logged prefix plus one attempted step, which may be
+    `ReachT.trans`); `ReachO` is `ReachT` with the touches of the steps taken at `own` states
+    as well (`ReachO.reachT`, `ReachT.reachO`, `ReachO.induct_reach`; `lowest_mem_of_lt`);
+    and `ReachA` a logged prefix plus one attempted step, which may be
     rejected (`ReachA.of_reachT`). `lowest lo l`, `Stride n lo l` (each touch at most `n` below
     the lowest so far) and `Gaps first n lo l` (the docs' form), with `Stride.gaps`,
     `Stride.chain` and `Stride.of_prefix`.
@@ -2731,30 +2733,39 @@ this library at `076f3f98` (the milestone-13 split):
     prologue's states from an aligned `sp` with room, with no premise on memory;
     `enter_touches`: every raw prefix of the prologue touches only `[B, E)` with
     `Stride 4096 E`, and ends with `sp` less than 1 KiB below the lowest touch in a frame with
-    a record, at or below it in a dynamic or realigned frame; `enter_attempts`, its `ReachA`
-    form; `enter_gaps`, over `ReachA`, from any incoming touch `lo₀ ≤ E + 1024`,
+    a record, at or below it in a dynamic or realigned frame, the lowest touch one of the
+    prologue's own (`proOps_push`, `proGhost_one`); `enter_end_sp`, the prologue ends at the
+    body's `sp` (`proGhost_end_value`); `enter_attempts`, its `ReachA` form; `enter_gaps`, over `ReachA`, from any incoming touch `lo₀ ≤ E + 1024`,
     `Gaps (1024 + 4096) 4096 lo₀`; `CallerGuard`, `callerGuard_static`,
     `callerGuard_dynAlloc`; `guard_trace` and `InCallee`, an invariant of a body's own states
-    carried along its trace, over calls by the callee's `Guarantee`).
+    carried along its trace (`ReachO`, the own touches only), over calls by the callee's
+    `Guarantee`; `CalleeRun`).
   - New: `Frame.Proof.GuardStep` (`RegsFrame`; `Nexts.op_frame`, for every operation, and the
     memory primitives' `Nexts` lemmas; `JmpOk`; `path_frame`, `path_call`, `callAt_of_instr`,
     `brAt_of_instr`; `ProbeAt`, `probeAt_of`), `Frame.Proof.GuardCode` (`BodyPos`,
     `BodyRows` and `BodyRows.bodyCode`; `LinkedAt`; the guard's code shape `GuardCode`, with
-    `OwnIdx`, `BrOk`, `TargetOk`, `InstrOk`, `RowOk`, all decidable; `guardCheck_sound` and
-    `function_guard`: every dynamic function `Frame.function` emits has `GuardCode` and
-    `BodyRows`; `own_row`; the release check's addresses and steps, `path_cmp`, `path_bls`,
+    `OwnIdx`, `BrOk`, `TargetOk`, `InstrOk`, `RowOk`, `ExitOk`, all decidable;
+    `mem_brTargets`; `guardCheck_sound` and `function_guard`: every function `Frame.function`
+    emits, static or dynamic, has `GuardCode` and `BodyRows`; `own_row`; the release check's addresses and steps, `path_cmp`, `path_bls`,
     `path_mov`, `path_trap`) and `Frame.Proof.DynGuard` (`OwnSt`, `RelJ`, `dynTargets`,
-    `GuardOwn`; `guard_body`; `body_callerGuard` and `fn_callerGuard`: the caller's guard at
-    every own call state of every body with `GuardCode` and `BodyRows`, from the body's start,
-    or of every dynamic function `Frame.function` emits, from the entry, under any guarantee
-    whose invariant has `FunctionContractPD`'s `BodyInvPD`, for any order of parts;
-    `callerGuard_bodySp`, `fn_callerGuard_static` and `fnSP_callerGuard`: in a static frame
-    with a record, every state at the body's `sp`, each call included, with or without a
-    frame pointer or a stack protector, `CheckOut.sp`).
+    `GuardOwn`; `guard_body`; `body_callerGuard` and `fn_callerGuard`: every state of a
+    dynamic body's run is the activation's own or a callee's (`CalleeRun`), and at every own
+    call state an address the activation itself touched (prologue or own states, `ReachO`) is
+    at most 1 KiB above `sp`, from the body's start or from the entry of every dynamic function
+    `Frame.function` emits, under any guarantee whose invariant has `FunctionContractPD`'s
+    `BodyInvPD`, for any order of parts; `own_callAt_record`, `OwnStS`, `guard_body_s` and
+    `fn_callerGuard_static`: the same for every static function, with or without a frame
+    pointer, under `FunctionContractP`'s `BodyInvP`, `sp = B` at every own state derived from
+    the run; `fnSP_failGuard`: at a protected function's failure call `bl __stack_chk_fail`,
+    from `function_correct_sp`'s `CanaryExit`; `CheckOut.sp`). Not covered: a protected body's
+    own calls, which no trace-level contract describes yet.
   - New in `AArch64Asm.Frame.Function`: `ownPosFrom`, `partPos`, `isLabelAt`, `relLabel`
     (moved from `Frame.Proof.GuardCode`, unchanged), `relLabelA`, `markAll`, `isSet`,
-    `allNew`, `GuardTabs`, `relSites`, `ownLabels`, `guardTabs`, `guardCheck`, and
-    `FrameConfig.checked_cfg`.
+    `allNew`, `GuardTabs`, `relSites`, `ownLabels`, `guardTabs`, `guardCheckOf`, `bodyProgW`,
+    `exitsW`, `ownPosW` (with the early epilogue built once, `bodyProgW_eq`, `exitsW_eq`,
+    `ownPosW_eq`), `guardCheck`, `guardCheck_eq`, and `FrameConfig.checked_cfg`. `Frame.function` runs `guardCheck` for every function, static
+    frames included, and reads each `dispatch` part's targets once (`FnPart.brTargets`). That
+    it refuses no body the other checks accept is tested, not proved.
   - `tests/A64DynRecursionTests.lean`: `rd_callerGuard` and `rd_callerGuard_entry`, the
     caller's guard at every call state of the recursive `rd` function, at every depth, as
     instances of `body_callerGuard` and `fn_callerGuard` from its body premise and its
@@ -2762,8 +2773,10 @@ this library at `076f3f98` (the milestone-13 split):
     release 0; nop; blr x10` and an early return, from the check (`cx_guard`);
     `cxStore_code`, `cxStore_pre` (`str x0, [x29, #16]` has the shape, with writeback it does
     not); `cbzBody`, the compiled check on 256 and 65536 `cbz`s to one label;
-    `cxs_callerGuard` and `cxp_callerGuard`, `add x29, x0, #0; blr x10` in a static frame
-    with a record and no frame pointer, and with a stack protector.
+    `brsBody`, a `dispatch` part of 2048 `br`s and 2048 declared targets, accepted in a
+    dynamic and a static frame; `cxs_guard`, `cxs_function` and `cxs_callerGuard`,
+    `add x29, x0, #0; blr x10` in a static frame with a record and no frame pointer, and
+    `cxp_failGuard`, the same body's failure call with a stack protector.
   - New in `Frame.Proof.EnterStates`: `enter_next`.
   - Not here: x86-64's counterpart of these theorems, a recorded follow-up.
     `tests/A64DynamicTests.lean`'s `probeGap` stays as a smoke test of the generated code: its

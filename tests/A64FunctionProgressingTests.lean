@@ -122,8 +122,9 @@ theorem recParts_function : ∃ items, Frame.function recCfg.cfg recName recPart
   have h0 := recParts_problem recPart₀ (by simp [recParts])
   have h1 := recParts_problem recPart₁ (by simp [recParts])
   have h2 := recParts_problem recPart₂ (by simp [recParts])
-  obtain ⟨c, hc⟩ : ∃ c, recCfg.cfg.checked = .ok c := ⟨_, rfl⟩
-  simp only [Frame.function, hc]
+  have hg : guardCheck recCfg recName recParts = true := by decide +kernel
+  simp only [Frame.function, FrameConfig.checked_cfg, bind, Except.bind, hg, Bool.not_true,
+    Bool.false_eq_true, ↓reduceIte]
   generalize FnPart.Ctx.of recCfg.cfg recName recParts = cx at h0 h1 h2 ⊢
   simp only [recParts, List.forIn_cons, List.forIn_nil, h0, h1, h2]
   exact ⟨_, rfl⟩

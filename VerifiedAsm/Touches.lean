@@ -20,7 +20,9 @@ permission nodes a raw path passes (`VerifiedAsm.Writes.Path`):
 * `ReachT M e stop x log st`: `Reach` with the addresses touched so far; `ReachT.induct` is Floyd
   induction over it, `ReachT.reach` and `Reach.reachT` relate it to `Reach`. `ReachA M e stop x
   log`: a logged prefix and one more attempted step, which may be rejected (a faulting probe):
-  the bounds are stated over these too.
+  the bounds are stated over these too. `ReachO M e stop own x log olog st`: `ReachT` with the
+  touches of the steps taken at `own` states as well (`olog`, an activation's own touches, its
+  callees' excluded); every `ReachT` run has one (`ReachT.reachO`).
 * `Stride n lo l`: each address of `l` is at most `n` below the lowest address so far, from `lo`
   (`lowest lo l` at the end). Only the touches that extend the touched stack downward, each a
   new lowest, can fail it.
@@ -125,6 +127,10 @@ theorem lowest_eq_or_mem : ∀ (lo : Nat) (l : List Nat), lowest lo l = lo ∨ l
       · exact .inl (Nat.min_eq_left h')
       · exact .inr (by rw [Nat.min_eq_right h']; simp)
     · exact .inr (by rw [lowest_cons]; exact List.mem_cons_of_mem _ h)
+
+/-- **The lowest touch below the seed is a touch.** -/
+theorem lowest_mem_of_lt {lo : Nat} {l : List Nat} (h : lowest lo l < lo) : lowest lo l ∈ l :=
+  (lowest_eq_or_mem lo l).resolve_left (Nat.ne_of_lt h)
 
 theorem lowest_le_of_mem {a : Nat} : ∀ {lo : Nat} {l : List Nat}, a ∈ l → lowest lo l ≤ a
   | lo, b :: l, h => by
@@ -305,6 +311,67 @@ theorem ReachT.trans {e : Kraken.Executable M.A.Instr M.A.Const}
   induction h₂ with
   | refl => simpa using h₁
   | step _ hns hp ih => simpa [List.append_assoc] using ih.step hns hp
+
+variable (M) in
+/-- **A raw prefix with an activation's own touches**: `ReachT`, with also `olog`, the touches
+of the steps taken from the states `own` holds at, in order. A step from any other state (a
+callee's, for an activation whose own states `own` names) adds to the log only. -/
+inductive ReachO (e : Kraken.Executable M.A.Instr M.A.Const)
+    (stop : Kraken.MachineState M.Data → Prop) (own : Kraken.MachineState M.Data → Prop)
+    (x : Kraken.MachineState M.Data) :
+    List Nat → List Nat → Kraken.MachineState M.Data → Prop
+  | refl : ReachO e stop own x [] [] x
+  | own {log olog : List Nat} {st st' : Kraken.MachineState M.Data} {ns : List Node} :
+      ReachO e stop own x log olog st → ¬ stop st → own st →
+      Path (eff e st) ns (.next st') →
+      ReachO e stop own x (log ++ touched ns) (olog ++ touched ns) st'
+  | other {log olog : List Nat} {st st' : Kraken.MachineState M.Data} {ns : List Node} :
+      ReachO e stop own x log olog st → ¬ stop st → ¬ own st →
+      Path (eff e st) ns (.next st') → ReachO e stop own x (log ++ touched ns) olog st'
+
+/-- The own touches are among the touches. -/
+theorem ReachO.reachT {e : Kraken.Executable M.A.Instr M.A.Const}
+    {stop own : Kraken.MachineState M.Data → Prop} {x st : Kraken.MachineState M.Data}
+    {log olog : List Nat} (h : ReachO M e stop own x log olog st) : ReachT M e stop x log st := by
+  induction h with
+  | refl => exact .refl
+  | own _ hns _ hp ih => exact ih.step hns hp
+  | other _ hns _ hp ih => exact ih.step hns hp
+
+/-- **Every logged prefix has its own touches**, for any `own`. -/
+theorem ReachT.reachO {e : Kraken.Executable M.A.Instr M.A.Const}
+    {stop : Kraken.MachineState M.Data → Prop} (own : Kraken.MachineState M.Data → Prop)
+    {x st : Kraken.MachineState M.Data} {log : List Nat} (h : ReachT M e stop x log st) :
+    ∃ olog, ReachO M e stop own x log olog st := by
+  induction h with
+  | refl => exact ⟨[], .refl⟩
+  | @step _ st _ _ _ hns hp ih =>
+    obtain ⟨olog, h⟩ := ih
+    by_cases ho : own st
+    · exact ⟨_, h.own hns ho hp⟩
+    · exact ⟨_, h.other hns ho hp⟩
+
+/-- **Floyd induction over prefixes with their own touches**, with the prefix's trace. -/
+theorem ReachO.induct_reach {e : Kraken.Executable M.A.Instr M.A.Const}
+    {stop own : Kraken.MachineState M.Data → Prop} {x : Kraken.MachineState M.Data}
+    {I : List (Kraken.MachineState M.Data × List Bool) → List Nat →
+      Kraken.MachineState M.Data → Prop} (h0 : I [] [] x)
+    (hs : ∀ tr olog st ns st', Reach M e stop x tr st → I tr olog st → ¬ stop st → own st →
+      Path (eff e st) ns (.next st') →
+      I (tr ++ [(st, labelsOf ns)]) (olog ++ touched ns) st')
+    (ho : ∀ tr olog st ns st', Reach M e stop x tr st → I tr olog st → ¬ stop st → ¬ own st →
+      Path (eff e st) ns (.next st') → I (tr ++ [(st, labelsOf ns)]) olog st') :
+    ∀ {log olog st}, ReachO M e stop own x log olog st →
+      ∃ tr, Reach M e stop x tr st ∧ I tr olog st := by
+  intro log olog st h
+  induction h with
+  | refl => exact ⟨[], .refl, h0⟩
+  | own _ hns how hp ih =>
+    obtain ⟨tr, hr, hI⟩ := ih
+    exact ⟨_, hr.step hns hp.resolvesTo, hs _ _ _ _ _ hr hI hns how hp⟩
+  | other _ hns how hp ih =>
+    obtain ⟨tr, hr, hI⟩ := ih
+    exact ⟨_, hr.step hns hp.resolvesTo, ho _ _ _ _ _ hr hI hns how hp⟩
 
 variable (M) in
 /-- **An attempted prefix**: a logged prefix, then one more step attempted from its last state

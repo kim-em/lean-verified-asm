@@ -83,7 +83,7 @@ theorem exd_guard : guardCheck exdCfg "exd_fn" [] = true := by decide +kernel
 
 theorem exd_function : ∃ items, Frame.function exdCfg.cfg "exd_fn" [] = .ok items := by
   simp only [Frame.function, FrameConfig.checked_cfg, bind, Except.bind, exd_guard,
-    Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+    Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   exact ⟨_, rfl⟩
 
 /-- The epilogue's first instruction, `add sp, x29, #0`. -/

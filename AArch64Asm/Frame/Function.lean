@@ -36,13 +36,14 @@ The function's code and unwind rows (`bodyProg`, `fnProg`, `fnFrag`, `fnRows`, `
 which `AArch64Asm.Frame.Spec`'s contracts read, are defined here, with `bodyFrags_prog` and
 `fnFrag_prog` (the function's fragment, whose CFI the rows are read from, has the function's
 code) and `rowsScan_eq` and `rowsScan_getElem` (the one-pass rows are `rowAt`'s), so that
-`Frame.function` can check a dynamic body's code against them: **the guard's code check**
+`Frame.function` can check a body's code against them: **the guard's code check**
 (milestone 21, step 21.6, `guardCheck`), linear in the function, of the shape the caller's guard
 is proved for (`AArch64Asm.Frame.Proof.GuardCode`, `function_guard`). It is not meant to refuse
 a body the other checks accept, which already keep `x29` (a dynamic frame has a frame pointer)
-and `sp` (only the builders' parts write it), make every branch target a label of the body (a
-dynamic part's being no branch's target, and defined once), and give the body no CFI; that is
-tested, not proved (`tests/A64DynamicTests.lean`, `tests/A64DynRecursionTests.lean`).
+and `sp` (only the builders' parts write it), put no call in a leaf (every frame without a
+record is one), make every branch target a label of the body (a dynamic part's being no
+branch's target, and defined once), and give the body no CFI; that is tested, not proved
+(`tests/A64DynamicTests.lean`, `tests/A64DynRecursionTests.lean`).
 -/
 
 @[expose] public section
@@ -436,10 +437,12 @@ def cieIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
 
 Milestone 21, step 21.6: the code shape the caller's guard reads its steps from
 (`AArch64Asm.Frame.Proof.GuardCode`: `GuardCode`, `BodyRows`), checked when `Frame.function`
-emits a dynamic frame (`guardCheck`), in one pass over the function with its tables built
-once: the own positions, the exits and the body-row indices as bit arrays, the labels defined
-at own positions and the release checks' labels as sets. `guardCheck_sound` (in
-`AArch64Asm.Frame.Proof.GuardCode`) proves that a body it accepts has the shape. -/
+emits a function, static or dynamic (`guardCheck`), in one pass over the function with its
+tables built once: the own positions, the exits and the body-row indices as bit arrays, the
+labels defined at own positions and the release checks' labels as sets. A dynamic frame's body
+keeps `x29` and moves `sp` only onto a probe or at a release; a static frame's body does not
+move `sp`. `guardCheck_sound` (in `AArch64Asm.Frame.Proof.GuardCode`) proves that a body it
+accepts has the shape. -/
 
 /-- A part's code in `bodyProg` (an `earlyReturn`'s, the early epilogue). -/
 def partCode (c : CheckedFrameConfig) (pt : FnPart) : Code := (pt.frag (epilogue c false)).prog
@@ -506,8 +509,11 @@ def allNew : List (Kraken.Label × Nat) → Std.TreeSet Kraken.Label compare →
 /-- The tables `guardCheck` builds once for a function: its code as an array (`code`), the
 prologue's length (`n0`), the own indices (`own`, past the prologue), the exits (`exit`, body
 indices), the body-row indices (`body`), the labels defined at own indices (`defs`) and the
-labels of the release checks ending at own indices (`rels`). -/
+labels of the release checks ending at own indices (`rels`), and whether the frame is
+dynamic (`dyn`) and has a record (`record`, as any frame whose body calls). -/
 structure GuardTabs where
+  dyn : Bool
+  record : Bool
   code : Array Directive
   n0 : Nat
   own : Array Bool
@@ -537,19 +543,26 @@ def brTargetOk (i : Nat) : Option ConstExpr → Bool
 
 /-- An instruction's shape at own index `i` (`InstrOk`). -/
 def instrOk (i : Nat) (ins : Instr) : Bool :=
-  decide (∀ r ∈ (Writes.ofInstr ins).xregs, r ≠ .X29) &&
-    if isCall (.instr ins) then isSet T.own (i + 1)
+  (!T.dyn || decide (∀ r ∈ (Writes.ofInstr ins).xregs, r ≠ .X29)) &&
+    if isCall (.instr ins) then T.record && isSet T.own (i + 1)
     else if isBrDir (.instr ins) then true
     else !FnPart.isReturn ins && isSet T.own (i + 1) &&
       T.brTargetOk i (FnPart.branchTarget? ins) &&
-      (!(Writes.ofInstr ins).sp || decide (T.code[i + 1]? = some probeInstr) ||
-        (decide (T.n0 + 4 ≤ i) && (relLabelA T.code i).isSome))
+      (!(Writes.ofInstr ins).sp || T.dyn && (decide (T.code[i + 1]? = some probeInstr) ||
+        (decide (T.n0 + 4 ≤ i) && (relLabelA T.code i).isSome)))
 
 /-- The shape at own index `i` (`RowOk`). -/
 def rowOk (i : Nat) : Bool :=
   match T.code[i]? with
   | some (.label _) => isSet T.own (i + 1)
   | some (.instr ins) => T.instrOk i ins
+  | _ => false
+
+/-- At an exit's index `j`, an instruction other than a call (the epilogue's first,
+`ExitOk`). -/
+def exitOk (j : Nat) : Bool :=
+  match T.code[j]? with
+  | some (.instr ins) => !isCall (.instr ins)
   | _ => false
 
 /-- At own index `i`, a body-row index, or a label followed by an own index (`BodyRows`). -/
@@ -570,30 +583,94 @@ def ownLabels (q : Array Directive) (n0 : Nat) (own : List Nat) : List Kraken.La
     | some (.label l) => some l
     | _ => none
 
-/-- `guardCheck`'s tables for the function `name`. -/
-def guardTabs (c : CheckedFrameConfig) (name : String) (parts : List FnPart)
-    (own : List Nat) (sites : List (Kraken.Label × Nat)) : GuardTabs :=
-  let q := (fnProg c name parts).toArray
+/-- `guardCheck`'s tables for a function of the frame `c`: its code `q`, its exits `ex`, its
+body-row indices `bi`, its own positions `own` and its release checks `sites`. -/
+def guardTabs (c : CheckedFrameConfig) (q : Array Directive) (ex bi own : List Nat)
+    (sites : List (Kraken.Label × Nat)) : GuardTabs :=
   let n0 := (enter c).prog.length
   let blank := Array.replicate (q.size + 1) false
-  { code := q, n0, own := markAll (own.map (n0 + ·)) blank, exit := markAll (exits c parts) blank,
-    body := markAll (bodyIdx c parts) blank, defs := .ofList (ownLabels q n0 own) compare,
+  { dyn := c.cfg.dynamic, record := c.cfg.record, code := q, n0,
+    own := markAll (own.map (n0 + ·)) blank, exit := markAll ex blank, body := markAll bi blank,
+    defs := .ofList (ownLabels q n0 own) compare,
     rels := .ofList (sites.map (·.1)) compare }
 
-/-- **The guard's code check** of a dynamic function `name` with body `parts` (`GuardCode` and
+/-- **The guard's code check from its inputs**: the function's code `q`, its exits `ex`, its
+body-row indices `bi`, its own positions `own` and its `dispatch` parts' declared targets
+`tgts` (`guardCheck`). -/
+def guardCheckOf (c : CheckedFrameConfig) (q : Array Directive) (ex bi own : List Nat)
+    (tgts : List Kraken.Label) : Bool :=
+  let n0 := (enter c).prog.length
+  let sites := relSites q n0 own
+  let T := guardTabs c q ex bi own sites
+  allNew sites {} &&
+    own.all (fun x => (isSet T.exit x || T.rowOk (n0 + x)) && T.rowsOk (n0 + x)) &&
+    tgts.all T.targetOk && ex.all fun x => T.exitOk (n0 + x)
+
+/-! The function's code, own positions and exits with the early epilogue built once (each
+`earlyReturn` would otherwise rebuild it from the geometry): `guardCheck`'s inputs. -/
+
+/-- `bodyProg`, with the early epilogue's code `ep`. -/
+def bodyProgW (ep : Code) : List FnPart → Code
+  | [] => []
+  | .earlyReturn :: ps => ep ++ bodyProgW ep ps
+  | .code f :: ps | .dispatch f _ :: ps | .dynAlloc _ _ _ _ f :: ps
+  | .alloca _ _ _ _ f :: ps | .mark _ f :: ps | .release _ _ f :: ps => f.prog ++ bodyProgW ep ps
+
+/-- `exitsFrom`, with the early epilogue's length `el`. -/
+def exitsW (el : Nat) : Nat → List FnPart → List Nat
+  | k, [] => [k]
+  | k, .earlyReturn :: ps => k :: exitsW el (k + el) ps
+  | k, .code f :: ps | k, .dispatch f _ :: ps | k, .dynAlloc _ _ _ _ f :: ps
+  | k, .alloca _ _ _ _ f :: ps | k, .mark _ f :: ps | k, .release _ _ f :: ps =>
+    exitsW el (k + f.prog.length) ps
+
+/-- `ownPosFrom`, with the early epilogue's length `el`. -/
+def ownPosW (el : Nat) : Nat → List FnPart → List Nat
+  | k, [] => [k]
+  | k, .earlyReturn :: ps => k :: ownPosW el (k + el) ps
+  | k, .code f :: ps | k, .dispatch f _ :: ps | k, .dynAlloc _ _ _ _ f :: ps
+  | k, .alloca _ _ _ _ f :: ps | k, .mark _ f :: ps | k, .release _ _ f :: ps =>
+    List.range' k f.prog.length ++ ownPosW el (k + f.prog.length) ps
+
+theorem bodyProgW_eq (c : CheckedFrameConfig) :
+    ∀ ps, bodyProgW (epilogue c false).prog ps = bodyProg c ps
+  | [] => rfl
+  | p :: ps => by cases p <;> simp only [bodyProgW, bodyProg, bodyProgW_eq c ps]
+
+theorem exitsW_eq (c : CheckedFrameConfig) :
+    ∀ k ps, exitsW (epilogue c false).prog.length k ps = exitsFrom c k ps
+  | _, [] => rfl
+  | k, p :: ps => by cases p <;> simp only [exitsW, exitsFrom, exitsW_eq c _ ps]
+
+theorem ownPosW_eq (c : CheckedFrameConfig) :
+    ∀ k ps, ownPosW (epilogue c false).prog.length k ps = ownPosFrom c k ps
+  | _, [] => rfl
+  | k, p :: ps => by
+    cases p <;> simp only [ownPosW, ownPosFrom, partPos, partCode, FnPart.frag, ownPosW_eq c _ ps,
+      List.singleton_append]
+
+/-- **The guard's code check** of a function `name` with body `parts` (`GuardCode` and
 `BodyRows`, `guardCheck_sound`), in one pass over its code with the tables (`guardTabs`) built
 once: the release checks' labels are distinct; every own position but an exit has its shape
 (`GuardTabs.rowOk`) and is body-row code or a label before an own position
 (`GuardTabs.rowsOk`); and every `dispatch` part's declared target is an own label, no release
-check's (`GuardTabs.targetOk`). -/
+check's (`GuardTabs.targetOk`), each target list read once per part (`FnPart.brTargets`), not
+once per `br`; and every exit is an instruction other than a call (`GuardTabs.exitOk`). The
+code, own positions and exits are built with the early epilogue built once (`bodyProgW`,
+`exitsW`, `ownPosW`), and are `fnProg`'s, `exits`' and `ownPosFrom`'s (`guardCheck_eq`). -/
 def guardCheck (c : CheckedFrameConfig) (name : String) (parts : List FnPart) : Bool :=
-  let own := ownPosFrom c 0 parts
-  let n0 := (enter c).prog.length
-  let sites := relSites (fnProg c name parts).toArray n0 own
-  let T := guardTabs c name parts own sites
-  allNew sites {} &&
-    own.all (fun x => (isSet T.exit x || T.rowOk (n0 + x)) && T.rowsOk (n0 + x)) &&
-    (dispatchBrs c parts).all fun bb => bb.2.all T.targetOk
+  let ep := (epilogue c false).prog
+  let q := (enter c (probeLabel name)).prog ++ (bodyProgW ep parts ++ (epilogue c).prog)
+  guardCheckOf c q.toArray (exitsW ep.length 0 parts) (bodyIdx c parts) (ownPosW ep.length 0 parts)
+    (FnPart.brTargets parts)
+
+/-- **The check reads the function's code, own positions and exits** (`fnProg`, `ownPosFrom`,
+`exits`). -/
+theorem guardCheck_eq (c : CheckedFrameConfig) (name : String) (parts : List FnPart) :
+    guardCheck c name parts = guardCheckOf c (fnProg c name parts).toArray (exits c parts)
+      (bodyIdx c parts) (ownPosFrom c 0 parts) (FnPart.brTargets parts) := by
+  simp only [guardCheck, bodyProgW_eq, fnProg, exits]
+  rw [exitsW_eq, ownPosW_eq]
 
 /-- A checked configuration checks as itself. -/
 theorem FrameConfig.checked_cfg (c : CheckedFrameConfig) : c.cfg.checked = .ok c := by
@@ -627,7 +704,7 @@ def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
   if isOkName name then
     throw s!"Frame.function {name}: the prefix {okPrefix} is reserved for the stack \
       protector's checks"
-  if cfg.dynamic && !guardCheck c name parts then
+  if !guardCheck c name parts then
     throw s!"Frame.function {name}: the body is not in the shape the caller's guard is proved \
       for (Frame.guardCheck)"
   let (body, n) := parts.foldl (init := ((#[] : Array Item), 0)) fun (acc, n) p => match p with
