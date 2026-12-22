@@ -38,10 +38,12 @@ x86-64's `X86Asm.Frame.Dynamic` on AArch64. Every run is an aligned run (`aligne
   what `Frame.dynAlloc` builds (`dynAlloc_ok`) ends with `sp = T` and `dst = D`, only its
   clobbers changed.
 * Marks: `mark_run` (the mark's cell holds `sp`), `release_run` (with the mark `v ≥ sp`,
-  `sp := v`; else to the trap), **`release_trap`** (a mark below `sp` traps with `sp`
-  unchanged: a release never moves `sp` down), `mark_ok` and `release_ok` (what the builders
-  build). **`mark_dynAlloc_release`**: a mark, an allocation and the release leave `sp` and
-  memory as they were but for the mark's cell, `dst` holding the block.
+  `sp := v`; else to the trap), **`release_trap`** (every mark value numerically below `sp`,
+  aligned or not, traps with `sp` unchanged: a release never moves `sp` down; only those
+  marks trap, LIFO liveness being a contract matter for step 21.5a), `mark_ok` and
+  `release_ok` (what the builders build). **`mark_dynAlloc_release`**: a mark, an allocation
+  and the release leave `sp` as it was and memory as it was but for the mark's cell
+  (`storeInt` of the old `sp` there), `dst` holding the block.
 * **`FrameInvD`**, the frame invariant with a dynamic area (`sp` anywhere aligned in the
   callees' reservation below `B`), `FrameInvS.toD` (the body starts with an empty dynamic area)
   and **`FrameInvD.dynAllocProg`** (the allocation keeps it, `sp` at the target, provided the
@@ -267,11 +269,9 @@ theorem dynTarget_toNat (C N : BitVec 64) (k O : Nat) (hA : O ≤ (dynBlock C N 
   omega
 
 /-- **The new `sp` is 16-byte aligned**: the alignment is at least 16, and `O` a multiple of
-16. -/
+16. The subtraction is modular, so this holds even when `O` exceeds the block address. -/
 theorem dynTarget_aligned (C N : BitVec 64) {k O : Nat} (hk4 : 4 ≤ k) (hk : k < 64)
-    (hO16 : O % 16 = 0) (hA : O ≤ (dynBlock C N k).toNat) :
-    (dynTarget C N k O).toNat % 16 = 0 := by
-  rw [dynTarget_toNat C N k O hA]
+    (hO16 : O % 16 = 0) : (dynTarget C N k O).toNat % 16 = 0 := by
   have h := dynBlock_aligned C N hk
   have h16 : (dynBlock C N k).toNat % 16 = 0 := by
     have : 2 ^ k = 2 ^ (k - 4) * 16 := by
@@ -280,7 +280,7 @@ theorem dynTarget_aligned (C N : BitVec 64) {k O : Nat} (hk4 : 4 ≤ k) (hk : k 
     have h' := Nat.mod_mul_left_mod (dynBlock C N k).toNat (2 ^ (k - 4)) 16
     rw [h] at h'
     omega
-  omega
+  exact aligned_sub h16 hO16
 
 /-- The mask operand of `and x16, x16, #-2^k`, as Kraken reads it. -/
 theorem dynMask_operand (k : Nat) : BitVec.ofInt 64 (-(Int64.ofNat (2 ^ k))).toInt = dynMask k :=
@@ -812,7 +812,7 @@ theorem dynAllocProg_run {size : DynSize} {kk O : Nat} {lbl : String} (hkk4 : 4 
   generalize hNv : size.value s.regs = N at hN hA hr h
   have hT := dynTarget_toNat C N kk O hA
   have hBl := dynBlock_le C N kk hN
-  have hT16 := dynTarget_aligned C N hkk4 hkk hO16 hA
+  have hT16 := dynTarget_aligned C N hkk4 hkk hO16
   have hO : O < 2 ^ 64 := by have := (dynBlock C N kk).isLt; omega
   refine dynCheck_run hO (CodeAt.left hc) ha (fun s1 hk1 _ _ hx1 => ?_)
     (fun _ _ hfail => absurd ⟨by rw [hC, hNv]; exact hN, by rw [hC, hNv]; exact hA⟩ hfail)
@@ -924,7 +924,7 @@ theorem dynAllocProg_spec (size : DynSize) (kk O : Nat) (lbl : String)
   refine fragmentSpec_of_run fun s ⟨ha, hC, hNv, hm⟩ => ?_
   have hT := dynTarget_toNat C N kk O hA
   have hBl := dynBlock_le C N kk hN
-  have hT16 := dynTarget_aligned C N hkk4 hkk hO16 hA
+  have hT16 := dynTarget_aligned C N hkk4 hkk hO16
   have hC16 : C.toNat % 16 = 0 := by rw [← hC]; exact ha
   subst hC hNv
   refine dynAllocProg_run hkk4 hkk hO16 (CodeAt.refl _) ha hN hA
@@ -959,20 +959,22 @@ section
 variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
   {post : MachineState → Prop} {s : MachineData} {Rest : Mem 64 → Prop}
 
-/-- `stur src, [x29, #-m]` over an owned cell. -/
+/-- `stur src, [x29, #-m]` over an owned cell: the new memory is the old with the cell
+stored. -/
 theorem sturFp_run {src : XReg} {m : Nat}
     (hk : p[k]? = some (ins (.STUR (xz src) ⟨xs .X29, .int64 (.ofInt (-(m : Int)))⟩)))
     (ha : SpAligned s)
     (hm : s.dmem =⋆ Owned 8 ((s.regs.getXReg .X29).toBitVec - .ofNat 64 m) ⋆ Rest)
-    (h : ∀ mem, (mem =⋆ Cell (s.regs.getXReg src)
-        ((s.regs.getXReg .X29).toBitVec - .ofNat 64 m) ⋆ Rest) →
+    (h : ∀ mem, mem = s.dmem.storeInt ((s.regs.getXReg .X29).toBitVec - .ofNat 64 m) 8
+        (s.regs.getXReg src).toBitVec.toInt →
+      (mem =⋆ Cell (s.regs.getXReg src) ((s.regs.getXReg .X29).toBitVec - .ofNat 64 m) ⋆ Rest) →
       ARun R p post ⟨{ s with dmem := mem }, p.toExecutable.addrOf (k + 1)⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
   obtain ⟨bs, hl, hm⟩ := Owned.elim hm
   rw [← addr_fp_below] at hm h
   refine alignedStep_at hk ha
     (fun _ _ _ => Interp.stur (b := .reg .X29) (w := .W64) (bs := bs) (xz src)
-      (fun h => absurd h (by simp)) hm hl) (h _ ?_)
+      (fun h => absurd h (by simp)) hm hl) (h _ (by simp [xz]) ?_)
   have := Mem.storeInt_sep _ 8 bs _ s.dmem ⟨hm, hl⟩ ((s.regs.getRegOrZr (xz src)).toInt)
   simpa [Cell, xz, BitVec.setWidth_eq] using this
 
@@ -990,14 +992,21 @@ theorem ldurFp_run {dst : XReg} {m : Nat} {v : UInt64}
       (fun h => absurd h (by simp)) hm (Int.toBytes_length _ _)) ?_
   simpa [xz, load_cell] using h
 
-/-- `str src, [x17]` over an owned cell. -/
+/-- `str src, [x17]` over an owned cell: the new memory is the old with the cell stored. -/
 theorem strX17_run {src : XReg} (hk : p[k]? = some (ins (.STR (xz src) x17Addr)))
     (ha : SpAligned s) (hm : s.dmem =⋆ Owned 8 (s.regs.getXReg .X17).toBitVec ⋆ Rest)
-    (h : ∀ mem, (mem =⋆ Cell (s.regs.getXReg src) (s.regs.getXReg .X17).toBitVec ⋆ Rest) →
+    (h : ∀ mem, mem = s.dmem.storeInt (s.regs.getXReg .X17).toBitVec 8
+        (s.regs.getXReg src).toBitVec.toInt →
+      (mem =⋆ Cell (s.regs.getXReg src) (s.regs.getXReg .X17).toBitVec ⋆ Rest) →
       ARun R p post ⟨{ s with dmem := mem }, p.toExecutable.addrOf (k + 1)⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine str_run (b := .reg .X17) (c := 0) (i := none) hk ha (by simpa using hm) fun mem hm' => ?_
-  exact h mem (by simpa [Cell, xz, BitVec.setWidth_eq] using hm')
+  obtain ⟨bs, hl, hm⟩ := Owned.elim (show s.dmem =⋆ Owned 8 (immAddr s.regs (.reg .X17) 0 none)
+    ⋆ Rest by simpa using hm)
+  refine alignedStep_at hk ha
+    (fun _ _ _ => Interp.str (b := .reg .X17) (w := .W64) (bs := bs) (xz src) none
+      (fun h => absurd h (by simp)) hm hl) (h _ (by simp [xz]) ?_)
+  have := Mem.storeInt_sep _ 8 bs _ s.dmem ⟨hm, hl⟩ ((s.regs.getRegOrZr (xz src)).toInt)
+  simpa [Cell, xz, BitVec.setWidth_eq] using this
 
 /-- `ldr dst, [x17]` of a cell. -/
 theorem ldrX17_run {dst : XReg} {v : UInt64}
@@ -1025,11 +1034,13 @@ theorem fpBelowX17_run {m : Nat} (hc : CodeAt p k (fpBelowX17 m)) (ha : SpAligne
   exact arun_idx h (by simp [fpBelowX17, Nat.add_assoc])
 
 /-- **A mark** (`markProg m`, `A = x29 − m`): over an owned cell at `A`, the cell then holds
-`sp`; only `x16` and `x17` change otherwise. -/
+`sp` (the new memory is the old with `sp` stored at `A`); only `x16` and `x17` change
+otherwise. -/
 theorem mark_run {m : Nat} {A : BitVec 64} {F : Mem 64 → Prop} (hc : CodeAt p k (markProg m))
     (ha : SpAligned s) (hA : (s.regs.getXReg .X29).toBitVec - .ofNat 64 m = A)
     (hm : s.dmem =⋆ Owned 8 A ⋆ F)
     (h : ∀ s', markClobbers.Agree s s' → s'.unknownMem = s.unknownMem → SpAligned s' →
+      s'.dmem = s.dmem.storeInt A 8 s.regs.SP.toBitVec.toInt →
       (s'.dmem =⋆ Cell s.regs.SP A ⋆ F) →
       ARun R p post ⟨s', p.toExecutable.addrOf (k + (markProg m).length)⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
@@ -1046,8 +1057,8 @@ theorem mark_run {m : Nat} {A : BitVec 64} {F : Mem 64 → Prop} (hc : CodeAt p 
   split at hc'
   · rename_i hm256
     simp only [hm256, ↓reduceIte, List.length_singleton] at h
-    refine sturFp_run (CodeAt.head hc') ha1 (by simpa [hA] using hm) fun mem hmem => ?_
-    refine h _ hk1.2 rfl (by simpa [SpAligned] using ha) ?_
+    refine sturFp_run (CodeAt.head hc') ha1 (by simpa [hA] using hm) fun mem hst hmem => ?_
+    refine h _ hk1.2 rfl (by simpa [SpAligned] using ha) (by simpa [hA] using hst) ?_
     simpa [hA] using hmem
   · rename_i hm256
     simp only [hm256, ↓reduceIte, List.length_append, List.length_singleton] at h
@@ -1055,17 +1066,19 @@ theorem mark_run {m : Nat} {A : BitVec 64} {F : Mem 64 → Prop} (hc : CodeAt p 
     have hk2 := hk1.setXReg (r := .X17) (by simp [markClobbers])
       ((s.regs.getXReg .X29).toBitVec - .ofNat 64 m)
     refine strX17_run (CodeAt.head (CodeAt.right hc')) (spAligned_setXReg ha1 _ _)
-      (by simpa [hA] using hm) fun mem hmem => ?_
-    refine arun_idx (h _ hk2.2 rfl (by simpa [SpAligned] using ha) ?_) (by omega)
+      (by simpa [hA] using hm) fun mem hst hmem => ?_
+    refine arun_idx (h _ hk2.2 rfl (by simpa [SpAligned] using ha) (by simpa [hA] using hst) ?_)
+      (by omega)
     simpa [hA] using hmem
 
-/-- **A release's run** (`releaseProg m lbl`, `A = x29 − m` holding `v`, a multiple of 16):
-with `sp ≤ v`, on to the end with `sp = v`; otherwise (a mark below `sp`) to the trap's `brk`
-(at `relTrapIdx m`) with `sp` unchanged. Memory is unchanged either way. -/
+/-- **A release's run** (`releaseProg m lbl`, `A = x29 − m` holding `v`): with `sp ≤ v` (and
+then `v` a multiple of 16), on to the end with `sp = v`; otherwise (`v` numerically below `sp`,
+whatever its alignment) to the trap's `brk` (at `relTrapIdx m`) with `sp` unchanged. Memory is
+unchanged either way. -/
 theorem release_run {m : Nat} {lbl : String} {A : BitVec 64} {v : UInt64} {F : Mem 64 → Prop}
     (hc : CodeAt p k (releaseProg m lbl)) (ha : SpAligned s)
     (hA : (s.regs.getXReg .X29).toBitVec - .ofNat 64 m = A) (hm : s.dmem =⋆ Cell v A ⋆ F)
-    (hv16 : v.toBitVec.toNat % 16 = 0)
+    (hv16 : s.regs.SP.toBitVec.toNat ≤ v.toBitVec.toNat → v.toBitVec.toNat % 16 = 0)
     (hok : s.regs.SP.toBitVec.toNat ≤ v.toBitVec.toNat → ∀ s', OnlyChanges releaseClobbers s s' →
       SpAligned s' → s'.regs.SP = v →
       ARun R p post ⟨s', p.toExecutable.addrOf (k + (releaseProg m lbl).length)⟩)
@@ -1096,7 +1109,7 @@ theorem release_run {m : Nat} {lbl : String} {A : BitVec 64} {v : UInt64} {F : M
       simp only [xs, spReg, setRegOrSp_low_sp, getRegOrSp_low_reg, Bool.false_eq_true,
         ↓reduceIte, BitVec.setWidth_eq, BitVec.add_zero, hx1, UInt64.ofBitVec_toBitVec]
       refine arun_idx (hok hls _ ((hk2.mono (by simp [Clobbers.Sub, releaseClobbers])).setSp rfl
-        v) hv16 rfl) (by simp [releaseProg]; omega)
+        v) (hv16 hls) rfl) (by simp [releaseProg]; omega)
     · rw [ls_subs, decide_eq_false_iff_not, Nat.not_le] at hls
       exact arun_idx (htrap hls _ hk2) (by simp [relTrapIdx]; omega)
   unfold releaseProg at hc
@@ -1124,17 +1137,19 @@ theorem relTrap_brk {m : Nat} {lbl : String} (hc : CodeAt p k (releaseProg m lbl
   rw [← this, relTrapIdx]
   congr 1
 
-/-- **A release of a mark below `sp` traps** (`release_trap`, decision 45 Q8 a): it runs to its
-`brk` (`relTrap_brk`) with `sp`, memory and every register but `x16` and `x17` unchanged, so a
-release never moves `sp` down. Releasing an outer mark retires the inner ones (marks are LIFO):
-each is below the restored `sp` unless nothing was allocated between them. -/
+/-- **A release of a mark below `sp` traps** (`release_trap`, decision 45 Q8 a): for every mark
+value `v` numerically below `sp`, aligned or not, it runs to its `brk` (`relTrap_brk`) with
+`sp`, memory and every register but `x16` and `x17` unchanged, so a release never moves `sp`
+down. Only such marks trap: a stale mark at or above `sp` (say an inner mark whose block was
+empty, after an outer release) is accepted, and keeping marks LIFO-live is a contract matter,
+deferred to step 21.5a. -/
 theorem release_trap {m : Nat} {lbl : String} {A : BitVec 64} {v : UInt64} {F : Mem 64 → Prop}
     (hc : CodeAt p k (releaseProg m lbl)) (ha : SpAligned s)
     (hA : (s.regs.getXReg .X29).toBitVec - .ofNat 64 m = A) (hm : s.dmem =⋆ Cell v A ⋆ F)
-    (hv16 : v.toBitVec.toNat % 16 = 0) (hlt : v.toBitVec.toNat < s.regs.SP.toBitVec.toNat) :
+    (hlt : v.toBitVec.toNat < s.regs.SP.toBitVec.toNat) :
     ARun R p (fun st => st.pc = p.toExecutable.addrOf (k + relTrapIdx m) ∧
       OnlyChanges { xregs := [.X16, .X17], nzcv := true } s st.data) ⟨s, p.toExecutable.addrOf k⟩ :=
-  release_run hc ha hA hm hv16 (fun hle => absurd hle (by omega))
+  release_run hc ha hA hm (fun hle => absurd hle (by omega)) (fun hle => absurd hle (by omega))
     (fun _ _ hk => .done _ ⟨rfl, hk⟩)
 
 end
@@ -1142,9 +1157,9 @@ end
 /-! ## Mark, allocate, release -/
 
 /-- **`mark_dynAlloc_release`**: a mark, an allocation (with its result in `dst`) and the
-release of the mark, from `sp = C`: the mark's cell (at `A = x29 − m`) then holds `C`, `sp` is
-back at `C`, `dst` holds the block, memory is otherwise unchanged, and only `x16`, `x17`, `dst`
-and NZCV changed. -/
+release of the mark, from `sp = C`: the final memory is the initial one with `C` stored in the
+mark's cell (at `A = x29 − m`) and nothing else changed, `sp` is back at `C`, `dst` holds the
+block, and only `x16`, `x17`, `dst` and NZCV changed. -/
 theorem mark_dynAlloc_release (m : Nat) (size : DynSize) (kk O : Nat) (lbl lbl' : String)
     (dst : XReg) [WellFormedLayout (markProg m ++ (dynAllocProg size kk O lbl ++
       (dynResult O dst ++ releaseProg m lbl')))]
@@ -1161,6 +1176,7 @@ theorem mark_dynAlloc_release (m : Nat) (size : DynSize) (kk O : Nat) (lbl lbl' 
       (fun s s' => Clobbers.Agree { xregs := [.X16, .X17, dst], nzcv := true } s s' ∧
         s'.unknownMem = s.unknownMem ∧ SpAligned s' ∧
         (s'.regs.getXReg dst).toBitVec = dynBlock C N kk ∧
+        s'.dmem = s.dmem.storeInt A 8 C.toInt ∧
         (s'.dmem =⋆ Cell s.regs.SP A ⋆ (Reserve d C ⋆ F))) := by
   refine fragmentSpec_of_run fun s ⟨ha, hC, hNv, hAo, hm⟩ => ?_
   generalize hP : markProg m ++ (dynAllocProg size kk O lbl ++
@@ -1173,12 +1189,12 @@ theorem mark_dynAlloc_release (m : Nat) (size : DynSize) (kk O : Nat) (lbl lbl' 
   have hc4 := CodeAt.right (CodeAt.right (CodeAt.right hc))
   have hT := dynTarget_toNat C N kk O hA
   have hBl := dynBlock_le C N kk hN
-  have hT16 := dynTarget_aligned C N hkk4 hkk hO16 hA
+  have hT16 := dynTarget_aligned C N hkk4 hkk hO16
   have hC16 : C.toNat % 16 = 0 := by rw [← hC]; exact ha
   have hlen : P.length = (markProg m).length + ((dynAllocProg size kk O lbl).length +
       ((dynResult O dst).length + (releaseProg m lbl').length)) := by rw [← hP]; simp
   -- the mark
-  refine mark_run hc1 ha hAo hm fun s1 hg1 hu1 ha1 hm1 => ?_
+  refine mark_run hc1 ha hAo hm fun s1 hg1 hu1 ha1 hst1 hm1 => ?_
   have hsp1 : s1.regs.SP = s.regs.SP := hg1.2.1 rfl
   have h29 : s1.regs.getXReg .X29 = s.regs.getXReg .X29 := hg1.1 _ (by simp [markClobbers])
   have hNv1 : size.value s1.regs = N := by
@@ -1207,9 +1223,9 @@ theorem mark_dynAlloc_release (m : Nat) (size : DynSize) (kk O : Nat) (lbl lbl' 
     rw [hk3.xreg_eq (by simp; exact Ne.symm hdst29), hk2.xreg_eq (by simp [dynAllocClobbers]), h29]
   have hdm3 : s3.dmem = s1.dmem := hk3.dmem_eq.trans hk2.dmem_eq
   -- the release
-  refine release_run (v := s.regs.SP) hc4 ha3 (by rw [h293, hAo]) (by rw [hdm3]; exact hm1) ha
-    (fun _ s4 hk4 ha4 hsp4 => ?_) (fun hlt => absurd hlt (by rw [hsp3, hC]; omega))
-  refine .done _ ⟨?_, ?_, ?_, ha4, ?_, ?_⟩
+  refine release_run (v := s.regs.SP) hc4 ha3 (by rw [h293, hAo]) (by rw [hdm3]; exact hm1)
+    (fun _ => ha) (fun _ s4 hk4 ha4 hsp4 => ?_) (fun hlt => absurd hlt (by rw [hsp3, hC]; omega))
+  refine .done _ ⟨?_, ?_, ?_, ha4, ?_, ?_, ?_⟩
   · show P.toExecutable.addrOf _ = P.toExecutable.addrOf P.length
     rw [hlen]; congr 1; omega
   · have hAg := ((hg1.trans hk2.2).trans hk3.2).trans hk4.2
@@ -1225,6 +1241,8 @@ theorem mark_dynAlloc_release (m : Nat) (size : DynSize) (kk O : Nat) (lbl lbl' 
     rw [unknownMem_of_memory hk4.1, unknownMem_of_memory hk3.1, unknownMem_of_memory hk2.1, hu1]
   · show (s4.regs.getXReg dst).toBitVec = _
     rw [hk4.xreg_eq (by simp [releaseClobbers]; exact hdst), hd3]
+  · show s4.dmem = _
+    rw [hk4.dmem_eq, hdm3, hst1, hC]
   · show (Cell s.regs.SP A ⋆ (Reserve d C ⋆ F)) s4.dmem
     rw [hk4.dmem_eq, hdm3]; exact hm1
 
@@ -1299,7 +1317,7 @@ theorem FrameInvD.dynAllocProg (cfg : FrameConfig) (e : Nat) (S R : Mem 64 → P
   generalize hB : (geometry cfg).bodySp t.regs.SP.toBitVec = B at *
   have hT := dynTarget_toNat C N kk O hA
   have hBl := dynBlock_le C N kk hN
-  have hT16 := dynTarget_aligned C N hkk4 hkk hO16 hA
+  have hT16 := dynTarget_aligned C N hkk4 hkk hO16
   have hC16 : C.toNat % 16 = 0 := by rw [← hC]; exact ha
   rw [hC] at hlo hhi
   have hm' : s.dmem =⋆ Reserve e B ⋆ (FrameParts cfg ra t ⋆
@@ -1407,7 +1425,7 @@ theorem dynAlloc_spec {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : S
       dynResult cfg.outPad dst) := hprog ▸ CodeAt.refl _
   have hT := dynTarget_toNat C N _ _ hA
   have hBl := dynBlock_le C N (max 4 la) hN
-  have hT16 := dynTarget_aligned C N (Nat.le_max_left 4 la) hkk hO16 hA
+  have hT16 := dynTarget_aligned C N (Nat.le_max_left 4 la) hkk hO16
   have hC16 : C.toNat % 16 = 0 := by rw [← hC]; exact ha
   subst hC hNv
   refine dynAllocProg_run (Nat.le_max_left 4 la) hkk hO16 (CodeAt.left hc) ha hN hA

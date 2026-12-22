@@ -92,7 +92,8 @@ def refused (r : Except String Fragment) : Bool := r matches .error _
 #guard refused (dynAlloc dyn (.reg .X16) .X1 ".L") && refused (dynAlloc dyn (.reg .X17) .X1 ".L")
 #guard refused (dynAlloc dyn (.imm (2 ^ 31)) .X1 ".L")
 #guard !refused (dynAlloc dyn (.imm (2 ^ 31 - 1)) .X1 ".L")
-#guard refused (dynAlloc dyn (.reg .X0) .X1 ".L" 13) && !refused (dynAlloc dyn (.reg .X0) .X1 ".L" 12)
+#guard refused (dynAlloc dyn (.reg .X0) .X1 ".L" 13) &&
+  !refused (dynAlloc dyn (.reg .X0) .X1 ".L" 12)
 #guard refused (alloca dyn (.reg .X0) .X1 ".L")
 #guard !refused (alloca { dyn with alloca := true } (.reg .X0) .X1 ".L")
 -- The destination may be the size register.
@@ -197,10 +198,10 @@ def probeSpans (as : List Nat) : List Span := as.map fun a => (a, a + 8)
 /-- The allocation of `N` (in `x0`, or a constant) at alignment `2^k` in `cfg`, from `sp = C`:
 it ends with `sp = T`, `x1 = D`, having read exactly the probes, written nothing, and changed
 nothing outside its clobbers. -/
-def allocRuns (cfg : FrameConfig) (C N k : Nat) (imm : Bool) : Bool :=
+def allocRuns (cfg : FrameConfig) (C N k : Nat) (imm : Bool) (dst : XReg := .X1) : Bool :=
   let O := (geometry cfg).outPad
   let size : DynSize := if imm then .imm N else .reg .X0
-  match dynAlloc cfg size .X1 ".Ld" k with
+  match dynAlloc cfg size dst ".Ld" k with
   | .error _ => false
   | .ok f =>
     let kk := max 4 k
@@ -209,7 +210,7 @@ def allocRuns (cfg : FrameConfig) (C N k : Nat) (imm : Bool) : Bool :=
     match runTo f.prog s f.prog.length with
     | .error _ => false
     | .ok (s', rs, ws) =>
-      s'.regs.SP.toNat == T && (s'.regs.getXReg .X1).toNat == block C N kk &&
+      s'.regs.SP.toNat == T && (s'.regs.getXReg dst).toNat == block C N kk &&
       rs == probeSpans (dynProbeAddrs C (C - T)) && ws.isEmpty && s'.dmem == s.dmem &&
       A64AgreeParts.agrees f.clobbers s s'
 
@@ -222,6 +223,11 @@ def C0 : Nat := 0x1000000
 -- An `sp` that is not page-aligned, and the outgoing area of more than 4 KiB.
 #guard [0, 1, 100, 4096, 9000].all fun N => [0, 12].all fun k =>
   allocRuns dyn (C0 + 0x7f0) N k false && allocRuns dynBig (C0 + 0x7f0) N k true
+-- The destination is the size register (`x0`): the size is consumed before the result is
+-- written, also by the large outgoing area's `movz x0, #O; add x0, sp, x0, uxtx`.
+#guard [0, 1, 100, 4096, 9000].all fun N => [0, 12].all fun k =>
+  allocRuns dyn C0 N k false .X0 && allocRuns dynBig C0 N k false .X0 &&
+  allocRuns dynBig (C0 + 0x7f0) N k false .X0
 -- A zero distance: nothing allocated, nothing probed (`sp` already at the target).
 #guard match dynAlloc { dynamic := true } (.reg .X0) .X1 ".Ld" with
   | .ok f => match runTo f.prog (init C0 0 C0) f.prog.length with
@@ -290,7 +296,9 @@ def releaseFrom (cfg : FrameConfig) (i C v : Nat) (stop : Nat → Nat) :
   match releaseFrom cfg 0 C0 v id with
   | .ok (s', _, ws) => s'.regs.SP.toNat == v && ws.isEmpty
   | .error _ => false
-#guard [dyn, dynBig].all fun cfg => [C0 - 16, C0 - 0x10000, 0].all fun v =>
+-- Every value below `sp` traps, aligned or not.
+#guard [dyn, dynBig].all fun cfg =>
+  [C0 - 16, C0 - 1, C0 - 0x10000, C0 - 0x10008 + 1, 0, 1].all fun v =>
   let idx := relTrapIdx ((geometry cfg).markFromFp 0)
   (match release cfg 0 ".Lr" with
     | .ok r => r.prog[idx]? == some trapInstr

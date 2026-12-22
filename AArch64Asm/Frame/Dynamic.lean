@@ -75,8 +75,10 @@ slot, of a dynamic frame without `alloca`; it is addressed from `x29`, `m` bytes
   mov  sp, x16
 ```
 
-so a release never moves `sp` down (decision 45, Q8 a): a mark below the current `sp` (a retired
-one, as releasing an outer mark retires every inner one: marks are LIFO) traps. The check is
+so a release never moves `sp` down (decision 45, Q8 a): only a mark numerically below the
+current `sp` traps. A stale mark at or above `sp` is accepted (an inner mark whose block was
+empty holds the same address as the outer one), so keeping marks LIFO-live is a contract
+matter, deferred to step 21.5a. The check is
 `cmp sp, x16`, the operand order that encodes (`as` 2.46 refuses `cmp x16, sp`).
 -/
 

@@ -2715,7 +2715,9 @@ this library at `076f3f98` (the milestone-13 split):
     outgoing-argument slot, no `alloca`), addressed `markFromFp i` below `x29` (`stur`, or
     through `x17` beyond 256 bytes). `Frame.release cfg i lbl` loads it and traps unless
     `sp ≤ mark` (`cmp sp, x16; b.ls ok; brk`), then `mov sp, x16`: a release never moves `sp`
-    down (decision 45, Q8 a; `release_trap`), so releasing a retired (inner) mark traps.
+    down (decision 45, Q8 a; `release_trap`). Only marks numerically below `sp` trap; a stale
+    mark at or above `sp` is accepted (an inner mark after an empty allocation holds the outer
+    one's address), so enforcing LIFO liveness is a contract matter, deferred to 21.5a.
   - The builders take a `FrameConfig` and check the dynamic area and the layout themselves:
     `FrameConfig.check` still refuses dynamic frames, and the `FnPart`s that place these blocks
     in a body, with the frame invariant's ownership split, are 21.5a's. `FrameInvD` here is
