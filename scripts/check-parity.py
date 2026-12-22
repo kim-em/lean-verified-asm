@@ -9,7 +9,8 @@ Reads the parity table `tests/parity.txt` and checks, against the built librarie
   `module` sees it after `public import X86Asm` or `public import AArch64Asm`, and is declared
   in the module the table gives, for both architectures (`X86Asm.NAME` and `AArch64Asm.NAME`; a
   core name must be exported by both), or for the one architecture a row marks
-  architecture-specific (`only ARCH: REASON`), the other umbrella then not exporting it;
+  architecture-specific (`only ARCH: REASON`), the other umbrella then not exporting it (a core
+  name too, from a core module only ARCH's umbrella imports);
 * the two printed signatures agree once the architecture namespaces are normalised away, or
   else the row lists the allowed difference (`differs: REASON`);
 * the printed signature (and constructors, and a type abbreviation's definition) is the one the
@@ -24,7 +25,8 @@ Kraken's directive list `Kraken.Program` stays apart from the sectioned `Program
 
 Table format: `#` starts a comment line. A row starts with `== NAME`; its lines are
   x86_64 MODULE | aarch64 MODULE   the declaring module (NAME relative to the namespace)
-  core MODULE                      a core entry point (NAME absolute), shared by both
+  core MODULE                      a core entry point (NAME absolute), shared by both, or
+                                   with `only ARCH`, exported by ARCH's umbrella alone
   only ARCH: REASON                the entry point exists for ARCH alone, because REASON
   differs: REASON                  the signatures may differ, because REASON
   type SIG | ctor C SIG | value V  the normalised printed signature, each constructor, and a
@@ -161,7 +163,8 @@ def query(umbrella, names):
 
 def check(rows, decls):
     """The errors of the table `rows` against the declarations `decls`: for each architecture,
-    what its umbrella exports (`query`). A core row's name must be exported by both."""
+    what its umbrella exports (`query`). A core row's name must be exported by both, or with
+    `only ARCH` by ARCH's alone."""
     errs = []
     seen = set()
     resolved = {}  # (arch, declaration) -> the first row that checks it
@@ -175,11 +178,18 @@ def check(rows, decls):
             errs.append(f"{where}: a per-architecture name (`name@ARCH`) outside a two-architecture "
                         f"`differs:` row")
         if "core" in r.modules:
-            if set(r.modules) != {"core"} or r.only or r.differs:
+            if set(r.modules) != {"core"} or r.differs:
                 errs.append(f"{where}: a core row has its one module only")
                 continue
-            arches = list(ARCHS)
             names = {a: r.name for a in ARCHS}
+            arches = list(ARCHS)
+            if r.only:
+                arch, _ = r.only
+                other = [a for a in ARCHS if a != arch][0]
+                arches = [arch]
+                if decls[other].get(r.name) is not None:
+                    errs.append(f"{where}: marked `only {arch}`, but {ARCHS[other]} exports "
+                                f"{r.name}: drop the mark")
             mods = {a: r.modules["core"] for a in ARCHS}
         else:
             listed = [a for a in ARCHS if a in r.modules]
@@ -269,6 +279,10 @@ def mutations(lines):
     sub("a stale difference", r"^(== Frame\.function\n)", r"\1differs: none\n")
     sub("a per-architecture name wrong", r"^name@aarch64 Terminal$", "name@aarch64 Builtin.Terminal")
     sub("a per-architecture name removed", r"^name@aarch64 Terminal\n", "")
+    sub("a stale mark on a core row (X86Asm exports the name)",
+        r"^(== VerifiedAsm\.Atomic\.Order\ncore .*\n)", r"\1only aarch64: none\n")
+    sub("a core row's mark removed (X86Asm does not export the name)",
+        r"^(== VerifiedAsm\.Writes\.performed\ncore .*\n)only aarch64: .*\n", r"\1")
     sub("a per-architecture name pointing at another row's declaration",
         r"^(== Builtin\.clz\nx86_64 .*\naarch64 .*\n)", r"\1name@aarch64 Builtin.ctz\n")
     return out

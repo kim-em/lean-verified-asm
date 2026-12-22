@@ -782,4 +782,27 @@ example : (match AArch64Asm.Tls.address .pic [] "x" .X10 .X11 with
 example : (AArch64Asm.Tls.access .pic [] "x" .X10 .X11).code[3]? =
     some (AArch64Asm.Emit.blrTlsdesc "x" .X1) := rfl
 
+/-! ### AArch64: the blocks' write matrices (step 20.22)
+
+The raw-effect rows are AArch64's alone (`tests/parity.txt`, "Atomics: the blocks' writes").
+The difference they record that a downstream module can decide: x86-64's `cmpxchg` never fails
+spuriously, while AArch64's narrow weak compare-exchange off `lse` has a spurious exit in its
+write matrix; on `lse`, and at 16 bytes, where a failed `stxp` is retried, it has none. -/
+
+example : AArch64Asm.Atomic.Mapping.spuriousExit =
+    { log := [.slot], mon := .opened, res := some false, z := some true } := rfl
+example : AArch64Asm.Atomic.Mapping.spuriousExit ∈ AArch64Asm.Atomic.Effects.rowMatrix .baseline
+    (.compareExchange .b4 true .seqCst .seqCst .X0 .X1 .X2 .X3 .X4 .X5 .X6 ".Lr" ".Lf" ".Ld") := by
+  decide
+example : AArch64Asm.Atomic.Mapping.spuriousExit ∉ AArch64Asm.Atomic.Effects.rowMatrix
+    { lse := true }
+    (.compareExchange .b4 true .seqCst .seqCst .X0 .X1 .X2 .X3 .X4 .X5 .X6 ".Lr" ".Lf" ".Ld") := by
+  decide
+example : AArch64Asm.Atomic.Mapping.spuriousExit ∉ AArch64Asm.Atomic.Effects.rowMatrix .baseline
+    (.compareExchange16 true .seqCst .seqCst .X0 .X1 ⟨.X2, .X3⟩ ⟨.X4, .X5⟩ ⟨.X6, .X7⟩ ⟨.X8, .X9⟩
+      .X10 .X11 ".Lr" ".Ld") := by
+  decide
+-- A 16-byte slot is written as its two halves, low first.
+example : AArch64Asm.Atomic.Mapping.slotWrs ⟨true, true, .wide⟩ = [.slotLo, .slotHi] := rfl
+
 end ParityUse
