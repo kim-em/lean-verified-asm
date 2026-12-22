@@ -494,6 +494,36 @@ theorem nodes_casW_match {ord : AtomicOrder} {c n a : XReg}
         BitVec.setWidth_setWidth_of_le]
       all_goals rfl
 
+/-- **The compare-and-swap's mismatch paths** are its two write-back choices. -/
+theorem nodes_casW_mismatch {ord : AtomicOrder} {c n a : XReg}
+    (hal : Aligned (xval s a) w.mem.bytes) (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F)
+    (hnw : (xval s a).toNat + w.mem.bytes < 2 ^ 64) {o : Outcome MachineData}
+    (h : Writes.Path (T L R (casW w ord c n a) s q pc') ns o) :
+    let sp := spanOf (xval s a) w.mem.bytes
+    (v ≠ low w (xval s c) → ns = [.exec, .read sp, .write sp, .read sp, .choice, .write sp] ∨
+      ns = [.exec, .read sp, .write sp, .read sp, .choice]) := by
+  intro sp hv
+  rcases nodes_casW hal hm hnw h with h' | h' | h'
+  · exfalso
+    apply hv
+    cases w <;>
+    · simp only [casW, Emit.ins, T, Directive.interp, Instr.interp, Operation.interp] at h
+      erw [interpCAS_raw (eval_baseOf s a) baseOf_sp hal hm (cell_len _ v)] at h
+      simp only [require_access_eq hnw, path_exec_iff, path_read_iff, path_write_iff] at h
+      obtain ⟨_, hns, _, rfl, _, rfl, _, rfl, h⟩ := h
+      split at h
+      · rename_i hc
+        rw [cell_val] at hc
+        rw [hc]
+        simp [reg, BitVec.take, low, xval, extractLsb'_zero_eq_setWidth,
+          BitVec.setWidth_setWidth_of_le]
+        all_goals rfl
+      · obtain ⟨b, ns', rfl, -⟩ := path_undefined_iff.mp h
+        rw [h'] at hns
+        simp at hns
+  · exact .inl h'
+  · exact .inr h'
+
 /-- **The compare-and-swap's paths exist** (the converse of `nodes_casW`): on a match, the
 write path; on a mismatch, the paths with and without write-back. -/
 theorem casW_paths {ord : AtomicOrder} {c n a : XReg}
@@ -715,6 +745,39 @@ theorem nodes_caspIns_match {ord : AtomicOrder} {c n : Pair} {a : XReg} {v : Bit
     subst hv
     simp only [lo, hi] at e1 e2
     simp [reg, pval, xval, e1, e2]
+
+/-- **The pair compare-and-swap's mismatch paths** are its two write-back choices. -/
+theorem nodes_caspIns_mismatch {ord : AtomicOrder} {c n : Pair} {a : XReg} {v : BitVec 128}
+    (hal : Aligned (xval s a) 16) (hm : s.dmem =⋆ Cell .W128 (xval s a) v ⋆ F)
+    (hnw : (xval s a).toNat + 16 < 2 ^ 64) {o : Outcome MachineData}
+    (h : Writes.Path (T L R (caspIns ord c n a) s q pc') ns o) :
+    let sp := spanOf (xval s a) 16
+    v ≠ pval s c → ns = [.exec, .read sp, .write sp, .read sp, .choice, .write sp] ∨
+      ns = [.exec, .read sp, .write sp, .read sp, .choice] := by
+  intro sp hv
+  rcases nodes_caspIns hal hm hnw h with h' | h' | h'
+  · exfalso
+    apply hv
+    simp only [caspIns, Emit.ins, T, Directive.interp, Instr.interp, Operation.interp,
+      BaseAddrExpr.interpCASP] at h
+    erw [interpAtomic_raw (eval_baseOf s a) baseOf_sp hal, load_sep _ _ _ _ _ _ hm
+      (cell_len .W128 v)] at h
+    simp only [require_access_eq hnw, path_exec_iff, path_read_iff, path_write_iff] at h
+    obtain ⟨_, hns, _, rfl, _, rfl, _, rfl, h⟩ := h
+    split at h
+    · rename_i hc
+      rw [cell_val] at hc
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      obtain ⟨h₁, h₂⟩ := hc
+      have hl : lo v = xval s c.lo := by simpa [reg, xval] using h₁
+      have hh : hi v = xval s c.hi := by simpa [reg, xval] using h₂
+      rw [← pair_hi_lo v, hl, hh]
+    · simp only [writeFailedCAS] at h
+      obtain ⟨b, ns', rfl, -⟩ := path_undefined_iff.mp h
+      rw [h'] at hns
+      simp at hns
+  · exact .inl h'
+  · exact .inr h'
 
 /-- **The pair compare-and-swap's paths exist** (the converse of `nodes_caspIns`): on a
 match, the write path; on a mismatch, the paths with and without write-back. -/
