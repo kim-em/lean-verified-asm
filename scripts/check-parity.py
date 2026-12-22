@@ -25,8 +25,9 @@ Kraken's directive list `Kraken.Program` stays apart from the sectioned `Program
 
 Table format: `#` starts a comment line. A row starts with `== NAME`; its lines are
   x86_64 MODULE | aarch64 MODULE   the declaring module (NAME relative to the namespace)
-  core MODULE                      a core entry point (NAME absolute), shared by both, or
-                                   with `only ARCH`, exported by ARCH's umbrella alone
+  core MODULE                      a core entry point (NAME absolute, `VerifiedAsm.*`, of a
+                                   `VerifiedAsm.*` module), shared by both, or with
+                                   `only ARCH`, exported by ARCH's umbrella alone
   only ARCH: REASON                the entry point exists for ARCH alone, because REASON
   differs: REASON                  the signatures may differ, because REASON
   type SIG | ctor C SIG | value V  the normalised printed signature, each constructor, and a
@@ -193,6 +194,13 @@ def check(rows, decls):
             if set(r.modules) != {"core"} or r.differs:
                 errs.append(f"{where}: a core row has its one module only")
                 continue
+            # A core row names a core declaration: an architecture's own goes through the
+            # counterpart check, its name relative to the architecture's namespace.
+            if not (r.modules["core"].startswith("VerifiedAsm.")
+                    and r.name.startswith("VerifiedAsm.")):
+                errs.append(f"{where}: a core row names a `VerifiedAsm.*` declaration of a "
+                            f"`VerifiedAsm.*` module")
+                continue
             names = {a: r.name for a in ARCHS}
             arches = list(ARCHS)
             if r.only:
@@ -298,6 +306,13 @@ def mutations(lines):
     sub("a second, conflicting mark on a core row",
         r"^(== VerifiedAsm\.Writes\.performed\ncore .*\n)(only aarch64: )",
         r"\1only x86_64: stale duplicate\n\2")
+    sub("an architecture's entry point as a core row",
+        r"^== Frame\.function\nx86_64 .*\naarch64 .*\n",
+        "== AArch64Asm.Frame.function\ncore     AArch64Asm.Frame.Code\n"
+        "only aarch64: AArch64 frame implementation\n")
+    sub("an architecture's module in a core row",
+        r"^== Frame\.function\nx86_64 .*\naarch64 .*\n",
+        "== Frame.function\ncore     AArch64Asm.Frame.Code\nonly aarch64: none\n")
     sub("a second listed difference", r"^(differs: .*\n)", r"\1differs: none\n")
     sub("a second type line", r"^(== Frame\.function\n(?:.*\n)*?)(type .*\n)", r"\1\2\2")
     sub("a per-architecture name pointing at another row's declaration",

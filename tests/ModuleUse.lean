@@ -786,22 +786,27 @@ example : (AArch64Asm.Tls.access .pic [] "x" .X10 .X11).code[3]? =
 
 The raw-effect rows are AArch64's alone (`tests/parity.txt`, "Atomics: the blocks' writes").
 The difference they record that a downstream module can decide: x86-64's `cmpxchg` never fails
-spuriously, while AArch64's narrow weak compare-exchange off `lse` has a spurious exit in its
-write matrix; on `lse`, and at 16 bytes, where a failed `stxp` is retried, it has none. -/
+spuriously, while AArch64's narrow weak compare-exchange off `lse` may. Stated on the exits'
+flags alone, whatever their writes and monitor: a failure after a match (`Res` 0, Z set) is an
+exit of a narrow compare-exchange's write matrix exactly when the request is weak and off `lse`,
+for every path, width and pair of orders, and of no 16-byte one (a failed `stxp` is retried). -/
 
+example : (AArch64Asm.Atomic.Path.all.all fun p => AArch64Asm.Atomic.Width.all.all fun w =>
+    [true, false].all fun weak =>
+    VerifiedAsm.Atomic.Order.all.all fun so => VerifiedAsm.Atomic.Order.all.all fun fo =>
+      ((AArch64Asm.Atomic.Effects.rowMatrix p (.compareExchange w weak so fo .X0 .X1 .X2 .X3 .X4
+        .X5 .X6 ".Lr" ".Lf" ".Ld")).any fun x => x.res == some false && x.z == some true) ==
+        (weak && !p.lse)) = true := by
+  decide
+example : (AArch64Asm.Atomic.Path.all.all fun p => [true, false].all fun weak =>
+    VerifiedAsm.Atomic.Order.all.all fun so => VerifiedAsm.Atomic.Order.all.all fun fo =>
+      (AArch64Asm.Atomic.Effects.rowMatrix p (.compareExchange16 weak so fo .X0 .X1 ⟨.X2, .X3⟩
+        ⟨.X4, .X5⟩ ⟨.X6, .X7⟩ ⟨.X8, .X9⟩ .X10 .X11 ".Lr" ".Ld")).all fun x =>
+        !(x.res == some false && x.z == some true)) = true := by
+  decide
+-- The spurious exit itself: the slot written, the monitor open, `Res` 0, Z set.
 example : AArch64Asm.Atomic.Mapping.spuriousExit =
     { log := [.slot], mon := .opened, res := some false, z := some true } := rfl
-example : AArch64Asm.Atomic.Mapping.spuriousExit ∈ AArch64Asm.Atomic.Effects.rowMatrix .baseline
-    (.compareExchange .b4 true .seqCst .seqCst .X0 .X1 .X2 .X3 .X4 .X5 .X6 ".Lr" ".Lf" ".Ld") := by
-  decide
-example : AArch64Asm.Atomic.Mapping.spuriousExit ∉ AArch64Asm.Atomic.Effects.rowMatrix
-    { lse := true }
-    (.compareExchange .b4 true .seqCst .seqCst .X0 .X1 .X2 .X3 .X4 .X5 .X6 ".Lr" ".Lf" ".Ld") := by
-  decide
-example : AArch64Asm.Atomic.Mapping.spuriousExit ∉ AArch64Asm.Atomic.Effects.rowMatrix .baseline
-    (.compareExchange16 true .seqCst .seqCst .X0 .X1 ⟨.X2, .X3⟩ ⟨.X4, .X5⟩ ⟨.X6, .X7⟩ ⟨.X8, .X9⟩
-      .X10 .X11 ".Lr" ".Ld") := by
-  decide
 -- A 16-byte slot is written as its two halves, low first.
 example : AArch64Asm.Atomic.Mapping.slotWrs ⟨true, true, .wide⟩ = [.slotLo, .slotHi] := rfl
 

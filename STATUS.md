@@ -3106,11 +3106,13 @@ this library at `076f3f98` (the milestone-13 split):
     (now with `RawStep`, `Analysis`, `Lines`, `Macros` and `EffectsCheck`), byte lemmas,
     instances.
   - `scripts/check-parity.py` takes a `core` row marked `only ARCH`, for a core module only one
-    umbrella imports (`VerifiedAsm.Writes`); `--self-test` injects a stale such mark and a
-    dropped one.
-  - `tests/ModuleUse.lean` decides the recorded spurious-failure difference: the narrow weak
-    compare-exchange's write matrix off `lse` has the spurious exit, and on `lse` and at 16 bytes
-    it has none.
+    umbrella imports (`VerifiedAsm.Writes`); a `core` row must name a `VerifiedAsm.*`
+    declaration of a `VerifiedAsm.*` module. The parser refuses a repeated `only`, `differs:`,
+    `type` or `value` line. `--self-test` injects each of these faults.
+  - `tests/ModuleUse.lean` decides the recorded spurious-failure difference on the exits' flags
+    alone: a failure after a match (`Res` 0, Z set) is an exit of a narrow compare-exchange's
+    write matrix exactly when the request is weak and off `lse` (every path, width and pair of
+    orders), and of no 16-byte one.
 - **The framed acceptance proof (milestone 20, step 20.14c).** Additive: no proved statement
   changes; `functionP_correct`'s statement is unchanged.
   - New: `EnterKeeps` (the entry's thread pointer and UNKNOWN bytes, kept by the prologue) and

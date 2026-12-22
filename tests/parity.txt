@@ -17,8 +17,8 @@
 # and `Select`, and its proofs of milestone 17's contracts; milestone 20 (step 20.24) the atomic
 # and thread-local rows, and those of the raw-effect writes (step 20.22). A signature is printed
 # on one line (`scripts/Parity.lean`). A comment above a row whose signatures agree says how their
-# values differ, where they do. A core row marked `only ARCH` names a core module only ARCH's
-# umbrella imports.
+# values differ, where they do. A core row names a `VerifiedAsm.*` declaration of a core module;
+# marked `only ARCH`, a core module only ARCH's umbrella imports.
 #
 # Milestone 20's rows cover every public name of the atomic and thread-local modules of either
 # umbrella (`Atomic.*`, `Tls`, `Link.Tls`, `Link.LibAtomic`) and of the raw-effect write modules
