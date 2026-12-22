@@ -406,6 +406,15 @@ load-acquires and store-releases, `dmb` and `clrex` are Armv8.0 and need none. T
 `autiasp`, `autibsp`) need no feature and no directive: they are `nop`s on a CPU without the
 extension.
 
+**Model assumption: a failed authentication.** At Kraken's pointer-authentication levels
+`.PAuth` and `.FPAC`, a failed `retaa`/`retab` branches to the corrupted, non-canonical address
+that the failed authentication produces. Only `.FPACCombine` gives `pac_fail`. The hardware takes
+an instruction abort at that address. Kraken, like every address with no instruction on either
+target, stutters there: the state does not change. That stutter is the model of the abort. A
+stuttering run goes nowhere, and no contract here counts it as reaching an exit, because every
+exit condition names a code address. The PAC contracts (step 21.8a) therefore state that a
+failed authentication reaches no code address, and do not rely on `pac_fail`.
+
 ## Refusals
 
 The checker refuses what `as` would assemble as something other than the program's value says,
