@@ -457,6 +457,15 @@ theorem FrameInvD.sp_aligned (h : FrameInvD cfg e L Out R ra gh t s) : SpAligned
   rw [h.2.2.2.1]
   exact BlocksOk.dynSp_aligned h.bodySp_aligned h.2.2.2.2.1
 
+/-- **A state of `FrameInvD` is within the reservation**: its `sp` is the dynamic area's bottom
+`C`, with `B − e ≤ C ≤ B`. -/
+theorem FrameInvD.inReserve (h : FrameInvD cfg e L Out R ra gh t s) :
+    InReserve cfg e t s := by
+  have hC := h.2.2.2.1
+  have hCB := dynSp_le_of_ok h.2.2.2.2.1
+  have hlo := h.2.2.2.2.2.1
+  refine ⟨?_, ?_⟩ <;> rw [hC] <;> omega
+
 /-- The unwind cells hold in every state of `FrameInvD`: they are part of the frame's own
 parts. -/
 theorem FrameInvD.unwindCells (h : FrameInvD cfg e L Out R ra gh t s) :
@@ -819,30 +828,24 @@ section
 variable {c : CheckedFrameConfig} {e : Nat} {L Out R : Mem 64 → Prop} {ra : Int64}
   {gh : DynGhost} {t : MachineData}
 
-/-- **`Frame.dynAlloc` keeps the body's invariant** (`FrameInvD.dynAlloc`): from `FrameInvD`
-with `sp` at `C` and the size `N` in the size register, provided the allocation does not trap
-(`N ≤ C` and `O ≤ D`, `D = dynBlock C N k` the block and `O = outPad`: `dynAlloc_trap`) and its
-new `sp` `T = D − O` is within the callees' reservation (`B − e ≤ T`), the fragment ends in
-`FrameInvD` at `T`, with the new block `dynNewBlock out C T Out` the most recent, the outgoing
-area at `T` owned, `dst` holding `D` (`T + O = D`, `D + N ≤ C`), and only the fragment's
-clobbers changed: `x29` and the callee-saved registers the frame does not save are kept, since
-`dst` is none of them (`dynAlloc_ok`). -/
-theorem FrameInvD.dynAlloc {size : DynSize} {dst : XReg} {lbl : String} {la : Nat}
+/-- **The end of an allocation, from its effect** (`FrameInvD.dynAlloc`'s conclusion): from
+`FrameInvD` at `s`, a state `u` with only the fragment's clobbers changed, aligned, with `sp` the
+target `T` is in `FrameInvD` at `T` with the new block. The part lemmas of
+`AArch64Asm.Frame.Proof.DynBody` reach `u` piece by piece (checks, descent, result). -/
+theorem FrameInvD.dynAlloc_end {size : DynSize} {dst : XReg} {lbl : String} {la : Nat}
     {f : Fragment} (hf : AArch64Asm.Frame.dynAlloc c.cfg size dst lbl la = .ok f)
-    [WellFormedLayout f.prog] (N : BitVec 64) :
+    (N : BitVec 64) :
     let g := geometry c.cfg
     let B := g.bodySp t.regs.SP.toBitVec
     let C := dynSp B gh.blocks
     let T := dynTarget C N (max 4 la) c.cfg.outPad
     N.toNat ≤ C.toNat → c.cfg.outPad ≤ (dynBlock C N (max 4 la)).toNat → B.toNat - e ≤ T.toNat →
-    Kraken.FragmentSpec alignedStep f.prog
-      (fun s => FrameInvD c.cfg e L Out R ra gh t s ∧ size.value s.regs = N)
-      (fun s s' => FrameInvD c.cfg e L (Owned g.out T) R ra
-          (gh.allocFrom C (dynNewBlock g.out C T Out))
-          t s' ∧ OnlyChanges f.clobbers s s' ∧
-        (s'.regs.getXReg dst).toBitVec = dynBlock C N (max 4 la)) := by
+    ∀ s, FrameInvD c.cfg e L Out R ra gh t s → ∀ u, OnlyChanges f.clobbers s u → SpAligned u →
+      u.regs.SP.toBitVec = T →
+      FrameInvD c.cfg e L (Owned g.out T) R ra (gh.allocFrom C (dynNewBlock g.out C T Out))
+        t u := by
   dsimp only
-  intro hN hAO hTe s ⟨hF, hNv⟩
+  intro hN hAO hTe s hF u hk ha' hsp'
   obtain ⟨-, hcl, hdyn, -, hla, h16, h17, -, -, hkeep⟩ := dynAlloc_ok hf
   have hsa := hF.sp_aligned
   obtain ⟨-, hal, hroom, hsp, hok, hlo, hmk, hfp, hcs, hm⟩ := hF
@@ -862,23 +865,15 @@ theorem FrameInvD.dynAlloc {size : DynSize} {dst : XReg} {lbl : String} {la : Na
   have hT := dynTarget_toNat _ N (max 4 la) c.cfg.outPad hAO
   have hBl := dynBlock_le (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks) N
     (max 4 la) hN
-  obtain ⟨F, hm'⟩ : ∃ F, s.dmem =⋆ Reserve (e - (((geometry c.cfg).bodySp
-      t.regs.SP.toBitVec).toNat - (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec)
-        gh.blocks).toNat)) (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks) ⋆ F :=
-    ⟨_, by rw [sep_comm _ (Reserve _ _), sep_assoc] at hm; exact hm⟩
-  refine eventually_weaken _ _ _ _ ?_ (dynAlloc_spec hf _ N _ _ hN hAO (by omega) (by omega) s
-    ⟨hsa, hsp, hNv, hm'⟩)
-  rintro st ⟨hpc, hk, ha', hsp', hdst⟩
-  refine ⟨hpc, ?_, hk, hdst⟩
-  have hx : ∀ r, r ≠ .X16 → r ≠ .X17 → r ≠ dst → st.data.regs.getXReg r = s.regs.getXReg r :=
+  have hx : ∀ r, r ≠ .X16 → r ≠ .X17 → r ≠ dst → u.regs.getXReg r = s.regs.getXReg r :=
     fun r h1 h2 h3 => hk.xreg_eq (by rw [hcl]; simp [dynClobbers, h1, h2, h3])
   have hfp' : ∀ f, (geometry c.cfg).fpToCfa = some f →
-      st.data.regs.X29.toBitVec = below t.regs.SP.toBitVec f := fun f hf => by
+      u.regs.X29.toBitVec = below t.regs.SP.toBitVec f := fun f hf => by
     rw [← hfp f hf]
     exact congrArg UInt64.toBitVec (hx .X29 (by decide) (by decide)
       (hkeep _ (mem_keeps (n := "x29") (by simp [FnPart.rowRegs]) (x29_not_mayWrite hdyn))))
   have hcs' : ∀ r : CalleeSaved, r ∉ (geometry c.cfg).saved →
-      st.data.regs.getXReg r.xreg = t.regs.getXReg r.xreg := fun r hr => by
+      u.regs.getXReg r.xreg = t.regs.getXReg r.xreg := fun r hr => by
     obtain ⟨n, hn⟩ := calleeSaved_mem_rowRegs r
     rw [← hcs r hr]
     exact hx _ r.xreg_ne_x16 r.xreg_ne_x17
@@ -956,6 +951,54 @@ theorem FrameInvD.dynAlloc {size : DynSize} {dst : XReg} {lbl : String} {la : Na
         exact sep_mono (fun _ h => sep_mono (fun _ h => sep_mono (fun _ h => h)
           (fun _ h => Extent.of_owned h) h) (fun _ h => h) h) (fun _ h => h) h
     exact sep_of_eq hm2 (by ac_rfl)
+
+
+/-- **`Frame.dynAlloc` keeps the body's invariant** (`FrameInvD.dynAlloc`): from `FrameInvD`
+with `sp` at `C` and the size `N` in the size register, provided the allocation does not trap
+(`N ≤ C` and `O ≤ D`, `D = dynBlock C N k` the block and `O = outPad`: `dynAlloc_trap`) and its
+new `sp` `T = D − O` is within the callees' reservation (`B − e ≤ T`), the fragment ends in
+`FrameInvD` at `T`, with the new block `dynNewBlock out C T Out` the most recent, the outgoing
+area at `T` owned, `dst` holding `D` (`T + O = D`, `D + N ≤ C`), and only the fragment's
+clobbers changed: `x29` and the callee-saved registers the frame does not save are kept, since
+`dst` is none of them (`dynAlloc_ok`). -/
+theorem FrameInvD.dynAlloc {size : DynSize} {dst : XReg} {lbl : String} {la : Nat}
+    {f : Fragment} (hf : AArch64Asm.Frame.dynAlloc c.cfg size dst lbl la = .ok f)
+    [WellFormedLayout f.prog] (N : BitVec 64) :
+    let g := geometry c.cfg
+    let B := g.bodySp t.regs.SP.toBitVec
+    let C := dynSp B gh.blocks
+    let T := dynTarget C N (max 4 la) c.cfg.outPad
+    N.toNat ≤ C.toNat → c.cfg.outPad ≤ (dynBlock C N (max 4 la)).toNat → B.toNat - e ≤ T.toNat →
+    Kraken.FragmentSpec alignedStep f.prog
+      (fun s => FrameInvD c.cfg e L Out R ra gh t s ∧ size.value s.regs = N)
+      (fun s s' => FrameInvD c.cfg e L (Owned g.out T) R ra
+          (gh.allocFrom C (dynNewBlock g.out C T Out))
+          t s' ∧ OnlyChanges f.clobbers s s' ∧
+        (s'.regs.getXReg dst).toBitVec = dynBlock C N (max 4 la)) := by
+  dsimp only
+  intro hN hAO hTe s ⟨hF, hNv⟩
+  have hF0 := hF
+  obtain ⟨-, -, hdyn, -⟩ := dynAlloc_ok hf
+  have hsa := hF.sp_aligned
+  obtain ⟨-, -, hroom, hsp, hok, hlo, -, -, -, hm⟩ := hF
+  have hN0 : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
+  obtain ⟨hB, -, -⟩ := dyn_geometry hdyn hN0
+  have hCB := dynSp_le_of_ok hok
+  have hlt := t.regs.SP.toBitVec.isLt
+  have hNd : c.cfg.N = c.cfg.P + c.cfg.A_b := rfl
+  have heB : e ≤ ((geometry c.cfg).bodySp t.regs.SP.toBitVec).toNat := by
+    rw [hB]; simp only [geometry_N] at hroom; omega
+  have hT := dynTarget_toNat _ N (max 4 la) c.cfg.outPad hAO
+  have hBl := dynBlock_le (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks) N
+    (max 4 la) hN
+  obtain ⟨F, hm'⟩ : ∃ F, s.dmem =⋆ Reserve (e - (((geometry c.cfg).bodySp
+      t.regs.SP.toBitVec).toNat - (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec)
+        gh.blocks).toNat)) (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks) ⋆ F :=
+    ⟨_, by rw [sep_comm _ (Reserve _ _), sep_assoc] at hm; exact hm⟩
+  refine eventually_weaken _ _ _ _ ?_ (dynAlloc_spec hf _ N _ _ hN hAO (by omega) (by omega) s
+    ⟨hsa, hsp, hNv, hm'⟩)
+  rintro st ⟨hpc, hk, ha', hsp', hdst⟩
+  exact ⟨hpc, FrameInvD.dynAlloc_end hf N hN hAO hTe s hF0 st.data hk ha' hsp', hk, hdst⟩
 
 /-- **`Frame.alloca` keeps the body's invariant**: it is `Frame.dynAlloc` (`alloca_ok`). -/
 theorem FrameInvD.alloca {size : DynSize} {dst : XReg} {lbl : String} {la : Nat}

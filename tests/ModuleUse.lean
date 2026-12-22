@@ -528,6 +528,26 @@ example (cfg : AArch64Asm.Frame.FrameConfig) (h : cfg.record = true) :
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
     AArch64Asm.Frame.FunctionContractP c parts :=
   AArch64Asm.Frame.functionP_correct c parts
+-- A body with dynamic-area scopes, composed part by part into both contracts (step 21.5b).
+example := @AArch64Asm.Frame.body_scope
+example := @AArch64Asm.Frame.always_of_part
+example := @AArch64Asm.Frame.always_of_part_inv
+example := @AArch64Asm.Frame.body_seg
+example := @AArch64Asm.Frame.step1_descK
+example := @AArch64Asm.Frame.DynScopeExample.exs_correct
+example := @AArch64Asm.Frame.DynScopeExample.exs_traps
+example := @AArch64Asm.Frame.DynScopeExample.exs_correctP
+-- A call in a dynamic body, with `x29` tracked through the parts (step 21.5b).
+example := @AArch64Asm.Frame.body_callP
+example := @AArch64Asm.Frame.EntersValidCalleePD.of_bl
+example := @AArch64Asm.Frame.step1_fpInv
+-- The contracts of a function with a dynamic frame (step 21.5b), proved.
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
+    AArch64Asm.Frame.FunctionContractD c parts :=
+  AArch64Asm.Frame.function_correct_dyn c parts
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
+    AArch64Asm.Frame.FunctionContractPD c parts :=
+  AArch64Asm.Frame.functionP_correct_dyn c parts
 -- They unfold to their quantified statements, with their conclusions' shapes: a raw-run
 -- guarantee and the trace decomposition.
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart)

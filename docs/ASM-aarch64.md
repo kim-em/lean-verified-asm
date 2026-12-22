@@ -3580,9 +3580,9 @@ CFI and the contracts over it. The prologue, the epilogue, the CFI, `va_start` (
 varargs on AArch64") and the contracts all read the layout's `Geometry`, and none recomputes an
 address. This section covers frames for integer code, with their stack-clash probes (step 21.3),
 the stack protector of static frames (step 21.7) and the dynamic area's blocks in a function
-body with their frame invariant (steps 21.4 and 21.5a, "Dynamic frames"): the compositions of a
-dynamic body, the stack protector of dynamic frames, BTI and PAC-ret are milestone 21's later
-steps, and the saves of `d8`–`d15` milestone 18's.
+body with their frame invariant and the function's contracts of a dynamic frame (steps 21.4,
+21.5a and 21.5b, "Dynamic frames"): the stack protector of dynamic frames, BTI and PAC-ret are
+milestone 21's later steps, and the saves of `d8`–`d15` milestone 18's.
 
 | Module | Contents |
 |---|---|
@@ -3597,6 +3597,9 @@ steps, and the saves of `d8`–`d15` milestone 18's.
 | `AArch64Asm.Frame.Proof.Falls`, `Proof.CallP`, `Proof.FunctionP` | their proofs (`callRuleP_correct`, `functionP_correct`) and adapters from the total contracts |
 | `AArch64Asm.Frame.DynSpec` | a dynamic frame's body: `FrameInvD`, `CallRuleD`, `CallRulePD`, `BodyInvD`, `atExitD` (see "Dynamic frames") |
 | `AArch64Asm.Frame.Proof.Dynamic`, `Proof.DynFrame`, `Proof.DynCall` | the blocks' contracts, and `FrameInvD` across the start, each dynamic-area part, a call and an exit |
+| `AArch64Asm.Frame.DynFunction` | the function's contracts of a dynamic frame: `FunctionContractD`, `FunctionContractPD`, with the body's traps (`DynTrapAt`) as a terminal outcome (see "Dynamic frames") |
+| `AArch64Asm.Frame.Proof.DynFunction`, `Proof.DynExample` | their proofs (`function_correct_dyn`, `functionP_correct_dyn`), `leave_dyn_spec`, the traps lifted, `bodyInvD_of_staysOut`, and a function with a dynamic frame through `function_correct_dyn` |
+| `AArch64Asm.Frame.Proof.DynStates`, `Proof.DynSteps`, `Proof.DynBody`, `Proof.DynScopeExample` | the body part by part: memory kept per opcode (`always_of_part_inv`), `sp` within the reservation at every state (`SpInv`, `DescK`), the part and scope lemmas (`BodyFrame`, `body_seg`, `body_scope`), and a function with two scopes through both contracts |
 
 ### The description and the geometry
 
@@ -4105,8 +4108,126 @@ Proved (`AArch64Asm.Frame.Proof.DynFrame`, `Proof.DynCall`):
   the ghost they began with, slot `i`'s cell back in the locals as its bytes
   (`markCells_retake`, `FrameInvD.mono_locals`), so a second scope of the same slot follows.
 
-Not yet: the composition of a whole dynamic body into the function contract (step 21.5b), and
-the protector's dynamic form.
+**The function** (step 21.5b, `AArch64Asm.Frame.DynFunction`). `FunctionContractD c parts` and
+`FunctionContractPD c parts` are `FunctionContract` and `FunctionContractPK` for a dynamic,
+unprotected frame. They are separate contracts, not generalisations: a dynamic body's exit is
+told by the activation's frame pointer (`atExitD`, an epilogue's entry with `x29 = F`), whatever
+`sp` the live blocks left, its frame invariant there is `FrameInvD` with whatever locals,
+outgoing area and ghost, and its allocations and releases have a terminal outcome; folding these
+into the static contracts would change every static body's premise. The two share the prologue,
+the epilogue and its `ret` (`exitAt_of`).
+
+* **The body premise**, from every body start in `FrameInv` with the arguments (`FrameInv.toD`
+  gives `FrameInvD` with no live block): every run stops at the first exit, in
+  `FrameInvD … R'` with `Q`, or at a **trap of the body** (`DynTrapAt`: the `brk` of an
+  allocation's check or of a release), with the prover's `Tr t i` for the trap at body index
+  `i`; with `BodyInvD` (`BodyInvPD`) at every state, which asks, at the body-row code with
+  `x29 = F`, for the unwind state, for `sp` within the reservation (`InReserve`:
+  `B − e ≤ sp ≤ B`, at every step of a descent too), and for a call to enter a valid callee
+  that stays out of the body-row code with `x29 = F` until it returns. A recursive
+  activation's prologue and epilogue have `x29 = F` too, but they are not body-row code. The
+  no-wrap premise is the body prover's: an exit is reached only through
+  allocations whose `FrameInvD.dynAlloc` conditions hold, the new `sp` within the reservation
+  the caller grants among them.
+* **The conclusion**: from `AAPCS64.Call`, the run returns to `ra` with `AAPCS64.Ret` and `Q`,
+  or stops at a trap with `Tr t i`. At trace level, the guarantee stops at the first return or
+  trap, with `FnSegInvD` at every state: `FnSegInv`, with each prologue state's description
+  (`ProStateAt`, its `x29` among its registers) and the epilogue entered from `FrameInvD` with
+  memory as at the exit (`EpiStateD`; `exitAtD`, from `exitAt_of_inv`), which a recursive caller
+  reads; under `ReturnsOnceD` (`ReturnsOnce` with exits in `FrameInvD`; `ReturnsOnceD.of_frame`). It
+  has no trace decomposition: its consumer, the frame states of `AArch64Asm.Frame.States`, is
+  not stated for dynamic frames yet.
+
+Proved (`AArch64Asm.Frame.Proof.DynFunction`):
+* `leave_dyn_spec`: `LeaveContract` from `FrameInvD` (`atExit_dyn`); `leaveDynVerified`,
+  `leaveDynProgressing`, `exitAtD`;
+* `function_correct_dyn : ∀ c parts, FunctionContractD c parts` and
+  `functionP_correct_dyn : ∀ c parts, FunctionContractPD c parts`;
+* the traps as terminal outcomes: `DynTrapAt.of_dynAlloc`, `of_alloca`, `of_release` (the
+  `brk` that `dynAlloc_trap` and `release_trap` reach, from a part's start in the function, is a
+  trap of the body), `DynTrapAt.brk_at` (it is a `brk` in the linked unit) and `rejects_at_brk`
+  (no step follows it, so the prologue's and the epilogue's states, which step, are not traps);
+* `bodyInvD_of_staysOut`: `BodyInvD` at every state of a call's run, from `callRule_dyn_correct`'s
+  activation identity (`CallStaysOutD`, `StaysOutD`);
+* `DynExample.exd_correct` (`AArch64Asm.Frame.Proof.DynExample`): a function with the frame
+  `{ dynamic := true }` and the empty body, in every unit and against every resolver, returns
+  with `AAPCS64.Ret` and its argument, through `function_correct_dyn`.
+
+**The body, part by part** (`AArch64Asm.Frame.Proof.DynStates`, `Proof.DynBody`). At a state
+inside a dynamic-area part `BodyInvD` reduces to the unwind cells, which are in memory: `x29` is
+the frame pointer throughout, a dynamic frame has a record, and the parts hold no call and no
+`br` (`bodyInvD_of_cells`, `bodyInvPD_of_cells`). So the part lemmas need only that memory is as
+at the part's start, and that is proved per opcode, not per state: `keepsMemOp` lists the
+operations the parts use that leave memory alone (`interp_of_keepsMem`), and `MemShape` allows
+one final store (`mark`'s; `interp_of_store`). `always_of_part` lifts a part's run in its own
+executable, as its `FragmentSpec` or trap theorem gives it, to a run of the unit with an
+invariant at every state: a step from outside the part changes nothing there, so the descent
+loop and the trap path are covered with no description of their states. Per-state lemmas like
+`enter_states` would restate each run lemma's case analysis for every part; the per-opcode facts
+serve any part whose code keeps memory.
+
+`sp` is the one register `BodyInvD` asks for mid-run (`InReserve`). `always_of_part_inv` carries
+a step invariant `J` of the part's own executable alongside (`AArch64Asm.Frame.Proof.DynSteps`):
+for a part that keeps `sp` (`SpShape`: all of a mark, the checks and result of an allocation, a
+release but its final `mov sp, x16`) `sp` is as at the start (`SpInv`, `step1_spInv`); for an
+allocation's descent, a table of facts by index (`DescK`, kept by `step1_descK`) gives
+`T ≤ sp ≤ C` at each instruction. An allocation is run as three pieces (`body_seg`, a piece of a
+part, at its offset): the checks to `x16 = T`, the descent to `sp = T`, the result; its end is
+`FrameInvD.dynAlloc_end`, the conclusion `FrameInvD.dynAlloc` draws from the whole fragment's
+run.
+
+`x29` is the frame pointer at every state of a part, again per opcode: no instruction of a
+dynamic-area part has `x29` as its destination, nor an `ldr` as its base, which a writeback
+would change (`keepsFpOp`, `interp_of_keepsFp`; `FpShape` allows one final store, and `FpInv`
+and `step1_fpInv` carry it as a step invariant). A recursive callee's `StaysOutD` needs it: a
+state of the callee's own body has the callee's `x29`, not the caller's.
+
+`BodyFrame` is what the part lemmas ask of the invariant and the stop, within the reservation,
+at states with the unwind cells and the rest `R` in memory (`FrameMem`) and `x29` the frame
+pointer; `BodyFrame.D` and `BodyFrame.PD` meet it for the two contracts (a return of the
+activation has `sp = E`, above the reservation, so it is not a stop there, whatever the return
+address).
+Each lemma runs a part from its place in the body and continues from its end, so a body composes
+by nesting them:
+* `body_seg` (a memory-keeping, label-closed, resolver-free piece of a part, with a step
+  invariant bounding `sp`), `body_part` (a whole part that keeps `sp`), `body_fragment` and
+  `body_trapRun`; `body_allocRun` and `body_allocTrap` (an allocation, piece by piece);
+* `body_dynAlloc`, `body_alloca`, `body_mark`, `body_release`, from `FrameInvD` to `FrameInvD`,
+  and `body_dynAlloc_trap`, `body_alloca_trap`, `body_release_trap`, stopping at the `brk`;
+* `body_scope` (`mark i; dynAlloc; release i`, back in the scope's starting frame) and
+  `body_scope_trap` (stopped at the allocation's `brk`);
+* `body_exit`: the run's end at an exit of the body;
+* `body_callP` (`AArch64Asm.Frame.Proof.DynBodyCall`): a non-PIC `bl` with no stack arguments,
+  by `callRuleP_dyn_correct`, its states in the body's invariant (at the `bl`, the callee's valid
+  entry, `EntersValidCalleePD.of_bl`; the callee's states, out of the caller's own by `x29`),
+  then the continuation from the return in `FrameInvD`.
+
+`DynScopeExample` (`AArch64Asm.Frame.Proof.DynScopeExample`): the function `exs_fn`, frame
+`{ dynamic := true, slots := [{ size := 8 }] }`, body `mark 0; dynAlloc 16; release 0; mark 0;
+dynAlloc x0; release 0`. `exs_body` discharges the body premise of both contracts;
+`exs_correct` (through `function_correct_dyn`): every run returns with `AAPCS64.Ret` and `x0` as
+on entry, or stops at a trap of the body; `exs_returns` (when `x0` fits the reservation) and
+`exs_traps` (when it is above the body's `sp`: at the second allocation's `brk`, body index 40,
+`exs_trapAt`, with `sp = B` and `x0` as on entry) pick the outcome; `exs_correctP` (through
+`functionP_correct_dyn`, for a return address out of the prologue and the epilogue's tail):
+`FnSegInvD` at every state, with `BodyInvPD` throughout both scopes.
+
+**A recursive function with a live block** (`tests/A64DynRecursionTests.lean`): `rd_fn`, frame
+`exsCfg`, body `mark 0; dynAlloc 16; cbz x0, .Lrel; sub x0, x0, #1; bl rd_fn; .Lrel: release 0`,
+linked at `0x4000`. `rd_correct` proves `RdContract n` at every depth `n` by induction, through
+`functionP_correct_dyn`: from `AAPCS64.Call` with `x0 = n`, a reservation `e ≥ 48 n + 16` and a
+return address out of the frame code (the prologue, and the epilogue past its first
+instruction), every run returns with `AAPCS64.Ret`, never trapping, with `FnSegInvD` and
+`ActInvD` at every state. The body at depth `n + 1` runs `body_mark`, `body_dynAlloc`, the guard,
+`body_callP`, `body_release` and `body_exit`; the callee's `CalleeAtD` is the contract at depth
+`n` (`rd_calleeAt`), entered at `C = E − 48` with the caller's block live above it. It stays out
+of the caller's body-row code by `x29` (`ActInvD`: a state with `x29` above the activation's own
+frame pointer, at the body-row code, is its return; the callee's prologue has the caller's
+`x29` only at indices 0 and 1, and its epilogue reloads it at the `ldp`, neither body-row code),
+and it is not the caller's stop: its `sp` is above its entry's only in the frame code, and it
+never traps.
+
+Not yet: the protector's dynamic form (`function_correct_dyn_sp`, with step 21.7's).
 
 ### Tests and the frames harness
 

@@ -165,6 +165,12 @@ srcDir = "tests"
 name = "A64DynamicTests"
 srcDir = "tests"
 
+# A recursive function with a dynamic block live across its call (milestone 21, step 21.5b),
+# proved at every depth through `functionP_correct_dyn`.
+[[lean_lib]]
+name = "A64DynRecursionTests"
+srcDir = "tests"
+
 # The AArch64 block copy and block set code (milestone 19, step 19.4).
 [[lean_lib]]
 name = "A64BlockTests"

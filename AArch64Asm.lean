@@ -23,6 +23,7 @@ public import AArch64Asm.Frame.Dynamic
 public import AArch64Asm.Frame.Function
 public import AArch64Asm.Frame.Spec
 public import AArch64Asm.Frame.DynSpec
+public import AArch64Asm.Frame.DynFunction
 public import AArch64Asm.Frame.Trace
 public import AArch64Asm.Frame.States
 public import AArch64Asm.Frame.Proof.Step
@@ -45,6 +46,13 @@ public import AArch64Asm.Frame.Proof.CallExample
 public import AArch64Asm.Frame.Proof.Protector
 public import AArch64Asm.Frame.Proof.DynFrame
 public import AArch64Asm.Frame.Proof.DynCall
+public import AArch64Asm.Frame.Proof.DynFunction
+public import AArch64Asm.Frame.Proof.DynExample
+public import AArch64Asm.Frame.Proof.DynStates
+public import AArch64Asm.Frame.Proof.DynSteps
+public import AArch64Asm.Frame.Proof.DynBody
+public import AArch64Asm.Frame.Proof.DynScopeExample
+public import AArch64Asm.Frame.Proof.DynBodyCall
 public import AArch64Asm.Block.Code
 public import AArch64Asm.Builtin
 public import AArch64Asm.Builtin.Spec
