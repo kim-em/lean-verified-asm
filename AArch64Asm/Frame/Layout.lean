@@ -1059,15 +1059,13 @@ def layoutValid : Bool := match cfg.checkLayout with
   | .ok _ => true
   | .error _ => false
 
-/-- The configurations the frame code supports: the layout's rules (`checkLayout`), and none of
-the features whose code is not there yet. The layout of a dynamic or protected frame is defined
-and proved here (step 21.2); the dynamic area's code comes in step 21.5a and the stack
-protector's in step 21.7, which remove their refusals here. -/
+/-- The configurations the frame code supports: the layout's rules (`checkLayout`), and no
+dynamic area, whose code is not there yet. The layout of a dynamic frame is defined and proved
+here (step 21.2); its code comes in step 21.5a, which removes the refusal. A stack protector is
+supported in static frames (step 21.7). -/
 def check : Except String Unit :=
   if cfg.dynamic then .error "FrameConfig: a dynamic area is not supported on AArch64 yet"
   else if cfg.alloca then .error "FrameConfig: alloca is not supported on AArch64 yet"
-  else if cfg.stackProtector then
-    .error "FrameConfig: the stack protector is not supported on AArch64 yet"
   else cfg.checkLayout
 
 /-- `check` passes. -/
@@ -1757,20 +1755,19 @@ theorem areas_disjoint {E : Nat} (hN : cfg.N ≤ E) :
 
 /-! ### The check -/
 
-/-- **The check**: a valid configuration has no milestone-21 feature, slot alignments up to a
-page, at most 8 named general-purpose argument registers, named stack arguments of a multiple
-of 8 bytes, and a frame below 2 GiB with its realignment gap; and every such configuration is valid. -/
+/-- **The check**: a valid configuration has no dynamic area and no `alloca`, slot alignments up
+to a page, at most 8 named general-purpose argument registers, named stack arguments of a
+multiple of 8 bytes, and a frame below 2 GiB with its realignment gap; and every such
+configuration is valid, with a stack protector or without. -/
 theorem check_static :
     cfg.valid = true ↔
-      (cfg.dynamic = false ∧ cfg.alloca = false ∧ cfg.stackProtector = false ∧
+      (cfg.dynamic = false ∧ cfg.alloca = false ∧
         cfg.maxLog2Align ≤ 12 ∧ cfg.ngrn ≤ 8 ∧ cfg.namedStack % 8 = 0 ∧
         cfg.N + cfg.realignMax < 2 ^ 31) := by
   unfold valid check checkLayout
   by_cases h1 : cfg.dynamic <;> simp only [h1, ↓reduceIte, Bool.false_eq_true, true_and,
     false_and, reduceCtorEq, Bool.false_and, Bool.not_false, Bool.and_true] <;>
   by_cases h2 : cfg.alloca <;> simp only [h2, ↓reduceIte, Bool.false_eq_true, true_and,
-    false_and, reduceCtorEq] <;>
-  by_cases h3 : cfg.stackProtector <;> simp only [h3, ↓reduceIte, Bool.false_eq_true, true_and,
     false_and, reduceCtorEq] <;>
   by_cases h4 : cfg.maxLog2Align > 12 <;> by_cases h5 : cfg.ngrn > 8 <;>
     by_cases h6 : cfg.namedStack % 8 ≠ 0 <;>
@@ -1799,18 +1796,17 @@ theorem valid_layoutValid (h : cfg.valid = true) : cfg.layoutValid = true := by
   | ok => rfl
   | error e =>
     revert h; unfold check; rw [hc]
-    by_cases h1 : cfg.dynamic <;> by_cases h2 : cfg.alloca <;> by_cases h3 : cfg.stackProtector <;>
-      simp [h1, h2, h3]
+    by_cases h1 : cfg.dynamic <;> by_cases h2 : cfg.alloca <;> simp [h1, h2]
 
 /-- **A valid frame fits the bounds every adjustment needs**: `N < 2^31`, so every `alloc` and
 `dealloc` is encodable (`Adjust.alloc_encodable`). -/
 theorem valid_N (h : cfg.valid = true) : cfg.N < 2 ^ 31 := by
-  have := (cfg.check_static.1 h).2.2.2.2.2.2; omega
+  have := (cfg.check_static.1 h).2.2.2.2.2; omega
 
 /-- A valid configuration's named stack arguments take a multiple of 8 bytes, so `va_start`'s
 `__stack` is on an 8-byte stack-argument boundary. -/
 theorem valid_namedStack (h : cfg.valid = true) : cfg.namedStack % 8 = 0 :=
-  (cfg.check_static.1 h).2.2.2.2.2.1
+  (cfg.check_static.1 h).2.2.2.2.1
 
 
 /-- The mask of `and sp, x16, #-2^k`: 64 − `k` ones, then `k` zeros. -/
@@ -1849,8 +1845,8 @@ theorem realign_step (h : cfg.shape = .realigned)
     simp only [realign, FrameDesc.overAligned, decide_eq_true_eq] at hre; omega
   refine ⟨by simp [prologue, prologueOf, h, hp], Adjust.fromSp_ne_none _,
     Adjust.fromSp_pieces_sum _, Adjust.fromSp_encodable, h5,
-    fun hv => (cfg.check_static.1 hv).2.2.2.1,
-    fun hv => realignMask_encodable h5 (cfg.check_static.1 hv).2.2.2.1⟩
+    fun hv => (cfg.check_static.1 hv).2.2.1,
+    fun hv => realignMask_encodable h5 (cfg.check_static.1 hv).2.2.1⟩
 
 /-- **The probed realignment's steps**: with `realignProbed`, the record's push and
 `add x29, sp, #0`, the probed descent by `A_b`, then `x16 := sp` (`Adjust.fromSp 0`, `mov x16,
@@ -2090,8 +2086,8 @@ theorem onePush_record_below_slots (h : cfg.shape = .onePush) (i : Nat) :
 /-! ### The derived flags, the canary and the outgoing area's room (milestone 21)
 
 The layout of protected and dynamic frames (step 21.2). `check` still refuses the dynamic
-area, `alloca` and the stack protector, whose code comes in steps 21.5a and 21.7; these
-theorems hold for every configuration (or every one that passes `checkLayout`). -/
+area and `alloca`, whose code comes in step 21.5a, and accepts the stack protector (step 21.7);
+these theorems hold for every configuration (or every one that passes `checkLayout`). -/
 
 /-- **When there is a frame pointer**: requested, or forced by over-aligned slots or a dynamic
 area. -/

@@ -539,7 +539,7 @@ theorem rec_of_body (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64
   have hroom' : (geometry recCfg.cfg).N + recCfg.cfg.realignMax + e ≤ E.toNat := by
     rw [rec_N, rec_realignMax]; omega
   have hfn := functionPK_correct recCfg recParts [] (recFl recOff) [] M.resolver e R R ra
-    (RecQ (recA th o)) {} t recName (· = addr 0) (RecJb F t) recParts_function
+    (RecQ (recA th o)) {} t recName (· = addr 0) (RecJb F t) rfl recParts_function
     (recParts_linked recOff) ?_ rfl ?_ hroom' (rec_returnsOnce M hroom hcall h0 h15) ?_ hcall
   rotate_left
   · rintro pc rfl j hj0 hj

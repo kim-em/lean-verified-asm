@@ -160,7 +160,7 @@ type (c : Frame.CheckedFrameConfig) : Prop
 
 == Frame.FunctionContract
 aarch64  AArch64Asm.Frame.Spec
-only aarch64: stated in milestone 17, proved in milestone 19 for every configuration and every body by `Frame.function_correct` (see `Frame.EnterContract`)
+only aarch64: stated in milestone 17, proved in milestone 19 for every configuration and every body by `Frame.function_correct` (see `Frame.EnterContract`); restricted to frames without a stack protector in milestone 21, whose protected functions have the two-outcome `Frame.function_correct_sp`
 type (c : Frame.CheckedFrameConfig) (parts : List Frame.FnPart) : Prop
 
 == Frame.CallRule
@@ -170,7 +170,7 @@ type (cfg : Frame.FrameConfig) : Prop
 
 == Frame.FunctionContractP
 aarch64  AArch64Asm.Frame.Trace
-only aarch64: `Frame.FunctionContract` over raw runs (a guarantee: safety at every prefix, liveness under the rely `FinFail`, with the activation's trace decomposition), stated and proved in milestone 20 for every configuration and every body by `Frame.functionP_correct`; x86-64 has no raw-run frame contract
+only aarch64: `Frame.FunctionContract` over raw runs (a guarantee: safety at every prefix, liveness under the rely `FinFail`, with the activation's trace decomposition), stated and proved in milestone 20 for every configuration and every body by `Frame.functionP_correct` (frames without a stack protector, as `Frame.FunctionContract`); x86-64 has no raw-run frame contract
 type (c : Frame.CheckedFrameConfig) (parts : List Frame.FnPart) : Prop
 
 == Frame.CallRuleP

@@ -4,6 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Frame.Code
 import AArch64Asm.Frame.Spec
+import AArch64Asm.Frame.Proof.Protector
 import AArch64Asm.Encode.BitMask
 import AArch64Asm.Interface
 import CfiRows
@@ -292,7 +293,8 @@ def vaStack (off : Nat) : FrameConfig := { start := some ⟨8, off⟩ }
 
 #guard !({ dynamic := true } : FrameConfig).valid
 #guard !({ alloca := true } : FrameConfig).valid
-#guard !({ stackProtector := true } : FrameConfig).valid
+#guard ({ stackProtector := true } : FrameConfig).valid
+#guard !({ dynamic := true, stackProtector := true } : FrameConfig).valid
 #guard !({ slots := [{ size := 8, log2Align := 13 }] } : FrameConfig).valid
 #guard !({ start := some ⟨9, 0⟩ } : FrameConfig).valid
 #guard ({ start := some ⟨8, 0⟩ } : FrameConfig).valid
@@ -590,7 +592,7 @@ def shapeCfgs : List FrameConfig :=
 #guard shapeCfgs.all fun cfg => accepted cfg fun _ => []
 
 -- A configuration `FrameConfig.check` refuses is refused.
-#guard refused { leaf := true, stackProtector := true } []
+#guard refused { leaf := true, dynamic := true } []
 
 /-! ### `FnPart.ok`: the refusals -/
 
@@ -1408,6 +1410,114 @@ where
       | .kraken (.label l) => some l
       | _ => none
     defs a == ["f", ".Lprobe.f"] && defs b == ["g", ".Lprobe.g"]
+  | _, _ => false
+
+/-! ### The stack protector (step 21.7) -/
+
+def chkGuard : Symbol := { name := "__stack_chk_guard", type := .object }
+def chkFail : Symbol := { name := "__stack_chk_fail", type := .function }
+
+/-- Protected configurations: each shape a protector allows (`twoStep` and `realigned`), a
+leaf, a frame pointer, an outgoing area, a canary beyond `ldr`/`str`'s scaled range (32760),
+and a body area of 64 KiB or more (the probe loop). -/
+def protCfgs : List FrameConfig :=
+  [{ stackProtector := true }, { leaf := true, stackProtector := true },
+   { stackProtector := true, saved := [.x19, .x20], slots := [{ size := 24 }] },
+   { framePointer := true, stackProtector := true, slots := [{ size := 8 }] },
+   { stackProtector := true, slots := [{ size := 8, log2Align := 5 }] },
+   { stackProtector := true, slots := [{ size := 8, purpose := .outgoingArgs }, { size := 8 }] },
+   { stackProtector := true, slots := [{ size := 40000 }] },
+   { leaf := true, stackProtector := true, slots := [{ size := 70000 }] }]
+
+#guard [Shape.twoStep, .realigned].all fun sh => protCfgs.any (·.shape == sh)
+#guard protCfgs.any (·.canaryOff ≤ scaledMax) && protCfgs.any (scaledMax < ·.canaryOff)
+
+-- Every protected function passes `check` under every code model, with the guard and the
+-- failure call extern.
+#guard protCfgs.all fun cfg =>
+  if cfg.leaf then accepted cfg (fun _ => leafBody) [chkGuard, chkFail]
+  else accepted cfg callerBody [chkGuard, chkFail]
+#guard protCfgs.all fun cfg => accepted cfg (fun _ => []) [chkGuard, chkFail]
+
+/-- **The protected function is `fnFragSP`**: `Frame.function` emits its items (its label and
+`.cfi_startproc`/`.cfi_endproc` aside), whose code is `fnProgSP`. The store follows the
+prologue, each early exit and the final one starts with the canary check, the failure call is
+last, and the failure label and the call are under the body's unwind row (the final epilogue is
+bracketed by `.cfi_remember_state`/`.cfi_restore_state`), as is every exit's first instruction.
+`Frame.rowAt` agrees with `CfiRows.interp` before every directive. -/
+def protProblems (cfg : FrameConfig) (parts : List Frame.FnPart) : Except String Unit := do
+  let c ← cfg.checked
+  let f := Frame.fnFragSP c "f" parts
+  let items ← Frame.function cfg "f" parts
+  let expect : List AArch64Asm.Item :=
+    [Item.kraken (A := aarch64) (.label "f"), .cfi .startproc] ++ f.items ++ [.cfi .endproc]
+  unless items.map itemKey == expect.map itemKey do throw "fnFragSP is not the emitted function"
+  unless f.prog == Frame.fnProgSP c "f" parts do throw "fnFragSP's code"
+  let k := (Frame.enter c).prog.length
+  unless (f.prog.drop k).take (Frame.canaryStore c).prog.length ==
+      canaryStoreProg cfg.canaryOff do
+    throw "the store does not follow the prologue"
+  let n := f.prog.length
+  unless f.prog.drop (n - 2) == failProg (failLabel "f") do throw "the failure call is not last"
+  let rows ← CfiRows.interp aCie aCie f.cfi n
+  for j in [0:n+1] do
+    let r := Frame.rowAt f.cfi j
+    unless rows[j]!.cfaReg == r.cfaReg && rows[j]!.cfaOff == r.cfaOff &&
+        rows[j]!.saved == r.saved do
+      throw s!"Frame.rowAt and CfiRows.interp differ before directive {j}"
+  let br := Frame.bodyRow c
+  unless Frame.rowAt f.cfi (n - 2) == br && Frame.rowAt f.cfi (n - 1) == br do
+    throw "the failure call is not under the body's row"
+  let base := k + (Frame.canaryStore c).prog.length
+  let check := canaryCheckProg cfg.canaryOff (failLabel "f")
+  for j in Frame.exitsSP c (failLabel "f") parts do
+    unless (f.prog.drop (base + j)).take check.length == check do
+      throw s!"no canary check at exit {j}"
+    unless Frame.rowAt f.cfi (base + j) == br do throw s!"exit {j} is not under the body's row"
+  unless (Frame.exitsSP c (failLabel "f") parts).length ==
+      parts.countP (· matches .earlyReturn) + 1 do
+    throw "not one exit per early return and the end"
+
+def protOk (cfg : FrameConfig) (parts : List Frame.FnPart) : Bool :=
+  (protProblems cfg parts) matches .ok _
+
+#guard protCfgs.all fun cfg => protOk cfg rowParts && protOk cfg [] &&
+  protOk cfg [.earlyReturn, .earlyReturn, code [nop]]
+
+-- The code, printed: the store, the check through `[sp, #co]`, the final epilogue bracketed by
+-- `.cfi_remember_state`/`.cfi_restore_state`, and the failure call; beyond the scaled range,
+-- the canary's address in `x16`.
+#guard match Frame.function { stackProtector := true, slots := [{ size := 8 }] } "f" [] with
+  | .ok items => items.map itemKey == ["f:", "\t.cfi_startproc", "stp x29, x30, [sp, #-16]!",
+    "\t.cfi_def_cfa_offset 16", "\t.cfi_offset 29, -16", "\t.cfi_offset 30, -8", "sub sp, sp, #16",
+    "\t.cfi_def_cfa_offset 32", "adrp x16, :got:__stack_chk_guard",
+    "ldr x16, [x16, :got_lo12:__stack_chk_guard]", "ldr x17, [x16]", "str x17, [sp, #8]",
+    "movz x17, #0, lsl #0", "ldr x17, [sp, #8]", "adrp x16, :got:__stack_chk_guard",
+    "ldr x16, [x16, :got_lo12:__stack_chk_guard]", "ldr x16, [x16]", "subs xzr, x17, x16",
+    "movz x16, #0, lsl #0", "movz x17, #0, lsl #0", "b.ne .Lssp_fail.f", "\t.cfi_remember_state",
+    "add sp, sp, #16", "\t.cfi_def_cfa_offset 16", "ldp x29, x30, [sp], #16", "\t.cfi_restore 30",
+    "\t.cfi_restore 29", "\t.cfi_def_cfa_offset 0", "ret", "\t.cfi_restore_state",
+    ".Lssp_fail.f:", "bl __stack_chk_fail", "\t.cfi_endproc"]
+  | .error _ => false
+#guard match Frame.function { stackProtector := true, slots := [{ size := 40000 }] } "f" [] with
+  | .ok items =>
+    let ks := items.map itemKey
+    ks.contains "movz x16, #40008, lsl #0" && ks.contains "add x16, sp, x16, uxtx #0" &&
+      ks.contains "str x17, [x16]" && ks.contains "ldr x17, [x16]"
+  | .error _ => false
+
+-- The failure label's prefix is reserved like the probe loop's.
+#guard failLabel "f" == ".Lssp_fail.f" && Names.isPlain (failLabel "a b")
+#guard (Frame.function { stackProtector := true } ".Lssp_fail.f" [code [nop]]) matches .error _
+#guard refused {} [code [.label ".Lssp_fail.x", nop]] &&
+  refused {} [code [ins (.BL (lbl ".Lssp_fail.f"))]]
+-- Without a protector, the code is unchanged: `fnProg`.
+#guard [leafSaves, callerLocal, fpBody, big].all fun cfg =>
+  match cfg.checked, Frame.function cfg "f" rowParts with
+  | .ok c, .ok items =>
+    items.map itemKey == (([Item.kraken (A := aarch64) (.label "f"), Item.cfi .startproc] :
+      List AArch64Asm.Item) ++
+      (Frame.fnFrag c rowParts (probeLabel "f")).items ++ [Item.cfi .endproc]).map itemKey
   | _, _ => false
 
 end Code

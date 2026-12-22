@@ -2634,7 +2634,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harness done (19.9: `tests/aarch64/pic-harness.sh`; thread-local data since 20.12); the TLS harness (20.12: `tests/aarch64/tls/run.sh`) |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions (`AdrpFits`, `Prel32Fits`, `relTable`) and stepping lemmas done (19.1: `AArch64Asm.Linked`, `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result`) |
-| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`), and their proofs (19.10–19.16: `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned`), every shape, realignment included, which x86-64's proofs of static and dynamic frames do not cover; the frames harness (17.8: `tests/aarch64/frames/`); the layout of protected and dynamic frames (21.2: the canary, no `onePush`, the outgoing area's room); stack probes of static and realigned frames, the probe loop and the frame pointer forced at 64 KiB (21.3). The saves of `d8`–`d15`: 18; the dynamic area's probes and code, the stack protector's code, `alloca`: 21 |
+| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`), and their proofs (19.10–19.16: `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned`), every shape, realignment included, which x86-64's proofs of static and dynamic frames do not cover; the frames harness (17.8: `tests/aarch64/frames/`); the layout of protected and dynamic frames (21.2: the canary, no `onePush`, the outgoing area's room); stack probes of static and realigned frames, the probe loop and the frame pointer forced at 64 KiB (21.3); the stack protector of static frames, its code and `function_correct_sp` (21.7: `AArch64Asm.Frame.Proof.Protector`). The saves of `d8`–`d15`: 18; the dynamic area's probes and code, the stack protector of dynamic frames, `alloca`: 21 |
 | The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | done for integer, pointer and non-HFA composite arguments and results: `Signature` and the AAPCS64 type layout (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the classifier (17.6: `AArch64Asm.Call.Classify`, `Properties`, every passing row of the probe tables checked); `va_start` (17.7: `AArch64Asm.Call.Varargs`, the `va` rows checked; its contract stated in 17.5 and proved in 19.13, where x86-64 has no execution theorem for `va_start`); the calls and varargs harness with the acceptance test (17.9: `tests/aarch64/calls-harness.sh`). HFAs, floating-point arguments and results and the FP/SIMD save area: 18 |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | done, each with its proof: `Block.copy`/`set` (19.4, 19.5: `AArch64Asm.Block.Code` and `AArch64Asm.Block.Spec`, returning a plain `Fragment` where x86-64's return the `Verified` one, tied by `copy_eq_ok`/`set_eq_ok`); `Jump.table`/`tableChecked` (19.7: `AArch64Asm.Jump.Table`, a `br` dispatch in a frame body as `Frame.FnPart.dispatch`, `bti j` landing pads checked by `AArch64Asm.Program.LandingPads`); the builtins `bswap`, `clz`, `ctz`, `trap`, `Select.gpr`/`csel` and the AArch64-only `Const.movImm` (19.2: `AArch64Asm.Builtin`, `Select`, `Const.MovImm`) |
@@ -2697,6 +2697,37 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **The stack protector of static AArch64 frames (milestone 21, step 21.7).** Breaking for
+  `FrameConfig.check` and four statements: `check_static`, `FunctionContract`,
+  `FunctionContractP` and `FunctionContractPK`.
+  - `check` accepts `stackProtector` (it still refuses a dynamic area and `alloca`), and
+    `check_static` loses its `stackProtector = false` conjunct. `Frame.function` emits, for a
+    protected frame, the canary store at the end of the prologue (the guard through its GOT
+    slot, `adrp`/`ldr x16`, `ldr x17, [x16]`, `str x17, [sp, #co]`, `mov x17, #0`), the check
+    first in every epilogue (`ldr x17, [sp, #co]`, the guard into `x16`, `cmp x17, x16`,
+    `mov x16, #0`, `mov x17, #0`, `b.ne fail`) and, after the final epilogue, bracketed by
+    `.cfi_remember_state`/`.cfi_restore_state`, `fail: bl __stack_chk_fail`. Beyond the scaled
+    range (`co > 32760`) the canary is addressed through `x16`. Unprotected frames are unchanged.
+  - The failure label is `failLabel name` (`.Lssp_fail.` and the function's name, or its bytes
+    in hex, as `probeLabel`, both now through `frameLabel`). `Frame.function` refuses a function
+    named with the reserved prefix `.Lssp_fail`, a body that defines such a label and a call to
+    one.
+  - Changed statements: `FunctionContract`, `FunctionContractP` and `FunctionContractPK` gain
+    the premise `c.cfg.stackProtector = false` (`fnProg` is the unprotected code). A protected
+    function's contract is `function_correct_sp` (`AArch64Asm.Frame.Proof.Protector`, over
+    `fnProgSP`): from a body premise that runs to an exit with the canary's value `v`, the
+    function returns (`v = G`, `AAPCS64.Ret`) or reaches its `bl __stack_chk_fail` with the
+    body's frame invariant (`v ≠ G`); `function_correct_sp_intact` is its case for a body that
+    leaves the canary intact. The block specs are `canaryStore_spec`, `canaryCheck_spec` and
+    `canaryCheck_contract`.
+  - Not here: the dynamic form (`function_correct_dyn_sp`, after 21.5b), trace-level contracts
+    for protected frames, and the Driver's `--stack-protector` (21.12). The CFI rows of the
+    protected code are tested, not proved.
+  - Tests: `tests/A64FrameTests.lean` (the emission against `fnFragSP` and `fnProgSP` for eight
+    configurations and three bodies, every code model, the rows at the store, the checks and the
+    failure call, the exact items of a small frame and beyond the scaled range, the refusals);
+    a one-off QEMU run (eight protected functions, intact returns and smashed canaries aborting
+    with glibc's `*** stack smashing detected ***`; `check_cfi.py`: no errors).
 - **Stack probes for static and realigned AArch64 frames (milestone 21, step 21.3).** Breaking
   for AArch64 frame code of 1 KiB or more and every realigned frame, and for the statements
   below; no contract changes its pre- or postcondition.

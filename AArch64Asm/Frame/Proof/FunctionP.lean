@@ -206,7 +206,7 @@ unused here, and the body premise's `BodyInvP` and `Jb` pass to the conclusion's
 theorem functionPK_correct (c : CheckedFrameConfig) (parts : List FnPart) :
     FunctionContractPK c parts := by
   intro before fl after _ Rs e R R' ra Q d t name ValidEntry Jb W X base E B atExit inBody own
-    targets I bodyStop _hok hlink _hvalid hd hQ hroom hro hbody hcall
+    targets I bodyStop _hsp _hok hlink _hvalid hd hQ hroom hro hbody hcall
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
   obtain ⟨hpro, hepi⟩ := hro
   obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before) (p := (enter c (probeLabel name)).prog)
@@ -331,9 +331,9 @@ body premise that does not use what the prologue keeps. -/
 theorem functionP_correct (c : CheckedFrameConfig) (parts : List FnPart) :
     FunctionContractP c parts := by
   intro before fl after _ Rs e R R' ra Q d t name ValidEntry Jb W X base E B atExit inBody own
-    targets I bodyStop hok hlink hvalid hd hQ hroom hro hbody hcall
+    targets I bodyStop hsp hok hlink hvalid hd hQ hroom hro hbody hcall
   exact functionPK_correct c parts before fl after Rs e R R' ra Q d t name ValidEntry Jb
-    hok hlink hvalid hd hQ hroom hro (fun s hs ha _ => hbody s hs ha) hcall
+    hsp hok hlink hvalid hd hQ hroom hro (fun s hs ha _ => hbody s hs ha) hcall
 
 /-! ## Returning once -/
 
