@@ -965,6 +965,17 @@ constructors (`Atomic.load` … `fence`), its separate 16-byte family (`Cell16`,
 `CasResult16`, `cas16V`, `fetch16V`), and its opt-in inline 16-byte constructors (`load16` …
 `fetchOp16`, `inline16 := false` by default) with the 16-byte libatomic calls
 (`load16_through` …), its default 16-byte access; AArch64's 16-byte blocks are always inline.
+Step 20.22's raw-effect rows are all AArch64's. The core's `VerifiedAsm.Writes` (`Writes.Path`,
+`required`, `performed`, `ReachW`) is generic, but only AArch64's umbrella imports it, so its
+rows are `core` rows marked `only aarch64`. The others are the blocks' write claims
+`Atomic.Effects.block_prefix` and `block_exits` over the write matrices (`Mapping.matrix`,
+`matrix16`, `AExit`), with the context and precondition they name (`Effects.Ctx`, `ctxOf`,
+`RowPre`); the corollaries saying which choice leads to which exit (`lseCas_outcome`,
+`weakCas_spurious`, `load16Lse_nil_iff` …) and the per-instruction existence of each branch
+(`RawStep.casW_paths` …); and the calls' quiet steps (`Link.tlsAddrSeq_step`, `libCall_step`,
+`libCallLinked_step`), `tlsDesc_frame`, `VeneerW` and `LibBack.eq_frame`. x86-64 has no
+raw-effect write analysis: its atomic contracts are `Verified` values whose posts give the final
+memory by separation, and its calls push the return address.
 A row
 whose two signatures differ says why (`differs: REASON`) and gives each: `Frame.CalleeSaved`'s
 constructors are each ABI's registers, `Frame.enterVerified` and `Frame.leaveVerified` are
@@ -1014,13 +1025,15 @@ This happens in the environment a
 downstream `module` gets from `public import X86Asm` or `public import AArch64Asm` (imported at
 the exported level, one umbrella at a time). It fails if an architecture's umbrella does not
 export a name its row does not mark specific to the other (a core name must be exported by
-both), if the name is declared in another module than the row's, if a mark is stale (the other
-umbrella exports the name), if a printed signature differs from the table's,
+both, unless its row marks it specific to one), if the name is declared in another module
+than the row's, if a mark is stale (the other umbrella exports the name), if a printed signature
+differs from the table's,
 or if the two differ without a `differs:` reason (or agree despite one). `--self-test` also
 injects such faults into the table and checks that each is caught, and that `Parity.lean`
 refuses names with line breaks. A change to an entry point's shape therefore changes the table,
 in the same commit. Later milestones add their rows. Milestone 20's cover every public name of
-the atomic and thread-local modules of either umbrella but for the categories the table's header
+the atomic and thread-local modules of either umbrella, and of step 20.22's raw-effect write
+modules (`VerifiedAsm.Writes`, `Link.Effects`), but for the categories the table's header
 excludes (proof steps, code builders, equations, symbol and label facts, bit-vector lemmas,
 structure fields, refusal corollaries, samples).
 

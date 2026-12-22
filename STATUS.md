@@ -3091,6 +3091,28 @@ this library at `076f3f98` (the milestone-13 split):
     call it should emit and the TLS address function, and builds a libatomic compare-exchange
     (checking the emitted call) and a local-exec access with one source text for both
     (`docs/ASM.md`, "Architecture parity").
+- **Architecture parity for the raw-effect writes (milestone 20, step 20.24, part 2).** Additive:
+  no proved statement changes.
+  - `tests/parity.txt` gains 87 rows (512 in all), every one AArch64-only: x86-64 exports none of
+    step 20.22's names, and has no raw-effect write analysis (its atomic contracts are `Verified`
+    values whose posts give the final memory by separation; its calls push the return address).
+    The rows: the core's `VerifiedAsm.Writes` (33), the blocks' write claims `block_prefix` and
+    `block_exits` with the context, precondition and write matrices they name (25), the
+    branch corollaries (`lseCas_outcome`, `weakCas_spurious`, `load16Lse_nil_iff` …) with the
+    per-instruction existence lemmas (16), and `Link.Effects`'s quiet steps, `tlsDesc_frame`,
+    `VeneerW` and `LibBack.eq_frame` (13). Every other public name of `Atomic.Effects`,
+    `EffectsCheck`, `Branches`, `RawStep`, `Analysis`, `Lines`, `Macros`, `Link.Effects` and
+    `VerifiedAsm.Writes` is in a stated exclusion category: proof steps, AArch64's proof modules
+    (now with `RawStep`, `Analysis`, `Lines`, `Macros` and `EffectsCheck`), byte lemmas,
+    instances.
+  - `scripts/check-parity.py` takes a `core` row marked `only ARCH`, for a core module only one
+    umbrella imports (`VerifiedAsm.Writes`); a `core` row must name a `VerifiedAsm.*`
+    declaration of a `VerifiedAsm.*` module. The parser refuses a repeated `only`, `differs:`,
+    `type` or `value` line. `--self-test` injects each of these faults.
+  - `tests/ModuleUse.lean` decides the recorded spurious-failure difference on the exits' flags
+    alone: a failure after a match (`Res` 0, Z set) is an exit of a narrow compare-exchange's
+    write matrix exactly when the request is weak and off `lse` (every path, width and pair of
+    orders), and of no 16-byte one.
 - **The framed acceptance proof (milestone 20, step 20.14c).** Additive: no proved statement
   changes; `functionP_correct`'s statement is unchanged.
   - New: `EnterKeeps` (the entry's thread pointer and UNKNOWN bytes, kept by the prologue) and
