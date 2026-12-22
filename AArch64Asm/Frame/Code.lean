@@ -63,7 +63,9 @@ area of 1 KiB or more is allocated a page (`probeInterval`) at a time, each `sub
 `ldr xzr, [sp]`, so after the first gap (at most 1024 + 4096 below the caller's touch, which the
 caller convention bounds by `E + 1024`) each new lowest touch is at most a page below the
 previous lowest, and the descent ends on a touched address; from 64 KiB (`loopMin`, where a
-frame pointer is forced, so the CFA is on `x29`) the pages are a loop. The loop's head is a `.L`
+frame pointer is forced, so the CFA is on `x29`) the pages are a loop. A dynamic frame probes
+its body area whatever its size (`bodyDescent`), so its body starts on a touched `sp` and its
+first allocation keeps the page stride (step 21.5a). The loop's head is a `.L`
 label (`Frame.enter`'s `lbl`; `Frame.function` uses `probeLabel name`), so the code does not
 depend on instruction sizes.
 

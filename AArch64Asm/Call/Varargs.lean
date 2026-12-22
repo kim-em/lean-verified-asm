@@ -361,15 +361,15 @@ def vaOps (g : Geometry) (va : Addr) (scratch : Scratch) : Except String (VaStar
     | .ok o => .ok ⟨s, o, hs, (check_ok' hc).1, (check_ok' hc).2⟩
     | .error e => .error e
 
-/-- Slot `i` as an address in the body, read from the geometry's offset table (constant work per
-slot): `sp + bodyBase + slotOff i`, except for a local slot (at or above the outgoing area,
-`out ≤ slotOff i`) of a dynamic frame, whose body moves `sp`: that one is
+/-- Slot `i` as an address in the body, read from the geometry's tables (constant work per
+slot): `sp + bodyBase + slotOff i`, except for a slot of a dynamic frame, whose body moves `sp`,
+that is not an outgoing-argument slot (by its purpose, `Geometry.slotOut`): that one is
 `x29 − (A_b − slotOff i)`, a dynamic frame's record being right above its body area
-(`Geometry.markFromFp`). An outgoing-argument slot stays relative to the current `sp`, where a
-call reads its stack arguments. For a `va_list`, the slot must be a local one of at least 32
-bytes and alignment at least 8. -/
+(`Geometry.markFromFp`). An outgoing-argument slot, even one of no bytes, stays relative to the
+current `sp`, where a call reads its stack arguments. For a `va_list`, the slot must be a local
+one of at least 32 bytes and alignment at least 8. -/
 def slotAddr (g : Geometry) (i : Nat) : Addr :=
-  if g.dynamic && decide (g.out ≤ g.slotOff i) then
+  if g.dynamic && !g.slotOut i then
     ⟨.reg .X29, -((g.A_b - g.slotOff i : Nat) : Int)⟩
   else ⟨.SP, (g.bodyBase + g.slotOff i : Nat)⟩
 
@@ -487,7 +487,7 @@ theorem vaOps_eq (c : CheckedFrameConfig) (va : Addr) (sc : Scratch) :
     vaOps c va sc = (geometry c.cfg).vaOps va sc := rfl
 
 theorem slotAddr_eq (c : CheckedFrameConfig) (i : Nat) :
-    slotAddr c i = if c.cfg.dynamic && decide (c.cfg.out ≤ c.cfg.slotOff i) then
+    slotAddr c i = if c.cfg.dynamic && (slotAt c.cfg.slots i).purpose != .outgoingArgs then
       ⟨.reg .X29, -((c.cfg.A_b - c.cfg.slotOff i : Nat) : Int)⟩
     else ⟨.SP, (c.cfg.bodyBase + c.cfg.slotOff i : Nat)⟩ := by
   simp [slotAddr, Geometry.slotAddr]

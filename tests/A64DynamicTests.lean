@@ -438,11 +438,12 @@ def fnRuns (cfg : FrameConfig) (C N : Nat) : Bool :=
 
 -- Two marks of the same `sp` (slots 0 and 1 at 4096), then a release to the older one (slot 0,
 -- position 1): the younger mark is retired by its position, though it saved the same address,
--- and its cell goes back to the locals; the released mark stays live.
+-- and so is the released one (review round 2); both cells go back to the locals. A release to
+-- the younger one retires it alone.
 def twoMarks : DynGhost := (({} : DynGhost).mark 0 4096).mark 1 4096
 #guard twoMarks.marks == [(1, 4096), (0, 4096)]
-#guard (twoMarks.release 1 4096).marks == [(0, 4096)] && twoMarks.freed 1 == [(1, 4096)]
-#guard (twoMarks.release 0 4096).marks == twoMarks.marks && twoMarks.freed 0 == []
+#guard (twoMarks.release 1 4096).marks == [] && twoMarks.freed 1 == twoMarks.marks
+#guard (twoMarks.release 0 4096).marks == [(0, 4096)] && twoMarks.freed 0 == [(1, 4096)]
 
 /-- A variadic dynamic frame with a 32-byte local, and a 16-byte outgoing area. -/
 def dynVa : FrameConfig :=
@@ -480,5 +481,94 @@ def vaAfterAlloc (E : Nat) : Bool :=
   | _, _, _ => false
 
 #guard vaAfterAlloc 4096 && vaAfterAlloc C0 && vaAfterAlloc (C0 + 0x7f0)
+
+/-! ## Review round 2: the probe before the dynamic body -/
+
+/-- A dynamic frame whose static body area (one 8-byte local) is under 1 KiB. -/
+def dynSmall : FrameConfig := { dynamic := true, slots := [{ size := 8 }] }
+
+-- Its prologue probes the body bottom whatever its size (`prologue_dyn_probe`).
+#guard dynSmall.prologue == [.pushRecord 16, .setFp, .down 16, .probe]
+
+/-- The reviewer's case: from entry `sp = E`, the prologue, then an allocation of 4096 bytes:
+the allocation's first probe is at most 4096 bytes below the lowest byte the prologue touched. -/
+def probeGap (E : Nat) : Bool :=
+  let g := geometry dynSmall
+  match FrameConfig.checked dynSmall, dynAlloc dynSmall (.imm 4096) .X1 ".La" with
+  | .ok _, .ok a =>
+    let pro := (g.enter (probeLabel "f")).prog
+    let s := init E 4096 (E - g.N - 4096 - 2 * g.outPad - 64)
+    match runTo pro s pro.length with
+    | .ok (s1, rs, ws) =>
+      let low := ((rs ++ ws).map (·.1)).foldl min E
+      match runTo a.prog s1 a.prog.length with
+      | .ok (_, (p, _) :: _, _) => low ≤ E - g.N && low ≤ p + 4096
+      | _ => false
+    | .error _ => false
+  | _, _ => false
+
+#guard probeGap 65536 && probeGap C0
+
+/-! ## Review round 2: repeated scopes -/
+
+/-- The reviewer's sequence, `mark 0; dynAlloc 16; release 0` twice with fresh labels, in
+`dynSmall` (`FrameInvD.twoScopes`). -/
+def scopes (cfg : FrameConfig) : Except String (List FnPart) := do
+  return [← FnPart.markOf cfg 0, ← FnPart.dynAllocOf cfg (.imm 16) .X1 ".La1",
+    ← FnPart.releaseOf cfg 0 ".Lr1", ← FnPart.markOf cfg 0,
+    ← FnPart.dynAllocOf cfg (.imm 16) .X1 ".La2", ← FnPart.releaseOf cfg 0 ".Lr2"]
+
+#guard accepted dynSmall (scopes dynSmall)
+
+/-- The two scopes' code from `sp = C`: `sp` back at `C` after each, the slot written once per
+mark (at `x29 − markFromFp 0`), holding `C`. -/
+def scopesRun (C : Nat) : Bool :=
+  match mark dynSmall 0, dynAlloc dynSmall (.imm 16) .X1 ".La1",
+      release dynSmall 0 ".Lr1", dynAlloc dynSmall (.imm 16) .X1 ".La2",
+      release dynSmall 0 ".Lr2" with
+  | .ok m, .ok a1, .ok r1, .ok a2, .ok r2 =>
+    let one := m.prog ++ a1.prog ++ r1.prog
+    let p := one ++ (m.prog ++ a2.prog ++ r2.prog)
+    let A := fpAt.toNat - (geometry dynSmall).markFromFp 0
+    let s := init C 16 (C - 16 - (geometry dynSmall).outPad - 64)
+    (match runTo p s one.length with
+      | .ok (s1, _, _) => s1.regs.SP.toNat == C
+      | .error _ => false) &&
+    match runTo p s p.length with
+    | .ok (s', _, ws) =>
+      s'.regs.SP.toNat == C && ws == [(A, A + 8), (A, A + 8)] &&
+        Mem.loadBytes s'.dmem (.ofNat 64 A) 8 == some (Int.toBytes 8 (Int.ofNat C))
+    | .error _ => false
+  | _, _, _, _, _ => false
+
+#guard scopesRun C0 && scopesRun (C0 + 0x7f0) && scopesRun 65536
+
+/-! ## Review round 2: outgoing slots by purpose -/
+
+/-- A zero-sized outgoing-argument slot, at `slotOff = out = 0`, then an 8-byte local. -/
+def dynEmptyOut : FrameConfig :=
+  { dynamic := true, slots := [{ size := 0, purpose := .outgoingArgs }, { size := 8 }] }
+
+#guard (geometry dynEmptyOut).out == 0 && (geometry dynEmptyOut).slotOff 0 == 0
+-- Slot 0 is an outgoing slot, so `sp`-relative though `out ≤ slotOff 0`; slot 1 a local one.
+#guard (geometry dynEmptyOut).slotAddr 0 == ⟨.SP, 0⟩
+#guard ((geometry dynEmptyOut).slotAddr 1).base == .reg .X29
+
+/-- The reviewer's case: from entry `sp = E`, the prologue and an allocation of 32 bytes; slot
+0's address is then the current `sp`, slot 1's its place in the body area, `E − N + slotOff 1`. -/
+def emptyOutAfterAlloc (E : Nat) : Bool :=
+  let g := geometry dynEmptyOut
+  match FrameConfig.checked dynEmptyOut, dynAlloc dynEmptyOut (.reg .X0) .X1 ".Ld" with
+  | .ok _, .ok a =>
+    let pro := (g.enter (probeLabel "f")).prog
+    match runTo (pro ++ a.prog) (init E 32 (E - g.N - 32 - 64)) (pro ++ a.prog).length with
+    | .ok (s, _, _) =>
+      s.regs.SP.toNat < E - g.N &&
+        (g.slotAddr 0).value (regsOf s) == some (s.regs.SP.toNat : Int) &&
+        (g.slotAddr 1).value (regsOf s) == some ((E - g.N + g.slotOff 1 : Nat) : Int)
+    | .error _ => false
+  | _, _ => false
+
+#guard emptyOutAfterAlloc 4096 && emptyOutAfterAlloc C0
 
 end A64DynamicTests

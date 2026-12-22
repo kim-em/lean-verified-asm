@@ -665,8 +665,9 @@ at 24 and `__vr_offs` at 28 (`VaList`).
   sized by (`VaStart.start_unique`). The CFA is `x29 + fpToCfa`
   with a frame pointer and `sp + N` without one (there is no realignment then), and the save
   area starts `G` below it, both valid in the body. `Geometry.slotAddr g i` is slot `i`,
-  read from the geometry's offset table: `sp`-relative, except a dynamic frame's local slot,
-  which is `x29`-relative, since its body moves `sp` (AArch64, milestone 21); for a `va_list` it must be a local slot
+  read from the geometry's tables: `sp`-relative, except a dynamic frame's slot that is not an
+  outgoing-argument slot (by its purpose), which is `x29`-relative, since its body moves `sp`
+  (AArch64, milestone 21); for a `va_list` it must be a local slot
   of at least 32 bytes and alignment 8, which `areas_disjoint` keeps apart from the rest of the
   frame. Compute `geometry cfg` once and resolve every slot and `va_list` from it;
   `Frame.vaOps c` and `Frame.slotAddr c` are the one-lookup wrappers for a checked frame.

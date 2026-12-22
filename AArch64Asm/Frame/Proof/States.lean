@@ -185,6 +185,7 @@ theorem prologue_isPro : ∀ s ∈ cfg.prologue, s.IsPro := by
     have := h s hs; cases s <;> simp_all [Step.Descends, Step.IsPro]
   have hdesc := fun d => hD (descentSteps_descends d)
   have hpd := fun d => hD (probedDescent_descends d)
+  have hbd := fun d => hD (bodyDescent_descends cfg.dynamic d)
   have hhp : ∀ pad A s, s ∈ headerProbe pad A → s.IsPro := fun _ _ s hs => by
     rw [headerProbe_mem hs]; trivial
   intro s hs
@@ -208,7 +209,7 @@ theorem prologue_isPro : ∀ s ∈ cfg.prologue, s.IsPro := by
     rcases hs with rfl | (hs | hs)
     · trivial
     · split at hs <;> simp_all [Step.IsPro]
-    · exact hdesc _ _ hs
+    · exact hbd _ _ hs
   · split at hs
     · simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hs
       rcases hs with ((rfl | rfl) | hs) | (rfl | rfl)

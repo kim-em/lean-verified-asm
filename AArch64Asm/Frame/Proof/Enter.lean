@@ -323,6 +323,15 @@ theorem descentSteps {d : Nat} (h16 : d % 16 = 0) (hlt : d < 2 ^ 64) :
     rwa [Adjust.pieces_sum] at this
   · exact probedDescent h16 hlt
 
+/-- **A `twoStep` frame's body descent, `d` bytes** (probed whatever its size with a dynamic
+area). -/
+theorem bodyDescent {dyn : Bool} {d : Nat} (h16 : d % 16 = 0) (hlt : d < 2 ^ 64) :
+    DescRun lbl (Frame.bodyDescent dyn d) d 16 := by
+  unfold Frame.bodyDescent
+  split
+  · exact probedDescent h16 hlt
+  · exact descentSteps h16 hlt
+
 /-- **A recordless frame's header probe, then the body area's descent.** -/
 theorem header {pad d : Nat} (h16 : d % 16 = 0) (hlt : d < 2 ^ 64) :
     DescRun lbl (headerProbe pad d ++ Frame.descentSteps d) d
@@ -595,8 +604,34 @@ variable (cfg : FrameConfig)
 /-! The prologue's and the epilogue's steps, per shape. -/
 
 theorem prologue_twoStep (h : cfg.shape = .twoStep) : cfg.prologue =
-    .pushRecord cfg.P :: ((if cfg.fp then [.setFp] else []) ++ descentSteps cfg.A_b) := by
+    .pushRecord cfg.P ::
+      ((if cfg.fp then [.setFp] else []) ++ bodyDescent cfg.dynamic cfg.A_b) := by
   simp [prologue, prologueOf, h]
+
+/-- **A dynamic frame's prologue**: the record's push, `add x29, sp, #0`, and the body area's
+descent probed whatever its size (`bodyDescent`). -/
+theorem prologue_dyn (hd : cfg.dynamic = true) (hv : cfg.layoutValid = true) :
+    cfg.prologue = [.pushRecord cfg.P, .setFp] ++ probedDescent cfg.A_b := by
+  rw [cfg.prologue_twoStep (cfg.dynamic_shape hd hv), cfg.dynamic_fp hd, hd]; rfl
+
+/-- **A dynamic frame's prologue ends with a probe of the body's `sp`** (`B = E − N`): with a
+body area, its last step is a probe after steps that move `sp` by `N` in all, or the probe loop
+of `A_b / 4096` pages after the record's push, whose last iteration moves `sp` to `B` and probes
+it. (With no body area, `B = E − P` is the record's address, which its push wrote.) So the body
+starts from a touched `sp`, and a first allocation, which probes at most a page below it
+(`dynProbeAddrs_chain`), keeps the 4 KiB stride. -/
+theorem prologue_dyn_probe (hd : cfg.dynamic = true) (hv : cfg.layoutValid = true)
+    (hA : 0 < cfg.A_b) :
+    (∃ l, cfg.prologue = l ++ [.probe] ∧ Step.total l = cfg.N) ∨
+      (cfg.A_b % probeInterval = 0 ∧
+        cfg.prologue = [.pushRecord cfg.P, .setFp, .probeLoop (cfg.A_b / probeInterval)]) := by
+  rw [cfg.prologue_dyn hd hv]
+  have hN : cfg.N = cfg.P + cfg.A_b := rfl
+  rcases probedDescent_last hA with ⟨l, hl, ht⟩ | ⟨hm, hl⟩
+  · refine .inl ⟨[.pushRecord cfg.P, .setFp] ++ l, by rw [hl, List.append_assoc], ?_⟩
+    rw [Step.total_append, ht]
+    simp [Step.total, Step.amount, hN]
+  · exact .inr ⟨hm, by rw [hl]; rfl⟩
 
 theorem prologue_onePush (h : cfg.shape = .onePush) : cfg.prologue =
     .pushRecord cfg.N :: ((if cfg.fp then [.setFp] else []) ++ []) := by
@@ -746,7 +781,7 @@ theorem enter_twoStep_run {c : CheckedFrameConfig} {lbl : Kraken.Label}
   have hN : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
   have hNd : c.cfg.N = c.cfg.P + c.cfg.A_b := rfl
   exact enter_push_run hre (c.cfg.prologue_twoStep hsh)
-    (DescRun.descentSteps c.cfg.A_b_mod16 (by omega)) hrecE hdepth hfpE c.cfg.P_mod16 rfl
+    (DescRun.bodyDescent c.cfg.A_b_mod16 (by omega)) hrecE hdepth hfpE c.cfg.P_mod16 rfl
     (fun _ => ⟨by decide, hbase, rfl⟩) hroom hcall hc h
 
 /-- **The `onePush` prologue**: `stp x29, x30, [sp, #-N]!`, the saves, and `add x29, sp, #0`

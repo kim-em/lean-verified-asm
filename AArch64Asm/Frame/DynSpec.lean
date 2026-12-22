@@ -38,9 +38,10 @@ outgoing area at its bottom `[B, B + out)` and the locals above. The body's part
     size so far, at most `e` (the no-wrap condition); and the rest `R`.
 
   The marks are **live** (`MarksOk`): each holds `B` or a live block's `sp` (`dynBounds`), and
-  a younger mark holds no more than an older one. A release to a mark retires every younger
-  mark, by its position in the list (`DynGhost.release`), whatever address it saved. The blocks'
-  `sp`s are 16-aligned and do not increase towards `B` (`BlocksOk`).
+  a younger mark holds no more than an older one. A release to a mark retires it and every
+  younger mark, by its position in the list (`DynGhost.release`), whatever address it saved;
+  their cells go back to the locals, so a later mark of the same slot takes its cell afresh.
+  The blocks' `sp`s are 16-aligned and do not increase towards `B` (`BlocksOk`).
 * **The call rules** (`CallRuleD`, `CallRulePD`) are `CallRule` and `CallRuleP` at the call
   site's `sp` `C`: the callee gets `Reserve (e − used) C`, the arguments at `C` from the active
   outgoing area, and the static frame, the live blocks, the rest of the outgoing area and the
@@ -128,15 +129,17 @@ def mark (gh : DynGhost) (i : Nat) (v : UInt64) : DynGhost :=
   { gh with marks := (i, v) :: gh.marks }
 
 /-- A release's ghost step, to the `k`-th most recent mark, which holds `v`: the blocks below `v`
-are freed, and the `k` younger marks are no longer live (by position, so also those that saved
-`v` itself); the released mark stays live. -/
+are freed, and the released mark and the `k` younger ones are no longer live (by position, so
+also those that saved `v` itself). The marks are a stack, like the scopes they come from: a
+release closes the released mark's scope, and the next scope marks afresh (`DynGhost.mark`, its
+cell taken back from the locals), so `mark; …; release` cycles compose. -/
 def release (gh : DynGhost) (k : Nat) (v : BitVec 64) : DynGhost where
   blocks := gh.blocks.dropWhile fun b => decide (b.sp.toNat < v.toNat)
-  marks := gh.marks.drop k
+  marks := gh.marks.drop (k + 1)
 
-/-- The marks a release to the `k`-th most recent mark retires, the `k` younger ones: their cells
-return to the locals. -/
-def freed (gh : DynGhost) (k : Nat) : List (Nat × UInt64) := gh.marks.take k
+/-- The marks a release to the `k`-th most recent mark retires, the `k` younger ones and the
+released mark itself: their cells return to the locals. -/
+def freed (gh : DynGhost) (k : Nat) : List (Nat × UInt64) := gh.marks.take (k + 1)
 
 end DynGhost
 

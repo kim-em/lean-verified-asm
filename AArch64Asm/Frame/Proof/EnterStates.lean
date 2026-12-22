@@ -1090,6 +1090,14 @@ private theorem descentSteps {d : Nat} (h16 : d % 16 = 0) (hlt : d < 2 ^ 64) :
     rwa [Adjust.pieces_sum] at this
   · exact probedDescent h16 hlt
 
+/-- **A `twoStep` frame's body descent** (probed whatever its size with a dynamic area). -/
+private theorem bodyDescent {dyn : Bool} {d : Nat} (h16 : d % 16 = 0) (hlt : d < 2 ^ 64) :
+    DescCh cfg e Rm ra t R W lbl (Frame.bodyDescent dyn d) d 16 := by
+  unfold Frame.bodyDescent
+  split
+  · exact probedDescent h16 hlt
+  · exact descentSteps h16 hlt
+
 /-- **A recordless frame's header probe, then the body area's descent.** -/
 private theorem header {pad d : Nat} (h16 : d % 16 = 0) (hlt : d < 2 ^ 64) :
     DescCh cfg e Rm ra t R W lbl (headerProbe pad d ++ Frame.descentSteps d) d
@@ -1561,7 +1569,7 @@ private theorem enter_pgsteps (c : CheckedFrameConfig) {i : Nat}
     refine cons_pgsteps (c.cfg.prologue_twoStep hsh) hc
       (fun hc => (GSteps.single (push_pro hc hrecE rfl rfl rfl hP16 hra)).toStep lbl rfl trivial)
       (by simp [ProOp.ofStep, ProOp.apply, SpAt.down, hdepth]) rfl rfl fun i hc => ?_
-    exact fpDesc_pgsteps (d := c.cfg.storeDepth) (DescCh.descentSteps hA16 (by omega)) hc
+    exact fpDesc_pgsteps (d := c.cfg.storeDepth) (DescCh.bodyDescent hA16 (by omega)) hc
       (by simp [ProOp.ofStep, ProOp.apply, SpAt.down, hdepth]) (by omega)
       fun j h1 h2 h3 g' s hs => by
         rw [hdepth]; exact hs.read_body hre hbase hN (by omega) (by omega)
@@ -1707,12 +1715,12 @@ theorem proGhost_end_sp (c : CheckedFrameConfig) (hre : c.cfg.realign = false) :
   | twoStep =>
     obtain ⟨h1, h2⟩ := fpPart_ok c.cfg.fp
     rw [hcons (c.cfg.prologue_twoStep hsh) (fun s hs => ?_) (by
-      rw [Step.total_append, h2, descentSteps_total]; omega)]
-    · rw [Step.total_append, h2, descentSteps_total]
+      rw [Step.total_append, h2, bodyDescent_total]; omega)]
+    · rw [Step.total_append, h2, bodyDescent_total]
       simp [ProOp.ofStep, ProOp.apply, SpAt.down, hNd]
     · rcases List.mem_append.mp hs with hs | hs
       · exact h1 s hs
-      · exact .inl (descentSteps_descends _ s hs)
+      · exact .inl (bodyDescent_descends _ _ s hs)
   | onePush =>
     obtain ⟨h1, h2⟩ := fpPart_ok c.cfg.fp
     rw [hcons (c.cfg.prologue_onePush hsh) (by simp) (by simp [h2])]
