@@ -99,13 +99,11 @@ def cfgs : List FrameConfig :=
 def proRow (g : ProGhost) : SpAt × Option SpAt × Bool × Nat × Nat :=
   (g.sp, g.fp, g.record, g.saves, g.gps)
 
-/-- The prologue's ghosts at every index `0` to `L`, in one forward scan of `proOps` (each
-`proGhost k` refolds its prefix, so mapping it over every index is quadratic: 16k indices for
-`twoBig`'s 4097-page loop). -/
-def proGhosts (c : FrameConfig) : List ProGhost :=
-  ((geometry c).proOps.foldl (fun (acc : ProGhost × Array ProGhost) o =>
-    let g := o.apply acc.1
-    (g, acc.2.push g)) ({}, #[{}])).2.toList
+/-- The prologue's ghosts at every index `0` to `L`: `Geometry.proGhosts`, one forward scan of
+`proOps`, which is `proGhost` at every index (`Geometry.proGhosts_getElem?`, proved), where
+mapping `proGhost` over every index would refold each prefix: quadratic, 16k indices for
+`twoBig`'s 4097-page loop. -/
+def proGhosts (c : FrameConfig) : List ProGhost := (geometry c).proGhosts
 
 /-- The prologue's ghosts, at indices `0` to `L`, from the scan. -/
 def proTable (c : FrameConfig) : List (SpAt × Option SpAt × Bool × Nat × Nat) :=
@@ -119,13 +117,14 @@ def proRows (c : FrameConfig) (ks : List Nat) : List (SpAt × Option SpAt × Boo
 def lastFour (c : FrameConfig) : List Nat :=
   (List.range 4).map ((geometry c).enterSteps - 3 + ·)
 
--- The scan is `proGhost` at every index (checked where that is cheap: no long loop).
-#guard [emptyCfg, leafSaves, leafProbed, callEx, pushSaves, twoVa, realVa].all fun c =>
-  proTable c == proRows c (List.range ((geometry c).proOps.length + 1))
-#guard [twoBig, realBig].all fun c =>
-  (proGhosts c).length == (geometry c).enterSteps + 1 &&
-    proRows c (List.range 8 ++ lastFour c) ==
-      ((proTable c).take 8 ++ (proTable c).drop ((geometry c).enterSteps - 3))
+/-- A 256 MiB leaf body area: a 65536-page probe loop. Its trace builds in constant stack
+(`iterOps` and `iterPcs` evaluate as their tail-recursive forms, `@[csimp]`), so querying it
+does not overflow an 8 MiB stack (Codex's PR #197 round-4 reproducer). -/
+def huge : FrameConfig := { leaf := true, slots := [{ size := 0x10000000 }] }
+
+#guard ((geometry huge).proGhost 0).sp == .depth 0
+#guard (geometry huge).proPc 0 == 0
+#guard (geometry huge).enterSteps == (geometry huge).enterProg.length - 1 + 4 * 65535
 
 /-- The epilogue's ghosts, at indices `0` to `Lℓ`: `sp`, the registers reloaded, the record. -/
 def epiTable (c : FrameConfig) : List (SpAt × List CalleeSaved × Bool) :=

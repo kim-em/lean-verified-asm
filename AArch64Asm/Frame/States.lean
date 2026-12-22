@@ -163,6 +163,28 @@ def iterOps : Nat → List ProOp
   | 0 => []
   | r + 1 => [.down 4096, .probe, .scratch (.const r), .branch] ++ iterOps r
 
+/-- `iterOps`, tail-recursive: the iterations from the last (`x16` to `0`) back to the first,
+each prepended, in constant stack (a 256 MiB frame's loop runs 65536 iterations). -/
+def iterOpsTR (r : Nat) : List ProOp := go r 0 []
+where
+  /-- `n` iterations still to prepend, the next with `x16 := i`. -/
+  go : Nat → Nat → List ProOp → List ProOp
+    | 0, _, acc => acc
+    | n + 1, i, acc => go n (i + 1) ([.down 4096, .probe, .scratch (.const i), .branch] ++ acc)
+
+theorem iterOpsTR.go_eq : ∀ (n i : Nat), go n i (iterOps i) = iterOps (i + n)
+  | 0, _ => rfl
+  | n + 1, i => by
+    rw [go, show [ProOp.down 4096, .probe, .scratch (.const i), .branch] ++ iterOps i =
+      iterOps (i + 1) from rfl, go_eq n (i + 1), Nat.add_right_comm, Nat.add_assoc]
+
+/-- The compiler evaluates `iterOps` as `iterOpsTR`. -/
+@[csimp] theorem iterOps_eq_iterOpsTR : @iterOps = @iterOpsTR := by
+  funext r
+  have h := iterOpsTR.go_eq r 0
+  rw [Nat.zero_add] at h
+  exact h.symm
+
 /-- The ops of a prologue step's run (`stepProg`), with `sp = E − d` at the realignment, one per
 executed instruction (`Step.pcs`); none for the epilogue's steps. The realignment's computation
 of `x16` is `scratch`, its `and` the `realign`; the probe loop's `movz`/`movk x16, #q` are
@@ -202,6 +224,26 @@ def proOps : List ProOp :=
 
 /-- **What the prologue has done after its first `k` executed instructions.** -/
 def proGhost (k : Nat) : ProGhost := (g.proOps.take k).foldl (fun a o => o.apply a) {}
+
+/-- **The prologue's ghosts at every index**, `0` to `proOps.length`, in one forward pass
+(`List.scanl`, in constant stack): evaluating `proGhost` at every index refolds each prefix,
+which is quadratic in a long probe loop's iterations. -/
+def proGhosts : List ProGhost := g.proOps.scanl (fun a o => o.apply a) {}
+
+/-- **The scan is `proGhost` at every index.** -/
+theorem proGhosts_getElem? (k : Nat) :
+    g.proGhosts[k]? = if k ≤ g.proOps.length then some (g.proGhost k) else none :=
+  List.getElem?_scanl
+
+theorem proGhosts_length : g.proGhosts.length = g.proOps.length + 1 := List.length_scanl
+
+/-- The scan, by index: the `k`-th ghost is `proGhost k`. -/
+theorem proGhosts_getElem (k : Nat) (h : k < g.proGhosts.length) :
+    g.proGhosts[k] = g.proGhost k := by
+  have := g.proGhosts_getElem? k
+  have hk : k ≤ g.proOps.length := by rw [proGhosts_length] at h; omega
+  simp only [List.getElem?_eq_getElem h, hk, ↓reduceIte, Option.some.injEq] at this
+  exact this
 
 end Geometry
 

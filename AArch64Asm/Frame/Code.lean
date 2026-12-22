@@ -530,7 +530,8 @@ def epilogueFrag (last : Bool := true) : Fragment :=
 end Geometry
 
 /-- The prologue fragment, for a checked configuration, with `lbl` the label of its probe loop
-(a prologue of 64 KiB or more defines it; `Frame.function` passes `probeLabel name`). Its length,
+(defined by the prologue of a body area `A_b` of 64 KiB or more, which loops; `Frame.function`
+passes `probeLabel name`). Its length,
 CFI and clobbers do not depend on `lbl` (`enter_length`, `enter_cfi`). -/
 def enter (c : CheckedFrameConfig) (lbl : Kraken.Label := defaultProbeLabel) : Fragment :=
   (geometry c.cfg).enter lbl
@@ -555,6 +556,27 @@ iteration. -/
 def iterPcs : Nat → List Nat
   | 0 => []
   | r + 1 => [0, 1, 2, 3] ++ iterPcs r
+
+/-- `iterPcs`, tail-recursive, in constant stack. -/
+def iterPcsTR (r : Nat) : List Nat := go r []
+where
+  /-- `n` iterations still to prepend. -/
+  go : Nat → List Nat → List Nat
+    | 0, acc => acc
+    | n + 1, acc => go n ([0, 1, 2, 3] ++ acc)
+
+theorem iterPcsTR.go_eq : ∀ (n i : Nat), go n (iterPcs i) = iterPcs (i + n)
+  | 0, _ => rfl
+  | n + 1, i => by
+    rw [go, show [0, 1, 2, 3] ++ iterPcs i = iterPcs (i + 1) from rfl, go_eq n (i + 1),
+      Nat.add_right_comm, Nat.add_assoc]
+
+/-- The compiler evaluates `iterPcs` as `iterPcsTR`. -/
+@[csimp] theorem iterPcs_eq_iterPcsTR : @iterPcs = @iterPcsTR := by
+  funext r
+  have h := iterPcsTR.go_eq r 0
+  rw [Nat.zero_add] at h
+  exact h.symm
 
 /-- **The indices of a step's code its run executes**, in order: every index, but for the probe
 loop, its `movz`/`movk`s once, then its four instructions after the head `q` times. -/

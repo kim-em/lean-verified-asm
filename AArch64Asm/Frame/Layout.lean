@@ -571,8 +571,12 @@ record's touch, and a recordless leaf, which makes no call, stays within the fir
 def descentSteps (d : Nat) : List Step :=
   if d < probeMin then (Adjust.of d).pieces.map .down else probedDescent d
 
-/-- The realignment is probed: the record's push is the last touch before it, and `sp` may move
-by `A_b` and up to `2^k − 16` of gap, which reaches `probeMin`. -/
+/-- **The realigned prologue has a separate probed descent before the alignment.** The record's
+push is the lowest touch before the descent (the saves come after it, at higher addresses), and
+from it `sp` may move by `A_b` and up to `2^k − 16` of gap. When that reaches `probeMin`, the
+body area is descended with probes first (`probedDescent A_b`) and then aligned; otherwise the
+alignment alone moves `sp` (`Adjust.fromSp A_b`). Either way the realigned `sp` gets a final
+probe. -/
 def realignProbed (A_b k : Nat) : Bool := decide (probeMin ≤ A_b + (2 ^ k - 16))
 
 namespace Step

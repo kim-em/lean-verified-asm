@@ -1071,19 +1071,28 @@ def deepBodyFailures : List String :=
   | .error e => [e]
 
 #guard shapeCfgs.all frameOk
-#guard [twoFp, twoBig, realVa, leafVa, fpBody, realignedEmpty].all frameOk
+/-- A realigned frame with a body area over 2^24: its probe loop runs 4096 pages (the dedicated
+long-loop fixture of the realigned shape, as `twoBig` is of `twoStep`; the generated
+configurations below use shorter loops). -/
+def realLong : FrameConfig :=
+  { slots := [{ size := 16, purpose := .outgoingArgs }, { size := 0x1000010, log2Align := 7 }] }
+
+#guard [twoFp, twoBig, realLong, realVa, leafVa, fpBody, realignedEmpty].all frameOk
 
 /-- Configurations of every shape: leaf or not, with or without a frame pointer, saving 0 to 10
-registers (odd and even numbers), with slots of every `Adjust` class, an outgoing area,
-over-aligned slots up to a page, and NGRN 0, 1, 7 and 8 or no `Start`. -/
+registers (odd and even numbers), with slots of every `Adjust` class below 2^24, an outgoing
+area, over-aligned slots up to a page, and NGRN 0, 1, 7 and 8 or no `Start`. The body areas of
+64 KiB or more loop for 16 or 17 pages; the 4096-page loops (and the `movz`/`movk x16` class of
+`Adjust` from 2^24) are the dedicated fixtures `twoBig` and `realLong`, run once each, not across
+the 1000 configurations. -/
 def generated : List FrameConfig := Id.run do
   let saves : List (List CalleeSaved) :=
     [[], [.x20], [.x19, .x28], [.x19, .x20, .x21], CalleeSaved.all]
   let slots : List (List SlotSpec) :=
     [[], [{ size := 8 }], [{ size := 8, purpose := .outgoingArgs }, { size := 24 }],
      [{ size := 40, log2Align := 5 }], [{ size := 4000 }], [{ size := 4096 * 3 + 16 }],
-     [{ size := 70000, log2Align := 6 }], [{ size := 0x1001230 }], [{ size := 8, log2Align := 12 }],
-     [{ size := 16, purpose := .outgoingArgs }, { size := 0x1000010, log2Align := 7 }]]
+     [{ size := 70000, log2Align := 6 }], [{ size := 0x11230 }], [{ size := 8, log2Align := 12 }],
+     [{ size := 16, purpose := .outgoingArgs }, { size := 0x10010, log2Align := 7 }]]
   let starts : List (Option Varargs.Start) :=
     [none, some ⟨0, 0⟩, some ⟨1, 8⟩, some ⟨7, 0⟩, some ⟨8, 0⟩]
   let mut out := #[]

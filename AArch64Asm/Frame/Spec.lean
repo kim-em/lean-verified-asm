@@ -522,8 +522,8 @@ def AfterLeave (cfg : FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
 /-- **The prologue's contract** (proved: `enter_correct`, in `AArch64Asm.Frame.Proof.Enter`): from the entry state `t`, with
 `AAPCS64.Call (stackNeed cfg e t) R ra t` and room for the frame, the prologue runs aligned to
 its end in `FrameInv`, with the arguments unchanged (`enterClobbers` is disjoint from `x0`–`x8`),
-`sp` aligned, and only `enterClobbers` changed; for every label `lbl` of its probe loop (a
-prologue of 64 KiB or more loops). -/
+`sp` aligned, and only `enterClobbers` changed; for every label `lbl` of its probe loop (the
+prologue loops when the body area `A_b` is 64 KiB or more). -/
 def EnterContract (c : CheckedFrameConfig) : Prop :=
   ∀ (lbl : Kraken.Label) [WellFormedLayout (enter c lbl).prog] (e : Nat) (R : Mem 64 → Prop)
     (ra : Int64) (t : MachineData),

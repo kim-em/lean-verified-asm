@@ -352,8 +352,9 @@ theorem bodySp_ne {cfg : FrameConfig} {E : BitVec 64} (hN : 0 < (geometry cfg).N
 entry's) when the return address `ra` is none of the prologue's addresses and none of an
 epilogue's past its first. The two phases are covered separately. The prologue's states come
 from its run (`enter_at`, from the entry `t` with room and `AAPCS64.Call`): each is at one of
-the prologue's instructions, the probe loop's repeatedly, one per iteration (a prologue of
-64 KiB or more loops, so it does not fall through). The epilogue falls through (`Reach.falls`),
+the prologue's instructions, the probe loop's repeatedly, one per iteration (a prologue whose
+body area `A_b` is 64 KiB or more loops, so it does not fall through; the cutoff is on `A_b`,
+not on the whole descent). The epilogue falls through (`Reach.falls`),
 so each of its states is at one of its addresses, the next after each transition; its first
 state, at an exit with `sp` at the body's, is not the return whatever its address. So `ra` may
 be an exit's address: a recursive call `bl f` right before an epilogue. -/
