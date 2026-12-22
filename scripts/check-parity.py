@@ -34,12 +34,14 @@ Table format: `#` starts a comment line. A row starts with `== NAME`; its lines 
   type@ARCH ... (and ctor@, value@) the same for ARCH alone (in a `differs` row)
   name@ARCH NAME                   ARCH's entry point is NAME, in another namespace than the
                                    row's (in a `differs` row, whose reason says why)
+Each line but `ctor` appears at most once per architecture in a row.
 
 Usage: scripts/check-parity.py [--self-test] [TABLE]
   --self-test: also check that the check fails on injected faults (a mark removed, a type
   changed, a difference not listed, a module or name wrong, a stale mark on either
-  architecture, a stale difference), and that `scripts/Parity.lean` refuses a name with a line
-  break, which its one-line printing would lose, wherever its lines would print it.
+  architecture, a stale difference, a mark, a difference or a signature given twice), and
+  that `scripts/Parity.lean` refuses a name with a line break, which its one-line printing
+  would lose, wherever its lines would print it.
 """
 import os
 import re
@@ -83,14 +85,18 @@ def parse(lines):
             cur.modules[key] = rest
         elif key == "only":
             m = re.match(r"^(\w+):\s*(.*)$", rest)
-            if not m or m.group(1) not in ARCHS or not m.group(2).strip():
+            if cur.only is not None:
+                errs.append(f"line {k}: {cur.name}: a second `only` line")
+            elif not m or m.group(1) not in ARCHS or not m.group(2).strip():
                 errs.append(f"line {k}: {cur.name}: `only ARCH: REASON` with a reason")
             else:
                 cur.only = (m.group(1), m.group(2).strip())
         elif key == "differs:":
-            if not rest:
+            if cur.differs is not None:
+                errs.append(f"line {k}: {cur.name}: a second `differs:` line")
+            elif not rest:
                 errs.append(f"line {k}: {cur.name}: `differs:` without a reason")
-            cur.differs = rest
+            cur.differs = cur.differs if cur.differs is not None else rest
         elif key.startswith("name@"):
             arch = key[len("name@"):]
             if arch not in ARCHS or not rest or arch in cur.names:
@@ -101,6 +107,12 @@ def parse(lines):
             kind, _, arch = key.partition("@")
             if kind not in ("type", "ctor", "value") or (arch and arch not in ARCHS):
                 errs.append(f"line {k}: {cur.name}: unknown line `{key}`")
+                continue
+            # One signature, and at most one definition, per architecture: a `type` line covers
+            # both architectures, a `type@ARCH` line its own (constructors repeat).
+            if kind != "ctor" and any(
+                    k2 == kind and (x is None or not arch or x == arch) for x, k2, _ in cur.shape):
+                errs.append(f"line {k}: {cur.name}: a second `{kind}` line for an architecture")
                 continue
             cur.shape.append((arch or None, kind, rest))
     return rows, errs
@@ -283,6 +295,11 @@ def mutations(lines):
         r"^(== VerifiedAsm\.Atomic\.Order\ncore .*\n)", r"\1only aarch64: none\n")
     sub("a core row's mark removed (X86Asm does not export the name)",
         r"^(== VerifiedAsm\.Writes\.performed\ncore .*\n)only aarch64: .*\n", r"\1")
+    sub("a second, conflicting mark on a core row",
+        r"^(== VerifiedAsm\.Writes\.performed\ncore .*\n)(only aarch64: )",
+        r"\1only x86_64: stale duplicate\n\2")
+    sub("a second listed difference", r"^(differs: .*\n)", r"\1differs: none\n")
+    sub("a second type line", r"^(== Frame\.function\n(?:.*\n)*?)(type .*\n)", r"\1\2\2")
     sub("a per-architecture name pointing at another row's declaration",
         r"^(== Builtin\.clz\nx86_64 .*\naarch64 .*\n)", r"\1name@aarch64 Builtin.ctz\n")
     return out
