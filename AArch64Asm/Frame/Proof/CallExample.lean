@@ -144,10 +144,12 @@ theorem exUnit_eq (off : Int64) : exUnit off = [] ++ (exFl off ++ helper) := by
 
 theorem exParts_function : ∃ items, Frame.function exCfg.cfg "ex_fn" exParts = .ok items := by
   have hl : FnPart.bodyLabels exParts = ∅ := rfl
+  have hd : FnPart.bodyDynCount exParts = ∅ := rfl
   have h : (Frame.function exCfg.cfg "ex_fn" exParts).isOk = true := by
-    simp only [Frame.function, FnPart.Ctx.of, hl]
+    simp only [Frame.function, FnPart.Ctx.of, hl, hd]
     simp [exParts, FnPart.problem?, FnPart.directiveProblem, FnPart.callProblem, CodeModel.call,
-      Emit.callSeq, CodeModel.callAccess, Std.HashSet.contains_empty, Emit.bl, Emit.ins]
+      Emit.callSeq, CodeModel.callAccess, Std.HashSet.contains_empty,
+      Std.HashMap.contains_empty, Emit.bl, Emit.ins]
     decide
   revert h
   cases Frame.function exCfg.cfg "ex_fn" exParts <;> simp [Except.isOk, Except.toBool]

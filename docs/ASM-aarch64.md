@@ -4044,8 +4044,14 @@ their builder (`FnPart.dynAllocOf`, `allocaOf`, `markOf`, `releaseOf` make them)
 body's only writes to `sp`. `FnPart.ok` rebuilds each part's fragment for the frame and refuses
 a part whose code or clobbers are not exactly the builder's, that carries CFI, whose label prefix
 is not a `.L` label or starts with `.Lprobe` or `.Lssp_ok`, or one of whose labels is defined
-twice in the body or also by a code part. A code part's branch may target only code parts'
-labels, so the body enters a dynamic part only at its start. Every epilogue of a dynamic frame
+twice in the body or also by a code part (the labels are counted once per body). A code part's
+branch may target only code parts' labels, and its direct call no label of the body, so the body
+enters a dynamic part only at its start. The static frame's cells are addressed from `x29` in a
+dynamic body, whose `sp` moves: the mark slots, the local slots (`Geometry.slotAddr` gives a
+dynamic frame's local slot as `x29 − (A_b − slotOff i)`, and an outgoing-argument slot relative
+to the current `sp`, where a call reads its stack arguments), and `va_start`'s save-area and CFA
+operands. (The canary is addressed from `sp`, and `check` refuses a protector with a dynamic
+area.) Every epilogue of a dynamic frame
 begins `add sp, x29, #0` (`mov sp, x29`), as a realigned one does, so it leaves from whatever
 `sp` the body's blocks left (`epilogue_dyn`, `leave_fromFp_run`).
 
@@ -4056,7 +4062,9 @@ the body area (holding the live marks, `MarkCells`, and the locals `L`), the liv
 (`Blocks`: each owns the extent from its `sp` above the outgoing area to the previous one's, its
 contents fixed in footprint), the active outgoing area `[C, C + out)` with contents `Out`, the
 callees' remaining budget `Reserve (e − (B − C)) C`, and the rest `R`. Every live mark holds `B`
-or a live block's `sp`. A dynamic frame's `sp` moves, so the activation is identified by `x29`:
+or a live block's `sp`, and no more than an older one (`MarksOk`); a release to the `k`-th most
+recent mark retires the `k` younger ones by their position, also those that saved the same
+`sp`. A dynamic frame's `sp` moves, so the activation is identified by `x29`:
 a callee may not reach this function's body-row code with `x29 = E − P` before it returns
 (`StaysOutD`), and an exit is an epilogue's entry with that `x29` (`atExitD`). The call rules
 `CallRuleD` and `CallRulePD` are `CallRule` and `CallRuleP` at the call site's `C`: the
@@ -4068,15 +4076,19 @@ Proved (`AArch64Asm.Frame.Proof.DynFrame`, `Proof.DynCall`):
 * `FrameInvD.dynAlloc`, `FrameInvD.alloca`, `FrameInvD.mark`, `FrameInvD.release`: from
   `FrameInvD`, each part's fragment, as `FnPart.ok` accepts it, runs to its end in `FrameInvD`
   with the ghost updated (a new block below `C`, its extent holding the block and the previous
-  outgoing area; a new live mark, its slot owned in the locals beforehand; a release to a live
-  mark `v`, `sp := v`, the blocks below `v` freed into the budget and the marks below it into
-  the locals), changing nothing but its clobbers and keeping `x29` and the callee-saved
+  outgoing area; a new live mark, its slot owned in the locals beforehand; a release to the
+  `k`-th live mark `v`, `sp := v`, the blocks below `v` freed into the budget and the `k` younger
+  marks retired into the locals), changing nothing but its clobbers and keeping `x29` and the callee-saved
   registers. An allocation's premises are that it does not trap and stays within the budget;
   a release's, that its mark is live;
 * `callRule_dyn_correct` and `callRuleP_dyn_correct`: `CallRuleD` and `CallRulePD` hold for
   every configuration (the same cores as `callRule_correct` and `callRuleP_correct`, at `C`);
   `FrameInvD.callArgs` and `FrameInvD.of_retArgs` connect `FrameInvD` with the callee's
   arguments and results;
+* `FrameInvD.slotAddr_local`, `FrameInvD.slotAddr_out`, `FrameInvD.vaStart_operands`: in every
+  state of a dynamic body, a local slot's `slotAddr` evaluates to its place in the body area
+  (`Geometry.markAddr`, where `FrameInvD` has it), an outgoing slot's to the current `sp` plus
+  its offset, and `va_start`'s CFA and save-area operands to `E` and `E − G`;
 * `atExit_dyn`: from `FrameInvD`, the epilogue runs as from `FrameInv` at `B`, whatever `sp` the
   dynamic area left (`FrameInvD.toFrameInv`).
 
@@ -4243,8 +4255,8 @@ the caller's to ensure. `StartOps.check` checks only the scratch registers (two 
 registers of `x9`–`x17`, neither a base of `va`, `save` or `cfa`); that the `va_list`'s 32
 bytes are owned in the model's memory (`Owned 32`), 8-aligned and disjoint from the live save
 area is `StartContract`'s precondition, not checked; that they are writable on hardware is the
-caller's, since Kraken has no access permissions ([`KRAKEN.md`](KRAKEN.md), gap L3). `Frame.slotAddr` only computes a slot's address from `sp`,
-and does not check its index: an index that names no slot gives offset 0, the body area's
+caller's, since Kraken has no access permissions ([`KRAKEN.md`](KRAKEN.md), gap L3). `Frame.slotAddr` only computes a slot's address (from `sp`, or for a
+dynamic frame's local slot from `x29`), and does not check its index: an index that names no slot gives offset 0, the body area's
 start. A consumer gives the index of a 32-byte, 8-aligned local slot for the `va_list`. milestone 17 saves no
 FP/SIMD registers, as GCC does with `-mgeneral-regs-only`, so `va_arg` never reads the FP/SIMD
 save area. The entry points have x86-64's shapes ([`ASM.md`](ASM.md), "Architecture parity");

@@ -114,7 +114,7 @@ def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except 
       some s!"{what}: the label prefix {l} starts with a prefix reserved for the frame code"
     else if let some l := (fragLabels f).find? cx.defs.contains then
       some s!"{what}: its label {l} is also defined by a code part of the body"
-    else if let some l := (fragLabels f).find? fun l => cx.dynDefs.count l ≠ 1 then
+    else if let some l := (fragLabels f).find? fun l => cx.dynCount.getD l 0 ≠ 1 then
       some s!"{what}: its label {l} is defined more than once in the body"
     else none
 
@@ -150,13 +150,14 @@ def problem? (cx : Ctx) : FnPart → Option String
 def bodyLabels (parts : List FnPart) : Std.HashSet Kraken.Label :=
   parts.foldl (fun s p => p.labels.foldl (·.insert ·) s) {}
 
-/-- The labels a body's dynamic-area parts define, with repetitions. -/
-def bodyDynLabels (parts : List FnPart) : List Kraken.Label := parts.flatMap dynLabels
+/-- How many times each label of a body's dynamic-area parts is defined, counted in one pass. -/
+def bodyDynCount (parts : List FnPart) : Std.HashMap Kraken.Label Nat :=
+  parts.foldl (fun m p => p.dynLabels.foldl (fun m l => m.insert l (m.getD l 0 + 1)) m) {}
 
 /-- The context of a body `parts` of the function `entry` in a frame `cfg`. -/
 def Ctx.of (cfg : FrameConfig) (entry : Kraken.Label) (parts : List FnPart) : Ctx :=
   { leaf := cfg.leaf, keep := keeps (geometry cfg), entry, defs := bodyLabels parts, cfg,
-    dynDefs := bodyDynLabels parts }
+    dynCount := bodyDynCount parts }
 
 /-- **The body's syntactic obligations** (section 2 of the milestone-17 plan, and the unwind
 row) of the function `entry`: no part of `parts` has a problem (`problem?`) in the context

@@ -37,7 +37,9 @@ outgoing area at its bottom `[B, B + out)` and the locals above. The body's part
   * the **remaining callee budget** `Reserve (e − used) C`, `used = B − C` the dynamic area's
     size so far, at most `e` (the no-wrap condition); and the rest `R`.
 
-  The marks are **live**: each holds `B` or a live block's `sp` (`dynBounds`). The blocks'
+  The marks are **live** (`MarksOk`): each holds `B` or a live block's `sp` (`dynBounds`), and
+  a younger mark holds no more than an older one. A release to a mark retires every younger
+  mark, by its position in the list (`DynGhost.release`), whatever address it saved. The blocks'
   `sp`s are 16-aligned and do not increase towards `B` (`BlocksOk`).
 * **The call rules** (`CallRuleD`, `CallRulePD`) are `CallRule` and `CallRuleP` at the call
   site's `sp` `C`: the callee gets `Reserve (e − used) C`, the arguments at `C` from the active
@@ -104,6 +106,12 @@ def BlocksOk (B : BitVec 64) : List DynBlock → Prop
 /-- The values a live mark may hold: a live block's `sp`, or `B`. -/
 def dynBounds (B : BitVec 64) (bs : List DynBlock) : List (BitVec 64) := bs.map (·.sp) ++ [B]
 
+/-- **The live marks `ms`** (most recent first) with the live blocks `bs` below `B`: each holds
+one of `dynBounds B bs`, and none holds more than an older one. -/
+def MarksOk (B : BitVec 64) (bs : List DynBlock) (ms : List (Nat × UInt64)) : Prop :=
+  (∀ mk ∈ ms, mk.2.toBitVec ∈ dynBounds B bs) ∧
+  ms.Pairwise fun young old => young.2.toBitVec.toNat ≤ old.2.toBitVec.toNat
+
 /-- **The dynamic area's ghost state**: the live blocks, most recent first, and the live marks,
 each a mark slot and the `sp` saved there. -/
 structure DynGhost where
@@ -119,15 +127,16 @@ def alloc (gh : DynGhost) (b : DynBlock) : DynGhost := { gh with blocks := b :: 
 def mark (gh : DynGhost) (i : Nat) (v : UInt64) : DynGhost :=
   { gh with marks := (i, v) :: gh.marks }
 
-/-- A release's ghost step, to the mark `v`: the blocks below `v` are freed, and the marks below
-`v` are no longer live. -/
-def release (gh : DynGhost) (v : BitVec 64) : DynGhost where
+/-- A release's ghost step, to the `k`-th most recent mark, which holds `v`: the blocks below `v`
+are freed, and the `k` younger marks are no longer live (by position, so also those that saved
+`v` itself); the released mark stays live. -/
+def release (gh : DynGhost) (k : Nat) (v : BitVec 64) : DynGhost where
   blocks := gh.blocks.dropWhile fun b => decide (b.sp.toNat < v.toNat)
-  marks := gh.marks.filter fun mk => decide (v.toNat ≤ mk.2.toBitVec.toNat)
+  marks := gh.marks.drop k
 
-/-- The marks a release to `v` frees (those below `v`): their cells return to the locals. -/
-def freed (gh : DynGhost) (v : BitVec 64) : List (Nat × UInt64) :=
-  gh.marks.filter fun mk => !decide (v.toNat ≤ mk.2.toBitVec.toNat)
+/-- The marks a release to the `k`-th most recent mark retires, the `k` younger ones: their cells
+return to the locals. -/
+def freed (gh : DynGhost) (k : Nat) : List (Nat × UInt64) := gh.marks.take k
 
 end DynGhost
 
@@ -167,7 +176,7 @@ def FrameInvD (cfg : FrameConfig) (e : Nat) (L Out R : Mem 64 → Prop) (ra : In
   s.regs.SP.toBitVec = C ∧
   BlocksOk B gh.blocks ∧
   B.toNat - e ≤ C.toNat ∧
-  (∀ mk ∈ gh.marks, mk.2.toBitVec ∈ dynBounds B gh.blocks) ∧
+  MarksOk B gh.blocks gh.marks ∧
   (∀ f, g.fpToCfa = some f → s.regs.X29.toBitVec = below E f) ∧
   (∀ r : CalleeSaved, r ∉ g.saved → s.regs.getXReg r.xreg = t.regs.getXReg r.xreg) ∧
   (s.dmem =⋆ FrameParts cfg ra t ⋆ g.LocalArea E (g.MarkCells E gh.marks ⋆ L) ⋆

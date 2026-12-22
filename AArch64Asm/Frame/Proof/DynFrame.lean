@@ -23,14 +23,18 @@ each dynamic-area part, at a call and at an exit.
   `Frame.mark`, `Frame.release`, as `FnPart.ok` checks it): `FrameInvD.dynAlloc` and
   `FrameInvD.alloca` (a new block below `C`, its extent holding the block and the previous
   outgoing area, and the outgoing area at the new `sp`), `FrameInvD.mark` (the mark slot, owned
-  in the locals, holds `sp`, a live mark) and `FrameInvD.release` (to a live mark `v`: `sp := v`,
-  the blocks below `v` freed into the callees' budget, the marks below `v` freed into the
-  locals). Each keeps `x29` and the callee-saved registers the frame does not save, and changes
-  nothing but its clobbers. The mark slot is the same cell for the code, which addresses it from
-  `x29` (`Geometry.markFromFp`), and for the invariant, which places it in the body area
-  (`Geometry.markAddr`): `markFromFp_addr`.
+  in the locals, holds `sp`, a live mark) and `FrameInvD.release` (to the `k`-th most recent
+  live mark `v`: `sp := v`, the blocks below `v` freed into the callees' budget, the `k` younger
+  marks retired, by position, into the locals). Each keeps `x29` and the callee-saved
+  registers the frame does not save, and changes nothing but its clobbers. The mark slot is the
+  same cell for the code, which addresses it from `x29` (`Geometry.markFromFp`), and for the
+  invariant, which places it in the body area (`Geometry.markAddr`): `markFromFp_addr`.
 * **A call** (`FrameInvD.callArgs`, `FrameInvD.of_retArgs`): the callee's `AAPCS64.CallArgs` at
   the call site's `C` with the remaining budget, and `FrameInvD` back from its `RetArgs`.
+* **The static frame from a dynamic body** (`FrameInvD.slotAddr_local`, `slotAddr_out`,
+  `vaStart_operands`): a local slot, a `va_list` in one, and `va_start`'s save-area and CFA
+  operands are addressed from `x29`, at their places in the static frame; an outgoing slot from
+  the current `sp`.
 * **An exit** (`atExit_dyn`): from `FrameInvD`, whatever `sp` the dynamic area left, the
   epilogue (`add sp, x29, #0`, the reloads, the pop) runs as from `FrameInv` at `B`
   (`FrameInvD.toFrameInv`: the dynamic area, its blocks and the outgoing area merge back into
@@ -185,15 +189,17 @@ theorem sepAll_pick {α : Type} {f : α → Mem 64 → Prop} :
       rw [sep_comm_l] at h'
       exact sep_mono (fun _ h => h) (fun _ _ => trivial) h'
 
-/-- A `sepAll` is that of the elements a test keeps and that of those it drops. -/
-theorem sepAll_filter {α : Type} (f : α → Mem 64 → Prop) (p : α → Bool) :
-    ∀ l : List α, sepAll (l.map f) =
-      sepAll ((l.filter p).map f) ⋆ sepAll ((l.filter fun x => !p x).map f)
-  | [] => by simp [emp_sep]
-  | x :: xs => by
-    rw [List.filter_cons, List.filter_cons]
-    cases hp : p x <;> simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true,
-      ↓reduceIte, List.map_cons, sepAll_cons, sepAll_filter f p xs] <;> ac_rfl
+/-- A `sepAll` is that of the elements after the first `k` and that of the first `k`. -/
+theorem sepAll_drop_take {α : Type} (f : α → Mem 64 → Prop) :
+    ∀ (k : Nat) (l : List α), sepAll (l.map f) =
+      sepAll ((l.drop k).map f) ⋆ sepAll ((l.take k).map f)
+  | 0, l => by simp [sep_emp]
+  | _ + 1, [] => by simp [emp_sep]
+  | k + 1, x :: xs => by
+    simp only [List.drop_succ_cons, List.take_succ_cons, List.map_cons, sepAll_cons,
+      sepAll_drop_take f k xs]
+    ac_rfl
+
 
 /-! ## The live blocks -/
 
@@ -326,6 +332,31 @@ theorem mem_bounds_dropWhile {B v : BitVec 64} :
       · exact mem_bounds_dropWhile hw hvw
     · simp only [hlt, decide_false, Bool.false_eq_true, ↓reduceIte]
       exact hw
+
+/-- The marks a release keeps are live with the blocks it keeps: the `k`-th mark `(i, v)` and
+the older ones, which hold `v` or more, so none is below `v`. -/
+theorem MarksOk.release {B : BitVec 64} {v : UInt64} {bs : List DynBlock}
+    {ms : List (Nat × UInt64)} {k i : Nat} (h : MarksOk B bs ms) (hv : ms[k]? = some (i, v)) :
+    MarksOk B (bs.dropWhile fun b => decide (b.sp.toNat < v.toBitVec.toNat)) (ms.drop k) := by
+  have hk : k < ms.length := by
+    rcases Nat.lt_or_ge k ms.length with h | h
+    · exact h
+    · rw [List.getElem?_eq_none h] at hv; cases hv
+  have hd : ms.drop k = (i, v) :: ms.drop (k + 1) := by
+    rw [List.drop_eq_getElem_cons hk]
+    rw [List.getElem?_eq_getElem hk] at hv
+    simp only [Option.some.injEq] at hv
+    rw [hv]
+  have hp := h.2.sublist (List.drop_sublist k ms)
+  rw [hd] at hp ⊢
+  refine ⟨fun mk hmk => ?_, hp⟩
+  have hle : v.toBitVec.toNat ≤ mk.2.toBitVec.toNat := by
+    rcases List.mem_cons.mp hmk with rfl | hmk
+    · exact Nat.le_refl _
+    · exact (List.pairwise_cons.mp hp).1 mk hmk
+  have hmem : mk ∈ ms := by
+    rw [← hd] at hmk; exact List.mem_of_mem_drop hmk
+  exact mem_bounds_dropWhile (h.1 mk hmem) hle
 
 theorem dynSp_append_le {B : BitVec 64} :
     ∀ {pre suf : List DynBlock}, BlocksOk B (pre ++ suf) →
@@ -503,13 +534,14 @@ theorem FrameInvD.of_retArgs {args : List UInt8} {L' R' : Mem 64 → Prop} {ret 
     have : cfg.N = cfg.P + cfg.A_b := rfl
     simp only [geometry_N, geometry_out] at hroom ⊢
     omega
-  refine ⟨hdyn, hal, hroom, ?_, BlocksOk.congr hbs hok, ?_, fun mk hm' => ?_, ?_, ?_, ?_⟩
+  refine ⟨hdyn, hal, hroom, ?_, BlocksOk.congr hbs hok, ?_, ⟨fun mk hm' => ?_, hmk.2⟩, ?_, ?_,
+    ?_⟩
   · show u.regs.SP.toBitVec = dynSp _ bs'
     rw [husp, hk.sp, hsp, dynSp_congr hbs]
   · show _ - e ≤ (dynSp _ bs').toNat
     rw [dynSp_congr hbs]; exact hlo
   · show _ ∈ dynBounds _ bs'
-    rw [dynBounds_congr hbs]; exact hmk mk hm'
+    rw [dynBounds_congr hbs]; exact hmk.1 mk hm'
   · intro f hf
     have h29 : t'.regs.getXReg .X29 = s.regs.getXReg .X29 := hkr .X29 (by simp)
     rw [← hfp f hf, hsaved.2.2.2.2.2.2.2.2.2.2]
@@ -575,7 +607,8 @@ theorem FrameInv.toD {c : CheckedFrameConfig} {e : Nat} {R : Mem 64 → Prop} {r
     simp only [geometry_A_b]; omega
   have hout : (geometry c.cfg).out ≤ (geometry c.cfg).A_b := by
     simp only [geometry_out, geometry_A_b]; exact c.cfg.out_le_A_b
-  refine ⟨hd, hal, hroom, hsp, trivial, Nat.sub_le _ _, fun _ h => by simp at h, hfp, hcs, ?_⟩
+  refine ⟨hd, hal, hroom, hsp, trivial, Nat.sub_le _ _, ⟨fun _ h => by simp at h, .nil⟩, hfp, hcs,
+    ?_⟩
   show s.dmem =⋆ _ ⋆ _ ⋆ Blocks _ _ [] ⋆ Extent _ (dynSp _ []) _ ⋆
     Reserve (e - (_ - (dynSp _ []).toNat)) (dynSp _ []) ⋆ R
   simp only [dynSp_nil, Nat.sub_self, Nat.sub_zero, show ∀ o B, Blocks o B [] = emp from
@@ -838,13 +871,13 @@ theorem FrameInvD.dynAlloc {size : DynSize} {dst : XReg} {lbl : String} {la : Na
   refine ⟨hpc, ?_, hk, hdst⟩
   have hx : ∀ r, r ≠ .X16 → r ≠ .X17 → r ≠ dst → st.data.regs.getXReg r = s.regs.getXReg r :=
     fun r h1 h2 h3 => hk.xreg_eq (by rw [hcl]; simp [dynClobbers, h1, h2, h3])
-  refine ⟨hdyn, hal, hroom, hsp', ⟨?_, ?_, hok⟩, ?_, fun mk hmk' => ?_, fun f hf => ?_,
+  refine ⟨hdyn, hal, hroom, hsp', ⟨?_, ?_, hok⟩, ?_, ⟨fun mk hmk' => ?_, hmk.2⟩, fun f hf => ?_,
     fun r hr => ?_, ?_⟩
   · show (dynTarget _ N (max 4 la) c.cfg.outPad).toNat % 16 = 0
     rw [← hsp']; exact ha'
   · show (dynTarget _ N (max 4 la) c.cfg.outPad).toNat ≤ _; omega
   · exact hTe
-  · exact List.mem_cons_of_mem _ (hmk mk hmk')
+  · exact List.mem_cons_of_mem _ (hmk.1 mk hmk')
   · rw [← hfp f hf]
     exact congrArg UInt64.toBitVec (hx .X29 (by decide) (by decide)
       (hkeep _ (mem_keeps (n := "x29") (by simp [FnPart.rowRegs]) (x29_not_mayWrite hdyn))))
@@ -971,12 +1004,16 @@ theorem FrameInvD.mark {i : Nat} {f : Fragment} (hf : AArch64Asm.Frame.mark c.cf
   have hsp' : s'.regs.SP = s.regs.SP := hag.2.1 rfl
   have hx : ∀ r, r ≠ .X16 → r ≠ .X17 → s'.regs.getXReg r = s.regs.getXReg r :=
     fun r h1 h2 => hag.1 r (by simp [markClobbers, h1, h2])
-  refine ⟨hdyn, hal, hroom, by rw [hsp']; exact hsp, hok, hlo, fun mk hmk' => ?_, fun f hf => ?_,
-    fun r hr => ?_, ?_⟩
+  refine ⟨hdyn, hal, hroom, by rw [hsp']; exact hsp, hok, hlo, ⟨fun mk hmk' => ?_, ?_⟩,
+    fun f hf => ?_, fun r hr => ?_, ?_⟩
   · rcases List.mem_cons.mp hmk' with rfl | hmk'
     · show s.regs.SP.toBitVec ∈ _
       rw [hsp]; exact dynSp_mem_bounds _ _
-    · exact hmk mk hmk'
+    · exact hmk.1 mk hmk'
+  · -- the new mark, `sp`, is at or below every live one
+    refine List.pairwise_cons.mpr ⟨fun mk hmk' => ?_, hmk.2⟩
+    show s.regs.SP.toBitVec.toNat ≤ _
+    rw [hsp]; exact bounds_ge hok (hmk.1 mk hmk')
   · rw [← hfp f hf]; exact congrArg UInt64.toBitVec (hx .X29 (by decide) (by decide))
   · rw [← hcs r hr]; exact hx _ r.xreg_ne_x16 r.xreg_ne_x17
   · have hm4 := Extent.place_frame hlA (by omega) hAb hm3
@@ -986,21 +1023,22 @@ theorem FrameInvD.mark {i : Nat} {f : Fragment} (hf : AArch64Asm.Frame.mark c.cf
     exact sep_of_eq hm4 (by ac_rfl)
 
 /-- **`Frame.release` keeps the body's invariant** (`FrameInvD.release`): from `FrameInvD`
-with the live mark `(i, v)`, the release does not trap (a live mark is at or above `sp`,
-`bounds_ge`) and ends in `FrameInvD` with `sp = v` (`dynSp_dropWhile`): the blocks below `v`
-freed, their extents, the active outgoing area and the remaining budget merged into the budget
-below `v` and the outgoing area at `v` (owned); the marks below `v` no longer live, their cells
-back in the locals (`DynGhost.release`, `DynGhost.freed`); and only `x16`, `x17`, `sp` and NZCV
-changed, memory unchanged. -/
-theorem FrameInvD.release {i : Nat} {lbl : String} {f : Fragment}
+with the `k`-th most recent live mark `(i, v)`, the release does not trap (a live mark is at or
+above `sp`, `bounds_ge`) and ends in `FrameInvD` with `sp = v` (`dynSp_dropWhile`): the blocks
+below `v` freed, their extents, the active outgoing area and the remaining budget merged into
+the budget below `v` and the outgoing area at `v` (owned); the `k` younger marks no longer live,
+their cells back in the locals (`DynGhost.release`, `DynGhost.freed`), even those that saved
+`v`; and only `x16`, `x17`, `sp` and NZCV changed, memory unchanged. -/
+theorem FrameInvD.release {i k : Nat} {lbl : String} {f : Fragment}
     (hf : AArch64Asm.Frame.release c.cfg i lbl = .ok f) [WellFormedLayout f.prog] {v : UInt64}
-    (hv : (i, v) ∈ gh.marks) :
+    (hv : gh.marks[k]? = some (i, v)) :
     Kraken.FragmentSpec alignedStep f.prog
       (fun s => FrameInvD c.cfg e L Out R ra gh t s)
       (fun s s' => FrameInvD c.cfg e
-          ((geometry c.cfg).MarkCells t.regs.SP.toBitVec (gh.freed v.toBitVec) ⋆ L)
-          (Owned (geometry c.cfg).out v.toBitVec) R ra (gh.release v.toBitVec) t s' ∧
+          ((geometry c.cfg).MarkCells t.regs.SP.toBitVec (gh.freed k) ⋆ L)
+          (Owned (geometry c.cfg).out v.toBitVec) R ra (gh.release k v.toBitVec) t s' ∧
         OnlyChanges releaseClobbers s s' ∧ s'.regs.SP = v) := by
+  have hvm : (i, v) ∈ gh.marks := List.mem_of_getElem? hv
   obtain ⟨hprog, -, hck⟩ := release_ok hf
   obtain ⟨hdyn, hge, hwi⟩ := markSlot_geom hck
   have hc : CodeAt f.prog 0 (releaseProg ((geometry c.cfg).markFromFp i) lbl) :=
@@ -1014,7 +1052,7 @@ theorem FrameInvD.release {i : Nat} {lbl : String} {f : Fragment}
   have hlt := t.regs.SP.toBitVec.isLt
   have hNd : c.cfg.N = c.cfg.P + c.cfg.A_b := rfl
   have hvb : v.toBitVec ∈ dynBounds ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks :=
-    hmk _ hv
+    hmk.1 _ hvm
   have hCV := bounds_ge hok hvb
   have hVB := bounds_le hok hvb
   have hV16 := bounds_aligned hBal hok hvb
@@ -1044,7 +1082,7 @@ theorem FrameInvD.release {i : Nat} {lbl : String} {f : Fragment}
       sep_of_eq hm (by ac_rfl)
     have h2 := sep_mono (fun _ h => sep_mono (fun _ h =>
       sepAll_pick (f := fun mk => Cell mk.2 ((geometry c.cfg).markAddr t.regs.SP.toBitVec mk.1))
-        hv h) (fun _ h => h) (Extent.prop h)) (fun _ _ => (trivial : True)) h1
+        hvm h) (fun _ h => h) (Extent.prop h)) (fun _ _ => (trivial : True)) h1
     rw [sep_assoc, sep_assoc] at h2
     exact sep_mono (fun _ h => h) (fun _ _ => trivial) h2
   refine release_run hc hsa hAx hcell (fun _ => hV16) (fun _ s' hk ha' hsp' => .done _ ⟨?_, ?_,
@@ -1056,21 +1094,19 @@ theorem FrameInvD.release {i : Nat} {lbl : String} {f : Fragment}
   have hx : ∀ r, r ≠ .X16 → r ≠ .X17 → s'.regs.getXReg r = s.regs.getXReg r :=
     fun r h1 h2 => hk.xreg_eq (by simp [releaseClobbers, h1, h2])
   have hdrop := dynSp_dropWhile hok hvb
-  refine ⟨hdyn, hal, hroom, ?_, BlocksOk.dropWhile _ hok, ?_, fun mk hmk' => ?_, fun f hf => ?_,
+  refine ⟨hdyn, hal, hroom, ?_, BlocksOk.dropWhile _ hok, ?_, hmk.release hv, fun f hf => ?_,
     fun r hr => ?_, ?_⟩
   · show s'.regs.SP.toBitVec = dynSp _ (List.dropWhile _ gh.blocks)
     rw [hdrop, hsp']
   · show _ - e ≤ (dynSp _ (List.dropWhile _ gh.blocks)).toNat
     rw [hdrop]; omega
-  · obtain ⟨hmem, hle⟩ := List.mem_filter.mp hmk'
-    exact mem_bounds_dropWhile (hmk mk hmem) (by simpa using hle)
   · rw [← hfp f hf]; exact congrArg UInt64.toBitVec (hx .X29 (by decide) (by decide))
   · rw [← hcs r hr]; exact hx _ r.xreg_ne_x16 r.xreg_ne_x17
   · rw [hk.dmem_eq]
     have hpart : (geometry c.cfg).MarkCells t.regs.SP.toBitVec gh.marks =
-        (geometry c.cfg).MarkCells t.regs.SP.toBitVec (gh.release v.toBitVec).marks ⋆
-          (geometry c.cfg).MarkCells t.regs.SP.toBitVec (gh.freed v.toBitVec) :=
-      sepAll_filter _ _ _
+        (geometry c.cfg).MarkCells t.regs.SP.toBitVec (gh.release k v.toBitVec).marks ⋆
+          (geometry c.cfg).MarkCells t.regs.SP.toBitVec (gh.freed k) :=
+      sepAll_drop_take _ _ _
     rw [hpart, sep_assoc ((geometry c.cfg).MarkCells _ _)] at hm
     have hBl : ∀ m, Blocks (geometry c.cfg).out ((geometry c.cfg).bodySp t.regs.SP.toBitVec)
         gh.blocks m → (Owned (v.toBitVec.toNat -
@@ -1078,7 +1114,7 @@ theorem FrameInvD.release {i : Nat} {lbl : String} {f : Fragment}
           (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks +
             .ofNat 64 (geometry c.cfg).out) ⋆
           Blocks (geometry c.cfg).out ((geometry c.cfg).bodySp t.regs.SP.toBitVec)
-            (gh.release v.toBitVec).blocks) m := by
+            (gh.release k v.toBitVec).blocks) m := by
       intro m h
       have hsplit := List.takeWhile_append_dropWhile
         (p := fun b : DynBlock => decide (b.sp.toNat < v.toBitVec.toNat)) (l := gh.blocks)
@@ -1086,14 +1122,14 @@ theorem FrameInvD.release {i : Nat} {lbl : String} {f : Fragment}
         (by rw [hsplit]; exact h)
       rw [hsplit, hdrop] at this
       exact this
-    show s.dmem =⋆ _ ⋆ _ ⋆ _ ⋆ Extent _ (dynSp _ (gh.release v.toBitVec).blocks) _ ⋆
-      Reserve (e - (_ - (dynSp _ (gh.release v.toBitVec).blocks).toNat))
-        (dynSp _ (gh.release v.toBitVec).blocks) ⋆ R
-    rw [show dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) (gh.release v.toBitVec).blocks =
+    show s.dmem =⋆ _ ⋆ _ ⋆ _ ⋆ Extent _ (dynSp _ (gh.release k v.toBitVec).blocks) _ ⋆
+      Reserve (e - (_ - (dynSp _ (gh.release k v.toBitVec).blocks).toNat))
+        (dynSp _ (gh.release k v.toBitVec).blocks) ⋆ R
+    rw [show dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) (gh.release k v.toBitVec).blocks =
       v.toBitVec from hdrop]
     generalize (geometry c.cfg).LocalArea t.regs.SP.toBitVec _ = LA at *
     generalize Blocks (geometry c.cfg).out ((geometry c.cfg).bodySp t.regs.SP.toBitVec)
-      (gh.release v.toBitVec).blocks = Bs at *
+      (gh.release k v.toBitVec).blocks = Bs at *
     generalize dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks = C at *
     generalize ((geometry c.cfg).bodySp t.regs.SP.toBitVec) = B at *
     generalize (geometry c.cfg).out = out at *
@@ -1115,6 +1151,97 @@ theorem FrameInvD.release {i : Nat} {lbl : String} {f : Fragment}
       sep_mono (fun _ h => sep_mono (fun _ h => h) (fun _ h => Extent.of_owned h) h)
         (fun _ h => h) hm1
     exact sep_of_eq hm2 (by ac_rfl)
+
+end
+
+/-! ## Addressing the static frame from a dynamic body
+
+A dynamic body moves `sp`, so the static frame's cells are addressed from `x29`: the mark slots
+(`markFromFp_addr`), the local slots (`Geometry.slotAddr`, so also a `va_list` in one), and
+`va_start`'s save-area and CFA operands (`Geometry.gpAddr`, `cfaAddr`, from `x29` whenever there
+is a frame pointer). The outgoing-argument slots stay relative to the current `sp`, the active
+outgoing area's bottom. (The stack protector's canary is addressed from `sp`; `FrameConfig.check`
+refuses a protector with a dynamic area.) -/
+
+section
+
+variable {c : CheckedFrameConfig} {e : Nat} {L Out R : Mem 64 → Prop} {ra : Int64}
+  {gh : DynGhost} {t s : MachineData}
+
+/-- `x29`, as `regsOf` reads it, in a dynamic body: `E − P`. -/
+theorem FrameInvD.x29_value (h : FrameInvD c.cfg e L Out R ra gh t s) :
+    ((s.regs.getXReg .X29).toNat : Int) = (t.regs.SP.toBitVec.toNat : Int) - c.cfg.P := by
+  obtain ⟨hdyn, -, hroom, -, -, -, -, hfp, -⟩ := h
+  have hN0 : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
+  have hNd : c.cfg.N = c.cfg.P + c.cfg.A_b := rfl
+  have hx := hfp _ (dyn_fpToCfa hdyn)
+  exact toNat_below (f := c.cfg.P) (by rw [← geometry_P]; exact hx) (by omega)
+
+/-- **A local slot, from a dynamic body**: slot `i` at or above the outgoing area
+(`out ≤ slotOff i`) is addressed from `x29` (`Geometry.slotAddr`), and the address is the slot's
+place in the body area, where `FrameInvD` has it (`Geometry.markAddr`), whatever `sp` the
+dynamic area left. -/
+theorem FrameInvD.slotAddr_local (h : FrameInvD c.cfg e L Out R ra gh t s) {i : Nat}
+    (hi : (geometry c.cfg).out ≤ (geometry c.cfg).slotOff i)
+    (hw : (geometry c.cfg).slotOff i ≤ (geometry c.cfg).A_b) :
+    ((geometry c.cfg).slotAddr i).value (regsOf s) =
+      some (((geometry c.cfg).markAddr t.regs.SP.toBitVec i).toNat : Int) := by
+  have hx := h.x29_value
+  obtain ⟨hdyn, -, hroom, -⟩ := h
+  have hN0 : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
+  obtain ⟨hB, hA, -⟩ := dyn_geometry hdyn hN0
+  have hNd : c.cfg.N = c.cfg.P + c.cfg.A_b := rfl
+  have hlt := t.regs.SP.toBitVec.isLt
+  simp only [geometry_slotOff, geometry_A_b, geometry_out] at hi hw
+  have hm : ((geometry c.cfg).markAddr t.regs.SP.toBitVec i).toNat =
+      t.regs.SP.toBitVec.toNat - c.cfg.N + c.cfg.slotOff i := by
+    rw [Geometry.markAddr, hA, toNat_add_ofNat (by rw [hB, geometry_slotOff]; omega), hB,
+      geometry_slotOff]
+  have hd : (geometry c.cfg).dynamic = true := by rw [geometry_dynamic]; exact hdyn
+  simp only [Geometry.slotAddr, hd, geometry_out, geometry_slotOff, hi, decide_true,
+    Bool.and_self, ↓reduceIte, Varargs.Addr.value, regsOf, Option.map_some, hm, geometry_A_b]
+  congr 1
+  omega
+
+/-- **An outgoing-argument slot, from a dynamic body**: slot `i` below `out` is addressed from
+the current `sp` (`C`), in the active outgoing area, where a call reads its stack arguments. -/
+theorem FrameInvD.slotAddr_out (h : FrameInvD c.cfg e L Out R ra gh t s) {i : Nat}
+    (hi : (geometry c.cfg).slotOff i < (geometry c.cfg).out) :
+    ((geometry c.cfg).slotAddr i).value (regsOf s) =
+      some ((s.regs.SP.toNat + (geometry c.cfg).slotOff i : Nat) : Int) := by
+  obtain ⟨hdyn, -⟩ := h
+  have hsh := c.cfg.dynamic_shape hdyn (c.cfg.valid_layoutValid c.valid)
+  have hbb : (geometry c.cfg).bodyBase = 0 := by
+    simp [geometry_bodyBase, FrameConfig.bodyBase, hsh]
+  have hn : ¬(geometry c.cfg).out ≤ (geometry c.cfg).slotOff i := by omega
+  simp only [Geometry.slotAddr, hn, decide_false, Bool.and_false, Bool.false_eq_true,
+    ↓reduceIte, Varargs.Addr.value, regsOf, Option.map_some, hbb, Nat.zero_add]
+  rw [Int.natCast_add]
+
+/-- **A dynamic frame's `va_start` operands, in the body**: for a frame's `VaStart`, in every
+state of a dynamic body (`FrameInvD`, whatever `sp` the dynamic area left), the CFA operand
+evaluates to `E` and the save-area operand to `E − G` (`FrameInvS.vaStart_operands`' dynamic
+form): both are addressed from `x29`. -/
+theorem FrameInvD.vaStart_operands (h : FrameInvD c.cfg e L Out R ra gh t s)
+    (v : VaStart (geometry c.cfg)) :
+    v.ops.cfa.value (regsOf s) = some (t.regs.SP.toBitVec.toNat : Int) ∧
+      v.ops.save.value (regsOf s) =
+        some ((t.regs.SP.toBitVec.toNat : Int) - v.start.gpSize) := by
+  have hx := h.x29_value
+  obtain ⟨hdyn, -, hroom, -⟩ := h
+  have hN0 : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
+  obtain ⟨-, -, hf⟩ := dyn_geometry hdyn hN0
+  have hcfa : (geometry c.cfg).cfaAddr.value (regsOf s) =
+      some (t.regs.SP.toBitVec.toNat : Int) := by
+    simp only [Geometry.cfaAddr, hf, Varargs.Addr.value, regsOf, Option.map_some, hx]
+    congr 1; omega
+  have hs := v.start_eq
+  rw [geometry_start] at hs
+  have hG : (geometry c.cfg).gpFromE = v.start.gpSize := by simp [FrameConfig.G, hs]
+  refine ⟨by rw [v.cfa_eq]; exact hcfa, ?_⟩
+  rw [v.save_eq, Geometry.gpAddr, Varargs.value_offset, hcfa, hG]
+  simp only [Option.map_some]
+  congr 1
 
 end
 

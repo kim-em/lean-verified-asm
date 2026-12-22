@@ -1916,6 +1916,9 @@ structure Geometry where
   storeDepth : Nat
   /-- `E − x29` in the body, with a frame pointer. -/
   fpToCfa : Option Nat
+  /-- A dynamic area: the body moves `sp`, so the static frame's cells are addressed from `x29`
+  (`Geometry.slotAddr`). -/
+  dynamic : Bool
   /-- `B`, from `E`. -/
   bodyFromE : Nat → Nat
   /-- The realignment gap, from `E`. -/
@@ -1978,6 +1981,7 @@ def geometry (cfg : FrameConfig) : Geometry :=
     gpSlot := fun i => G - 8 * i
     storeDepth := if shape = .onePush then N else P
     fpToCfa := if fp then recordFromE else none
+    dynamic := cfg.dynamic
     start := cfg.start
     bodyFromE := fun E => if over then alignDown (E - N) align else E - N
     gap := fun E => if over then (E - N) % align else 0
@@ -2007,6 +2011,7 @@ variable (cfg : FrameConfig)
 @[simp] theorem geometry_gpSlot (i : Nat) : (geometry cfg).gpSlot i = cfg.gpSlot i := rfl
 @[simp] theorem geometry_storeDepth : (geometry cfg).storeDepth = cfg.storeDepth := rfl
 @[simp] theorem geometry_fpToCfa : (geometry cfg).fpToCfa = cfg.fpToCfa := rfl
+@[simp] theorem geometry_dynamic : (geometry cfg).dynamic = cfg.dynamic := rfl
 @[simp] theorem geometry_start : (geometry cfg).start = cfg.start := rfl
 @[simp] theorem geometry_bodyFromE (E : Nat) : (geometry cfg).bodyFromE E = cfg.bodyFromE E := rfl
 @[simp] theorem geometry_gap (E : Nat) : (geometry cfg).gap E = cfg.gap E := rfl

@@ -3,6 +3,8 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Frame.Function
+import AArch64Asm.Frame.DynSpec
+import AArch64Asm.Call.Varargs
 import AArch64Asm.Interface
 import A64AgreeParts
 
@@ -373,6 +375,22 @@ def refusedFn (cfg : FrameConfig) (parts : Except String (List FnPart)) : Bool :
   return [← FnPart.dynAllocOf dyn (.reg .X0) .X1 ".La", .code { prog := [.label ".La_ok"] }]
 #guard refusedFn dyn do
   return [← FnPart.dynAllocOf dyn (.reg .X0) .X1 ".La", ins (.B (.label ".La_ok"))]
+-- Nor a direct call into one, past its checks (review round 1): `bl .La_ok`, and `bl` to the
+-- part's other labels.
+#guard [".La_ok", ".La_trap", ".La_loop", ".La_done"].all fun l => refusedFn dyn do
+  return [← FnPart.dynAllocOf dyn (.reg .X0) .X1 ".La", ins (.BL (.label l))]
+#guard refusedFn dyn do
+  return [← FnPart.releaseOf dyn 0 ".Lr", ins (.BL (.label ".Lr_ok"))]
+-- A call to a label no part defines is still a call out of the function.
+#guard accepted dyn do
+  return [← FnPart.dynAllocOf dyn (.reg .X0) .X1 ".La", ins (.BL (.label "ext"))]
+-- Many dynamic parts: their labels are counted once per body (review round 1), so a body of
+-- 1000 allocations, each with its own five labels, is checked in one pass over them.
+#guard accepted dyn do
+  (List.range 1000).mapM fun k => FnPart.dynAllocOf dyn (.reg .X0) .X1 s!".La{k}"
+#guard refusedFn dyn do
+  let ps ← (List.range 1000).mapM fun k => FnPart.dynAllocOf dyn (.reg .X0) .X1 s!".La{k}"
+  return ps ++ [← FnPart.dynAllocOf dyn (.reg .X0) .X1 ".La999"]
 -- A code part still may not write `sp`.
 #guard refusedFn dyn do
   return [ins (.ADD_e (.low .SP .W64) (.low (.reg .X29) .W64)
@@ -415,5 +433,52 @@ def fnRuns (cfg : FrameConfig) (C N : Nat) : Bool :=
     | .error _ => false
 
 #guard [0, 1, 4096, 9000].all fun N => fnRuns dyn C0 N && fnRuns dynBig C0 N
+
+/-! ## Review round 1: the ghost's release, and the static frame from a dynamic body -/
+
+-- Two marks of the same `sp` (slots 0 and 1 at 4096), then a release to the older one (slot 0,
+-- position 1): the younger mark is retired by its position, though it saved the same address,
+-- and its cell goes back to the locals; the released mark stays live.
+def twoMarks : DynGhost := (({} : DynGhost).mark 0 4096).mark 1 4096
+#guard twoMarks.marks == [(1, 4096), (0, 4096)]
+#guard (twoMarks.release 1 4096).marks == [(0, 4096)] && twoMarks.freed 1 == [(1, 4096)]
+#guard (twoMarks.release 0 4096).marks == twoMarks.marks && twoMarks.freed 0 == []
+
+/-- A variadic dynamic frame with a 32-byte local, and a 16-byte outgoing area. -/
+def dynVa : FrameConfig :=
+  { dynamic := true, start := some ⟨1, 0⟩,
+    slots := [{ size := 32 }, { size := 16, purpose := .outgoingArgs }] }
+
+-- A dynamic frame's local slots are addressed from `x29`, its outgoing slots from `sp`; a static
+-- frame's all from `sp`.
+#guard (geometry dynVa).slotAddr 0 ==
+  ⟨.reg .X29, -(((geometry dynVa).A_b - (geometry dynVa).slotOff 0 : Nat) : Int)⟩
+#guard (geometry dynVa).slotAddr 1 == ⟨.SP, 0⟩
+#guard (geometry { dynVa with dynamic := false }).slotAddr 0 ==
+  ⟨.SP, ((geometry { dynVa with dynamic := false }).slotOff 0 : Int)⟩
+
+/-- The reviewer's case: from entry `sp = E`, the prologue, then an allocation of 32 bytes
+(`x0`), then `va_start` into slot 0 (`Geometry.slotAddr 0`): the `va_list`'s stores all land in
+slot 0, at `E − N + slotOff 0`, and not in the block below. -/
+def vaAfterAlloc (E : Nat) : Bool :=
+  let g := geometry dynVa
+  match FrameConfig.checked dynVa, dynAlloc dynVa (.reg .X0) .X1 ".Ld",
+      g.vaOps (g.slotAddr 0) ⟨.X9, .X10⟩ with
+  | .ok _, .ok a, .ok v =>
+    let pro := (g.enter (probeLabel "f")).prog
+    let s := init E 32 (E - g.N - 32 - 2 * g.outPad - 64)
+    match runTo pro s pro.length with
+    | .ok (s1, _, _) =>
+      let p := a.prog ++ vaStart v
+      match runTo p s1 p.length with
+      | .ok (s2, _, ws) =>
+        let lo := E - g.N + g.slotOff 0
+        s2.regs.SP.toNat < E - g.N && !ws.isEmpty &&
+          ws.all fun (a, b) => lo ≤ a && b ≤ lo + 32
+      | .error _ => false
+    | .error _ => false
+  | _, _, _ => false
+
+#guard vaAfterAlloc 4096 && vaAfterAlloc C0 && vaAfterAlloc (C0 + 0x7f0)
 
 end A64DynamicTests

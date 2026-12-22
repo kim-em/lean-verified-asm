@@ -2710,29 +2710,42 @@ this library at `076f3f98` (the milestone-13 split):
     (`FnPart.dynAllocOf`, `allocaOf`, `markOf`, `releaseOf`); `FnPart.ok` rebuilds each and
     refuses other code or clobbers, CFI, a label prefix that is not `.L` or is reserved, and a
     label defined twice or also by a code part. Code parts may branch only to code parts'
-    labels (`FnPart.labels`, `dynLabels`), and still may not write `sp`. `FnPart.Ctx` gains
-    `cfg` and `dynDefs`.
+    labels (`FnPart.labels`, `dynLabels`), may call no label of the body (`callProblem` also
+    refuses the dynamic parts' labels), and still may not write `sp`. `FnPart.Ctx` gains `cfg`
+    and `dynCount`, the dynamic parts' label counts, built once per body (`bodyDynCount`).
+  - A dynamic frame's local slots are addressed from `x29`: `Geometry.slotAddr` gives a local
+    slot (`out ≤ slotOff i`) of a dynamic frame as `x29 − (A_b − slotOff i)`, an
+    outgoing-argument slot relative to the current `sp`; `Geometry` gains `dynamic`.
+    `slotAddr_eq` states the two cases, `slotAddr_static` the static one (unchanged).
   - New `AArch64Asm.Frame.DynSpec`: `DynBlock`, `DynGhost` (the live blocks and marks),
     `Blocks`, `Extent`, `MarkCells`, `dynFp`, `FrameInvD` (the frame invariant at the current
     `sp`, with the ownership split of the live blocks, the active outgoing area and the
     callees' remaining budget), `StaysOutD`/`CallStaysOutD` (activation identity by `x29`),
-    `CalleeContractD`, `CallRuleD`, `CallRulePD`, `BodyInvD`, `BodyInvPD`, `atExitD`. The
+    `CalleeContractD`, `CallRuleD`, `CallRulePD`, `BodyInvD`, `BodyInvPD`, `atExitD`. The live
+    marks are `MarksOk` (each at a live block's `sp` or `B`, a younger one at no more than an
+    older one), and a release retires the younger marks by position (`DynGhost.release gh k v`,
+    `freed gh k`). The
     21.4 `FrameInvD` (any aligned `sp` below `B`), `FrameInvS.toD`, `FrameInvD.of_kept` and
     `FrameInvD.dynAllocProg` are removed; the new `FrameInvD` replaces them.
   - Proved (`AArch64Asm.Frame.Proof.DynFrame`, `Proof.DynCall`): `FrameInv.toD`,
     `FrameInvD.dynAlloc`, `FrameInvD.alloca`, `FrameInvD.mark`, `FrameInvD.release` (each part's
     fragment from `FrameInvD` to `FrameInvD` with the ghost updated, changing only its
     clobbers), `FrameInvD.callArgs`, `FrameInvD.of_retArgs`, `FrameInvD.toFrameInv`,
+    `FrameInvD.slotAddr_local`, `FrameInvD.slotAddr_out`, `FrameInvD.vaStart_operands` (the
+    static frame's addressing from a dynamic body),
     `atExit_dyn`, `callRule_dyn_correct : CallRuleD cfg` and `callRuleP_dyn_correct :
     CallRulePD cfg`, the last two instances of `callRule_run` and `callRuleP_run`, the cores
     `callRule_correct` and `callRuleP_correct` now instantiate (their statements unchanged).
   - Changed statements: `check_static` (now `check_spec`), `epilogueOf` (adds `fromFp`),
     `epilogue_twoStep` (adds `cfg.dynamic = false`), `dynAlloc_ok` (adds
     `cfg.layoutValid = true` and that `dst` is no register the row keeps), `mark_ok` and
-    `release_ok` (add `checkMarkSlot cfg i = .ok ()`); new `checkMarkSlot_ok`, `alloca_ok`.
+    `release_ok` (add `checkMarkSlot cfg i = .ok ()`), `slotAddr_eq` (the dynamic case); new
+    `checkMarkSlot_ok`, `alloca_ok`, `slotAddr_static`.
   - Not here: the composition of a dynamic body (`Always` over the parts, the function
     contract of a dynamic frame: 21.5b), and the protector's dynamic form.
   - Tests: `tests/A64DynamicTests.lean` (the parts accepted and refused by `Frame.function`,
+    calls into a dynamic part refused, 1000 allocation sites in one body, two marks of one `sp`
+    released by position, `va_start` into a local slot after an allocation landing in the slot,
     the dynamic epilogue's `add sp, x29, #0`, `AArch64Asm.check` of a function with every
     part under every code model, and a run of prologue, body and epilogue in Kraken's
     semantics returning with the caller's `sp`, `x29` and `x30`), `tests/A64FrameTests.lean`

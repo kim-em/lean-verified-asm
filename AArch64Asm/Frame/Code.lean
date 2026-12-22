@@ -922,23 +922,24 @@ def keeps (g : Geometry) : List (XReg × String) :=
 /-- What the checks of a body read: the configuration's `leaf`, the registers the body must
 leave as they are (`keeps`), the function's entry symbol, the labels the body defines that its
 branches may target (`defs`: the code parts'), the configuration itself (a dynamic-area part's
-fragment must be the one its builder makes for it), and the labels the dynamic-area parts
-define (`dynDefs`, with repetitions: each must be defined once, and none may be a branch
-target). -/
+fragment must be the one its builder makes for it), and how many times each label of the
+dynamic-area parts is defined (`dynCount`: each must be defined once, and none may be a branch's
+or a call's target). -/
 structure Ctx where
   leaf : Bool
   keep : List (XReg × String)
   entry : Kraken.Label
   defs : Std.HashSet Kraken.Label
   cfg : FrameConfig
-  dynDefs : List Kraken.Label
+  dynCount : Std.HashMap Kraken.Label Nat
 
 /-- Why a direct call `bl t` breaks the body's obligations: its target must be exactly a label
 (no addend, literal or `.`-relative displacement), and not one this function defines, except
 its own entry `cx.entry` (a recursive call enters the function at its prologue, as any caller
-does), nor a prologue's probe loop label (`probePrefix`). A call to a label of the body would
-run the body's code as a callee's, with the frame's `sp`, CFA and epilogue for a frame already
-set up. -/
+does), nor a prologue's probe loop label (`probePrefix`), nor a label of a dynamic-area part
+(`cx.dynCount`). A call to a label of the body would run the body's code as a callee's, with
+the frame's `sp`, CFA and epilogue for a frame already set up; one into a dynamic-area part
+would also enter it past its checks. -/
 def callProblem (cx : Ctx) (d : Kraken.AArch64.Directive) : Kraken.AArch64.ConstExpr →
     Option String
   | .label l =>
@@ -947,7 +948,7 @@ def callProblem (cx : Ctx) (d : Kraken.AArch64.Directive) : Kraken.AArch64.Const
       some s!"a call to {l}, a prologue's probe loop label: {Print.directive d}"
     else if isOkName l then
       some s!"a call to {l}, a stack protector check's label: {Print.directive d}"
-    else if cx.defs.contains l then
+    else if cx.defs.contains l || cx.dynCount.contains l then
       some s!"a call to {l}, a label of the function's body: {Print.directive d}"
     else none
   | _ => some s!"a call whose target is not exactly a label: {Print.directive d}"

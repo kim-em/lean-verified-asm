@@ -95,6 +95,8 @@ theorem recParts_contains (l : Kraken.Label) : (FnPart.bodyLabels recParts).cont
   rw [recParts_labels, Std.HashSet.contains_insert, Std.HashSet.contains_insert,
     Std.HashSet.contains_empty, Bool.or_false]
 
+theorem recParts_dynCount : FnPart.bodyDynCount recParts = ∅ := rfl
+
 theorem recParts_problem : ∀ p ∈ recParts,
     p.problem? (FnPart.Ctx.of recCfg.cfg recName recParts) = none := by
   intro p hp
@@ -105,7 +107,8 @@ theorem recParts_problem : ∀ p ∈ recParts,
   · simp (config := { decide := true }) only [recPart₀, FnPart.problem?, List.findSome?_cons,
       guardCode, callCode, CodeModel.call, Emit.callSeq, CodeModel.callAccess, Emit.bl, Emit.ins,
       Emit.cbz, List.cons_append, List.nil_append, FnPart.directiveProblem, FnPart.callProblem,
-      FnPart.targetProblem, FnPart.branchTarget?, recParts_contains]
+      FnPart.targetProblem, FnPart.branchTarget?, recParts_contains, recParts_dynCount,
+      Std.HashMap.contains_empty, Bool.or_false]
     decide +kernel
   · decide
   · simp (config := { decide := true }) only [recPart₂, FnPart.problem?, List.findSome?_cons,
