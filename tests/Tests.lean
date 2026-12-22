@@ -24,6 +24,7 @@ import A64AtomicStepTests
 import A64Directed
 import A64AtomicSpecTests
 import A64AtomicBytesTests
+import A64AtomicCheckedTests
 import JsonTests
 import A64JsonTests
 import A64LinkTests
@@ -33,6 +34,7 @@ import A64AtomicTests
 import A64AtomicLoopTests
 import A64AtomicRouteTests
 import A64AtomicWideTests
+import A64AtomicEffectsTests
 import A64FrameTests
 import A64BlockTests
 import A64BuiltinTests

@@ -2951,6 +2951,74 @@ this library at `076f3f98` (the milestone-13 split):
     register or a non-`sp` base, CONSTRAINED UNPREDICTABLE); an exclusive pair load into one
     register is `pairOverlap`, and a `casp` whose registers are not two even-numbered pairs is
     `invalidOperands`.
+- **The AArch64 atomic blocks' writes, over raw effects (milestone 20, step 20.22).** Additive:
+  no existing statement changes.
+  - New, generic: `VerifiedAsm.Writes`. `Path` is a resolution of an effect tree with the nodes
+    it passes; `required` lists its write requirements and `performed` the writes it performs
+    (a write requirement with no later branch or overlapping write requirement, and no earlier
+    `exclusive_pass false`; an empty span overlaps nothing). `ReachW` is `Reach` with the
+    performed writes so far, with Floyd induction (`ReachW.induct`).
+  - New: `AArch64Asm.Atomic.RawStep` (each atomic line's raw paths, and conversely that each
+    listed branch exists: `stxW_paths`, `stxp_paths`, `casW_paths`, `caspIns_paths`, and the
+    store, `stp` and LSE paths), `Analysis` (the write
+    matrices `matrix`/`matrix16` and a shape analyzer), `EffectsCheck` (by `decide +kernel`, the
+    analyzer meets the matrix on every roster row, both ways, and every row meets its register
+    side conditions), `Lines` (the line invariant and each line's soundness), `Macros` (the three
+    value-correlated sequences) and `Effects` (`analyze_sound`, and the block theorems).
+  - `block_prefix`: on every logged prefix of a valid request's run from its entry under
+    `RowPre`, every performed write and every write the next step's raw paths require is in the
+    object or the slot (`Allowed`), the state agrees with the entry outside the clobbers, and
+    outside the object and the slot (`MemFrame`). `block_exits`: at the end, the performed
+    writes, by role and in order, the monitor, and `Res` and Z where stated, are one of the
+    row's matrix exits (`AExit.Holds`).
+  - New: `AArch64Asm.Link.Effects`. Every step of the TLS sequences and of a libatomic call's
+    setup and `bl`, unlinked or linked, makes no write requirement and keeps memory and the
+    monitor (`tlsAddrSeq_step`, `libCall_step`, `libCallLinked_step`); `tlsDesc_frame` projects
+    `TlsDescRet`'s frame to the descriptor sequence's end; `VeneerW` is the write-free veneer
+    premise, and `VeneerW.refl` proves it for a direct call. Across libatomic, when the caller
+    frames by equality (`F = Eq m ⋆ F'`), the bytes of `m` are back at the block's end as before
+    the setup (`LibBack.eq_frame`, `LibBack.eq_frame_cas`).
+  - The exact write counts and orders are results of Kraken's sequential model; the span claims
+    are what carries to hardware (`docs/ASM-aarch64.md`, "Note for step 20.22 (the write
+    matrix, proved)").
+  - Tests: `tests/A64AtomicEffectsTests.lean`, the analyzer's and the register check's mutants
+    rejected, an empty span overlapping nothing, and the block theorems and the equality-frame
+    projection applied.
+  - Which choice leads to which exit: `AArch64Asm.Atomic.Branches`. Every exit and tail claim
+    is for a run that reaches the end. From a mid-block state the analyzer's invariant holds
+    along the rest of the run (`analyze_from`, for a step-closed set; `tail_exit`).
+    `closed_step`, `skip`, `inv_step` and `Inv.exit` take `StepClosed` (`Closed` without the
+    entry; `closed_steps` gives it from `Closed`). New kernel checks in `EffectsCheck`
+    (`rosterLseCasOk_eq`, `roster16LseCasOk_eq`, `rosterWeakOk_eq`, `roster16LoadOk_eq`) give
+    the sets. The Boolean checks `lseCasOk` and `weakSpuriousOk` require that a certificate
+    state reaches the branching instruction (abstract reachability) and that it is the shape's
+    only one of its kind, which `lseCas_unique` and `weakCas_unique` export. `EndsAt` also
+    requires an abstract end among the explored states, so no outcome whose abstract
+    continuations all loop passes. This is not concrete termination: the analyzer forgets
+    comparison results, so a suffix whose concrete runs all loop can still pass, and nothing is
+    said of such a run.
+    - `lseCas_prefix`: every logged prefix of an `lse` compare-exchange's run, narrow or
+      16-byte, that ends at its compare-and-swap has written nothing. `lseCas_outcome` and
+      `lseCas_mismatch`: for a run that goes on to reach the end, that step's raw path decides
+      the exit (a match writes the object only; a mismatch writes the object under write-back
+      and nothing without, then exactly the slot). The exit's monitor, the entry's, is Kraken's
+      model only: Arm permits a mismatching `cas` or `casp` read to clear a reservation held at
+      entry, and the hardware claim is #178's over-approximation relation.
+    - `weakCas_prefix`: a run of the narrow weak compare-exchange without `lse` writes nothing
+      before its store-exclusive (a mismatch's `cmp; b.ne` bypasses it). `weakCas_spurious`:
+      when that step fails, under either `Access` choice, it writes nothing, and for a run that
+      goes on to reach the end the rest writes only the slot and the exit is the spurious one;
+      by the contract, in Kraken's sequential model, the object and the slot both end holding
+      the object's entry value, so when that is the expected value the slot's bytes are as at
+      entry (on hardware another PE may store to the object between the `ldxr` and the `stxr`).
+    - `load16Lse_nil_iff`: a run of the single-`casp` load that reaches the end is its one
+      step, and it writes nothing exactly on the mismatch without write-back, and otherwise the
+      object once.
+    - The macro lemmas for the compare-exchange heads now also say which outcome a step reaches.
+      Tests: the new checks' mutants rejected (a dead compare-and-swap or store-exclusive before
+      the real one, the only one branched over, and an outcome with no abstract exit among
+      them); suffixes that loop concretely but exit abstractly shown accepted, for the `lse`
+      mismatches and the weak failure tail; and the corollaries applied.
 - **The AArch64 atomic blocks' bytes (milestone 20, step 20.20a, A4).** Additive: no existing
   statement changes.
   - New: `AArch64Asm.Atomic.Bytes`, on the pattern of `Link/Tls.lean`'s image premise. The block
@@ -2963,7 +3031,7 @@ this library at `076f3f98` (the milestone-13 split):
     them (`block_branch`). In an AArch64 layout (`Link.A64Layout`), a terminating
     specification or `Verified` contract the block meets holds of the decoded image in its
     unit, linked against any resolver (`block_runs`, `block_runs_verified`), at the AArch64
-    layout the image's place induces on the block. `Progressing` contracts are not carried.
+    layout the image's place induces on the block (`Progressing` contracts: A4b part 2).
   - Tests: `tests/A64AtomicBytesTests.lean`, the premises met on a baseline exchange and a
     fence, and the 8-byte and misaligned layouts refused.
   - New, generic: `IsNormal`, `inducedWF`, `labels_induced`, `interp_normal`,
@@ -3073,6 +3141,44 @@ this library at `076f3f98` (the milestone-13 split):
     and `generalDynamic_linked_runs_agree`, take it as a premise: the linked image's words at the
     access are the modelled image's. The linked unit has its own directives and access index,
     related to the source items by address.
+- **The atomic blocks in a checked program (milestone 20, step 20.20a, A4b part 2).**
+  Additive: no existing statement changes (`eventually_transfer` and `runs_unit` are reproved
+  through the new `eff_transfer` and `unit_normal`).
+  - New in `AArch64Asm.Atomic.Bytes`: the `Progressing` bridge. `eff_transfer` (equal effect
+    trees at each address of a normal image), `eff_normal`, `guarantee_normal`,
+    `progressing_unit`, and `block_runs_progressing`: a `Progressing` contract whose code is the
+    block's (`exchangeP`, `fetchOpP`, `compareExchangeP`) holds of the decoded image's raw runs
+    from the block's place, for every resolver meeting its requirement.
+  - New: `AArch64Asm.Atomic.Checked`, the contracts by address. `runs_byAddr` and
+    `progressing_byAddr` run block code at its own layout from its address `A` (`blockPc`), on
+    its normal form there (`normAt`, `normal_at`), and lift it into any unit holding its
+    instructions at their addresses (`embeds_byAddr`: in any order, among anything that emits no
+    bytes, with none of the block's labels); an empty block runs from `A` to `A`. On a checked
+    program: the location `BlockAt c si sec off blk` (each directive at offset
+    `off + sizeTo blk j`, byte-free metadata (`isMeta`) allowed among the items,
+    `BlockAt.of_items`), the checked program's symbol map (`CheckedProgram.labelAddr`,
+    `CheckedProgram.symMap`, `CheckedProgram.linkModel_symMap`), the encoder on block code
+    (`BlockDir`, `blockDir_prog`, `encode_branch`, `length_prog`, `labels_prog`, `BlockCode`),
+    the branch range from the block's own size with the relocation's value modulo `2 ^ 64`
+    (`bmod_sub_addr`, `resolve_block`), and the block's instructions in the entry's code
+    (`word_block`, `decoded_words`, `checked_words`). Theorems: `block_runs_checked`,
+    `block_runs_verified_checked`, `block_runs_progressing_checked` on the entry's decoded code
+    (`Link.packUnit`; premises left: the location and a 4-aligned base), and the ELF-facing
+    `block_runs_agree`, `block_runs_verified_agree`, `block_runs_progressing_agree` on any unit
+    holding the decode of the linked words at the block's instructions' addresses, labels or not
+    (from linked-word agreement, `agree_words`).
+  - **Scope.** The modelled link, as for A4b's TLS theorems; the `_agree` forms take the
+    agreement of `ld`'s output at the block's instructions as a premise, which no theorem or
+    test checks directly. The conclusions are Kraken runs over the image's words, not hardware
+    runs: using them for a process still needs #178's platform assumptions, execute and data
+    permissions among them, and `Run.FinFail` stays a premise of each invocation of a
+    `Progressing` contract.
+  - Tests: `tests/A64AtomicCheckedTests.lean`, a checked program with a baseline exchange retry
+    loop and an LSE `swpal`, and the same with a comment between the loop's `ldxr` and `stxr`:
+    the `Progressing` and `Verified` theorems applied at every 4-aligned base, the
+    `Progressing` `_agree` theorem concluding its guarantee at the modelled link and on the five
+    linked words decoded with no label, and the modelled words (the bytes `as` assembles) at
+    `0x400000` and across the signed boundary, the comment taking no bytes.
 - **The frame code's states (milestone 20, step 20.14d).** Additive: no proved statement
   changes.
   - `FnSegments` is now `FnSegmentsBy` (`AArch64Asm.Frame.Trace`) at `ProState` and

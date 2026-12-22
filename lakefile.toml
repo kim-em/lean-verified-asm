@@ -336,6 +336,12 @@ srcDir = "tests"
 name = "A64AtomicBytesTests"
 srcDir = "tests"
 
+# The atomic blocks in a checked program (milestone 20, step 20.20a, A4b part 2): the theorems
+# of `AArch64Asm.Atomic.Checked` applied to a concrete checked program.
+[[lean_lib]]
+name = "A64AtomicCheckedTests"
+srcDir = "tests"
+
 # `Tls.address` and the TLS emitters (milestone 20, step 20.10).
 [[lean_lib]]
 name = "A64TlsTests"
@@ -367,6 +373,11 @@ srcDir = "tests"
 # The 16-byte atomic blocks' contracts (milestone 20, step 20.18).
 [[lean_lib]]
 name = "A64AtomicWideTests"
+srcDir = "tests"
+
+# The atomic blocks' writes, over raw effects (milestone 20, step 20.22).
+[[lean_lib]]
+name = "A64AtomicEffectsTests"
 srcDir = "tests"
 
 [[lean_exe]]

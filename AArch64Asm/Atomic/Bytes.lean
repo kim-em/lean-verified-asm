@@ -6,6 +6,7 @@ module
 
 public import AArch64Asm.Atomic.CodeStep
 public import AArch64Asm.Link.Tls
+public import VerifiedAsm.Progressing
 
 /-!
 # Atomics on AArch64: the block's bytes
@@ -41,10 +42,19 @@ image's bytes are an arbitrary `img`, and the premise is that they match.
   the unit has at its directive `before.length + k` (a directive index, not a byte address:
   after a one-instruction prefix, block directive 0 is unit directive 1, at PC 4), and is
   AArch64's (`Link.A64Layout`).
+* `block_runs_progressing`, the bridge for raw runs: a `Progressing` contract (the retrying
+  blocks' kind: `exchangeP`, `fetchOpP`, `compareExchangeP`) whose code is the block's holds of
+  `W`'s decoded instructions, at the same layout: from the block's place, the raw runs linked
+  against every resolver meeting the contract's requirement are safe (no rejection, the
+  invariant, and at the first stop the postcondition and the clobbers) and live under its
+  finite-failure rely (`ProgressingAt`). The effect trees of `p` and `q` are equal at each
+  address (`eff_transfer`), so a guarantee of `p`'s raw runs is one of `q`'s
+  (`guarantee_normal`, by `Guarantee.transfer`), and `Guarantee.lift` places it in the unit
+  (`progressing_unit`).
 
-The bridge does not carry a `Progressing` contract (the retrying blocks' kind, with its
-finite-failure rely): that transfer is over raw runs and is left to the block contracts' route
-(A3).
+`AArch64Asm.Atomic.Checked` states the contracts for a block in a checked program by address
+instead, with `runs_normal` and `guarantee_normal`: there the unit need hold only the block's
+instructions, at their addresses.
 
 The bridge goes through `IsNormal S p q` (`q` is `p` decoded, directive by directive): the
 layout `q` induces on `p` is well formed (`inducedWF`), gives `p` `q`'s labels
@@ -63,6 +73,7 @@ open Kraken (WellFormedLayout Layout Labels)
 open Kraken.AArch64
 open AArch64Asm.Link (normDir pcOf imageWord)
 open AArch64Asm.Decode (SymMap normaliseCore)
+open VerifiedAsm (Guarantee ProgressingAt Progressing Embeds Sub)
 
 namespace AArch64Asm.Atomic.Bytes
 
@@ -226,6 +237,81 @@ theorem addrOf_eq [lp : Layout p] [lq : Layout q] (hlen : q.length = p.length)
   congr 3
   rw [List.map_take, List.map_take, hm]
 
+/-- **The steps transfer** from `p` to `q`, of the same length and laid out alike, when each
+directive of `q` behaves at its place as the directive of `p` there (`hI`, each under its own
+program's labels): linked against `R`, the two executables have the same effect tree at every
+state (`effOf`, the AArch64 effect machine's step). -/
+theorem eff_transfer (R : SymbolResolver) [lp : WellFormedLayout p]
+    [lq : WellFormedLayout q] (hlen : q.length = p.length) (hsize : ∀ k, lq.size k = lp.size k)
+    (hstart : lq.start = lp.start)
+    (hI : ∀ k (hk : k < p.length) (s : MachineData) (next : MachineData → Effects)
+      (jmp : Int64 → MachineData → Effects),
+      @Directive.interp q.toExecutable.labels R (q[k]'(hlen ▸ hk)) s
+          ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf k + .ofNat (lp.size k)⟩ next jmp =
+        @Directive.interp p.toExecutable.labels R p[k] s
+          ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf k + .ofNat (lp.size k)⟩ next jmp)
+    (st : MachineState) :
+    effOf (Executable.withResolver q.toExecutable R) st =
+      effOf (Executable.withResolver p.toExecutable R) st := by
+  have hA := addrOf_eq (lp := lp.toLayout) (lq := lq.toLayout) hlen hsize hstart
+  rw [effOf_withResolver, effOf_withResolver]
+  by_cases hpos : ∃ k, ∃ hk : k < p.length, p.toExecutable.addrOf k = st.pc ∧ 0 < lp.size k
+  · obtain ⟨k, hk, ha, hz⟩ := hpos
+    have hkq : k < q.length := hlen ▸ hk
+    have hzq : 0 < lq.size k := (hsize k).symm ▸ hz
+    have hp : Kraken.ZeroSizePrefix
+        ((List.toExecutable p).directivesAtAddress ((List.toExecutable p).addrOf k))
+        [{ directive := p[k], size := lp.size k }] :=
+      Kraken.Program.directivesAtAddress_addrOf p (List.getElem?_eq_getElem hk) hz
+    have hq : Kraken.ZeroSizePrefix
+        ((List.toExecutable q).directivesAtAddress ((List.toExecutable q).addrOf k))
+        [{ directive := q[k], size := lq.size k }] :=
+      Kraken.Program.directivesAtAddress_addrOf q (List.getElem?_eq_getElem hkq) hzq
+    rw [hA k] at hq
+    rw [← ha]
+    have e₁ : @Directives.interp p.toExecutable.labels R
+        (p.toExecutable.directivesAtAddress (p.toExecutable.addrOf k)) st.data
+          (p.toExecutable.addrOf k) (fun pc s => .done ⟨s, pc⟩) =
+        @Directives.interp p.toExecutable.labels R [{ directive := p[k], size := lp.size k }]
+          st.data (p.toExecutable.addrOf k) (fun pc s => .done ⟨s, pc⟩) := by
+      letI := p.toExecutable.labels
+      exact Directives.interp_directivesAtAddress_of_zeroSizePrefix hp _ _
+    have e₂ : @Directives.interp q.toExecutable.labels R
+        (q.toExecutable.directivesAtAddress (p.toExecutable.addrOf k)) st.data
+          (p.toExecutable.addrOf k) (fun pc s => .done ⟨s, pc⟩) =
+        @Directives.interp q.toExecutable.labels R [{ directive := q[k], size := lq.size k }]
+          st.data (p.toExecutable.addrOf k) (fun pc s => .done ⟨s, pc⟩) := by
+      letI := q.toExecutable.labels
+      exact Directives.interp_directivesAtAddress_of_zeroSizePrefix hq _ _
+    rw [e₁, e₂]
+    simp only [Directives.interp]
+    rw [hsize k, hI k hk]
+  · have hzp : Kraken.ZeroSizePrefix (p.toExecutable.directivesAtAddress st.pc) [] :=
+      ⟨p.toExecutable.directivesAtAddress st.pc, (List.append_nil _).symm, fun c hc => by
+        obtain ⟨i, rfl, hi⟩ := Kraken.Program.mem_directivesAtAddress p hc
+        exact Nat.eq_zero_of_not_pos fun h => hpos ⟨i, i.isLt, hi, h⟩⟩
+    have hzq : Kraken.ZeroSizePrefix (q.toExecutable.directivesAtAddress st.pc) [] :=
+      ⟨q.toExecutable.directivesAtAddress st.pc, (List.append_nil _).symm, fun c hc => by
+        obtain ⟨i, rfl, hi⟩ := Kraken.Program.mem_directivesAtAddress q hc
+        have hi' : i.val < p.length := hlen ▸ i.isLt
+        show lq.size i = 0
+        rw [hsize]
+        exact Nat.eq_zero_of_not_pos fun h => hpos ⟨i, hi', (hA i).symm.trans hi, h⟩⟩
+    have e₁ : @Directives.interp p.toExecutable.labels R
+        (p.toExecutable.directivesAtAddress st.pc) st.data st.pc (fun pc s => .done ⟨s, pc⟩) =
+        @Directives.interp p.toExecutable.labels R [] st.data st.pc
+          (fun pc s => .done ⟨s, pc⟩) := by
+      letI := p.toExecutable.labels
+      exact Directives.interp_directivesAtAddress_of_zeroSizePrefix hzp _ _
+    have e₂ : @Directives.interp q.toExecutable.labels R
+        (q.toExecutable.directivesAtAddress st.pc) st.data st.pc (fun pc s => .done ⟨s, pc⟩) =
+        @Directives.interp q.toExecutable.labels R [] st.data st.pc
+          (fun pc s => .done ⟨s, pc⟩) := by
+      letI := q.toExecutable.labels
+      exact Directives.interp_directivesAtAddress_of_zeroSizePrefix hzq _ _
+    rw [e₁, e₂]
+    rfl
+
 /-- **Runs transfer** from `p` to `q`, of the same length and laid out alike, when each
 directive of `q` behaves at its place as the directive of `p` there (`hI`, each under its own
 program's labels): every run of `p` linked against `R` is one of `q`. -/
@@ -241,51 +327,13 @@ theorem eventually_transfer (R : SymbolResolver) [lp : WellFormedLayout p]
     {post : MachineState → Prop} {init : MachineState}
     (h : Eventually (step1 (Executable.withResolver p.toExecutable R)) post init) :
     Eventually (step1 (Executable.withResolver q.toExecutable R)) post init := by
-  have hA := addrOf_eq (lp := lp.toLayout) (lq := lq.toLayout) hlen hsize hstart
   induction h with
   | done s hp => exact .done s hp
   | step s mid hstep _ ih =>
     refine .step s mid ?_ ih
-    dsimp only [step1, Executable.step] at hstep ⊢
-    rw [Executable.labels_withResolver, Executable.directivesAtAddress_withResolver,
-      Executable.resolver_withResolver] at hstep ⊢
-    by_cases hpos : ∃ k, ∃ hk : k < p.length, p.toExecutable.addrOf k = s.pc ∧ 0 < lp.size k
-    · obtain ⟨k, hk, ha, hz⟩ := hpos
-      have hkq : k < q.length := hlen ▸ hk
-      have hzq : 0 < lq.size k := (hsize k).symm ▸ hz
-      have hp : Kraken.ZeroSizePrefix
-          ((List.toExecutable p).directivesAtAddress ((List.toExecutable p).addrOf k))
-          [{ directive := p[k], size := lp.size k }] :=
-        Kraken.Program.directivesAtAddress_addrOf p (List.getElem?_eq_getElem hk) hz
-      have hq : Kraken.ZeroSizePrefix
-          ((List.toExecutable q).directivesAtAddress ((List.toExecutable q).addrOf k))
-          [{ directive := q[k], size := lq.size k }] :=
-        Kraken.Program.directivesAtAddress_addrOf q (List.getElem?_eq_getElem hkq) hzq
-      rw [hA k] at hq
-      rw [← ha] at hstep ⊢
-      letI := p.toExecutable.labels
-      rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hp] at hstep
-      letI := q.toExecutable.labels
-      rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hq]
-      simp only [Directives.interp] at hstep ⊢
-      rw [hsize k, hI k hk]
-      exact hstep
-    · have hzp : Kraken.ZeroSizePrefix (p.toExecutable.directivesAtAddress s.pc) [] :=
-        ⟨p.toExecutable.directivesAtAddress s.pc, (List.append_nil _).symm, fun c hc => by
-          obtain ⟨i, rfl, hi⟩ := Kraken.Program.mem_directivesAtAddress p hc
-          exact Nat.eq_zero_of_not_pos fun h => hpos ⟨i, i.isLt, hi, h⟩⟩
-      have hzq : Kraken.ZeroSizePrefix (q.toExecutable.directivesAtAddress s.pc) [] :=
-        ⟨q.toExecutable.directivesAtAddress s.pc, (List.append_nil _).symm, fun c hc => by
-          obtain ⟨i, rfl, hi⟩ := Kraken.Program.mem_directivesAtAddress q hc
-          have hi' : i.val < p.length := hlen ▸ i.isLt
-          show lq.size i = 0
-          rw [hsize]
-          exact Nat.eq_zero_of_not_pos fun h => hpos ⟨i, hi', (hA i).symm.trans hi, h⟩⟩
-      letI := p.toExecutable.labels
-      rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hzp] at hstep
-      letI := q.toExecutable.labels
-      rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hzq]
-      exact hstep
+    show (effOf (Executable.withResolver q.toExecutable R) s).All mid
+    rw [eff_transfer R hlen hsize hstart hI s]
+    exact hstep
 
 end Transfer
 
@@ -437,6 +485,38 @@ theorem runs_normal [lq : WellFormedLayout q] (R : SymbolResolver) (hN : IsNorma
   refine eventually_weaken _ _ _ _ (fun st ⟨hpc, hq⟩ => ⟨?_, hq⟩) h2
   rw [hpc, addrOf_induced hN, hN.1]; rfl
 
+/-- **The decoded image steps as the program**: linked against any `R`, `q` (`p` decoded) and `p`,
+at the layout `q` induces on it, have the same effect tree at every state. Unlike `runs_normal`,
+`p` need not be resolver-free: both are linked against the same `R`. -/
+theorem eff_normal [lq : WellFormedLayout q] (R : SymbolResolver) (hN : IsNormal S p q)
+    (hfix : ∀ k (hk : k < p.length) pc, branchLabel? p[k] = none → normDir S pc p[k] = p[k])
+    (hS : ∀ k (hk : k < p.length) l, branchLabel? p[k] = some l →
+      BranchResolves S l (@Kraken.Labels.label! q.toExecutable.labels l).toInt)
+    (st : MachineState) :
+    letI := inducedWF p q hN
+    effOf (Executable.withResolver q.toExecutable R) st =
+      effOf (Executable.withResolver p.toExecutable R) st := by
+  letI lp : WellFormedLayout p := inducedWF p q hN
+  exact eff_transfer (p := p) (q := q) R hN.1 (fun k => (size_induced hN k).symm) rfl
+    (fun k hk s next jmp => interp_normal R hN hfix hS k hk _ (addrOf_induced hN k).symm s next
+      jmp) st
+
+/-- **The raw guarantees of the decoded image** (`VerifiedAsm.Guarantee`: safety and liveness
+under the rely, the `Progressing` contracts' form): a guarantee of `p`'s raw runs linked against
+`R`, at the layout `q` induces on it, from any state, is one of `q`'s, `p`'s decoded image
+(`IsNormal`). The runs are the same, because the effect trees are (`eff_normal`). -/
+theorem guarantee_normal [lq : WellFormedLayout q] (R : SymbolResolver) (hN : IsNormal S p q)
+    (hfix : ∀ k (hk : k < p.length) pc, branchLabel? p[k] = none → normDir S pc p[k] = p[k])
+    (hS : ∀ k (hk : k < p.length) l, branchLabel? p[k] = some l →
+      BranchResolves S l (@Kraken.Labels.label! q.toExecutable.labels l).toInt)
+    {stop inv post : MachineState → Prop} {x : MachineState}
+    (h : letI := inducedWF p q hN
+      Guarantee machine (Executable.withResolver p.toExecutable R) stop inv post x) :
+    Guarantee machine (Executable.withResolver q.toExecutable R) stop inv post x :=
+  letI := inducedWF p q hN
+  h.transfer (inside := fun _ => True) (fun st _ => eff_normal R hN hfix hS st)
+    (fun _ _ _ _ => trivial)
+
 end Normal
 
 /-! ## The block in its link unit -/
@@ -560,33 +640,27 @@ theorem normal_unit [WellFormedLayout (before ++ (code ++ rest))]
   rw [getElem?_unit before code rest (hlen ▸ hk)] at h
   rw [h, pcOf, pcOf, addrOf_unit before code rest (by omega)]
 
-/-- **The execution bridge** for closed, resolver-free code `c` whose non-branch directives are
-their own normal forms: when the link unit `before ++ (code ++ rest)`'s image matches `c` at
-`code`'s place (`ImageMatchL`) and `S` resolves `c`'s labels to their places there
-(`LabelsAt`), every terminating specification (`Kraken.FragmentSpec`) `c` meets at every
-layout, for every ghost `g`, holds of the decoded `code` in its unit, linked against any `R`
-(`RunsAt`). It holds at the layout `code`'s place induces on `c`, which gives directive `k` of
-`c` the address of the unit's directive `before.length + k` (an index into the unit, not a byte
-address). As the unit's layout is AArch64's (`h4`), so is that one: every instruction 4 bytes,
-at a multiple of 4. Without `h4`, a layout with 8-byte instructions would carry the contract to
-a run that falls through by 8.
--/
-theorem runs_unit (R : SymbolResolver) [WellFormedLayout (before ++ (code ++ rest))]
-    (hfree : ∀ d ∈ c, ∀ (L : Labels) (R₁ R₂ : SymbolResolver),
-      @Directive.interp L R₁ d = @Directive.interp L R₂ d)
+/-- **What the bridge needs of the unit**, for closed code `c` whose non-branch directives are their
+own normal forms, when the link unit's image matches `c` at `code`'s place (`ImageMatchL`) and
+`S` resolves `c`'s labels to their places there (`LabelsAt`): `code` is `c` decoded
+(`IsNormal`), `S` resolves each of `c`'s branch targets to its address in `code`, `code` is
+closed too, and the layout `code` induces on `c` is AArch64's (as the unit's is, `h4`), with
+directive `k` of `c` at the unit's directive `before.length + k`. -/
+theorem unit_normal [WellFormedLayout (before ++ (code ++ rest))]
     (hfix : ∀ d ∈ c, branchLabel? d = none → ∀ pc, normDir S pc d = d)
     (hclosed : Program.usedLabels c ⊆ Kraken.Program.labels c) (hlen : code.length = c.length)
     (himg : ImageMatchL S img (before ++ (code ++ rest)) before.length c)
     (hL : LabelsAt S (before ++ (code ++ rest)) before.length c)
-    (h4 : Link.A64Layout (before ++ (code ++ rest)))
-    {ι : Type} {P : WellFormedLayout c → ι → MachineData → Prop}
-    {Q : WellFormedLayout c → ι → MachineData → MachineData → Prop}
-    (hspec : ∀ (lc : WellFormedLayout c) (g : ι),
-      @Kraken.FragmentSpec _ _ _ step1 c lc (P lc g) (Q lc g)) :
-    ∃ lc : WellFormedLayout c, Link.A64Layout c ∧
-      (∀ k ≤ c.length, c.toExecutable.addrOf k =
-        (before ++ (code ++ rest)).toExecutable.addrOf (before.length + k)) ∧
-      ∀ g, Link.RunsAt R before code rest (P lc g) (Q lc g) := by
+    (h4 : Link.A64Layout (before ++ (code ++ rest))) :
+    letI : WellFormedLayout code :=
+      @WellFormedLayout.take _ _ code rest (WellFormedLayout.drop before)
+    ∃ hN : IsNormal S c code,
+      (∀ k (hk : k < c.length) l, branchLabel? c[k] = some l →
+        BranchResolves S l (@Kraken.Labels.label! code.toExecutable.labels l).toInt) ∧
+      Program.usedLabels code ⊆ Kraken.Program.labels code ∧
+      @Link.A64Layout c (inducedWF c code hN).toLayout ∧
+      ∀ k ≤ c.length, ((inducedWF c code hN).toLayout.apply c).addrOf k =
+        (before ++ (code ++ rest)).toExecutable.addrOf (before.length + k) := by
   letI lq : WellFormedLayout code :=
     @WellFormedLayout.take _ _ code rest (WellFormedLayout.drop before)
   have hN : IsNormal S c code := normal_unit himg hlen
@@ -629,7 +703,7 @@ theorem runs_unit (R : SymbolResolver) [WellFormedLayout (before ++ (code ++ res
     have h := himg.get hkl
     rw [hck] at h
     exact ⟨_, h⟩
-  refine ⟨inducedWF c code hN, ⟨fun k ins hk => ?_, fun k ins hk => ?_⟩, hA, ?_⟩
+  refine ⟨hN, hS, hbound, ⟨fun k ins hk => ?_, fun k ins hk => ?_⟩, hA⟩
   · obtain ⟨_, h'⟩ := hW k ins hk
     have := h4.1 _ _ h'
     rw [Nat.add_comm] at this
@@ -639,8 +713,78 @@ theorem runs_unit (R : SymbolResolver) [WellFormedLayout (before ++ (code ++ res
     have := h4.2 _ _ h'
     rw [← hA k (by omega)] at this
     exact this
-  · exact fun g => Link.RunsAt.of_fragment R before code rest hbound
-      (fun s hs => runs_normal R hN hfree hfix' hS (hspec _ g) s hs)
+
+/-- **The execution bridge** for closed, resolver-free code `c` whose non-branch directives are
+their own normal forms: when the link unit `before ++ (code ++ rest)`'s image matches `c` at
+`code`'s place (`ImageMatchL`) and `S` resolves `c`'s labels to their places there
+(`LabelsAt`), every terminating specification (`Kraken.FragmentSpec`) `c` meets at every
+layout, for every ghost `g`, holds of the decoded `code` in its unit, linked against any `R`
+(`RunsAt`). It holds at the layout `code`'s place induces on `c`, which gives directive `k` of
+`c` the address of the unit's directive `before.length + k` (an index into the unit, not a byte
+address). As the unit's layout is AArch64's (`h4`), so is that one: every instruction 4 bytes,
+at a multiple of 4. Without `h4`, a layout with 8-byte instructions would carry the contract to
+a run that falls through by 8.
+-/
+theorem runs_unit (R : SymbolResolver) [WellFormedLayout (before ++ (code ++ rest))]
+    (hfree : ∀ d ∈ c, ∀ (L : Labels) (R₁ R₂ : SymbolResolver),
+      @Directive.interp L R₁ d = @Directive.interp L R₂ d)
+    (hfix : ∀ d ∈ c, branchLabel? d = none → ∀ pc, normDir S pc d = d)
+    (hclosed : Program.usedLabels c ⊆ Kraken.Program.labels c) (hlen : code.length = c.length)
+    (himg : ImageMatchL S img (before ++ (code ++ rest)) before.length c)
+    (hL : LabelsAt S (before ++ (code ++ rest)) before.length c)
+    (h4 : Link.A64Layout (before ++ (code ++ rest)))
+    {ι : Type} {P : WellFormedLayout c → ι → MachineData → Prop}
+    {Q : WellFormedLayout c → ι → MachineData → MachineData → Prop}
+    (hspec : ∀ (lc : WellFormedLayout c) (g : ι),
+      @Kraken.FragmentSpec _ _ _ step1 c lc (P lc g) (Q lc g)) :
+    ∃ lc : WellFormedLayout c, Link.A64Layout c ∧
+      (∀ k ≤ c.length, c.toExecutable.addrOf k =
+        (before ++ (code ++ rest)).toExecutable.addrOf (before.length + k)) ∧
+      ∀ g, Link.RunsAt R before code rest (P lc g) (Q lc g) := by
+  letI lq : WellFormedLayout code :=
+    @WellFormedLayout.take _ _ code rest (WellFormedLayout.drop before)
+  obtain ⟨hN, hS, hbound, h4c, hA⟩ := unit_normal hfix hclosed hlen himg hL h4
+  have hfix' : ∀ k (hk : k < c.length) pc, branchLabel? c[k] = none →
+      normDir S pc c[k] = c[k] := fun k hk pc hb => hfix _ (List.getElem_mem hk) hb pc
+  exact ⟨inducedWF c code hN, h4c, hA, fun g => Link.RunsAt.of_fragment R before code rest hbound
+    (fun s hs => runs_normal R hN hfree hfix' hS (hspec _ g) s hs)⟩
+
+/-- **The bridge for raw runs** (`ProgressingAt`, the `Progressing` contracts' form: safety, and
+liveness under the rely) for closed code `c` whose non-branch directives are their own normal
+forms, with `runs_unit`'s premises on the unit: guarantees `c` meets at every layout, from its
+first directive, linked against every resolver satisfying `req`, hold of the decoded `code` in its
+unit, from `code`'s first directive, at the AArch64 layout `code`'s place induces on `c`. `c`
+need not be resolver-free: the unit is linked against the same resolver. -/
+theorem progressing_unit [WellFormedLayout (before ++ (code ++ rest))]
+    (hfix : ∀ d ∈ c, branchLabel? d = none → ∀ pc, normDir S pc d = d)
+    (hclosed : Program.usedLabels c ⊆ Kraken.Program.labels c) (hlen : code.length = c.length)
+    (himg : ImageMatchL S img (before ++ (code ++ rest)) before.length c)
+    (hL : LabelsAt S (before ++ (code ++ rest)) before.length c)
+    (h4 : Link.A64Layout (before ++ (code ++ rest)))
+    {ι : Type} {req : SymbolResolver → Prop} {P : WellFormedLayout c → ι → MachineData → Prop}
+    {I Q : WellFormedLayout c → ι → MachineData → MachineState → Prop}
+    {stop : WellFormedLayout c → ι → MachineState → Prop}
+    (hspec : ∀ R, req R → ∀ (lc : WellFormedLayout c) (g : ι),
+      @ProgressingAt machine _ _ R c lc 0 (P lc g) (I lc g) (stop lc g) (Q lc g)) :
+    ∃ lc : WellFormedLayout c, Link.A64Layout c ∧
+      (∀ k ≤ c.length, c.toExecutable.addrOf k =
+        (before ++ (code ++ rest)).toExecutable.addrOf (before.length + k)) ∧
+      ∀ R, req R → ∀ g, ProgressingAt machine R (before ++ (code ++ rest)) before.length
+        (P lc g) (I lc g) (stop lc g) (Q lc g) := by
+  letI lq : WellFormedLayout code :=
+    @WellFormedLayout.take _ _ code rest (WellFormedLayout.drop before)
+  obtain ⟨hN, hS, hbound, h4c, hA⟩ := unit_normal hfix hclosed hlen himg hL h4
+  have hfix' : ∀ k (hk : k < c.length) pc, branchLabel? c[k] = none →
+      normDir S pc c[k] = c[k] := fun k hk pc hb => hfix _ (List.getElem_mem hk) hb pc
+  refine ⟨inducedWF c code hN, h4c, hA, fun R hR g s₀ hs => ?_⟩
+  have h₁ := hspec R hR (inducedWF c code hN) g s₀ hs
+  have h₂ := guarantee_normal R hN hfix' hS h₁
+  have h₃ := Guarantee.lift (Embeds.of_sub (M := machine) (Sub.middle before code rest) hbound) R h₂
+  have e : ((inducedWF c code hN).toLayout.apply c).addrOf 0 =
+      (before ++ (code ++ rest)).toExecutable.addrOf before.length := by
+    rw [hA 0 (Nat.zero_le _), Nat.add_zero]
+  rw [e] at h₃
+  exact h₃
 
 end Bridge
 
@@ -722,6 +866,26 @@ theorem block_runs_verified {G : Type} (V : Verified G) (hV : V.prog = b.prog)
         (fun s s' => V.post lv g s s' ∧ Clobbers.Agree V.clobbers s s') :=
   runs_unit R (hV ▸ free_prog b) (hV ▸ fix_prog b) (hV ▸ closed_prog b) hlen himg hL h4
     V.spec
+
+/-- **A retrying block's contract holds of the decoded image**: a `Progressing` contract whose
+code is the block's (`hV`; `exchangeP`, `fetchOpP`, `compareExchangeP` and the closed `Verified`
+contracts through `Verified.toProgressing`), at the layout the image's place induces on it, for
+every ghost and every resolver satisfying the contract's requirement: safety (no rejection, the
+invariant, and at the first stop the postcondition and the clobbers) and liveness under the
+rely (`Run.FinFail`), of the raw runs of the unit from the block's place
+(`progressing_unit`). -/
+theorem block_runs_progressing {G : Type} (V : Progressing machine G) (hV : V.prog = b.prog)
+    [WellFormedLayout (before ++ (code ++ rest))] (hlen : code.length = V.prog.length)
+    (himg : ImageMatchL S img (before ++ (code ++ rest)) before.length V.prog)
+    (hL : LabelsAt S (before ++ (code ++ rest)) before.length V.prog)
+    (h4 : Link.A64Layout (before ++ (code ++ rest))) :
+    ∃ lv : WellFormedLayout V.prog, Link.A64Layout V.prog ∧
+      (∀ k ≤ V.prog.length, V.prog.toExecutable.addrOf k =
+        (before ++ (code ++ rest)).toExecutable.addrOf (before.length + k)) ∧
+      ∀ R, V.req R → ∀ g, ProgressingAt machine R (before ++ (code ++ rest)) before.length
+        (V.pre lv g) (V.inv lv g) (V.stop lv g)
+        (fun s st => V.post lv g s st ∧ Clobbers.Agree V.clobbers s st.data) :=
+  progressing_unit (hV ▸ fix_prog b) (hV ▸ closed_prog b) hlen himg hL h4 V.spec
 
 end Block
 
