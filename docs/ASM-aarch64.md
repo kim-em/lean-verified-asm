@@ -407,13 +407,34 @@ load-acquires and store-releases, `dmb` and `clrex` are Armv8.0 and need none. T
 extension.
 
 **Model assumption: a failed authentication.** At Kraken's pointer-authentication levels
-`.PAuth` and `.FPAC`, a failed `retaa`/`retab` branches to the corrupted, non-canonical address
-that the failed authentication produces. Only `.FPACCombine` gives `pac_fail`. The hardware takes
-an instruction abort at that address. Kraken, like every address with no instruction on either
-target, stutters there: the state does not change. That stutter is the model of the abort. A
-stuttering run goes nowhere, and no contract here counts it as reaching an exit, because every
-exit condition names a code address. The PAC contracts (step 21.8a) therefore state that a
-failed authentication reaches no code address, and do not rely on `pac_fail`.
+`.PAuth` and `.FPAC`, a failed `retaa`/`retab` branches to a corrupted address. The PAC error
+bits that the failed authentication writes make it non-canonical. Only `.FPACCombine` gives
+`pac_fail`. The hardware takes an instruction abort at that address. Kraken stutters there, as at
+every address where the model has no instruction, on either target: the state does not change.
+That stutter is the model of the abort.
+
+The abstraction is sound for a contract only under two premises.
+
+* **No code at the failed target.** The failed target stutters only if the modeled unit has no
+  instruction there. Neither Kraken's `WellFormedLayout` nor `A64Layout`
+  (`AArch64Asm.Link.Lowering`) requires the instructions to sit at canonical addresses: an
+  instruction placed at the non-canonical target would execute instead of stuttering. The
+  premise is that every modeled instruction lies at a canonical address the hardware can fetch
+  from.
+* **Successful stops exclude the failed target.** Requiring a run to terminate is not enough,
+  because a stop can hold on arrival at the failed target, before any stutter. `Frame.Returned`
+  checks only `pc` and `sp`, and a contract may take a return address outside its unit (as the
+  recursive contract `RecContract` in `tests/A64FunctionProgressingTests.lean` does). If the
+  failed target equalled such a return address, the failed return would count as a successful
+  one. A contract's successful stops and postconditions must therefore exclude the failed target.
+
+These are step 21.8a's obligations; it relies on neither `pac_fail` nor `.FPACCombine`:
+
+* Its PAC contracts prove that the failed target is never equal to any return address or stop
+  `pc`. The failed target is non-canonical, so this follows from the return addresses and stop
+  `pc`s being canonical, which the contracts must therefore require.
+* It establishes the code-placement premise in one of two ways, and must pick one: a
+  canonicality condition in the AArch64 layout check, or a premise of each contract.
 
 ## Refusals
 
