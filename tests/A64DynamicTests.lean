@@ -1,0 +1,302 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+import AArch64Asm.Frame.Dynamic
+import AArch64Asm.Interface
+import A64AgreeParts
+
+/-!
+# Unit tests of the AArch64 dynamic-area blocks
+
+`#guard`s, run at build time (`lake build A64DynamicTests`, and so by `lake test`), on
+`AArch64Asm.Frame.Dynamic` (milestone 21, step 21.4), whose contracts
+`AArch64Asm.Frame.Proof.Dynamic` proves for every size, alignment and outgoing area: these pin
+the code down and run it.
+
+* The text of `Frame.dynAlloc` (a register size with a small outgoing area; a constant size,
+  page alignment and an outgoing area of 4 KiB or more), `Frame.mark` and `Frame.release` (a
+  slot at most 256 bytes below `x29`, and one further), and the builders' refusals.
+* The fragments, in a function, pass `AArch64Asm.check` under every code model (every mask an
+  encodable logical immediate, every operand form an encodable one).
+* Runs in Kraken's executable semantics, with memory mapped only where the code may read: the
+  allocation for sizes around every page boundary, alignments 16, 32 and 4096 and both kinds of
+  outgoing area ends with `sp` and `dst` as `dynTarget` and `dynBlock` give them, reads exactly
+  `dynProbeAddrs`, writes nothing and changes nothing outside its clobbers; when `C − N` or the
+  descent would wrap it reaches its `brk` with `sp` unchanged; a mark, an allocation and the
+  release leave `sp` where it was; a release of a mark below `sp` reaches its `brk`.
+-/
+
+open Kraken.AArch64 VerifiedAsm AArch64Asm AArch64Asm.Frame
+
+namespace A64DynamicTests
+
+/-- A dynamic frame with an 8-byte local and a 16-byte outgoing area. -/
+def dyn : FrameConfig :=
+  { dynamic := true, slots := [{ size := 8 }, { size := 16, purpose := .outgoingArgs }] }
+
+/-- A dynamic frame with an outgoing area of more than 4 KiB and a local more than 256 bytes
+below `x29`. -/
+def dynBig : FrameConfig :=
+  { dynamic := true,
+    slots := [{ size := 8 }, { size := 5000, purpose := .outgoingArgs }, { size := 1000 }] }
+
+def lines (r : Except String Fragment) : List String := match r with
+  | .ok f => f.prog.map Kraken.AArch64.Print.directive
+  | .error e => ["error: " ++ e]
+
+def refused (r : Except String Fragment) : Bool := r matches .error _
+
+#guard (geometry dyn).outPad == 16 && (geometry dyn).markFromFp 0 == 16
+#guard (geometry dynBig).outPad == 5008 && unscaledMin < (geometry dynBig).markFromFp 0
+
+/-! ## The text -/
+
+#guard lines (dynAlloc dyn (.reg .X0) .X1 ".Ld0") ==
+  ["subs x16, sp, x0, uxtx #0", "b.cc .Ld0_trap", "and x16, x16, #-16", "subs x16, x16, #16",
+   "b.cs .Ld0_ok", ".Ld0_trap:", "brk #1000", ".Ld0_ok:", "sub x17, sp, x16, uxtx #0",
+   "ubfm x16, x17, #12, #63", "and x17, x17, #4095", "cbz x16, .Ld0_rest", ".Ld0_loop:",
+   "sub sp, sp, #1, lsl #12", "ldr xzr, [sp]", "sub x16, x16, #1", "cbnz x16, .Ld0_loop",
+   ".Ld0_rest:", "cbz x17, .Ld0_done", "sub sp, sp, x17, uxtx #0", "ldr xzr, [sp]", ".Ld0_done:",
+   "add x1, sp, #16"]
+
+#guard lines (dynAlloc dynBig (.imm 100000) .X2 ".Ld1" 12) ==
+  ["movz x17, #34464, lsl #0", "movk x17, #1, lsl #16", "subs x16, sp, x17, uxtx #0",
+   "b.cc .Ld1_trap", "and x16, x16, #-4096", "movz x17, #5008, lsl #0",
+   "subs x16, x16, x17, uxtx #0", "b.cs .Ld1_ok", ".Ld1_trap:", "brk #1000", ".Ld1_ok:",
+   "sub x17, sp, x16, uxtx #0", "ubfm x16, x17, #12, #63", "and x17, x17, #4095",
+   "cbz x16, .Ld1_rest", ".Ld1_loop:", "sub sp, sp, #1, lsl #12", "ldr xzr, [sp]",
+   "sub x16, x16, #1", "cbnz x16, .Ld1_loop", ".Ld1_rest:", "cbz x17, .Ld1_done",
+   "sub sp, sp, x17, uxtx #0", "ldr xzr, [sp]", ".Ld1_done:", "movz x2, #5008, lsl #0",
+   "add x2, sp, x2, uxtx #0"]
+
+#guard lines (mark dyn 0) == ["add x16, sp, #0", "stur x16, [x29, #-16]"]
+#guard lines (release dyn 0 ".Lr0") ==
+  ["ldur x16, [x29, #-16]", "subs xzr, sp, x16, uxtx #0", "b.ls .Lr0_ok", "brk #1000",
+   ".Lr0_ok:", "add sp, x16, #0"]
+#guard lines (mark dynBig 0) == "add x16, sp, #0" ::
+  s!"movz x17, #{(geometry dynBig).markFromFp 0}, lsl #0" ::
+  ["sub x17, x29, x17, uxtx #0", "str x16, [x17]"]
+#guard lines (release dynBig 0 ".Lr1") ==
+  [s!"movz x17, #{(geometry dynBig).markFromFp 0}, lsl #0", "sub x17, x29, x17, uxtx #0",
+   "ldr x16, [x17]", "subs xzr, sp, x16, uxtx #0", "b.ls .Lr1_ok", "brk #1000", ".Lr1_ok:",
+   "add sp, x16, #0"]
+
+/-! ## The refusals -/
+
+-- Not a dynamic frame; a scratch or platform register as the destination; a register the frame
+-- row keeps (`x29`, a callee-saved register the frame does not save); a scratch size register;
+-- a constant of 2^31 or more; an alignment above a page; `alloca` without `FrameConfig.alloca`.
+#guard refused (dynAlloc { slots := [{ size := 8 }] } (.reg .X0) .X1 ".L")
+#guard [XReg.X16, .X17, .X18, .X29, .X19].all fun d => refused (dynAlloc dyn (.reg .X0) d ".L")
+#guard refused (dynAlloc dyn (.reg .X16) .X1 ".L") && refused (dynAlloc dyn (.reg .X17) .X1 ".L")
+#guard refused (dynAlloc dyn (.imm (2 ^ 31)) .X1 ".L")
+#guard !refused (dynAlloc dyn (.imm (2 ^ 31 - 1)) .X1 ".L")
+#guard refused (dynAlloc dyn (.reg .X0) .X1 ".L" 13) && !refused (dynAlloc dyn (.reg .X0) .X1 ".L" 12)
+#guard refused (alloca dyn (.reg .X0) .X1 ".L")
+#guard !refused (alloca { dyn with alloca := true } (.reg .X0) .X1 ".L")
+-- The destination may be the size register.
+#guard !refused (dynAlloc dyn (.reg .X0) .X0 ".L")
+-- Mark slots: in range, 8 bytes or more, 8-byte aligned, not outgoing arguments, no `alloca`.
+#guard refused (mark dyn 2) && refused (mark dyn 1) && refused (release dyn 1 ".L")
+#guard refused (mark { dynamic := true, slots := [{ size := 4 }] } 0)
+#guard refused (mark { dynamic := true, slots := [{ size := 8, log2Align := 2 }] } 0)
+#guard refused (mark { dyn with alloca := true } 0)
+#guard refused (mark { slots := [{ size := 8 }] } 0)
+
+/-! ## `AArch64Asm.check` under every code model -/
+
+def fSym : Symbol :=
+  { name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lf_end")) }
+
+def cms : List CodeModel := [.nonPic, .pie, .pic]
+
+/-- The fragments in a function `f`, ending in `ret`. -/
+def program (fs : List (Except String Fragment)) : Except String AArch64Asm.Program := do
+  let fs ← fs.mapM id
+  let items := [Item.kraken (A := aarch64) (.label "f")] ++ fs.flatMap (·.items) ++
+    [Item.kraken (A := aarch64) (Emit.ins (.RET (.low (.reg .X30) .W64))), Item.label ".Lf_end"]
+  return { sections := [{ name := .text, items }], symbols := [fSym] }
+
+def checks (p : Except String AArch64Asm.Program) : Bool :=
+  match p with
+  | .error _ => false
+  | .ok p => cms.all fun cm => (AArch64Asm.check { codeModel := cm } p) matches .ok _
+
+/-- Every alignment, both size forms, both kinds of outgoing area, marks and releases near and
+far from `x29`. -/
+def samples : List (Except String Fragment) :=
+  ((List.range 13).zipIdx.flatMap fun (la, i) =>
+    [dynAlloc dyn (.reg .X0) .X1 s!".La{i}" la, dynAlloc dynBig (.imm 70000) .X3 s!".Lb{i}" la]) ++
+  [mark dyn 0, release dyn 0 ".Lr0", mark dynBig 0, release dynBig 0 ".Lr1",
+   dynAlloc dyn (.imm 0) .X0 ".Lz"]
+
+#guard checks (program samples)
+
+/-! ## Runs in Kraken's executable semantics -/
+
+/-- A byte span `[lo, hi)` a step asked read or write access to. -/
+abbrev Span := Nat × Nat
+
+/-- `Effects.run`, also collecting the spans of every access check on the way. -/
+def runEffects (h : UInt64) : Effects → Except String (MachineState × List Span × List Span)
+  | .require_read_access p ok => do
+    let (s, rs, ws) ← runEffects h (ok ())
+    return (s, (p.lower.val, p.upper.val) :: rs, ws)
+  | .require_write_access p ok => do
+    let (s, rs, ws) ← runEffects h (ok ())
+    return (s, rs, (p.lower.val, p.upper.val) :: ws)
+  | .require_exec_access _ ok => runEffects h (ok ())
+  | @Kraken.Effects.undefined _ _ t cont => runEffects h (cont (t.from_hash h))
+  | e => (e.run h).map (·, [], [])
+
+/-- Run `p` from `s` until directive `stop` (the end, or a `brk`), checking that `sp` is
+16-byte aligned before every step: the state there, and the spans read and written (in order). -/
+def runTo (p : Code) (s : MachineData) (stop : Nat) (fuel : Nat := 100000) :
+    Except String (MachineData × List Span × List Span) := do
+  let e := Program.fakeLayout p
+  let stopAt := e.addrOf stop
+  let mut st : MachineState := { data := s, pc := e.startAddr }
+  let mut rs : List Span := []
+  let mut ws : List Span := []
+  for _ in [0:fuel] do
+    if st.pc == stopAt then return (st.data, rs.reverse, ws.reverse)
+    unless st.data.regs.SP.toNat % 16 == 0 do throw "sp is not 16-byte aligned"
+    let (st', r, w) ← runEffects (hash st.data.regs) (e.step st .done)
+    st := st'
+    rs := r.reverse ++ rs
+    ws := w.reverse ++ ws
+  throw "out of fuel"
+
+def xregs : List XReg := [.X0, .X1, .X2, .X3, .X4, .X5, .X6, .X7, .X8, .X9, .X10, .X11, .X12,
+  .X13, .X14, .X15, .X16, .X17, .X18, .X19, .X20, .X21, .X22, .X23, .X24, .X25, .X26, .X27, .X28,
+  .X29, .X30]
+
+/-- The frame pointer of the runs, and the mark slots below it. -/
+def fpAt : UInt64 := 0x7000000
+
+/-- The initial state: every register a distinct junk value, `sp = C`, `x0 = N`, `x29` at
+`fpAt`; NZCV `1010`; memory mapped on `[lo, C)` (the block and the probes may read there, and
+nowhere else) and on the 1 KiB below `x29` (the mark slots). -/
+def init (C N lo : Nat) : MachineData :=
+  let regs : Reg64s := xregs.zipIdx.foldl (init := { SP := C.toUInt64 })
+    fun r (x, i) => r.setXReg x (BitVec.ofNat 64 (0xdead0000 + i))
+  let regs := (regs.setXReg .X0 (.ofNat 64 N)).setXReg .X29 fpAt.toBitVec
+  let fill (m : DataMem) (a n : Nat) : DataMem := (List.range n).foldl (init := m) fun m i =>
+    m.insert (BitVec.ofNat 64 (a + i)) (UInt8.ofNat i)
+  { regs, status := ⟨true, false, true, false⟩,
+    dmem := fill (fill ∅ lo (C - lo)) (fpAt.toNat - 1024) 1024 }
+
+/-- `alignDown (C − N) 2^k`, and less the outgoing area. -/
+def block (C N k : Nat) : Nat := (C - N) / 2 ^ k * 2 ^ k
+def target (C N k O : Nat) : Nat := block C N k - O
+
+/-- The spans of 8-byte probes at `as`. -/
+def probeSpans (as : List Nat) : List Span := as.map fun a => (a, a + 8)
+
+/-- The allocation of `N` (in `x0`, or a constant) at alignment `2^k` in `cfg`, from `sp = C`:
+it ends with `sp = T`, `x1 = D`, having read exactly the probes, written nothing, and changed
+nothing outside its clobbers. -/
+def allocRuns (cfg : FrameConfig) (C N k : Nat) (imm : Bool) : Bool :=
+  let O := (geometry cfg).outPad
+  let size : DynSize := if imm then .imm N else .reg .X0
+  match dynAlloc cfg size .X1 ".Ld" k with
+  | .error _ => false
+  | .ok f =>
+    let kk := max 4 k
+    let T := target C N kk O
+    let s := init C N T
+    match runTo f.prog s f.prog.length with
+    | .error _ => false
+    | .ok (s', rs, ws) =>
+      s'.regs.SP.toNat == T && (s'.regs.getXReg .X1).toNat == block C N kk &&
+      rs == probeSpans (dynProbeAddrs C (C - T)) && ws.isEmpty && s'.dmem == s.dmem &&
+      A64AgreeParts.agrees f.clobbers s s'
+
+def C0 : Nat := 0x1000000
+
+-- Sizes around every page boundary of the first three pages, at alignments 16, 32 and 4096,
+-- both size forms, with the small outgoing area.
+#guard [0, 1, 15, 16, 17, 4064, 4079, 4080, 4081, 4095, 4096, 4097, 8176, 8192, 8193, 12289].all
+  fun N => [4, 5, 12].all fun k => [false, true].all fun imm => allocRuns dyn C0 N k imm
+-- An `sp` that is not page-aligned, and the outgoing area of more than 4 KiB.
+#guard [0, 1, 100, 4096, 9000].all fun N => [0, 12].all fun k =>
+  allocRuns dyn (C0 + 0x7f0) N k false && allocRuns dynBig (C0 + 0x7f0) N k true
+-- A zero distance: nothing allocated, nothing probed (`sp` already at the target).
+#guard match dynAlloc { dynamic := true } (.reg .X0) .X1 ".Ld" with
+  | .ok f => match runTo f.prog (init C0 0 C0) f.prog.length with
+    | .ok (s', rs, ws) => s'.regs.SP.toNat == C0 && rs.isEmpty && ws.isEmpty
+    | .error _ => false
+  | .error _ => false
+
+/-- The allocation reaches its `brk` (at `dynTrapIdx`) with `sp` and memory unchanged, having
+read and written nothing. -/
+def allocTraps (cfg : FrameConfig) (C N : Nat) (imm : Bool) : Bool :=
+  let O := (geometry cfg).outPad
+  let size : DynSize := if imm then .imm N else .reg .X0
+  match dynAlloc cfg size .X1 ".Ld" with
+  | .error _ => false
+  | .ok f =>
+    let s := init C N C
+    f.prog[dynTrapIdx size O]? == some trapInstr &&
+    match runTo f.prog s (dynTrapIdx size O) with
+    | .error _ => false
+    | .ok (s', rs, ws) => s'.regs.SP == s.regs.SP && rs.isEmpty && ws.isEmpty && s'.dmem == s.dmem
+
+-- `C − N` would wrap; `D − O` would.
+#guard allocTraps dyn 0x1000 0x1010 false && allocTraps dyn 0x1000 0x1010 true
+#guard allocTraps dyn 0x1000 (2 ^ 40) false
+#guard allocTraps dyn 0x1000 0x1000 false && allocTraps dyn 0x1000 0xff8 true
+#guard allocTraps dynBig 0x1000 0 false
+-- At the boundary, no trap: `N = C − O`.
+#guard allocRuns dyn 0x1000 0xff0 4 false
+
+/-- A mark of slot `i`, an allocation of `N`, and the release of the mark: `sp` back at `C`, the
+slot holding `C`, `x1` the block. -/
+def markAllocRelease (cfg : FrameConfig) (i C N : Nat) : Bool :=
+  match mark cfg i, dynAlloc cfg (.reg .X0) .X1 ".Ld", release cfg i ".Lr" with
+  | .ok m, .ok a, .ok r =>
+    let p := m.prog ++ a.prog ++ r.prog
+    let O := (geometry cfg).outPad
+    let T := target C N 4 O
+    let A := fpAt.toNat - (geometry cfg).markFromFp i
+    match runTo p (init C N T) p.length with
+    | .ok (s', _, ws) =>
+      s'.regs.SP.toNat == C && (s'.regs.getXReg .X1).toNat == block C N 4 &&
+      ws == [(A, A + 8)] && Mem.loadBytes s'.dmem (.ofNat 64 A) 8 ==
+        some (Int.toBytes 8 (Int.ofNat C))
+    | .error _ => false
+  | _, _, _ => false
+
+#guard [0, 1, 5000, 70000].all fun N =>
+  markAllocRelease dyn 0 C0 N && markAllocRelease dynBig 0 C0 N
+
+/-- A release of slot `i` holding `v` from `sp = C`. -/
+def releaseFrom (cfg : FrameConfig) (i C v : Nat) (stop : Nat → Nat) :
+    Except String (MachineData × List Span × List Span) :=
+  match release cfg i ".Lr" with
+  | .ok r =>
+    let A := fpAt.toNat - (geometry cfg).markFromFp i
+    let s := init C 0 C
+    let m := (Int.toBytes 8 (Int.ofNat v)).zipIdx.foldl (init := s.dmem) fun m (b, j) =>
+      m.insert (BitVec.ofNat 64 (A + j)) b
+    let s := { s with dmem := m }
+    runTo r.prog s (stop r.prog.length)
+  | .error e => throw e
+
+-- A mark at or above `sp` moves `sp` up to it (or leaves it); one below `sp` reaches the `brk`
+-- with `sp` unchanged: a release never moves `sp` down.
+#guard [dyn, dynBig].all fun cfg => [C0, C0 + 16, C0 + 0x10000].all fun v =>
+  match releaseFrom cfg 0 C0 v id with
+  | .ok (s', _, ws) => s'.regs.SP.toNat == v && ws.isEmpty
+  | .error _ => false
+#guard [dyn, dynBig].all fun cfg => [C0 - 16, C0 - 0x10000, 0].all fun v =>
+  let idx := relTrapIdx ((geometry cfg).markFromFp 0)
+  (match release cfg 0 ".Lr" with
+    | .ok r => r.prog[idx]? == some trapInstr
+    | .error _ => false) &&
+  match releaseFrom cfg 0 C0 v fun _ => idx with
+  | .ok (s', _, ws) => s'.regs.SP.toNat == C0 && ws.isEmpty
+  | .error _ => false
+
+end A64DynamicTests
