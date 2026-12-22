@@ -1246,8 +1246,10 @@ The top-level object is
 `format`, `version` and `target` are required; `files`, `symbols` and `sections` default to
 empty. The decoder checks `format` and then `version` before anything else, and refuses every
 version other than 1 (`unsupported format version 3: this decoder reads version 1 only`), so a
-file of another version is never half-read; the schema has `"version": {"const": 1}`. Any change
-that a version-1 decoder would misread gets a new version number. `target` must be `"x86_64"`
+file of another version is never half-read; the schema has `"version": {"const": 1}`. The format
+is unreleased: until its first release, version 1 is revised in place, with no compatibility
+path for earlier drafts. After the first release, a change that a decoder of the released
+version would misread gets a new version number. `target` must be `"x86_64"`
 (over another architecture, its codec's `Codec.target A`); the CLI also requires it to be its
 `--target=` (see "The CLI").
 

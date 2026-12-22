@@ -853,6 +853,22 @@ theorem progE_aligned [PACFunction] [Kraken.WellFormedLayout progE] (s : Machine
     exact .done _ ⟨rfl, by simp [getXReg_setXReg_self]⟩
   exact gstepUntil_aligned _ hloc h ha
 
+/-- The lift takes a guarded run of `progE` linked against any resolver `R` (here a hypothesis),
+and gives one of `alignedMachine R`: the run's resolver is kept, not reset to the empty one. -/
+example [PACFunction] (R : SymbolResolver) [Kraken.WellFormedLayout progE]
+    (I : MachineState → Prop) (stop : MachineState → Prop) (post : MachineState → Prop)
+    (init : MachineState)
+    (hloc : ∀ st, I st → ∀ c ∈ progE.toExecutable.directivesAtAddress st.pc,
+      Directive.keepsSp c.directive = true)
+    (h : Eventually (fun st P => I st ∧ ¬ stop st ∧
+      VerifiedAsm.CallGuard machine (fun _ => True) progE.toExecutable st ∧ @step1 _ R progE.toExecutable st P)
+      post init)
+    (ha : SpAligned init.data) :
+    Eventually (fun st P => I st ∧
+      VerifiedAsm.gstepUntil (alignedMachine R) (fun _ => True) progE.toExecutable stop st P)
+      (fun st => post st ∧ st.data.regs.SP = init.data.regs.SP) init :=
+  gstepUntil_aligned I hloc h ha
+
 /-! ## The driver -/
 
 def iterations : Nat := 300

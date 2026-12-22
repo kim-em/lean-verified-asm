@@ -726,20 +726,21 @@ theorem eventually_aligned_guarded {e : Executable} (G : MachineState → Prop)
 
 end Runs
 
-/-- **The guarded runs until `stop`** (`gstepUntil`) of the unlinked `machine` are those of
-`alignedMachine` at the empty resolver,
-from an aligned state, given a run-local invariant `I` that every step's state satisfies and that
-puts the pc at directives that keep `sp` (say, the call sequence's instructions). `I` is separate
-from `stop`, so the unit may write `sp` elsewhere (a prologue the run never reaches); `stop`, the
-call guard and `I` are kept in the aligned run. -/
-theorem gstepUntil_aligned [PACFunction] {e : Executable} {A : MachineData → Prop}
-    {stop : MachineState → Prop} (I : MachineState → Prop)
+/-- **The guarded runs until `stop`** of `e` linked against `R` (the steps of `gstepUntil`, with
+Kraken's step under `R`; at the empty resolver, `gstepUntil machine`) are those of
+`alignedMachine R`, from an aligned state, given a run-local invariant `I` that every step's
+state satisfies and that puts the pc at directives that keep `sp` (say, the call sequence's
+instructions). `I` is separate from `stop`, so the unit may write `sp` elsewhere (a prologue the
+run never reaches); `stop`, the call guard and `I` are kept in the aligned run. -/
+theorem gstepUntil_aligned [PACFunction] {R : SymbolResolver} {e : Executable}
+    {A : MachineData → Prop} {stop : MachineState → Prop} (I : MachineState → Prop)
     (hloc : ∀ st, I st → ∀ c ∈ e.directivesAtAddress st.pc,
       Directive.keepsSp c.directive = true)
     {post : MachineState → Prop} {init : MachineState}
-    (h : Eventually (fun st P => I st ∧ gstepUntil machine A e stop st P) post init)
+    (h : Eventually (fun st P => I st ∧ ¬ stop st ∧ CallGuard machine A e st ∧ @step1 _ R e st P)
+      post init)
     (ha : SpAligned init.data) :
-    Eventually (fun st P => I st ∧ gstepUntil (alignedMachine SymbolResolver.empty) A e stop st P)
+    Eventually (fun st P => I st ∧ gstepUntil (alignedMachine R) A e stop st P)
       (fun st => post st ∧ st.data.regs.SP = init.data.regs.SP) init :=
   Eventually.mono_trans (fun _ _ h => ⟨h.1.1, h.1.2.1, h.1.2.2, h.2⟩)
     (eventually_aligned_guarded (fun st => I st ∧ ¬ stop st ∧ CallGuard machine A e st)
