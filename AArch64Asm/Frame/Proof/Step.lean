@@ -663,7 +663,7 @@ theorem deallocProg_run {d : Nat} (hd : d < 2 ^ 64) (h16 : d % 16 = 0)
   addSp_run (Adjust.alloc_encodable hd) (Adjust.pieces_mod16 h16) hc ha (by rw [Adjust.pieces_sum]; exact h)
 
 /-- **`Step.setFp`** (`add x29, sp, #0`): `x29 := sp`. -/
-theorem setFp_run (hc : CodeAt p k (stepProg .setFp)) (ha : SpAligned s)
+theorem setFp_run {lbl : Kraken.Label} (hc : CodeAt p k (stepProg lbl .setFp)) (ha : SpAligned s)
     (h : ∀ s', RegsOut s s.regs.SP.toBitVec
         (fun r => if r = .X29 then s.regs.SP else s.regs.getXReg r) s' →
       ARun R p post ⟨s', p.toExecutable.addrOf (k + 1)⟩) :
@@ -673,7 +673,7 @@ theorem setFp_run (hc : CodeAt p k (stepProg .setFp)) (ha : SpAligned s)
       by_cases hr : r = .X29 <;> simp [xs, spReg, hr])))
 
 /-- **`Step.fromFp`** (`add sp, x29, #0`): `sp := x29`. -/
-theorem fromFp_run (hc : CodeAt p k (stepProg .fromFp)) (ha : SpAligned s)
+theorem fromFp_run {lbl : Kraken.Label} (hc : CodeAt p k (stepProg lbl .fromFp)) (ha : SpAligned s)
     (h : ∀ s', RegsOut s s.regs.X29.toBitVec s.regs.getXReg s' →
       ARun R p post ⟨s', p.toExecutable.addrOf (k + 1)⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ :=
@@ -767,6 +767,178 @@ theorem realignProg_run {a : Adjust} {kk : Nat} (henc : a.Encodable)
       (fun r => by by_cases hr : r = .X16 <;> simp [xs, spReg, hr, Adjust.pieces])
       (by simpa [Nat.add_assoc] using CodeAt.head (CodeAt.tail hc'))
 
+/-! ### Stack probes and the probe loop -/
+
+/-- **The 8 bytes at `a` can be read** in `m`: `m` holds some 8 bytes there, and the rest. -/
+def Readable (m : Mem 64) (a : BitVec 64) : Prop :=
+  ∃ bs : List UInt8, bs.length = 8 ∧ ∃ Rest : Mem 64 → Prop, m =⋆ Eq (bs.At a) ⋆ Rest
+
+theorem Readable.of_owned {m : Mem 64} {a : BitVec 64} {Rest : Mem 64 → Prop}
+    (h : m =⋆ Owned 8 a ⋆ Rest) : Readable m a :=
+  let ⟨bs, hl, h⟩ := Owned.elim h
+  ⟨bs, hl, Rest, h⟩
+
+/-- **A probe** (`ldr xzr, [sp]`): over 8 readable bytes at `sp`, nothing changes. -/
+theorem probe_run (hk : p[k]? = some probeInstr) (ha : SpAligned s)
+    (hr : Readable s.dmem s.regs.SP.toBitVec)
+    (h : ARun R p post ⟨s, p.toExecutable.addrOf (k + 1)⟩) :
+    ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
+  obtain ⟨bs, hl, Rest', hm⟩ := hr
+  refine alignedStep_at hk ha
+    (fun _ _ _ => Interp.ldr (b := .SP) (w := .W64) (c := .ofInt 0) (bs := bs) (Rest := Rest')
+      (.low .XZR .W64) none (fun _ => ha) (by simpa using hm) hl) ?_
+  simpa using h
+
+/-- `sub x16, x16, #1`. -/
+theorem decX16_run (hk : p[k]? = some (subImm (xs .X16) (xs .X16) 1)) (ha : SpAligned s)
+    (h : ARun R p post ⟨{ s with
+        regs := s.regs.setXReg .X16 ((s.regs.getXReg .X16).toBitVec - 1) },
+      p.toExecutable.addrOf (k + 1)⟩) :
+    ARun R p post ⟨s, p.toExecutable.addrOf k⟩ :=
+  subImm_run (hi := false) (by decide) hk ha (by simpa [xs] using h)
+
+/-- `cbnz x16, lbl`, with `lbl` defined at `j`: to `j` if `x16 ≠ 0`, on otherwise. -/
+theorem cbnzX16_run {lbl : Kraken.Label} {j : Nat} (hj : p[j]? = some (.label lbl))
+    (hk : p[k]? = some (Emit.ins (.CBNZ (xz .X16) (.label lbl)))) (ha : SpAligned s)
+    (htaken : s.regs.getXReg .X16 ≠ 0 → ARun R p post ⟨s, p.toExecutable.addrOf j⟩)
+    (hnot : s.regs.getXReg .X16 = 0 → ARun R p post ⟨s, p.toExecutable.addrOf (k + 1)⟩) :
+    ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
+  have hv : s.regs.getRegOrZr (xz .X16) = (s.regs.getXReg .X16).toBitVec := by simp [xz]
+  by_cases hz : s.regs.getXReg .X16 = 0
+  · refine alignedStep_at hk ha (fun _ _ _ => ?_) (hnot hz)
+    rw [Interp.cbnz, hv, hz]; rfl
+  · refine .step _ (· = ⟨s, p.toExecutable.addrOf j⟩) ⟨ha, ?_⟩ (fun _ h' => h' ▸ htaken hz)
+    rw [Step.step1_at R hk, Interp.cbnz, hv, label_target hj]
+    have : (s.regs.getXReg .X16).toBitVec ≠ 0 := fun h => hz (UInt64.toBitVec_inj.mp h)
+    simp only [ne_eq, this, not_false_eq_true, ↓reduceIte]
+    rfl
+
+/-- The probe loop: `movz`/`movk x16, #q`, its head (the label), and its four instructions. -/
+theorem loopProg_eq (lbl : Kraken.Label) (q : Nat) :
+    loopProg lbl q = movInto .X16 q ++ [.label lbl, subImm spReg spReg 1 true, probeInstr,
+      subImm (xs .X16) (xs .X16) 1, Emit.ins (.CBNZ (xz .X16) (.label lbl))] := rfl
+
+theorem loopProg_length (lbl : Kraken.Label) (q : Nat) :
+    (loopProg lbl q).length = (movInto .X16 q).length + 5 := by
+  simp [loopProg_eq]
+
+/-- The probe loop's head and body, from the head. -/
+abbrev loopBody (lbl : Kraken.Label) : Code :=
+  [.label lbl, subImm spReg spReg 1 true, probeInstr, subImm (xs .X16) (xs .X16) 1,
+    Emit.ins (.CBNZ (xz .X16) (.label lbl))]
+
+/-- **One iteration of the probe loop**, from its head (the label, at `h`): `sp` down a page, a
+probe there (readable), `x16` down by one; then back to the head if `x16 ≠ 0`, out otherwise. -/
+theorem loopBody_run {lbl : Kraken.Label} {h : Nat} (hc : CodeAt p h (loopBody lbl))
+    (ha : SpAligned s) (hr : Readable s.dmem (s.regs.SP.toBitVec - .ofNat 64 4096))
+    (hnext : ∀ s₂, RegsOut s (s.regs.SP.toBitVec - .ofNat 64 4096)
+        (fun r => if r = .X16 then .ofBitVec ((s.regs.getXReg .X16).toBitVec - 1)
+          else s.regs.getXReg r) s₂ → SpAligned s₂ →
+      (s₂.regs.getXReg .X16 ≠ 0 → ARun R p post ⟨s₂, p.toExecutable.addrOf h⟩) ∧
+      (s₂.regs.getXReg .X16 = 0 → ARun R p post ⟨s₂, p.toExecutable.addrOf (h + 5)⟩)) :
+    ARun R p post ⟨s, p.toExecutable.addrOf h⟩ := by
+  have h0 := CodeAt.head hc
+  have h1 := CodeAt.head (CodeAt.tail hc)
+  have h2 := CodeAt.head (CodeAt.tail (CodeAt.tail hc))
+  have h3 := CodeAt.head (CodeAt.tail (CodeAt.tail (CodeAt.tail hc)))
+  have h4 := CodeAt.head (CodeAt.tail (CodeAt.tail (CodeAt.tail (CodeAt.tail hc))))
+  have ha₁ : (s.regs.SP.toBitVec - BitVec.ofNat 64 4096).toNat % 16 = 0 :=
+    aligned_sub ha (by decide)
+  rw [← addrOf_label_succ h0]
+  refine subImm_run (hi := true) (by decide) h1 ha ?_
+  refine probe_run h2 ?_ ?_ ?_
+  · simpa [SpAligned, spReg] using ha₁
+  · simpa [spReg] using hr
+  refine decX16_run h3 ?_ ?_
+  · simpa [SpAligned, spReg] using ha₁
+  refine cbnzX16_run h0 h4 ?_ (fun hne => ?_) (fun hz => ?_)
+  · simpa [SpAligned, spReg] using ha₁
+  · refine (hnext _ (RegsOut.of_regs ?_ ?_) ?_).1 hne
+    · simp [spReg]
+    · intro r; by_cases hr : r = .X16 <;> simp [spReg, hr]
+    · simpa [SpAligned, spReg] using ha₁
+  · have := (hnext _ (RegsOut.of_regs ?_ ?_) ?_).2 hz
+    · simpa [Nat.add_assoc] using this
+    · simp [spReg]
+    · intro r; by_cases hr : r = .X16 <;> simp [spReg, hr]
+    · simpa [SpAligned, spReg] using ha₁
+
+/-- **The probe loop's iterations**, from its head (at `h`) with `x16 = j`, `1 ≤ j`: `j` times
+`sp` down a page and a probe there (each readable), then out with `x16 = 0`. -/
+theorem loopIter_run {lbl : Kraken.Label} {h : Nat} (hc : CodeAt p h (loopBody lbl)) :
+    ∀ (j : Nat) (s : MachineData), 0 < j → j < 2 ^ 64 → SpAligned s →
+      s.regs.getXReg .X16 = .ofNat j →
+      (∀ i, 1 ≤ i → i ≤ j → Readable s.dmem (s.regs.SP.toBitVec - .ofNat 64 (4096 * i))) →
+      (∀ s', RegsOut s (s.regs.SP.toBitVec - .ofNat 64 (4096 * j))
+          (fun r => if r = .X16 then 0 else s.regs.getXReg r) s' →
+        ARun R p post ⟨s', p.toExecutable.addrOf (h + 5)⟩) →
+      ARun R p post ⟨s, p.toExecutable.addrOf h⟩
+  | 0, _, h0, _, _, _, _, _ => absurd h0 (Nat.lt_irrefl 0)
+  | j + 1, s, _, hlt, ha, hx, hr, hout => by
+    refine loopBody_run hc ha (by simpa using hr 1 (by omega) (by omega)) fun s₂ hs₂ ha₂ => ?_
+    obtain ⟨hd, hst, hpa, htp, hex, hsp, hxr⟩ := hs₂
+    have hx₂ : s₂.regs.getXReg .X16 = .ofNat j := by
+      rw [hxr]
+      simp only [↓reduceIte, hx]
+      apply UInt64.toBitVec_inj.mp
+      simp only [UInt64.toBitVec_ofNat']
+      bv_omega
+    have hdm : s₂.dmem = s.dmem := dmem_of_memory hd
+    refine ⟨fun hne => ?_, fun hz => ?_⟩
+    · have hj : 0 < j := by
+        rcases Nat.eq_zero_or_pos j with rfl | hj
+        · exact absurd (by simpa using hx₂) hne
+        · exact hj
+      refine loopIter_run hc j s₂ hj (by omega) ha₂ hx₂ (fun i hi1 hi2 => ?_) fun s' hs' => ?_
+      · rw [hsp, hdm, BitVec.sub_sub, ← BitVec.ofNat_add]
+        have := hr (i + 1) (by omega) (by omega)
+        rwa [show 4096 * (i + 1) = 4096 + 4096 * i by omega] at this
+      · obtain ⟨hd', hst', hpa', htp', hex', hsp', hxr'⟩ := hs'
+        refine hout s' ⟨hd'.trans hd, hst'.trans hst, hpa'.trans hpa, htp'.trans htp,
+          hex'.trans hex, ?_, fun r => ?_⟩
+        · rw [hsp', hsp, BitVec.sub_sub, ← BitVec.ofNat_add]
+          congr 2; omega
+        · rw [hxr' r]
+          by_cases hr : r = .X16
+          · simp [hr]
+          · simp only [hr, ↓reduceIte]; rw [hxr r]; simp [hr]
+    · have hj : j = 0 := by
+        rw [hx₂] at hz
+        have h1 := congrArg UInt64.toBitVec hz
+        simp only [UInt64.toBitVec_ofNat'] at h1
+        have h2 := congrArg BitVec.toNat h1
+        simp only [BitVec.toNat_ofNat] at h2
+        have h3 := Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega)
+        simp at h2; omega
+      subst hj
+      refine hout s₂ ⟨hd, hst, hpa, htp, hex, by rw [hsp], fun r => ?_⟩
+      by_cases hr : r = .X16
+      · subst hr; rw [hx₂]; rfl
+      · rw [hxr r]; simp [hr]
+
+/-- **The probe loop** `loopProg lbl q` (`0 < q`, `q < 2^64`): from `sp = X`, with the 8 bytes at
+each page below `X` down to `X − 4096 q` readable, it ends with `sp = X − 4096 q`, `x16 = 0`,
+and nothing else changed. -/
+theorem loopProg_run {lbl : Kraken.Label} {q : Nat} (hq : 0 < q) (hq' : q < 2 ^ 64)
+    (hc : CodeAt p k (loopProg lbl q)) (ha : SpAligned s)
+    (hr : ∀ i, 1 ≤ i → i ≤ q → Readable s.dmem (s.regs.SP.toBitVec - .ofNat 64 (4096 * i)))
+    (h : ∀ s', RegsOut s (s.regs.SP.toBitVec - .ofNat 64 (4096 * q))
+        (fun r => if r = .X16 then 0 else s.regs.getXReg r) s' →
+      ARun R p post ⟨s', p.toExecutable.addrOf (k + (loopProg lbl q).length)⟩) :
+    ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
+  rw [loopProg_eq] at hc
+  refine movInto_run (CodeAt.left hc) ha ?_
+  have hx : ({ s with regs := s.regs.setXReg .X16 (.ofNat 64 q) } : MachineData).regs.getXReg
+      .X16 = .ofNat q := by
+    simp only [getXReg_setXReg, ↓reduceIte]; rfl
+  refine loopIter_run (CodeAt.right hc) q _ hq hq' (by simpa [SpAligned] using ha) hx
+    (fun i h1 h2 => by simpa using hr i h1 h2) fun s' hs' => ?_
+  have := h s' ⟨hs'.1, hs'.2.1, hs'.2.2.1, hs'.2.2.2.1, hs'.2.2.2.2.1,
+    by simpa using hs'.2.2.2.2.2.1, fun r => by
+      rw [hs'.2.2.2.2.2.2 r]
+      by_cases hr : r = .X16 <;> simp [hr]⟩
+  rwa [loopProg_length, ← Nat.add_assoc] at this
+
 /-- **`Step.pushRecord n`** (`stp x29, x30, [sp, #-n]!`): over two owned cells at `sp − n`, the
 record `(x29, x30)` there, and `sp := sp − n`. -/
 theorem push_run {n : Nat} (hc : CodeAt p k (pushProg n)) (ha : SpAligned s)
@@ -804,26 +976,33 @@ end
 
 /-! ## Program structure -/
 
-theorem flatMap_zipIdx (f : Nat → Step → Fragment) (h : ∀ k s, (f k s).prog = stepProg s)
-    (l : List Step) (n : Nat) :
-    ((l.zipIdx n).map fun x => f x.2 x.1).flatMap (·.prog) = l.flatMap stepProg := by
+theorem flatMap_zipIdx {lbl : Kraken.Label} (f : Nat → Step → Fragment)
+    (h : ∀ k s, (f k s).prog = stepProg lbl s) (l : List Step) (n : Nat) :
+    ((l.zipIdx n).map fun x => f x.2 x.1).flatMap (·.prog) = l.flatMap (stepProg lbl) := by
   induction l generalizing n with
   | nil => rfl
   | cons s l ih => simp [List.zipIdx_cons, h, ih]
+
+/-- A step's code's length does not depend on the label. -/
+theorem stepProg_length (lbl lbl' : Kraken.Label) (st : Step) :
+    (stepProg lbl st).length = (stepProg lbl' st).length := by
+  cases st <;> first | rfl | simp [stepProg, loopProg]
 
 namespace Geometry
 
 variable (g : Geometry)
 
-@[simp] theorem enterStep_prog (k : Nat) (s : Step) : (g.enterStep k s).prog = stepProg s := rfl
-@[simp] theorem leaveStep_prog (k : Nat) (s : Step) : (g.leaveStep k s).prog = stepProg s := rfl
+@[simp] theorem enterStep_prog (lbl : Kraken.Label) (k : Nat) (s : Step) :
+    (g.enterStep lbl k s).prog = stepProg lbl s := rfl
+@[simp] theorem leaveStep_prog (k : Nat) (s : Step) :
+    (g.leaveStep k s).prog = stepProg defaultProbeLabel s := rfl
 
 /-- **The prologue's code**: the first step's code, the saves, the general-purpose save area, and
 the other steps' code (only the saves and the save area without steps). -/
-theorem enterProg_eq : g.enterProg = match g.prologue with
+theorem enterProg_eq (lbl : Kraken.Label) : g.enterProg lbl = match g.prologue with
     | [] => g.saveProg.prog ++ g.gpSaveProg.prog
-    | s :: rest => stepProg s ++ (g.saveProg.prog ++ (g.gpSaveProg.prog ++
-        rest.flatMap stepProg)) := by
+    | s :: rest => stepProg lbl s ++ (g.saveProg.prog ++ (g.gpSaveProg.prog ++
+        rest.flatMap (stepProg lbl))) := by
   unfold enterProg enterFrag
   cases g.prologue with
   | nil => rfl
@@ -831,7 +1010,42 @@ theorem enterProg_eq : g.enterProg = match g.prologue with
     simp only [List.zipIdx_cons, List.map_cons]
     rw [concat_prog]
     simp only [List.flatMap_cons, enterStep_prog, Nat.zero_add]
-    rw [flatMap_zipIdx _ (enterStep_prog g)]
+    rw [flatMap_zipIdx _ (enterStep_prog g lbl)]
+
+theorem flatMap_stepProg_length (lbl lbl' : Kraken.Label) (l : List Step) :
+    (l.flatMap (stepProg lbl)).length = (l.flatMap (stepProg lbl')).length := by
+  induction l with
+  | nil => rfl
+  | cons st l ih =>
+    simp only [List.flatMap_cons, List.length_append, ih]
+    cases st <;> simp [stepProg, loopProg]
+
+/-- **The prologue's length does not depend on its loop's label.** -/
+theorem enterProg_length (lbl lbl' : Kraken.Label) :
+    (g.enterProg lbl).length = (g.enterProg lbl').length := by
+  rw [enterProg_eq, enterProg_eq]
+  split
+  · rfl
+  next st rest _ =>
+    have := flatMap_stepProg_length lbl lbl' (st :: rest)
+    simp only [List.flatMap_cons, List.length_append] at this ⊢
+    omega
+
+/-- **The prologue's CFI does not depend on its loop's label.** -/
+theorem enterCfi_label (lbl lbl' : Kraken.Label) : g.enterCfi lbl = g.enterCfi lbl' := by
+  unfold enterCfi enterFrag
+  cases g.prologue with
+  | nil => rfl
+  | cons s rest =>
+    simp only [List.zipIdx_cons, List.map_cons]
+    refine (concat_shape ?_).2
+    have hst : ∀ k s, ((g.enterStep lbl k s).prog.length, (g.enterStep lbl k s).cfi) =
+        ((g.enterStep lbl' k s).prog.length, (g.enterStep lbl' k s).cfi) := by
+      intro k s
+      simp only [enterStep, piece, stepProg_length lbl lbl' s]
+    simp only [List.map_cons, List.map_map, hst]
+    congr 3
+    exact List.map_congr_left fun x _ => hst x.2 x.1
 
 /-- **The epilogue's code without steps** (the `empty` shape): the reloads. -/
 theorem leaveProg_eq_nil (h : g.epilogue = []) : g.leaveProg = g.reloadProg.prog := by
@@ -840,7 +1054,8 @@ theorem leaveProg_eq_nil (h : g.epilogue = []) : g.leaveProg = g.reloadProg.prog
 
 /-- **The epilogue's code**: the steps' code, with the reloads before the last step's. -/
 theorem leaveProg_eq_snoc {init : List Step} {last : Step} (h : g.epilogue = init ++ [last]) :
-    g.leaveProg = init.flatMap stepProg ++ (g.reloadProg.prog ++ stepProg last) := by
+    g.leaveProg = init.flatMap (stepProg defaultProbeLabel) ++
+      (g.reloadProg.prog ++ stepProg defaultProbeLabel last) := by
   unfold leaveProg leaveFrag
   simp only [h, List.zipIdx_append, List.map_append, List.reverse_append]
   simp only [List.zipIdx_cons, List.zipIdx_nil, List.map_cons, List.map_nil, List.reverse_cons,
@@ -917,7 +1132,22 @@ theorem addSp_safe (a : Adjust) : (addSp a).all frameSafe = true := by
   · split <;> rfl
   · rfl
 
-theorem stepProg_safe (st : Step) : (stepProg st).all frameSafe = true := by
+/-- A directive that uses no label but `lbl`, has no relocation modifier and is not a call: the
+prologue's directives, `lbl` the label of its probe loop. -/
+def frameSafeIn (lbl : Kraken.Label) (d : Directive) : Bool :=
+  d.usedLabels.all (· == lbl) && Directive.symFree d && !isCall d
+
+theorem frameSafeIn_of_safe {lbl : Kraken.Label} {d : Directive} (h : frameSafe d = true) :
+    frameSafeIn lbl d = true := by
+  simp only [frameSafe, Bool.and_eq_true, List.isEmpty_iff] at h
+  simp [frameSafeIn, h.1.1, h.1.2, h.2]
+
+theorem all_safeIn_of_safe {lbl : Kraken.Label} {p : Kraken.AArch64.Program}
+    (h : p.all frameSafe = true) : p.all (frameSafeIn lbl) = true :=
+  List.all_eq_true.mpr fun x hx => frameSafeIn_of_safe (List.all_eq_true.mp h x hx)
+
+theorem stepProg_safe (lbl : Kraken.Label) {st : Step} (hl : st.isLoop = false) :
+    (stepProg lbl st).all frameSafe = true := by
   cases st with
   | pushRecord n => rfl
   | popRecord n => rfl
@@ -925,6 +1155,8 @@ theorem stepProg_safe (st : Step) : (stepProg st).all frameSafe = true := by
   | up n => exact addSp_safe _
   | setFp => rfl
   | fromFp => rfl
+  | probe => rfl
+  | probeLoop q => cases hl
   | realign a k =>
     simp only [stepProg, realignProg, List.all_append, List.all_cons, List.all_nil,
       Bool.and_true]
@@ -933,6 +1165,24 @@ theorem stepProg_safe (st : Step) : (stepProg st).all frameSafe = true := by
       frameSafe_subImm, Bool.true_and, Bool.and_true]
     · split <;> rfl
     · rfl
+
+theorem loopProg_safeIn (lbl : Kraken.Label) (q : Nat) :
+    (loopProg lbl q).all (frameSafeIn lbl) = true := by
+  have hb : frameSafeIn lbl (Emit.ins (.CBNZ (xz .X16) (.label lbl))) = true := by
+    simp [frameSafeIn, Emit.ins, Directive.usedLabels, Directive.symFree, isCall,
+      Instr.usedLabels, Operation.usedLabels, ConstExpr.usedLabels, Operation.symFree,
+      ConstExpr.symFree]
+  rw [loopProg_eq, List.all_append, all_safeIn_of_safe (movInto_safe _ _)]
+  simp only [List.all_cons, List.all_nil, frameSafeIn_of_safe frameSafe_subImm, hb,
+    frameSafeIn_of_safe (show frameSafe probeInstr = true from rfl),
+    frameSafeIn_of_safe (show frameSafe (.label lbl) = true from rfl), Bool.and_self]
+
+theorem stepProg_safeIn (lbl : Kraken.Label) (st : Step) :
+    (stepProg lbl st).all (frameSafeIn lbl) = true := by
+  cases hl : st.isLoop
+  · exact all_safeIn_of_safe (stepProg_safe lbl hl)
+  · cases st <;> simp only [Step.isLoop, reduceCtorEq] at hl
+    exact loopProg_safeIn lbl _
 
 theorem storesProg_safe (depth : Nat) :
     ∀ (regs : List (XReg × Nat × List CfiDirective)), (storesProg depth regs).prog.all frameSafe
@@ -950,29 +1200,41 @@ theorem reloadsProg_safe (depth : Nat) :
     rw [reloadsProg_cons₂, List.all_append, reloadsProg_safe depth rest]
     rfl
 
-theorem flatMap_stepProg_safe (l : List Step) : (l.flatMap stepProg).all frameSafe = true := by
+theorem flatMap_stepProg_safe (lbl : Kraken.Label) {l : List Step}
+    (hl : ∀ st ∈ l, st.isLoop = false) : (l.flatMap (stepProg lbl)).all frameSafe = true := by
   simp only [List.all_flatMap, List.all_eq_true]
-  exact fun st _ => List.all_eq_true.mp (stepProg_safe st)
+  exact fun st h => List.all_eq_true.mp (stepProg_safe lbl (hl st h))
+
+theorem flatMap_stepProg_safeIn (lbl : Kraken.Label) (l : List Step) :
+    (l.flatMap (stepProg lbl)).all (frameSafeIn lbl) = true := by
+  simp only [List.all_flatMap, List.all_eq_true]
+  exact fun st _ => List.all_eq_true.mp (stepProg_safeIn lbl st)
 
 namespace Geometry
 
 variable (g : Geometry)
 
-theorem enterProg_safe : g.enterProg.all frameSafe = true := by
+theorem enterProg_safeIn (lbl : Kraken.Label) : (g.enterProg lbl).all (frameSafeIn lbl) = true := by
   rw [enterProg_eq]
-  split <;> simp only [List.all_append, stepProg_safe, flatMap_stepProg_safe,
-    saveProg, gpSaveProg] <;> rw [storesProg_safe, storesProg_safe] <;> rfl
+  split <;> simp only [List.all_append, stepProg_safeIn, flatMap_stepProg_safeIn,
+    saveProg, gpSaveProg] <;>
+    rw [all_safeIn_of_safe (storesProg_safe _ _), all_safeIn_of_safe (storesProg_safe _ _)] <;>
+    rfl
 
-theorem leaveProg_safe : g.leaveProg.all frameSafe = true := by
+theorem leaveProg_safe (hl : ∀ st ∈ g.epilogue, st.isLoop = false) :
+    g.leaveProg.all frameSafe = true := by
   rcases List.eq_nil_or_concat g.epilogue with h | ⟨init, last, h⟩
   · rw [leaveProg_eq_nil g h]; exact reloadsProg_safe _ _
   · rw [List.concat_eq_append] at h
+    rw [h] at hl
     rw [leaveProg_eq_snoc g h]
-    simp only [List.all_append, stepProg_safe, flatMap_stepProg_safe, reloadProg]
+    simp only [List.all_append, stepProg_safe _ (hl last (by simp)),
+      flatMap_stepProg_safe _ (fun st hs => hl st (List.mem_append_left _ hs)), reloadProg]
     rw [reloadsProg_safe]; rfl
 
-theorem epilogueFrag_safe (last : Bool) : (g.epilogueFrag last).prog.all frameSafe = true := by
-  rw [epilogueFrag_prog, List.all_append, leaveProg_safe]
+theorem epilogueFrag_safe (hl : ∀ st ∈ g.epilogue, st.isLoop = false) (last : Bool) :
+    (g.epilogueFrag last).prog.all frameSafe = true := by
+  rw [epilogueFrag_prog, List.all_append, leaveProg_safe g hl]
   rfl
 
 end Geometry
@@ -986,6 +1248,67 @@ theorem closed_of_safe {p : Kraken.AArch64.Program} (h : p.all frameSafe = true)
   simp only [frameSafe, Bool.and_eq_true, List.isEmpty_iff] at this
   rw [this.1.1] at hl
   cases hl
+
+/-- Label-closed code: every label it uses, it defines. -/
+abbrev LabelClosed (p : Kraken.AArch64.Program) : Prop :=
+  p.flatMap Directive.usedLabels ⊆ Kraken.Program.labels p
+
+theorem LabelClosed.append {p q : Kraken.AArch64.Program} (hp : LabelClosed p)
+    (hq : LabelClosed q) : LabelClosed (p ++ q) := by
+  intro l hl
+  simp only [Kraken.Program.labels, List.flatMap_append, List.filterMap_append,
+    List.mem_append] at hl ⊢
+  rcases hl with hl | hl
+  · exact .inl (hp hl)
+  · exact .inr (hq hl)
+
+theorem loopProg_closed (lbl : Kraken.Label) (q : Nat) : LabelClosed (loopProg lbl q) := by
+  intro l hl
+  obtain ⟨x, hx, hl⟩ := List.mem_flatMap.mp hl
+  have h := List.all_eq_true.mp (loopProg_safeIn lbl q) x hx
+  simp only [frameSafeIn, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at h
+  rw [h.1.1 l hl, loopProg_eq]
+  simp [Kraken.Program.labels, List.filterMap_append]
+
+theorem stepProg_closed (lbl : Kraken.Label) (st : Step) : LabelClosed (stepProg lbl st) := by
+  cases hl : st.isLoop
+  · exact closed_of_safe (stepProg_safe lbl hl)
+  · cases st <;> simp only [Step.isLoop, reduceCtorEq] at hl
+    exact loopProg_closed lbl _
+
+theorem flatMap_stepProg_closed (lbl : Kraken.Label) :
+    ∀ l : List Step, LabelClosed (l.flatMap (stepProg lbl))
+  | [] => fun _ h => by simp at h
+  | st :: l => by
+    rw [List.flatMap_cons]
+    exact (stepProg_closed lbl st).append (flatMap_stepProg_closed lbl l)
+
+theorem Geometry.enterProg_closed (g : Geometry) (lbl : Kraken.Label) :
+    LabelClosed (g.enterProg lbl) := by
+  have hs : LabelClosed (g.saveProg.prog ++ g.gpSaveProg.prog) :=
+    closed_of_safe (by
+      rw [List.all_append, Geometry.saveProg, Geometry.gpSaveProg, storesProg_safe,
+        storesProg_safe]; rfl)
+  rw [Geometry.enterProg_eq]
+  split
+  · exact hs
+  next st rest _ =>
+    have := ((stepProg_closed lbl st).append hs).append (flatMap_stepProg_closed lbl rest)
+    simpa only [List.append_assoc] using this
+
+theorem resolverFreeB_of_safeIn {lbl : Kraken.Label} {p : Kraken.AArch64.Program}
+    (h : p.all (frameSafeIn lbl) = true) : resolverFreeB p = true :=
+  List.all_eq_true.mpr fun x hx => by
+    have := List.all_eq_true.mp h x hx
+    simp only [frameSafeIn, Bool.and_eq_true] at this
+    exact this.1.2
+
+theorem noCalls_of_safeIn {lbl : Kraken.Label} {p : Kraken.AArch64.Program}
+    (h : p.all (frameSafeIn lbl) = true) : noCalls alignedMachine p = true :=
+  List.all_eq_true.mpr fun x hx => by
+    have := List.all_eq_true.mp h x hx
+    simp only [frameSafeIn, Bool.and_eq_true, Bool.not_eq_true'] at this
+    simp [GuardedMachine.isCall, this.2]
 
 theorem resolverFreeB_of_safe {p : Kraken.AArch64.Program} (h : p.all frameSafe = true) :
     resolverFreeB p = true :=
@@ -1005,32 +1328,75 @@ theorem alignedNoCalls_of_safe {p : Kraken.AArch64.Program} (h : p.all frameSafe
     noCalls alignedMachine p = true :=
   noCalls_of_safe h
 
-/-- **The prologue is label-closed, resolver-free and call-free.** -/
-theorem enter_closed (c : CheckedFrameConfig) : alignedMachine.Closed (enter c).prog :=
-  closed_of_safe (geometry c.cfg).enterProg_safe
-theorem enter_resolverFree (c : CheckedFrameConfig) : resolverFreeB (enter c).prog = true :=
-  resolverFreeB_of_safe (geometry c.cfg).enterProg_safe
-theorem enter_noCalls (c : CheckedFrameConfig) : noCalls alignedMachine (enter c).prog = true :=
-  alignedNoCalls_of_safe (geometry c.cfg).enterProg_safe
+/-- **The prologue is label-closed, resolver-free and call-free**, whatever its loop's label. -/
+theorem enter_closed (c : CheckedFrameConfig) (lbl : Kraken.Label := defaultProbeLabel) :
+    alignedMachine.Closed (enter c lbl).prog :=
+  (geometry c.cfg).enterProg_closed lbl
+theorem enter_resolverFree (c : CheckedFrameConfig) (lbl : Kraken.Label := defaultProbeLabel) :
+    resolverFreeB (enter c lbl).prog = true :=
+  resolverFreeB_of_safeIn ((geometry c.cfg).enterProg_safeIn lbl)
+theorem enter_noCalls (c : CheckedFrameConfig) (lbl : Kraken.Label := defaultProbeLabel) :
+    noCalls alignedMachine (enter c lbl).prog = true :=
+  noCalls_of_safeIn ((geometry c.cfg).enterProg_safeIn lbl)
+
+/-- **The prologue's length, CFI (`enter_cfi`) and clobbers do not depend on its loop's
+label.** -/
+theorem enter_length (c : CheckedFrameConfig) (lbl : Kraken.Label) :
+    (enter c lbl).prog.length = (enter c).prog.length :=
+  (geometry c.cfg).enterProg_length lbl defaultProbeLabel
+
+@[simp] theorem enter_clobbers (c : CheckedFrameConfig) (lbl : Kraken.Label) :
+    (enter c lbl).clobbers = (enter c).clobbers := rfl
+
+theorem enter_cfi (c : CheckedFrameConfig) (lbl : Kraken.Label) :
+    (enter c lbl).cfi = (enter c).cfi :=
+  (geometry c.cfg).enterCfi_label lbl defaultProbeLabel
+
+/-- **The function's fragment's length and CFI do not depend on its loop's label**, so its
+unwind rows are read from `fnFrag c parts` at the default label. -/
+theorem fnFrag_shape (c : CheckedFrameConfig) (parts : List FnPart) (lbl : Kraken.Label) :
+    (fnFrag c parts lbl).prog.length = (fnFrag c parts).prog.length ∧
+      (fnFrag c parts lbl).cfi = (fnFrag c parts).cfi := by
+  refine concat_shape ?_
+  rw [List.map_cons, List.map_cons, enter_length, enter_cfi]
+
+theorem fnFrag_length (c : CheckedFrameConfig) (parts : List FnPart) (lbl : Kraken.Label) :
+    (fnFrag c parts lbl).prog.length = (fnFrag c parts).prog.length :=
+  (fnFrag_shape c parts lbl).1
+
+theorem fnFrag_cfi (c : CheckedFrameConfig) (parts : List FnPart) (lbl : Kraken.Label) :
+    (fnFrag c parts lbl).cfi = (fnFrag c parts).cfi :=
+  (fnFrag_shape c parts lbl).2
+
+theorem geometry_epilogue_noLoop (c : CheckedFrameConfig) :
+    ∀ st ∈ (geometry c.cfg).epilogue, st.isLoop = false := by
+  rw [geometry_epilogue]; exact c.cfg.epilogue_noLoop
+
+theorem leave_safe (c : CheckedFrameConfig) : (leave c).prog.all frameSafe = true :=
+  (geometry c.cfg).leaveProg_safe (geometry_epilogue_noLoop c)
+
+theorem epilogue_safe (c : CheckedFrameConfig) (last : Bool) :
+    (epilogue c last).prog.all frameSafe = true :=
+  (geometry c.cfg).epilogueFrag_safe (geometry_epilogue_noLoop c) last
 
 /-- **The epilogue (without `ret`) is label-closed, resolver-free and call-free.** -/
 theorem leave_closed (c : CheckedFrameConfig) : alignedMachine.Closed (leave c).prog :=
-  closed_of_safe (geometry c.cfg).leaveProg_safe
+  closed_of_safe (leave_safe c)
 theorem leave_resolverFree (c : CheckedFrameConfig) : resolverFreeB (leave c).prog = true :=
-  resolverFreeB_of_safe (geometry c.cfg).leaveProg_safe
+  resolverFreeB_of_safe (leave_safe c)
 theorem leave_noCalls (c : CheckedFrameConfig) : noCalls alignedMachine (leave c).prog = true :=
-  alignedNoCalls_of_safe (geometry c.cfg).leaveProg_safe
+  alignedNoCalls_of_safe (leave_safe c)
 
 /-- **The epilogue with `ret`** (final or early) is label-closed, resolver-free and call-free. -/
 theorem epilogue_closed (c : CheckedFrameConfig) (last : Bool) :
     alignedMachine.Closed (epilogue c last).prog :=
-  closed_of_safe ((geometry c.cfg).epilogueFrag_safe last)
+  closed_of_safe (epilogue_safe c last)
 theorem epilogue_resolverFree (c : CheckedFrameConfig) (last : Bool) :
     resolverFreeB (epilogue c last).prog = true :=
-  resolverFreeB_of_safe ((geometry c.cfg).epilogueFrag_safe last)
+  resolverFreeB_of_safe (epilogue_safe c last)
 theorem epilogue_noCalls (c : CheckedFrameConfig) (last : Bool) :
     noCalls alignedMachine (epilogue c last).prog = true :=
-  alignedNoCalls_of_safe ((geometry c.cfg).epilogueFrag_safe last)
+  alignedNoCalls_of_safe (epilogue_safe c last)
 
 theorem epilogue_prog (c : CheckedFrameConfig) (last : Bool) :
     (epilogue c last).prog = (leave c).prog ++ [retInstr] :=

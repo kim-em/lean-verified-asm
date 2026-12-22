@@ -297,7 +297,7 @@ example (c : AArch64Asm.Frame.CheckedFrameConfig) (h : AArch64Asm.Frame.EnterCon
     [Kraken.WellFormedLayout (AArch64Asm.Frame.enter c).prog] (e : Nat) (R : Mem 64 → Prop)
     (ra : Int64) (t : Kraken.AArch64.MachineData) : True := by
   have _ : _ → _ → Kraken.FragmentSpec AArch64Asm.alignedStep (AArch64Asm.Frame.enter c).prog _ _ :=
-    h e R ra t
+    h AArch64Asm.Frame.defaultProbeLabel e R ra t
   trivial
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (h : AArch64Asm.Frame.LeaveContract c)
     [Kraken.WellFormedLayout (AArch64Asm.Frame.leave c).prog] (e : Nat) (R : Mem 64 → Prop)

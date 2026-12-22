@@ -10,16 +10,18 @@ import A64FrameTraceTests
 
 **The ghosts**, for a configuration of each shape and of each adjustment class (a 12-bit
 immediate, a shifted immediate and a second one, `movz`/`movk x16` and a register `sub`), with
-saved registers in pairs and an odd last one, and a variadic function's general-purpose save
-area:
-* one op per instruction (`proOps_length`, `epiOps_length`, checked here on each);
+saved registers in pairs and an odd last one, a variadic function's general-purpose save
+area, and the stack probes (milestone 21, step 21.3: probed page pieces below 64 KiB, the counted
+probe loop from 64 KiB on, the realigned prologue's final probe):
+* one op per executed instruction (`proOps_length`, `epiOps_length`, checked here on each): a
+  prologue without a loop executes each instruction once, a looping one its loop's once per
+  iteration;
 * the ghost after each prologue and epilogue instruction, against the code (the instructions
   are listed beside each table);
-* where `sp` is the entry's (`depth 0`): in the prologue, only before its first `sp` move (the
-  entry, and the `movz`/`movk x16` of a register-class first adjustment); in the epilogue, only
-  at its last index, the `ret`'s;
-* what `x16` holds while it is live (the register class's `movz`/`movk x16` and the
-  realignment's `sub x16, sp, …`).
+* where `sp` is the entry's (`depth 0`): in the prologue, only before its first `sp` move; in
+  the epilogue, only at its last index, the `ret`'s;
+* what `x16` holds while it is live (the probe loop's count, the register class's
+  `movz`/`movk x16` in the epilogue).
 
 **The states**, at every state of every raw prefix:
 * `CallExample`'s function through its trace decomposition (`ex_states`, from `ex_contractP`'s
@@ -30,9 +32,10 @@ area:
   `FnStates` gives it, at each prologue and epilogue index, the `ret` and the return after it;
 * a frame with saves (`twoVa_pro`, `twoVa_epi`: `sp`, the save slots and the general-purpose
   save area once stored, the pair right after its `stp`, the registers once reloaded), a
-  realigned frame (`realVa_pro`, `realVa_epi`) and a register-class frame (`twoBig_pro`,
-  `twoBig_epi`: `sp` before and after the `sub`/`add sp, sp, x16` that consumes the
-  `movz`/`movk x16`), through `enter_states` and `leave_states` at any index of any unit.
+  realigned frame (`realVa_pro`, `realVa_epi`), a register-class epilogue (`twoBig_epi`: `sp`
+  before and after the `add sp, sp, x16` that consumes the `movz`/`movk x16`) and a probe
+  loop (`twoLoop_pro`: at every executed step of its 16 iterations, the instruction and `sp`),
+  through `enter_states` and `leave_states` at any index of any unit.
 -/
 
 open AArch64Asm AArch64Asm.Frame Kraken.AArch64
@@ -46,42 +49,49 @@ def emptyCfg : FrameConfig := { leaf := true }
 /-- `noRecord` with saves: `sub sp, sp, #32`; `stp x19, x20, [sp, #8]`; `str x21, [sp, #24]`;
 `sub sp, sp, #16`. -/
 def leafSaves : FrameConfig := { leaf := true, saved := [.x21, .x19, .x20], slots := [{ size := 8 }] }
-/-- `noRecord` without saves (`P = 0`), a register-class body area: `movz x16`; `movk x16`;
-`sub sp, sp, x16, uxtx`. -/
-def leafReg : FrameConfig := { leaf := true, slots := [{ size := 0x1001230 }] }
+/-- `noRecord` without saves (`P = 0`), a body area beyond a page: `sub sp, sp, #1, lsl #12`;
+`ldr xzr, [sp]`; `sub sp, sp, #560`; `ldr xzr, [sp]`. (A recordless frame's body area is below
+64 KiB: at 64 KiB the frame pointer, so the record, is forced.) -/
+def leafProbed : FrameConfig := { leaf := true, slots := [{ size := 0x1230 }] }
 /-- `onePush`, `CallExample`'s frame: `stp x29, x30, [sp, #-16]!`; `add x29, sp, #0`. -/
 def callEx : FrameConfig := { framePointer := true }
 /-- `onePush` with saves: `stp x29, x30, [sp, #-32]!`; `stp x19, x20, [sp, #16]`. -/
 def pushSaves : FrameConfig := { saved := [.x19, .x20] }
-/-- `twoStep`, variadic, with a frame pointer and a shifted body area: `stp x29, x30, [sp, #-64]!`;
-`stp x19, x20`; `str x21`; `stp x6, x7`; `add x29, sp, #0`; `sub sp, sp, #1, lsl #12`;
-`sub sp, sp, #912`. -/
+/-- `twoStep`, variadic, with a frame pointer and a probed body area:
+`stp x29, x30, [sp, #-64]!`; `stp x19, x20`; `str x21`; `stp x6, x7`; `add x29, sp, #0`;
+`sub sp, sp, #1, lsl #12`; `ldr xzr, [sp]`; `sub sp, sp, #912`; `ldr xzr, [sp]`. -/
 def twoVa : FrameConfig :=
   { framePointer := true, saved := [.x19, .x20, .x21], slots := [{ size := 5000 }],
     start := some ⟨6, 0⟩ }
-/-- `twoStep`, a register-class body area: `stp x29, x30, [sp, #-32]!`; `str x19`; `movz x16`;
-`movk x16`; `sub sp, sp, x16, uxtx`. -/
+/-- `twoStep`, a register-class body area (the frame pointer forced): `stp x29, x30, [sp, #-32]!`;
+`str x19`; `add x29, sp, #0`; `movz x16, #4097`; the probe loop; `sub sp, sp, #560`;
+`ldr xzr, [sp]`. Its epilogue: `movz x16`; `movk x16`; `add sp, sp, x16, uxtx`; …. -/
 def twoBig : FrameConfig := { saved := [.x19], slots := [{ size := 0x1001230 }] }
 /-- `realigned`, variadic: `stp x29, x30, [sp, #-80]!`; `str x19`; three `stp`s of `x2`–`x7`;
-`add x29, sp, #0`; `sub x16, sp, #64`; `and sp, x16, #-64`. -/
+`add x29, sp, #0`; `sub x16, sp, #64`; `and sp, x16, #-64`; `ldr xzr, [sp]`. -/
 def realVa : FrameConfig :=
   { saved := [.x19], slots := [{ size := 64, log2Align := 6 }], start := some ⟨2, 0⟩ }
-/-- `realigned`, a register-class body area: `stp x29, x30, [sp, #-16]!`; `add x29, sp, #0`;
-`movz x16`; `movk x16`; `sub x16, sp, x16, uxtx`; `and sp, x16, #-4096`. -/
+/-- `realigned`, a large body area, probed before the realignment: `stp x29, x30, [sp, #-16]!`;
+`add x29, sp, #0`; `movz x16, #4097`; the probe loop; `sub sp, sp, #576`; `ldr xzr, [sp]`;
+`sub x16, sp, #0`; `and sp, x16, #-4096`; `ldr xzr, [sp]`. -/
 def realBig : FrameConfig := { slots := [{ size := 8, log2Align := 12 }, { size := 0x1001230 }] }
 
 def cfgs : List FrameConfig :=
-  [emptyCfg, leafSaves, leafReg, callEx, pushSaves, twoVa, twoBig, realVa, realBig]
+  [emptyCfg, leafSaves, leafProbed, callEx, pushSaves, twoVa, twoBig, realVa, realBig]
 
 #guard cfgs.all (·.valid)
 #guard cfgs.map (·.shape) == [.empty, .noRecord, .noRecord, .onePush, .onePush, .twoStep, .twoStep,
   .realigned, .realigned]
 
-/-! ## One op per instruction -/
+/-! ## One op per executed instruction -/
 
 #guard cfgs.all fun c =>
-  (geometry c).proOps.length == (geometry c).enterProg.length &&
+  (geometry c).proOps.length == (geometry c).enterSteps &&
+    ((geometry c).prologue.any Step.isLoop ||
+      (geometry c).enterSteps == (geometry c).enterProg.length) &&
     (geometry c).epiOps.length == (geometry c).leaveProg.length
+-- `twoBig`'s loop of 4097 pages: its four instructions executed each iteration, its label never.
+#guard (geometry twoBig).enterSteps == (geometry twoBig).enterProg.length - 1 + 4 * 4096
 
 /-! ## The ghost after each instruction -/
 
@@ -113,14 +123,13 @@ open SpAt in
    (depth 32, [.x21, .x19, .x20], false), (depth 0, [.x21, .x19, .x20], false)]
 
 open SpAt in
-#guard proTable leafReg ==
-  [(depth 0, none, false, 0, 0), (depth 0, none, false, 0, 0), (depth 0, none, false, 0, 0),
-   (depth 0x1001230, none, false, 0, 0)]
--- `movz x16`; `movk x16`; `add sp, sp, x16, uxtx`.
+#guard proTable leafProbed ==
+  [(depth 0, none, false, 0, 0), (depth 4096, none, false, 0, 0), (depth 4096, none, false, 0, 0),
+   (depth 4656, none, false, 0, 0), (depth 4656, none, false, 0, 0)]
+-- `add sp, sp, #560`; `add sp, sp, #1, lsl #12`.
 open SpAt in
-#guard epiTable leafReg ==
-  [(depth 0x1001230, [], false), (depth 0x1001230, [], false), (depth 0x1001230, [], false),
-   (depth 0, [], false)]
+#guard epiTable leafProbed ==
+  [(depth 4656, [], false), (depth 4096, [], false), (depth 0, [], false)]
 
 open SpAt in
 #guard proTable callEx ==
@@ -142,6 +151,7 @@ open SpAt in
   [(depth 0, none, false, 0, 0), (depth 64, none, true, 0, 0), (depth 64, none, true, 2, 0),
    (depth 64, none, true, 3, 0), (depth 64, none, true, 3, 2),
    (depth 64, some (depth 64), true, 3, 2), (depth 4160, some (depth 64), true, 3, 2),
+   (depth 4160, some (depth 64), true, 3, 2), (depth 5072, some (depth 64), true, 3, 2),
    (depth 5072, some (depth 64), true, 3, 2)]
 -- `add sp, sp, #912`; `add sp, sp, #1, lsl #12`; `ldr x21`; `ldp x19, x20`;
 -- `ldp x29, x30, [sp], #64`.
@@ -151,11 +161,19 @@ open SpAt in
    (depth 64, [.x21], false), (depth 64, [.x21, .x19, .x20], false),
    (depth 0, [.x21, .x19, .x20], true)]
 
+-- The record, `str x19`, `add x29`, `movz x16`, then the loop: each iteration's
+-- `sub sp, sp, #1, lsl #12` moves `sp` a page down, its probe, `sub x16` and `cbnz` do not.
 open SpAt in
-#guard proTable twoBig ==
+#guard (proTable twoBig).take 8 ==
   [(depth 0, none, false, 0, 0), (depth 32, none, true, 0, 0), (depth 32, none, true, 1, 0),
-   (depth 32, none, true, 1, 0), (depth 32, none, true, 1, 0),
-   (depth 0x1001250, none, true, 1, 0)]
+   (depth 32, some (depth 32), true, 1, 0), (depth 32, some (depth 32), true, 1, 0),
+   (depth 4128, some (depth 32), true, 1, 0), (depth 4128, some (depth 32), true, 1, 0),
+   (depth 4128, some (depth 32), true, 1, 0)]
+-- The last iteration's `cbnz`, `sub sp, sp, #560`, its probe, the end.
+open SpAt in
+#guard (proTable twoBig).drop ((geometry twoBig).enterSteps - 3) ==
+  [(depth 0x1001020, some (depth 32), true, 1, 0), (depth 0x1001020, some (depth 32), true, 1, 0),
+   (depth 0x1001250, some (depth 32), true, 1, 0), (depth 0x1001250, some (depth 32), true, 1, 0)]
 -- `movz x16`; `movk x16`; `add sp, sp, x16, uxtx`; `ldr x19`; `ldp x29, x30, [sp], #32`.
 open SpAt in
 #guard epiTable twoBig ==
@@ -167,18 +185,24 @@ open SpAt in
   [(depth 0, none, false, 0, 0), (depth 80, none, true, 0, 0), (depth 80, none, true, 1, 0),
    (depth 80, none, true, 1, 2), (depth 80, none, true, 1, 4), (depth 80, none, true, 1, 6),
    (depth 80, some (depth 80), true, 1, 6), (depth 80, some (depth 80), true, 1, 6),
-   (body, some (depth 80), true, 1, 6)]
+   (body, some (depth 80), true, 1, 6), (body, some (depth 80), true, 1, 6)]
 -- `add sp, x29, #0`; `ldr x19`; `ldp x29, x30, [sp], #80`.
 open SpAt in
 #guard epiTable realVa ==
   [(body, [], false), (depth 80, [], false), (depth 80, [.x19], false), (depth 0, [.x19], true)]
 
+-- The record, `add x29`, `movz x16`, then the loop.
 open SpAt in
-#guard proTable realBig ==
+#guard (proTable realBig).take 5 ==
   [(depth 0, none, false, 0, 0), (depth 16, none, true, 0, 0),
    (depth 16, some (depth 16), true, 0, 0), (depth 16, some (depth 16), true, 0, 0),
-   (depth 16, some (depth 16), true, 0, 0), (depth 16, some (depth 16), true, 0, 0),
-   (body, some (depth 16), true, 0, 0)]
+   (depth 4112, some (depth 16), true, 0, 0)]
+-- The probe after the descent, `sub x16, sp, #0`, `and sp, x16, #-4096` (to the body's `B`),
+-- its probe, the end.
+open SpAt in
+#guard (proTable realBig).drop ((geometry realBig).enterSteps - 3) ==
+  [(depth 0x1001250, some (depth 16), true, 0, 0), (depth 0x1001250, some (depth 16), true, 0, 0),
+   (body, some (depth 16), true, 0, 0), (body, some (depth 16), true, 0, 0)]
 -- `add sp, x29, #0`; `ldp x29, x30, [sp], #16`.
 open SpAt in
 #guard epiTable realBig == [(body, [], false), (depth 16, [], false), (depth 0, [], true)]
@@ -200,22 +224,17 @@ def beforeFirstMove (c : FrameConfig) : List Nat :=
 #guard cfgs.all fun c =>
   ((List.range ((geometry c).epiOps.length + 1)).filter fun k =>
       ((geometry c).epiGhost k).sp == .depth 0) == [(geometry c).epiOps.length]
-#guard beforeFirstMove leafReg == [0, 1, 2]
+#guard beforeFirstMove leafProbed == [0]
 #guard beforeFirstMove twoBig == [0]
 
 
 /-! ## What `x16` holds -/
 
--- `movz x16, #0x1230`; `movk x16, #0x100, lsl #16`; `sub sp, sp, x16, uxtx`.
-#guard (List.range ((geometry leafReg).proOps.length + 1)).map
-    (fun k => ((geometry leafReg).proGhost k).x16) ==
-  [none, some (.const 0x1230), some (.const 0x1001230), some (.const 0x1001230)]
--- `stp x29, x30, [sp, #-16]!`; `add x29, sp, #0`; `movz`; `movk`; `sub x16, sp, x16, uxtx`
--- (`E − 16 − 0x1001240`); `and sp, x16, #-4096`.
-#guard (List.range ((geometry realBig).proOps.length + 1)).map
-    (fun k => ((geometry realBig).proGhost k).x16) ==
-  [none, none, none, some (.const 0x1240), some (.const 0x1001240), some (.below 0x1001250),
-   some (.below 0x1001250)]
+-- The probe loop's count: `movz x16, #4097`, then each iteration's `sub x16, x16, #1`.
+#guard ((List.range ((geometry realBig).proOps.length + 1)).map
+    (fun k => ((geometry realBig).proGhost k).x16)).take 8 ==
+  [none, none, none, some (.const 4097), some (.const 4097), some (.const 4097), some (.const 4096),
+   some (.const 4096)]
 -- `movz`; `movk`; `add sp, sp, x16, uxtx`; `ldr x19`; `ldp x29, x30, [sp], #32`.
 #guard (List.range ((geometry twoBig).epiOps.length + 1)).map
     (fun k => ((geometry twoBig).epiGhost k).x16) ==
@@ -252,7 +271,7 @@ theorem ex_states (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkMod
   intro hU X
   have h := (ex_contractP off M null T e R ra t h4 hnull hval hsite hT hroom hcall hra).2
   have hs := fun I => @FnSegments.states exCfg exParts [] (exFl off) helper (castLayout hU l)
-    M.resolver e R R ra (fun _ _ => True) t I (fun _ _ => True) (exParts_linked off)
+    M.resolver e R R ra (fun _ _ => True) t I (fun _ _ => True) "ex_fn" (exParts_linked off)
     (by have : (geometry exCfg.cfg).N + exCfg.cfg.realignMax = 16 := rfl; omega) hcall
   simp only [toExecutable_cast hU l] at hs
   exact ⟨_, hs _ h⟩
@@ -280,7 +299,10 @@ theorem ex_pro {W : Code} [Layout W] {e : Nat} {R : Mem 64 → Prop} {ra : Int64
             fun _ => True))) := by
   intro E
   obtain ⟨k, hk, hpc, hat⟩ := h
-  have hL : (enter exCfg).prog.length = 2 := rfl
+  have hn : enterSteps exCfg = 2 := by decide
+  have hk' : ∀ k < 2, proPc exCfg k = k := by decide
+  rw [hn] at hk
+  rw [hk' k hk] at hpc
   have hregs := hat.2.2.2.2.2.2.2.1
   have hx29 : u.data.regs.X29 = t.regs.X29 := by
     have h29 := hat.2.2.2.2.2.2.1
@@ -451,10 +473,12 @@ theorem sep_left_true {A B C : Mem 64 → Prop} {m : Mem 64} (h : ((A ⋆ B ⋆ 
   simp only [Std.ExtHashMap.sep_assoc] at h
   exact sep_mono (fun _ h => h) (fun _ _ => trivial) h
 
-/-- `twoVa`'s prologue depths, index by index. -/
-def twoVaProDepth : List Nat := [0, 64, 64, 64, 64, 64, 4160, 5072]
+/-- `twoVa`'s prologue depths, index by index (each probe after its `sub`). -/
+def twoVaProDepth : List Nat := [0, 64, 64, 64, 64, 64, 4160, 4160, 5072, 5072]
 
-theorem twoVa_proGhost : ∀ k < 8, ((geometry twoVaC.cfg).proGhost k).sp = .depth (twoVaProDepth.getD k 0) ∧
+theorem twoVa_proGhost : ∀ k < 10,
+    ((geometry twoVaC.cfg).proGhost k).sp = .depth (twoVaProDepth.getD k 0) ∧
+    proPc twoVaC k = k ∧
     (k = 2 → ((geometry twoVaC.cfg).proGhost k).saves = 2) ∧
     (3 ≤ k → ((geometry twoVaC.cfg).proGhost k).saves = 3) ∧
     (4 ≤ k → ((geometry twoVaC.cfg).proGhost k).gps = 2) := by decide
@@ -476,7 +500,7 @@ theorem twoVa_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat
     (hcall : AAPCS64.Call (stackNeed twoVaC.cfg e t) R ra t) {tr : List (MachineState × List Bool)}
     {u : MachineState}
     (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
-      (fun st => st.pc = W.toExecutable.addrOf (i + 7)) ⟨t, W.toExecutable.addrOf i⟩ tr u) :
+      (fun st => st.pc = W.toExecutable.addrOf (i + 9)) ⟨t, W.toExecutable.addrOf i⟩ tr u) :
     let E := t.regs.SP.toBitVec
     u.pc = W.toExecutable.addrOf (i + tr.length) ∧
       u.data.regs.SP.toBitVec = below E (twoVaProDepth.getD tr.length 0) ∧
@@ -488,10 +512,13 @@ theorem twoVa_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat
       (4 ≤ tr.length → u.data.dmem =⋆ sepAll [Cell (t.regs.getXReg .X6) (below E 16),
         Cell (t.regs.getXReg .X7) (below E 8)] ⋆ fun _ => True) := by
   intro E
-  have hL : (enter twoVaC).prog.length = 7 := rfl
+  have hL : (enter twoVaC).prog.length = 9 := rfl
   obtain ⟨hle, hpc, -, hat⟩ := enter_states twoVaC Rs hW hroom hcall (S := fun st =>
-    st.pc = W.toExecutable.addrOf (i + 7)) (fun _ h => by rw [hL] at h; exact h) hr
-  obtain ⟨hsp, hsv2, hsv, hgp⟩ := twoVa_proGhost tr.length (by omega)
+    st.pc = W.toExecutable.addrOf (i + 9)) (fun _ h => by rw [hL] at h; exact h) hr
+  have hn : enterSteps twoVaC = 9 := by decide
+  rw [hn] at hle
+  obtain ⟨hsp, hk, hsv2, hsv, hgp⟩ := twoVa_proGhost tr.length (by omega)
+  rw [hk] at hpc
   have hsr : (geometry twoVaC.cfg).saveRegs = [(.X19, 40), (.X20, 32), (.X21, 24)] := by decide
   have hgs : (geometry twoVaC.cfg).gpSlots = [(.X6, 16), (.X7, 8)] := by decide
   refine ⟨hpc, ?_, fun h2 => ?_, fun h3 => ?_, fun h4 => ?_⟩
@@ -568,19 +595,21 @@ def realVaC : CheckedFrameConfig := ⟨realVa, by decide⟩
 theorem realVa_ghosts :
     (∀ k < 8, ((geometry realVaC.cfg).proGhost k).sp = .depth (if k = 0 then 0 else 80)) ∧
       ((geometry realVaC.cfg).proGhost 8).sp = .body ∧
+      ((geometry realVaC.cfg).proGhost 9).sp = .body ∧ (∀ k < 10, proPc realVaC k = k) ∧
+      enterSteps realVaC = 9 ∧
       ((geometry realVaC.cfg).epiGhost 0).sp = .body ∧
       ((geometry realVaC.cfg).epiGhost 1).sp = .depth 80 ∧
       ((geometry realVaC.cfg).epiGhost 2).sp = .depth 80 ∧
       ((geometry realVaC.cfg).epiGhost 3).sp = .depth 0 := by decide
 
 /-- **`realVa`'s prologue at every state**: `sp = E` at the entry, `E − 80` after the push and
-until the `and`, and the realigned body's `B` at its end. -/
+until the `and`, and the realigned body's `B` after it, at its probe and at its end. -/
 theorem realVa_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
     (hW : CodeAt W i (enter realVaC).prog) {e : Nat} {R : Mem 64 → Prop} {ra : Int64}
     {t : MachineData}
     (hroom : (geometry realVaC.cfg).N + realVaC.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed realVaC.cfg e t) R ra t) {S : MachineState → Prop}
-    (hS : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + 8) → S st)
+    (hS : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + 9) → S st)
     {tr : List (MachineState × List Bool)} {u : MachineState}
     (hr : Reach machine (Executable.withResolver W.toExecutable Rs) S
       ⟨t, W.toExecutable.addrOf i⟩ tr u) :
@@ -588,18 +617,22 @@ theorem realVa_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Na
     u.pc = W.toExecutable.addrOf (i + tr.length) ∧
       (tr.length = 0 → u.data.regs.SP.toBitVec = E) ∧
       (1 ≤ tr.length → tr.length < 8 → u.data.regs.SP.toBitVec = below E 80) ∧
-      (tr.length = 8 → u.data.regs.SP.toBitVec = (geometry realVaC.cfg).bodySp E) := by
+      (8 ≤ tr.length → u.data.regs.SP.toBitVec = (geometry realVaC.cfg).bodySp E) := by
   intro E
-  have hL : (enter realVaC).prog.length = 8 := rfl
+  have hL : (enter realVaC).prog.length = 9 := rfl
   obtain ⟨hle, hpc, -, hat⟩ := enter_states realVaC Rs hW hroom hcall
     (fun st h => hS st (by rwa [hL] at h)) hr
   have hsp := hat.2.2.2.2.2.1
-  obtain ⟨hpro, hend, -⟩ := realVa_ghosts
+  obtain ⟨hpro, hend, hend', hk, hn, -⟩ := realVa_ghosts
+  rw [hn] at hle
+  rw [hk _ (by omega)] at hpc
   refine ⟨hpc, fun h0 => ?_, fun h1 h8 => ?_, fun h8 => ?_⟩
   · rw [h0, hpro 0 (by omega)] at hsp; simpa [SpAt.value] using hsp
   · simp only [hpro _ h8, show tr.length ≠ 0 by omega, ↓reduceIte, SpAt.value] at hsp
     exact hsp
-  · rw [h8, hend] at hsp; simpa [SpAt.value] using hsp
+  · rcases (by omega : tr.length = 8 ∨ tr.length = 9) with h | h <;> rw [h] at hsp
+    · rw [hend] at hsp; simpa [SpAt.value] using hsp
+    · rw [hend'] at hsp; simpa [SpAt.value] using hsp
 
 /-- **`realVa`'s epilogue at every state**, from an exit state in `FrameInv`: `sp = B` at the
 `add sp, x29, #0`, `E − 80` after it (at the `ldr x19` and the `ldp x29, x30`), `E` at the `ret`,
@@ -620,7 +653,7 @@ theorem realVa_epi (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Na
       (tr.length = 4 ∧ Returned ra E u) := by
   intro E
   have hLl : (leave realVaC).prog.length = 3 := rfl
-  obtain ⟨-, -, h0, h1, h2, h3⟩ := realVa_ghosts
+  obtain ⟨-, -, -, -, -, h0, h1, h2, h3⟩ := realVa_ghosts
   rcases leave_states realVaC Rs hW hk hs hr with ⟨hle, hpc, -, hat⟩ | ⟨hlen, hret, -⟩
   · rw [hLl] at hle
     have hsp := hat.2.2.2.2.2.1
@@ -633,52 +666,20 @@ theorem realVa_epi (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Na
   · exact .inr (.inr (.inr ⟨by rw [hlen, hLl], hret⟩))
 
 
-/-! ## A register-class frame, at every state
+/-! ## A register-class epilogue, at every state
 
-`twoBig` (`twoStep`, a register-class body area): the prologue's `sub sp, sp, x16, uxtx` and the
-epilogue's `add sp, sp, x16, uxtx` move `sp` by the value the `movz`/`movk x16` before them
-built, on every raw prefix (the chains' `x16` invariant). -/
+`twoBig` (`twoStep`, a register-class body area): the epilogue's `add sp, sp, x16, uxtx` moves
+`sp` by the value the `movz`/`movk x16` before it built, on every raw prefix (the chain's `x16`
+invariant). -/
 
 def twoBigC : CheckedFrameConfig := ⟨twoBig, by decide⟩
 
-def twoBigProDepth : List Nat := [0, 32, 32, 32, 32, 0x1001250]
 def twoBigEpiDepth : List Nat := [0x1001250, 0x1001250, 0x1001250, 32, 32, 0]
 
 theorem twoBig_ghosts :
-    (∀ k < 6, ((geometry twoBigC.cfg).proGhost k).sp = .depth (twoBigProDepth.getD k 0) ∧
-      (2 ≤ k → ((geometry twoBigC.cfg).proGhost k).saves = 1)) ∧
-    (∀ k < 6, ((geometry twoBigC.cfg).epiGhost k).sp = .depth (twoBigEpiDepth.getD k 0) ∧
+    ∀ k < 6, ((geometry twoBigC.cfg).epiGhost k).sp = .depth (twoBigEpiDepth.getD k 0) ∧
       (4 ≤ k → .x19 ∈ (geometry twoBigC.cfg).reloadedRegs
-        ((geometry twoBigC.cfg).epiGhost k).reloads)) := by decide
-
-/-- **`twoBig`'s prologue at every state**: at its index `k`, `sp = E − twoBigProDepth[k]`
-(`E − 32` through the `movz`/`movk x16`, then `E − 0x1001250` after the `sub sp, sp, x16`), and
-the `x19` cell its entry value from `k = 2` (after `str x19`). -/
-theorem twoBig_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
-    (hW : CodeAt W i (enter twoBigC).prog) {e : Nat} {R : Mem 64 → Prop} {ra : Int64}
-    {t : MachineData}
-    (hroom : (geometry twoBigC.cfg).N + twoBigC.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
-    (hcall : AAPCS64.Call (stackNeed twoBigC.cfg e t) R ra t) {tr : List (MachineState × List Bool)}
-    {u : MachineState}
-    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
-      (fun st => st.pc = W.toExecutable.addrOf (i + 5)) ⟨t, W.toExecutable.addrOf i⟩ tr u) :
-    let E := t.regs.SP.toBitVec
-    u.pc = W.toExecutable.addrOf (i + tr.length) ∧
-      u.data.regs.SP.toBitVec = below E (twoBigProDepth.getD tr.length 0) ∧
-      (2 ≤ tr.length → u.data.dmem =⋆ sepAll [Cell (t.regs.getXReg .X19) (below E 8)] ⋆
-        fun _ => True) := by
-  intro E
-  have hL : (enter twoBigC).prog.length = 5 := rfl
-  obtain ⟨hle, hpc, -, hat⟩ := enter_states twoBigC Rs hW hroom hcall (S := fun st =>
-    st.pc = W.toExecutable.addrOf (i + 5)) (fun _ h => by rw [hL] at h; exact h) hr
-  obtain ⟨hsp, hsv⟩ := twoBig_ghosts.1 tr.length (by omega)
-  have hsr : (geometry twoBigC.cfg).saveRegs = [(.X19, 8)] := by decide
-  refine ⟨hpc, ?_, fun h2 => ?_⟩
-  · have := hat.2.2.2.2.2.1
-    rwa [hsp] at this
-  · have := sep_mid_true hat.saved
-    rw [hsv h2, hsr] at this
-    simpa using this
+        ((geometry twoBigC.cfg).epiGhost k).reloads) := by decide
 
 /-- **`twoBig`'s epilogue at every state**, from an exit state in `FrameInv`: at its index `k`,
 `sp = E − twoBigEpiDepth[k]` (`B` through the `movz`/`movk x16`, `E − 32` after the
@@ -701,12 +702,62 @@ theorem twoBig_epi (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Na
   have hLl : (leave twoBigC).prog.length = 5 := rfl
   rcases leave_states twoBigC Rs hW hk hs hr with ⟨hle, hpc, -, hat⟩ | ⟨hlen, hret, -, hat⟩
   · rw [hLl] at hle
-    obtain ⟨hsp, h19⟩ := twoBig_ghosts.2 tr.length (by omega)
+    obtain ⟨hsp, h19⟩ := twoBig_ghosts tr.length (by omega)
     have h := hat.2.2.2.2.2.1
     rw [hsp] at h
     exact .inl ⟨hle, hpc, h, fun h4 => hat.2.2.2.2.2.2.1 _ (h19 h4)⟩
   · rw [hLl] at hlen hat
     exact .inr ⟨hlen, hret.1, hret.2,
-      hat.2.2.2.2.2.2.1 _ ((twoBig_ghosts.2 5 (by omega)).2 (by omega))⟩
+      hat.2.2.2.2.2.2.1 _ ((twoBig_ghosts 5 (by omega)).2 (by omega))⟩
+
+/-! ## The probe loop, at every state
+
+`twoLoop` (`twoStep`, a body area of 64 KiB or more: the frame pointer forced, then 16
+iterations of the probe loop and the remaining 560 bytes with their probe), at every executed
+step of every raw prefix of its prologue (`enter_states`): the instruction it is at (the loop's
+four, once per iteration) and `sp`, a page lower after each iteration's `sub`. -/
+
+/-- `stp x29, x30, [sp, #-32]!`; `str x19`; `add x29, sp, #0`; `movz x16, #16`; the loop
+(`sub sp, sp, #1, lsl #12`; `ldr xzr, [sp]`; `sub x16, x16, #1`; `cbnz x16`); `sub sp, sp, #560`;
+`ldr xzr, [sp]`. -/
+def twoLoop : FrameConfig := { saved := [.x19], slots := [{ size := 0x10230 }] }
+def twoLoopC : CheckedFrameConfig := ⟨twoLoop, by decide⟩
+
+/-- The instruction of the `k`-th executed step: the loop's head (index 5) and its three others
+once per iteration, the label (index 4) never. -/
+def twoLoopPc (k : Nat) : Nat := if k < 4 then k else if k < 68 then 5 + (k - 4) % 4 else k - 59
+
+/-- The depth after the `k`-th executed step: a page more after each iteration's `sub`. -/
+def twoLoopDepth (k : Nat) : Nat :=
+  if k = 0 then 0 else if k < 5 then 32 else if k < 69 then 32 + 4096 * ((k - 5) / 4 + 1)
+  else 0x10250
+
+theorem twoLoop_ghosts : enterSteps twoLoopC = 70 ∧ (enter twoLoopC).prog.length = 11 ∧
+    ∀ k < 71, proPc twoLoopC k = twoLoopPc k ∧
+      ((geometry twoLoopC.cfg).proGhost k).sp = .depth (twoLoopDepth k) := by decide +kernel
+
+/-- **`twoLoop`'s prologue at every state**: after `n` executed steps it is at `twoLoopPc n`
+with `sp = E − twoLoopDepth n`: in iteration `j < 16`, at the head with `sp = E − 32 − 4096 j`,
+and after its `sub` `E − 32 − 4096 (j + 1)`; then `E − 0x10250` after the last `sub`. -/
+theorem twoLoop_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {lbl : Kraken.Label}
+    {i : Nat} (hW : CodeAt W i (enter twoLoopC lbl).prog) {e : Nat} {R : Mem 64 → Prop}
+    {ra : Int64} {t : MachineData}
+    (hroom : (geometry twoLoopC.cfg).N + twoLoopC.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
+    (hcall : AAPCS64.Call (stackNeed twoLoopC.cfg e t) R ra t)
+    {tr : List (MachineState × List Bool)} {u : MachineState}
+    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+      (fun st => st.pc = W.toExecutable.addrOf (i + 11)) ⟨t, W.toExecutable.addrOf i⟩ tr u) :
+    tr.length ≤ 70 ∧ u.pc = W.toExecutable.addrOf (i + twoLoopPc tr.length) ∧
+      u.data.regs.SP.toBitVec = below t.regs.SP.toBitVec (twoLoopDepth tr.length) := by
+  obtain ⟨hn, hL, hk⟩ := twoLoop_ghosts
+  have hL' : (enter twoLoopC lbl).prog.length = 11 := (enter_length twoLoopC lbl).trans hL
+  obtain ⟨hle, hpc, -, hat⟩ := enter_states twoLoopC Rs hW hroom hcall
+    (S := fun st => st.pc = W.toExecutable.addrOf (i + 11))
+    (fun _ h => by rw [hL'] at h; exact h) hr
+  rw [hn] at hle
+  obtain ⟨hpc', hsp⟩ := hk tr.length (by omega)
+  refine ⟨hle, by rw [hpc, hpc'], ?_⟩
+  have := hat.2.2.2.2.2.1
+  rwa [hsp] at this
 
 end A64FrameStateTests

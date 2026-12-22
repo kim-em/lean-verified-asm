@@ -1510,6 +1510,49 @@ def check_row(st, row, racol, errors, where, during=""):
                       f"({reg_name(col)})")
 
 
+PAGE = 4096
+
+
+def probe_loop_at(code, i):
+    """Whether code[i:i + 4] is the prologue's probe loop with its head at code[i]:
+    `sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1; cbnz x16, <code[i]>`."""
+    if i + 4 > len(code):
+        return False
+    a, b, c, d = code[i:i + 4]
+
+    def one(op):
+        return op.startswith("#") and parse_imm(op) == 1
+    return (a.mnem == "sub" and a.ops[:2] == ["sp", "sp"] and len(a.ops) == 4 and
+            one(a.ops[2]) and a.ops[3] == "lsl #12" and
+            b.mnem == "ldr" and b.ops == ["xzr", "[sp]"] and
+            c.mnem == "sub" and c.ops[:2] == ["x16", "x16"] and len(c.ops) == 3 and
+            one(c.ops[2]) and
+            d.mnem == "cbnz" and d.ops[0] == "x16" and d.target == a.addr and not d.relocs)
+
+
+def probe_loop_summary(st, q):
+    """The counted probe loop of `q >= 1` pages entered in `st` (`x16 = q`, `sp = X`): the
+    state at its head over every iteration (`sp` in `[X - 4096 (q - 1), X]`, a multiple of 4096
+    from `X`; `x16` in `[1, q]`), and the state after its `cbnz` falls through (`sp = X - 4096 q`
+    exactly, `x16 = 0`). Facts relative to the current `sp` are dropped inside the loop and
+    shifted by the loop's descent after it."""
+    sp = st.regs.get("sp")
+    if not is_num(sp, "cfa"):
+        return None, None
+    m = math.gcd(sp[3], PAGE) if sp[3] else PAGE
+    head = st.copy()
+    head.regs["sp"] = norm("cfa", sp[1] - PAGE * (q - 1), sp[2], m, sp[4])
+    head.regs["x16"] = norm("abs", 1, q, 1, 0)
+    head.out, head.spo = {}, {}
+    after = st.copy()
+    after.regs["sp"] = vadd(sp, -PAGE * q)
+    after.regs["x16"] = num("abs", 0)
+    after.out = {k + PAGE * q: (v, None if o is None else o + PAGE * q)
+                 for k, (v, o) in st.out.items()}
+    after.spo = {r: k + PAGE * q for r, k in st.spo.items()}
+    return head, after
+
+
 def check_function(name, insns, fdes, interp, ctx):
     """The abstract state at every reachable instruction (a forward dataflow fixpoint over
     fall-through and branch edges, joining at merges), then the checks at each of them."""
@@ -1548,6 +1591,13 @@ def check_function(name, insns, fdes, interp, ctx):
     work = [start]
     steps = 0
     unknown = {}
+    # The probe loops (`probe_loop_at`), by their `cbnz`'s address: the state after the loop,
+    # from the state entering its head. The dataflow runs each loop once, from its head's
+    # summary state (`probe_loop_summary`), and leaves it only by its `cbnz`'s fall-through,
+    # in the exit state: a counted loop, not a fixpoint, which would widen `sp` to unbounded.
+    loop_heads = {code[i].addr: code[i + 3].addr for i in range(len(code))
+                  if probe_loop_at(code, i)}
+    loop_exit = {}
     while work:
         steps += 1
         if steps > 200000:
@@ -1576,9 +1626,29 @@ def check_function(name, insns, fdes, interp, ctx):
                 succs.append(target)
             else:
                 errors.append(f"{where(c)}: branch out of the function ({c.raw})")
+        if addr in loop_exit:
+            # A probe loop's `cbnz`: out by the fall-through only, in the loop's exit state.
+            succs = [t for t in succs if t != target]
+            st = loop_exit[addr]
         for t in succs:
+            st_t = st
+            if t in loop_heads and t != target:
+                # Entering a probe loop: the count must be exact.
+                q = exact(st.regs.get("x16"), "abs")
+                head, after = (probe_loop_summary(st, q) if q is not None and q >= 1
+                               else (None, None))
+                if head is None:
+                    errors.append(f"{name}+{t - start:#x}: a probe loop entered with x16 = "
+                                  f"{show(st.regs.get('x16'))} and sp = "
+                                  f"{show(st.regs.get('sp'))}, not a known count and sp")
+                    continue
+                if loop_heads[t] in loop_exit and not loop_exit[loop_heads[t]].same(after):
+                    errors.append(f"{name}+{t - start:#x}: a probe loop entered twice")
+                    continue
+                loop_exit[loop_heads[t]] = after
+                st_t = head
             old = states.get(t)
-            new = st if old is None else old.join(st)
+            new = st_t if old is None else old.join(st_t)
             if old is None or not new.same(old):
                 states[t] = new
                 work.append(t)
@@ -1876,6 +1946,35 @@ LARGE = """
 	ret
 """
 
+# twoStep with a body area of 64 KiB or more (step 21.3): the frame pointer forced, the probe
+# loop of 17 pages under the x29-based CFA, then the rest and its probe, and a call.
+PROBED = """
+	stp x29, x30, [sp, #-16]!
+	.cfi_def_cfa_offset 16
+	.cfi_offset 29, -16
+	.cfi_offset 30, -8
+	add x29, sp, #0
+	.cfi_def_cfa 29, 16
+	movz x16, #17
+.Lprobe:
+	sub sp, sp, #1, lsl #12
+	ldr xzr, [sp]
+	sub x16, x16, #1
+	cbnz x16, .Lprobe
+	sub sp, sp, #368
+	ldr xzr, [sp]
+	movz x9, #7
+	str x9, [sp]
+	bl frames_helper0
+	add sp, sp, #368
+	add sp, sp, #17, lsl #12
+	ldp x29, x30, [sp], #16
+	.cfi_restore 30
+	.cfi_restore 29
+	.cfi_def_cfa 31, 0
+	ret
+"""
+
 # empty: no CFA instructions at all (frames-interp prints no table for its FDE).
 EMPTY = """
 	nop
@@ -1922,6 +2021,13 @@ SELF_TESTS = [
     ("clean realigned", REALIGNED, "clean"),
     ("clean 2^24-byte frame (x16, uxtx)", LARGE, "clean"),
     ("clean empty frame (no CFA instructions)", EMPTY, "clean"),
+    ("clean probed frame (a 17-page probe loop)", PROBED, "clean"),
+    ("a probe loop of an unknown count", mutate(PROBED, "movz x16, #17", "add x16, x0, #17"),
+     r"a probe loop entered with x16 = unknown"),
+    ("a probe loop with one page too many", mutate(PROBED, "movz x16, #17", "movz x16, #18"),
+     r"ret with sp = E-4096"),
+    ("a probe loop under an sp-based CFA", mutate(PROBED, "\t.cfi_def_cfa 29, 16\n", ""),
+     r"CFA rule sp\+16 wrong"),
     ("a wrong offset", mutate(TWO_STEP, ".cfi_offset 20, -8", ".cfi_offset 20, -16"),
      r"x20 rule c-16 wrong"),
     ("a missing .cfi_restore", drop_last(TWO_STEP, "\t.cfi_restore 19\n"),

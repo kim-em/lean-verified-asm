@@ -49,6 +49,19 @@ abbrev StepTo (R : SymbolResolver) (p : Kraken.AArch64.Program) [Layout p] (k : 
   step1 (Executable.withResolver p.toExecutable R) ⟨s, p.toExecutable.addrOf k⟩
     (· = ⟨s', p.toExecutable.addrOf (k + 1)⟩)
 
+/-- **The step at index `k` of `p` from `s` goes exactly to `s'` at index `k'`**: the next
+directive's (`StepTo`), or a taken branch's target. -/
+abbrev StepToAt (R : SymbolResolver) (p : Kraken.AArch64.Program) [Layout p] (k k' : Nat)
+    (s s' : MachineData) : Prop :=
+  step1 (Executable.withResolver p.toExecutable R) ⟨s, p.toExecutable.addrOf k⟩
+    (· = ⟨s', p.toExecutable.addrOf k'⟩)
+
+theorem StepToAt.congr {R : SymbolResolver} {p : Kraken.AArch64.Program} [Layout p]
+    {k k' k'' : Nat} {s s' : MachineData} (h : StepToAt R p k k' s s')
+    (he : p.toExecutable.addrOf k' = p.toExecutable.addrOf k'') : StepToAt R p k k'' s s' := by
+  unfold StepToAt at h ⊢
+  rw [← he]; exact h
+
 section
 
 variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
@@ -174,6 +187,36 @@ theorem andSp_step {kk : Nat}
   simp only [spReg, xz, setRegOrSp_low_sp, getRegOrZr_low_reg, BitVec.setWidth_eq,
     ofInt_neg_pow] at h
   exact h
+
+/-! ## The probe loop's instructions -/
+
+/-- **A probe** (`ldr xzr, [sp]`) over 8 readable bytes at `sp`: nothing changes. -/
+theorem probe_step (hk : p[k]? = some probeInstr) (ha : SpAligned s)
+    (hr : Readable s.dmem s.regs.SP.toBitVec) : StepTo R p k s s := by
+  obtain ⟨bs, hl, Rest', hm⟩ := hr
+  have h := step_at (R := R) (s := s) hk
+    (fun _ _ _ => Interp.ldr (b := .SP) (w := .W64) (c := .ofInt 0) (bs := bs) (Rest := Rest')
+      (.low .XZR .W64) none (fun _ => ha) (by simpa using hm) hl)
+  simpa using h
+
+/-- `cbnz x16, lbl` with `x16 ≠ 0`, `lbl` defined at `j`: to `j`. -/
+theorem cbnz_taken_step {lbl : Kraken.Label} {j : Nat} (hj : p[j]? = some (.label lbl))
+    (hk : p[k]? = some (Emit.ins (.CBNZ (xz .X16) (.label lbl))))
+    (hz : s.regs.getXReg .X16 ≠ 0) : StepToAt R p k j s s := by
+  have hv : s.regs.getRegOrZr (xz .X16) = (s.regs.getXReg .X16).toBitVec := by simp [xz]
+  show step1 _ _ _
+  rw [Step.step1_at R hk, Interp.cbnz, hv, label_target hj]
+  have : (s.regs.getXReg .X16).toBitVec ≠ 0 := fun h => hz (UInt64.toBitVec_inj.mp h)
+  simp only [ne_eq, this, not_false_eq_true, ↓reduceIte]
+  rfl
+
+/-- `cbnz x16, lbl` with `x16 = 0`: on. -/
+theorem cbnz_not_step {lbl : Kraken.Label}
+    (hk : p[k]? = some (Emit.ins (.CBNZ (xz .X16) (.label lbl))))
+    (hz : s.regs.getXReg .X16 = 0) : StepTo R p k s s := by
+  have hv : s.regs.getRegOrZr (xz .X16) = (s.regs.getXReg .X16).toBitVec := by simp [xz]
+  refine step_at hk fun _ _ _ => ?_
+  rw [Interp.cbnz, hv, hz]; rfl
 
 /-! ## `movz`/`movk` -/
 
@@ -497,6 +540,179 @@ theorem GSteps.of_getElem {os : List ω} {g₀ : γ}
 
 theorem GSteps.congr {os os' : List ω} {g₀ : γ} (he : os = os') (h : GSteps R W i Inv ap os g₀) :
     GSteps R W i Inv ap os' g₀ := he ▸ h
+
+end
+
+
+/-! ## Chains along executed indices
+
+The probe loop runs its four instructions after its head once per iteration, so the prologue's
+chain is along the indices its run executes, not its directives'. `PGSteps` is `GSteps` with
+each op's index given (`pcs`, relative to `i`, and `E` past the last): straight-line code is the
+case `pcs = range n`, `E = n` (`GSteps.toPGSteps`). -/
+
+/-- **A chain through a ghost along executed indices**: from a state in `Inv` of the ghost after
+the first `k` ops, at index `i + pcs[k]`, the op's instruction steps exactly to a state in `Inv`
+of the ghost after `k + 1`, at the next op's index (`i + E` after the last). -/
+def PGSteps {γ ω : Type} (R : SymbolResolver) (W : Code) [Layout W] (i : Nat)
+    (Inv : γ → MachineData → Prop) (ap : ω → γ → γ) (os : List ω) (pcs : List Nat) (E : Nat)
+    (g₀ : γ) : Prop :=
+  pcs.length = os.length ∧ ∀ k < os.length, ∀ s,
+    Inv ((os.take k).foldl (fun a o => ap o a) g₀) s → ∃ s',
+      StepToAt R W (i + pcs.getD k E) (i + pcs.getD (k + 1) E) s s' ∧
+        Inv ((os.take (k + 1)).foldl (fun a o => ap o a) g₀) s'
+
+theorem getD_append_left {l₁ l₂ : List Nat} {k : Nat} (d d' : Nat) (h : k < l₁.length) :
+    (l₁ ++ l₂).getD k d = l₁.getD k d' := by
+  simp [List.getD_eq_getElem?_getD, List.getElem?_append_left h, List.getElem?_eq_getElem h]
+
+theorem getD_append_right (l₁ l₂ : List Nat) (k d : Nat) :
+    (l₁ ++ l₂).getD (l₁.length + k) d = l₂.getD k d := by
+  simp [List.getD_eq_getElem?_getD, List.getElem?_append_right]
+
+theorem getD_past {l : List Nat} {k : Nat} (d : Nat) (h : l.length ≤ k) : l.getD k d = d := by
+  simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none h]
+
+theorem getD_range {n k : Nat} (h : k ≤ n) : (List.range n).getD k n = k := by
+  rcases Nat.lt_or_eq_of_le h with h | rfl
+  · simp [List.getD_eq_getElem?_getD, List.getElem?_range h]
+  · exact getD_past _ (by simp)
+
+theorem getD_map_add (l : List Nat) (n k E : Nat) :
+    (l.map (n + ·)).getD k (n + E) = n + l.getD k E := by
+  simp only [List.getD_eq_getElem?_getD, List.getElem?_map]
+  cases l[k]? <;> rfl
+
+section
+
+variable {γ ω : Type} {R : SymbolResolver} {W : Code} [WellFormedLayout W] {i : Nat}
+  {Inv : γ → MachineData → Prop} {ap : ω → γ → γ}
+
+theorem PGSteps.nil (E : Nat) (g₀ : γ) : PGSteps R W i Inv ap [] [] E g₀ :=
+  ⟨rfl, fun _ hk => absurd hk (by simp)⟩
+
+/-- **One op**, at index `q`, its step to `E`. -/
+theorem PGSteps.single {o : ω} {q E : Nat} {g₀ : γ}
+    (h : ∀ s, Inv g₀ s → ∃ s', StepToAt R W (i + q) (i + E) s s' ∧ Inv (ap o g₀) s') :
+    PGSteps R W i Inv ap [o] [q] E g₀ := by
+  refine ⟨rfl, fun k hk s hs => ?_⟩
+  simp only [List.length_singleton, Nat.lt_one_iff] at hk
+  subst hk
+  simpa using h s (by simpa using hs)
+
+/-- **Straight-line code**: each op at the next index. -/
+theorem GSteps.toPGSteps {os : List ω} {g₀ : γ} (h : GSteps R W i Inv ap os g₀) :
+    PGSteps R W i Inv ap os (List.range os.length) os.length g₀ := by
+  refine ⟨by simp, fun k hk s hs => ?_⟩
+  obtain ⟨s', hst, hP⟩ := h k hk s hs
+  refine ⟨s', ?_, hP⟩
+  rw [getD_range (Nat.le_of_lt hk), getD_range hk]
+  exact hst
+
+/-- **One chain, then another at the same base**, starting where the first exits. -/
+theorem PGSteps.app {os₁ os₂ : List ω} {p₁ p₂ : List Nat} {E₁ E : Nat} {g₀ : γ}
+    (h₁ : PGSteps R W i Inv ap os₁ p₁ E₁ g₀)
+    (h₂ : PGSteps R W i Inv ap os₂ p₂ E (os₁.foldl (fun a o => ap o a) g₀))
+    (hj : p₂.getD 0 E = E₁) : PGSteps R W i Inv ap (os₁ ++ os₂) (p₁ ++ p₂) E g₀ := by
+  obtain ⟨hl₁, h₁⟩ := h₁
+  obtain ⟨hl₂, h₂⟩ := h₂
+  refine ⟨by simp [hl₁, hl₂], fun k hk s hs => ?_⟩
+  simp only [List.length_append] at hk
+  by_cases hlt : k < os₁.length
+  · rw [List.take_append_of_le_length (Nat.le_of_lt hlt)] at hs
+    obtain ⟨s', hst, hP⟩ := h₁ k hlt s hs
+    refine ⟨s', ?_, by rwa [List.take_append_of_le_length hlt]⟩
+    rw [getD_append_left E E₁ (by omega)]
+    rcases Nat.lt_or_eq_of_le (Nat.succ_le_of_lt hlt) with h' | h'
+    · rwa [getD_append_left E E₁ (by omega)]
+    · have h'' : k + 1 = p₁.length := by omega
+      rw [h'', getD_past (k := p₁.length) E₁ (Nat.le_refl _)] at hst
+      rw [h'', ← Nat.add_zero p₁.length, getD_append_right, hj]
+      exact hst
+  · obtain ⟨k', rfl⟩ : ∃ k', k = os₁.length + k' := ⟨k - os₁.length, by omega⟩
+    have hs' : Inv ((os₂.take k').foldl (fun a o => ap o a)
+        (os₁.foldl (fun a o => ap o a) g₀)) s := by
+      rwa [List.take_append, List.take_of_length_le (by omega), Nat.add_sub_cancel_left,
+        List.foldl_append] at hs
+    obtain ⟨s', hst, hP⟩ := h₂ k' (by omega) s hs'
+    refine ⟨s', ?_, ?_⟩
+    · rw [← hl₁, getD_append_right, show p₁.length + k' + 1 = p₁.length + (k' + 1) by omega,
+        getD_append_right]
+      exact hst
+    · rwa [show os₁.length + k' + 1 = os₁.length + (k' + 1) by omega, List.take_append,
+        List.take_of_length_le (by omega), Nat.add_sub_cancel_left, List.foldl_append]
+
+/-- A chain at `i + n` is one at `i`, its indices `n` further. -/
+theorem PGSteps.shift {os : List ω} {p : List Nat} {n E : Nat} {g₀ : γ}
+    (h : PGSteps R W (i + n) Inv ap os p E g₀) :
+    PGSteps R W i Inv ap os (p.map (n + ·)) (n + E) g₀ := by
+  obtain ⟨hl, h⟩ := h
+  refine ⟨by simp [hl], fun k hk s hs => ?_⟩
+  obtain ⟨s', hst, hP⟩ := h k hk s hs
+  refine ⟨s', ?_, hP⟩
+  rw [getD_map_add, getD_map_add, ← Nat.add_assoc, ← Nat.add_assoc]
+  exact hst
+
+/-- **Consecutive code**: a chain over `n₁` directives, then one over the next `n₂`. -/
+theorem PGSteps.seq {os₁ os₂ : List ω} {p₁ p₂ : List Nat} {n₁ n₂ : Nat} {g₀ : γ}
+    (h₁ : PGSteps R W i Inv ap os₁ p₁ n₁ g₀)
+    (h₂ : PGSteps R W (i + n₁) Inv ap os₂ p₂ n₂ (os₁.foldl (fun a o => ap o a) g₀))
+    (h0 : p₂.getD 0 n₂ = 0) :
+    PGSteps R W i Inv ap (os₁ ++ os₂) (p₁ ++ p₂.map (n₁ + ·)) (n₁ + n₂) g₀ :=
+  h₁.app h₂.shift (by rw [getD_map_add, h0, Nat.add_zero])
+
+/-- The exit at another index with the same address. -/
+theorem PGSteps.exit_congr {os : List ω} {p : List Nat} {E E' : Nat} {g₀ : γ}
+    (h : PGSteps R W i Inv ap os p E g₀)
+    (he : W.toExecutable.addrOf (i + E) = W.toExecutable.addrOf (i + E')) :
+    PGSteps R W i Inv ap os p E' g₀ := by
+  obtain ⟨hl, h⟩ := h
+  refine ⟨hl, fun k hk s hs => ?_⟩
+  obtain ⟨s', hst, hP⟩ := h k hk s hs
+  refine ⟨s', ?_, hP⟩
+  have h1 : p.getD k E' = p.getD k E := by
+    simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (show k < p.length by omega)]
+  rw [h1]
+  by_cases hk' : k + 1 < p.length
+  · have h2 : p.getD (k + 1) E' = p.getD (k + 1) E := by
+      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk']
+    rwa [h2]
+  · rw [getD_past (k := k + 1) E (by omega)] at hst
+    rw [getD_past (k := k + 1) E' (by omega)]
+    exact hst.congr he
+
+theorem PGSteps.congr {os os' : List ω} {p : List Nat} {E : Nat} {g₀ : γ} (he : os = os')
+    (h : PGSteps R W i Inv ap os p E g₀) : PGSteps R W i Inv ap os' p E g₀ := he ▸ h
+
+/-- **A raw prefix through a chain**, from a state in `Inv g₀` at its first index, when every
+state at its exit is a stop: at most `os.length` transitions, at the index of the op after its
+length (its exit after all), in `Inv` of the ghost after that many ops. -/
+theorem PGSteps.reach {os : List ω} {p : List Nat} {E : Nat} {g₀ : γ}
+    (h : PGSteps R W i Inv ap os p E g₀) {x : MachineData} (h0 : Inv g₀ x)
+    {S : MachineState → Prop}
+    (hS : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + E) → S st) :
+    ∀ {tr u}, VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable R) S
+      ⟨x, W.toExecutable.addrOf (i + p.getD 0 E)⟩ tr u →
+      tr.length ≤ os.length ∧ u.pc = W.toExecutable.addrOf (i + p.getD tr.length E) ∧
+        Inv ((os.take tr.length).foldl (fun a o => ap o a) g₀) u.data := by
+  obtain ⟨hl, h⟩ := h
+  intro tr u hr
+  induction hr with
+  | refl => exact ⟨Nat.zero_le _, rfl, by simpa using h0⟩
+  | @step tr st st' ls _ hns hres ih =>
+    obtain ⟨hle, hpc, hP⟩ := ih
+    simp only [List.length_append, List.length_singleton]
+    have hlt : tr.length < os.length := by
+      rcases Nat.lt_or_eq_of_le hle with h' | h'
+      · exact h'
+      · exact absurd (hS st (by rw [hpc, h', getD_past (k := os.length) E (by omega)])) hns
+    obtain ⟨s', hst, hP'⟩ := h tr.length hlt st.data hP
+    have he : st = ⟨st.data, W.toExecutable.addrOf (i + p.getD tr.length E)⟩ := by rw [← hpc]
+    rw [he] at hres
+    have := step_next (M := machine)
+      (P := (· = ⟨s', W.toExecutable.addrOf (i + p.getD (tr.length + 1) E)⟩)) hst hres
+    subst this
+    exact ⟨hlt, rfl, hP'⟩
 
 end
 

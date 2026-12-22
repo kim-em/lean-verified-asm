@@ -181,13 +181,14 @@ def outLocal : FrameConfig :=
 #guard (List.range 4).all fun j => (slotAddr outLocal (4096 + 16 * j) 0) % 16 == 0
 #guard returns outLocal
 
-/-- A frame too large for one 12-bit immediate. -/
+/-- A frame too large for one 12-bit immediate, with a body area of 64 KiB or more: a forced
+frame pointer, the probe loop of 17 pages, then the rest and its probe. -/
 def big : FrameConfig := { slots := [{ size := 70000 }] }
 
-#guard big.A_b == 70000 && big.shape == .twoStep
-#guard big.prologue == [.pushRecord 16, .down 69632, .down 368]
+#guard big.A_b == 70000 && big.shape == .twoStep && big.fp
+#guard big.prologue == [.pushRecord 16, .setFp, .probeLoop 17, .down 368, .probe]
 #guard big.epilogue == [.up 368, .up 69632, .popRecord 16]
-#guard cfas big == [sp 0, sp 16, sp 69648, sp 70016]
+#guard cfas big == [sp 0, sp 16, fp 16, fp 16, fp 16, fp 16]
 #guard returns big
 
 /-! ## `realigned` -/
@@ -201,9 +202,9 @@ def realigned32 : FrameConfig :=
 #guard realigned32.shape == .realigned
 #guard realigned32.out == 8 && realigned32.slotOff 1 == 32 && realigned32.A_b == 64
 #guard realigned32.P == 16 && realigned32.N == 80 && realigned32.realignMax == 16
-#guard realigned32.prologue == [.pushRecord 16, .setFp, .realign (.imm 64) 5]
+#guard realigned32.prologue == [.pushRecord 16, .setFp, .realign (.imm 64) 5, .probe]
 #guard realigned32.epilogue == [.fromFp, .popRecord 16]
-#guard cfas realigned32 == [sp 0, sp 16, fp 16, fp 16]
+#guard cfas realigned32 == [sp 0, sp 16, fp 16, fp 16, fp 16]
 #guard leaveCfas realigned32 == [fp 16, sp 16, sp 0]
 #guard returns realigned32
 -- For every 16-aligned E, the 32-aligned slot is aligned, the gap is at most 16, and the body
@@ -219,12 +220,13 @@ def realigned32 : FrameConfig :=
 def realignedEmpty : FrameConfig := { leaf := true, slots := [{ size := 0, log2Align := 5 }] }
 
 #guard realignedEmpty.shape == .realigned && realignedEmpty.A_b == 0
-#guard realignedEmpty.prologue == [.pushRecord 16, .setFp, .realign (.imm 0) 5]
+#guard realignedEmpty.prologue == [.pushRecord 16, .setFp, .realign (.imm 0) 5, .probe]
 #guard returns realignedEmpty
 
--- A big realigned body: `x16` through `movz`/`movk`.
+-- A big realigned body: probed by the loop to the realignment's lowest base, then realigned
+-- from there.
 #guard ({ slots := [{ size := 2 ^ 24, log2Align := 6 }] } : FrameConfig).prologue ==
-  [.pushRecord 16, .setFp, .realign (.reg (2 ^ 24)) 6]
+  [.pushRecord 16, .setFp, .probeLoop 4096, .realign (.imm 0) 6, .probe]
 
 /-- The page-aligned slot, the largest the check accepts. -/
 def realignedPage : FrameConfig := { slots := [{ size := 8, log2Align := 12 }] }
@@ -449,8 +451,9 @@ def leaveText (cfg : FrameConfig) : List String := lines (Frame.epilogue (ck cfg
 #guard leaveText callerLocal == ["ldp x29, x30, [sp], #32", "\t.cfi_restore 30",
   "\t.cfi_restore 29", "\t.cfi_def_cfa_offset 0", "ret"]
 
--- `twoStep` with a frame pointer, four saves and a shifted allocation: the allocation and the
--- deallocation leave the `x29`-based CFA alone.
+-- `twoStep` with a frame pointer, four saves and an allocation of 64 KiB or more: the probe loop
+-- of 18 pages, then the rest and its probe; the allocation and the deallocation leave the
+-- `x29`-based CFA alone.
 def twoFp : FrameConfig :=
   { framePointer := true, saved := [.x19, .x20, .x21, .x22], slots := [{ size := 0x12340 }] }
 #guard twoFp.shape == .twoStep
@@ -459,24 +462,28 @@ def twoFp : FrameConfig :=
   "stp x19, x20, [sp, #16]", "\t.cfi_offset 19, -32", "\t.cfi_offset 20, -24",
   "stp x21, x22, [sp, #32]", "\t.cfi_offset 21, -16", "\t.cfi_offset 22, -8",
   "add x29, sp, #0", "\t.cfi_def_cfa 29, 48",
-  "sub sp, sp, #18, lsl #12", "sub sp, sp, #832"]
+  "movz x16, #18, lsl #0", ".Lprobe:", "sub sp, sp, #1, lsl #12", "ldr xzr, [sp]",
+  "sub x16, x16, #1", "cbnz x16, .Lprobe", "sub sp, sp, #832", "ldr xzr, [sp]"]
 #guard leaveText twoFp == ["add sp, sp, #832", "add sp, sp, #18, lsl #12",
   "ldp x21, x22, [sp, #32]", "\t.cfi_restore 21", "\t.cfi_restore 22",
   "ldp x19, x20, [sp, #16]", "\t.cfi_restore 19", "\t.cfi_restore 20",
   "ldp x29, x30, [sp], #48", "\t.cfi_restore 30", "\t.cfi_restore 29", "\t.cfi_def_cfa 31, 0",
   "ret"]
 
--- `twoStep` without a frame pointer, through `x16` (the class at and above 2^24).
+-- `twoStep` without a requested frame pointer, beyond 2^24: the body area forces one, the probe
+-- loop allocates 4097 pages and the deallocation goes through `x16` (the class at and above
+-- 2^24), under the `x29`-based CFA.
 def twoBig : FrameConfig := { saved := [.x19], slots := [{ size := 0x1001230 }] }
-#guard twoBig.shape == .twoStep
+#guard twoBig.shape == .twoStep && twoBig.fp
 #guard enterText twoBig == ["stp x29, x30, [sp, #-32]!", "\t.cfi_def_cfa_offset 32",
   "\t.cfi_offset 29, -32", "\t.cfi_offset 30, -24", "str x19, [sp, #24]", "\t.cfi_offset 19, -8",
-  "movz x16, #4656, lsl #0", "movk x16, #256, lsl #16", "sub sp, sp, x16, uxtx #0",
-  "\t.cfi_def_cfa_offset 16781904"]
+  "add x29, sp, #0", "\t.cfi_def_cfa 29, 32", "movz x16, #4097, lsl #0", ".Lprobe:",
+  "sub sp, sp, #1, lsl #12", "ldr xzr, [sp]", "sub x16, x16, #1", "cbnz x16, .Lprobe",
+  "sub sp, sp, #560", "ldr xzr, [sp]"]
 #guard leaveText twoBig == ["movz x16, #4656, lsl #0", "movk x16, #256, lsl #16",
-  "add sp, sp, x16, uxtx #0", "\t.cfi_def_cfa_offset 32", "ldr x19, [sp, #24]",
-  "\t.cfi_restore 19", "ldp x29, x30, [sp], #32", "\t.cfi_restore 30", "\t.cfi_restore 29",
-  "\t.cfi_def_cfa_offset 0", "ret"]
+  "add sp, sp, x16, uxtx #0", "ldr x19, [sp, #24]", "\t.cfi_restore 19",
+  "ldp x29, x30, [sp], #32", "\t.cfi_restore 30", "\t.cfi_restore 29", "\t.cfi_def_cfa 31, 0",
+  "ret"]
 
 -- An 8-byte outgoing area with no locals: `twoStep`, `A_b = 16`.
 #guard enterText outOnly == ["stp x29, x30, [sp, #-16]!", "\t.cfi_def_cfa_offset 16",
@@ -489,13 +496,16 @@ def realVa : FrameConfig :=
 #guard enterText realVa == ["stp x29, x30, [sp, #-80]!", "\t.cfi_def_cfa_offset 80",
   "\t.cfi_offset 29, -80", "\t.cfi_offset 30, -72", "str x19, [sp, #24]", "\t.cfi_offset 19, -56",
   "stp x2, x3, [sp, #32]", "stp x4, x5, [sp, #48]", "stp x6, x7, [sp, #64]",
-  "add x29, sp, #0", "\t.cfi_def_cfa 29, 80", "sub x16, sp, #64", "and sp, x16, #-64"]
+  "add x29, sp, #0", "\t.cfi_def_cfa 29, 80", "sub x16, sp, #64", "and sp, x16, #-64",
+  "ldr xzr, [sp]"]
 #guard leaveText realVa == ["add sp, x29, #0", "\t.cfi_def_cfa 31, 80", "ldr x19, [sp, #24]",
   "\t.cfi_restore 19", "ldp x29, x30, [sp], #80", "\t.cfi_restore 30", "\t.cfi_restore 29",
   "\t.cfi_def_cfa_offset 0", "ret"]
 
--- `realigned` with an empty body area: `x16 := sp` (`sub x16, sp, #0`).
-#guard (enterText realignedEmpty).drop 6 == ["sub x16, sp, #0", "and sp, x16, #-32"]
+-- `realigned` with an empty body area: `x16 := sp` (`sub x16, sp, #0`), then the probe at the
+-- realigned `sp`.
+#guard (enterText realignedEmpty).drop 6 == ["sub x16, sp, #0", "and sp, x16, #-32",
+  "ldr xzr, [sp]"]
 
 -- An early epilogue is bracketed by `.cfi_remember_state`/`.cfi_restore_state`.
 #guard lines (Frame.epilogue (ck fpBody) (last := false)) == ["\t.cfi_remember_state",
@@ -673,6 +683,8 @@ structure St where
   mem : List (Int × V) := []
   /-- Each realignment `and sp, x16, #m` run, as `(o, m)` with `x16 = E + o`. -/
   realigns : List (Int × Int) := []
+  /-- The address of each probe `ldr xzr, [sp, #o]` run, `E + o` or `B + o`. -/
+  probes : List V := []
   deriving Inhabited
 
 def St.get (s : St) (r : XReg) : V := s.regs.getD (num r) .junk
@@ -751,6 +763,10 @@ def exec (s : St) : Kraken.AArch64.Directive → Except String St
     | .LDR (.low (.reg a) _) (.addr addr) => do
       let (o, sp) ← spAccess s addr
       return { s.set a (s.load o) with sp }
+    | .LDR (.low .XZR _) (.addr { base := .low .SP _, off := .imm { imm, index := none } }) =>
+      match immOf imm with
+      | some o => return { s with probes := s.probes ++ [s.sp.add o] }
+      | none => throw "a symbolic probe offset"
     | .RET _ => return s
     | _ => throw s!"an unexpected instruction: {Kraken.AArch64.Print.directive (.instr ⟨.W64, op⟩)}"
   | d => throw s!"an unexpected directive: {Kraken.AArch64.Print.directive d}"
@@ -787,20 +803,42 @@ def rowProblems (row : Row) (s : St) : List String :=
     | none => if s.get (xregs.getD r .X0) == .entry r then none
       else some s!"x{r} (no rule) does not hold its entry value"
 
+/-- Run `prog` from `s`, calling `visit j u` before each directive `j` run (in state `u`): past
+each directive but a taken `cbnz`, which goes to its label. The final state, at the end. -/
+def runFrom (prog : List Kraken.AArch64.Directive) (s : St)
+    (visit : Nat → St → Except String Unit) : Except String St := do
+  let mut s := s
+  let mut j := 0
+  for _ in [0:fuel] do
+    if h : j < prog.length then
+      visit j s
+      match prog[j] with
+      | .instr ⟨.W64, .CBNZ r (.label l)⟩ => match readZr s r with
+        | .num 0 => j := j + 1
+        | .num _ => match prog.idxOf? (.label l) with
+          | some k => j := k
+          | none => throw s!"a branch to {l}, not in the code"
+        | _ => throw "a cbnz of a register that is not a known number"
+      | d => s ← exec s d; j := j + 1
+    else return s
+  throw "the code did not end"
+where
+  /-- At most this many directives are run: the largest probe loop runs `2 ^ 12` pages. -/
+  fuel : Nat := 2 ^ 16
+
 /-- Run a fragment from `s`, with the rows from `init`, checking the rows before every directive
-and, unless the fragment ends in a `ret` that leaves the function in the middle of it (`atEnd :=
-false`: the row there is for the code after the early epilogue), at the end. -/
+run and, unless the fragment ends in a `ret` that leaves the function in the middle of it
+(`atEnd := false`: the row there is for the code after the early epilogue), at the end. -/
 def runChecked (init : Row) (f : AArch64Asm.Fragment) (s : St) (atEnd : Bool := true) :
     Except String (St × Row) := do
   let n := f.prog.length
   let rows ← CfiRows.interp aCie init f.cfi n
-  let mut s := s
-  for j in [0:n+1] do
-    if j < n || atEnd then
-      match rowProblems rows[j]! s with
-      | [] => pure ()
-      | p :: _ => throw s!"before directive {j}: {p}"
-    if h : j < n then s ← exec s f.prog[j]
+  let check (j : Nat) (u : St) : Except String Unit :=
+    match rowProblems rows[j]! u with
+    | [] => pure ()
+    | p :: _ => throw s!"before directive {j}: {p}"
+  let s ← runFrom f.prog s check
+  if atEnd then check n s
   return (s, rows[n]!)
 where
   /-- The AArch64 CIE: CFA = `sp + 0`, every register unchanged. -/
@@ -849,20 +887,20 @@ def enterProblems (cfg : FrameConfig) (en : AArch64Asm.Fragment) :
   if let some f := g.fpToCfa then
     unless s.get .X29 == .ptr (-(f : Int)) do throw "x29 in the body"
   unless s.mem.all fun (o, _) => -(g.N : Int) ≤ o && o < 0 do throw "a write outside the frame"
+  unless s.probes.all fun | .ptr o => -(g.N : Int) ≤ o && o < 0 | .rel o => 0 ≤ o | _ => false do
+    throw "a probe outside the frame"
   unless (changed {} s).all (en.clobbers.xregs.contains ·) do throw "the prologue's clobbers"
   return (s, bodyRow)
 
-/-- **`sp` is at `E` only at the code's ends**: before each directive of `prog` from `s`, `sp`
-is the entry `sp` exactly when `atE j` says so. In a frame with a record, a recursive activation,
-entered at the caller's `B`, is at that `sp` only at its entry and at its epilogues' `ret`s,
-the instructions whose row is the CIE's (`Frame.cieIdx`, `rowClasses`), where `Frame.OwnState`
-exempts a state that unwinds there to the call site (`Frame.NestedAt`). -/
+/-- **`sp` is at `E` only at the code's ends**: before each directive of `prog` run from `s`,
+`sp` is the entry `sp` exactly when `atE j` says so. In a frame with a record, a recursive
+activation, entered at the caller's `B`, is at that `sp` only at its entry and at its epilogues'
+`ret`s, the instructions whose row is the CIE's (`Frame.cieIdx`, `rowClasses`), where
+`Frame.OwnState` exempts a state that unwinds there to the call site (`Frame.NestedAt`). -/
 def spAtE (prog : List Kraken.AArch64.Directive) (s : St) (atE : Nat → Bool) :
     Except String Unit := do
-  let mut u := s
-  for h : j in [0:prog.length] do
+  let _ ← runFrom prog s fun j u => do
     unless (u.sp == .ptr 0) == atE j do throw s!"sp at E before directive {j}: {atE j}"
-    u ← exec u prog[j]
   pure ()
 
 /-- An item as text, for comparing emitted items: instructions printed, labels and CFI named. -/
@@ -885,13 +923,13 @@ row has not changed at yet, where `runChecked` checks it); and in a frame with a
 the entry and the two `ret`s, the instructions where `spAtE` finds `sp` at `E`. -/
 def rowClasses (c : Frame.CheckedFrameConfig) : Except String Unit := do
   let g := geometry c.cfg
-  let f := Frame.fnFrag c rowParts
+  let f := Frame.fnFrag c rowParts (probeLabel "f")
   let items ← Frame.function c.cfg "f" rowParts
   let expect : List AArch64Asm.Item :=
     [Item.kraken (A := aarch64) (.label "f"), .cfi .startproc] ++ f.items ++ [.cfi .endproc]
   unless items.map itemKey == expect.map itemKey do
     throw "fnFrag is not the emitted function"
-  unless f.prog == Frame.fnProg c rowParts do throw "fnFrag's code"
+  unless f.prog == Frame.fnProg c "f" rowParts do throw "fnFrag's code"
   let n := f.prog.length
   let rows ← CfiRows.interp aCie aCie f.cfi n
   let b := f.cfiBuckets
@@ -1088,7 +1126,7 @@ def dests : Kraken.AArch64.Directive → Option (List XReg × Bool)
     | .STP _ _ a | .STR _ a => some ([], wb a)
     | .LDP a b addr => some (zrDest a ++ zrDest b, wb addr)
     | .LDR a (.addr addr) => some (zrDest a, wb addr)
-    | .RET _ => some ([], false)
+    | .RET _ | .CBNZ _ _ => some ([], false)
     | _ => none
   | _ => none
 
@@ -1105,7 +1143,7 @@ def publicFrags (cfg : FrameConfig) : List AArch64Asm.Fragment :=
   let g := geometry cfg
   [g.saveProg, g.gpSaveProg, g.reloadProg, g.enterFrag, g.leaveFrag, g.enter, g.leave,
    g.epilogueFrag, g.epilogueFrag (last := false)] ++
-  (g.prologue.zipIdx.map fun (s, k) => g.enterStep k s) ++
+  (g.prologue.zipIdx.map fun (s, k) => g.enterStep defaultProbeLabel k s) ++
   (g.epilogue.zipIdx.map fun (s, k) => g.leaveStep k s) ++
   match cfg.checked with
   | .ok c => [Frame.enter c, Frame.leave c, Frame.epilogue c, Frame.epilogue c (last := false)]
@@ -1272,11 +1310,11 @@ def blTo (t : ConstExpr) : Kraken.AArch64.Directive := ins (.BL t)
 -- Codex's example: in a non-leaf `twoStep` frame without a frame pointer, `bl .Lbody-4` calls
 -- the prologue's last instruction with `sp` already lowered. Refused, as is any target that is
 -- not exactly a label.
-#guard twoBig.shape == .twoStep && twoBig.leaf == false && twoBig.fp == false
+#guard outOnly.shape == .twoStep && outOnly.leaf == false && outOnly.fp == false
 #guard [ConstExpr.sub (lbl ".Lbody") (.int64 4), .add (lbl ".Lbody") (.int64 4),
     .add (lbl "ext") (.int64 0), .int64 0, .before_current_instruction,
     .sub .after_current_instruction (.int64 8)].all fun t =>
-  [twoBig, callerLocal, fpBody].all fun cfg => refused cfg [code [.label ".Lbody", blTo t, nop]]
+  [outOnly, callerLocal, fpBody].all fun cfg => refused cfg [code [.label ".Lbody", blTo t, nop]]
 -- A label of the body: `.L` ones (another part's too, and a `CodeModel.call` skip label), and
 -- a non-`.L` one.
 #guard [callerLocal, twoBig, twoFp].all fun cfg =>
@@ -1323,6 +1361,45 @@ where
 
 #guard framesProgram.sections.all (·.items.length > 0)
 #guard cms.all fun cm => (AArch64Asm.check { codeModel := cm } framesProgram) matches .ok _
+
+/-! ### Stack probes (milestone 21, step 21.3) -/
+
+-- The body area's descent at the boundaries: no probe below 1 KiB (the caller's guard), page
+-- pieces each followed by a probe up to 64 KiB, the counted loop from 64 KiB on.
+#guard descentSteps 1008 == [.down 1008]
+#guard descentSteps 1024 == [.down 1024, .probe]
+#guard descentSteps 4096 == [.down 4096, .probe]
+#guard descentSteps 4112 == [.down 4096, .probe, .down 16, .probe]
+#guard descentSteps 65520 ==
+  ((List.replicate 15 [Step.down 4096, .probe]).flatten ++ [.down 4080, .probe])
+#guard descentSteps 65536 == [.probeLoop 16]
+#guard descentSteps 70000 == [.probeLoop 17, .down 368, .probe]
+#guard descentSteps (2 ^ 31 - 16) == [.probeLoop (2 ^ 19 - 1), .down 4080, .probe]
+-- A body area of 64 KiB or more forces a frame pointer, so a record, in a leaf too.
+#guard ({ leaf := true, slots := [{ size := 0x10000 }] } : FrameConfig).fp &&
+  !({ leaf := true, slots := [{ size := 0xfff0 }] } : FrameConfig).fp
+-- So its body may not write `x29`.
+#guard x29Writes.all fun d => [big, twoBig].all (refused · [code [d]])
+
+-- The loop's label: `.Lprobe.` and the name when that is plain, else the name's UTF-8 bytes in
+-- hex; always a plain name.
+#guard probeLabel "f" == ".Lprobe.f" && probeLabel "a b" == ".Lprobe$612062"
+#guard ["f", "a b", "g.h", "\"q\""].all fun n => Names.isPlain (probeLabel n)
+-- The prefix is reserved: a function named with it, a body that defines a label with it, and a
+-- call to one are refused.
+#guard (Frame.function {} ".Lprobe.f" [code [nop]]) matches .error _
+#guard refused {} [code [.label ".Lprobe.x", nop]] &&
+  refused {} [.dispatch { prog := [ins (.BR (.low (.reg .X9) .W64))] } [".Lprobe"],
+    code [.label ".Lprobe", nop]] &&
+  refused {} [code [ins (.BL (lbl ".Lprobe.f"))]]
+-- Two looping functions of one unit have different loop labels.
+#guard match Frame.function big "f" [code [nop]], Frame.function big "g" [code [nop]] with
+  | .ok a, .ok b =>
+    let defs := fun (is : List AArch64Asm.Item) => is.filterMap fun
+      | .kraken (.label l) => some l
+      | _ => none
+    defs a == ["f", ".Lprobe.f"] && defs b == ["g", ".Lprobe.g"]
+  | _, _ => false
 
 end Code
 

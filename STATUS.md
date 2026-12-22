@@ -2634,7 +2634,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harness done (19.9: `tests/aarch64/pic-harness.sh`; thread-local data since 20.12); the TLS harness (20.12: `tests/aarch64/tls/run.sh`) |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions (`AdrpFits`, `Prel32Fits`, `relTable`) and stepping lemmas done (19.1: `AArch64Asm.Linked`, `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result`) |
-| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`), and their proofs (19.10–19.16: `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned`), every shape, realignment included, which x86-64's proofs of static and dynamic frames do not cover; the frames harness (17.8: `tests/aarch64/frames/`); the layout of protected and dynamic frames (21.2: the canary, no `onePush`, the outgoing area's room). The saves of `d8`–`d15`: 18; stack-clash probes, the dynamic area's and the stack protector's code, `alloca`: 21 |
+| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`), and their proofs (19.10–19.16: `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned`), every shape, realignment included, which x86-64's proofs of static and dynamic frames do not cover; the frames harness (17.8: `tests/aarch64/frames/`); the layout of protected and dynamic frames (21.2: the canary, no `onePush`, the outgoing area's room); stack probes of static and realigned frames, the probe loop and the frame pointer forced at 64 KiB (21.3). The saves of `d8`–`d15`: 18; the dynamic area's probes and code, the stack protector's code, `alloca`: 21 |
 | The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | done for integer, pointer and non-HFA composite arguments and results: `Signature` and the AAPCS64 type layout (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the classifier (17.6: `AArch64Asm.Call.Classify`, `Properties`, every passing row of the probe tables checked); `va_start` (17.7: `AArch64Asm.Call.Varargs`, the `va` rows checked; its contract stated in 17.5 and proved in 19.13, where x86-64 has no execution theorem for `va_start`); the calls and varargs harness with the acceptance test (17.9: `tests/aarch64/calls-harness.sh`). HFAs, floating-point arguments and results and the FP/SIMD save area: 18 |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | done, each with its proof: `Block.copy`/`set` (19.4, 19.5: `AArch64Asm.Block.Code` and `AArch64Asm.Block.Spec`, returning a plain `Fragment` where x86-64's return the `Verified` one, tied by `copy_eq_ok`/`set_eq_ok`); `Jump.table`/`tableChecked` (19.7: `AArch64Asm.Jump.Table`, a `br` dispatch in a frame body as `Frame.FnPart.dispatch`, `bti j` landing pads checked by `AArch64Asm.Program.LandingPads`); the builtins `bswap`, `clz`, `ctz`, `trap`, `Select.gpr`/`csel` and the AArch64-only `Const.movImm` (19.2: `AArch64Asm.Builtin`, `Select`, `Const.MovImm`) |
@@ -2697,6 +2697,42 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **Stack probes for static and realigned AArch64 frames (milestone 21, step 21.3).** Breaking
+  for AArch64 frame code of 1 KiB or more and every realigned frame, and for the statements
+  below; no contract changes its pre- or postcondition.
+  - Every descent of the body area of 1 KiB or more ends with a probe `ldr xzr, [sp]` at the new
+    `sp`, no two touches are more than 4 KiB apart (`descentSteps`: page pieces, each probed,
+    below 64 KiB; from 64 KiB the counted loop `movz x16, #q; lbl: sub sp, sp, #1, lsl #12;
+    ldr xzr, [sp]; sub x16, x16, #1; cbnz x16, lbl`), and every realigned prologue ends with a
+    probe of the realigned `sp`. A recordless frame whose save area has padding and whose body
+    area is 1 KiB or more probes `E − P` after the saves. Frames with a body area below 1 KiB,
+    and their x86-64 counterparts, are unchanged.
+  - A body area of 64 KiB or more forces a frame pointer, so a record (`fp_spec` gains
+    `2^16 ≤ A_b`): a leaf that was `noRecord` becomes `twoStep`, its `P` grows by 16 (so the
+    largest accepted recordless body area drops by 16), its prologue writes `x29`, and **a body
+    of 64 KiB or more that writes `x29` is refused**. The loop runs under the `x29`-based CFA, so
+    it carries no CFI.
+  - The loop's label is `probeLabel name` (`.Lprobe.` and the function's name, or the name's
+    UTF-8 bytes in hex when that is not plain). `Frame.function` refuses a function named with
+    the reserved prefix `.Lprobe`, a body that defines such a label and a call to one.
+  - Changed statements: `fnProg c name parts` and `fnFrag c parts lbl` take the label's source,
+    so `FunctionContract`, `FunctionContractP` and `FunctionContractPK` read
+    `LinkedAs (fnProg c name parts) fl`, and `fnFrag_prog`, `fnProg_linked`, `exit_split`,
+    `FnSegments.states` follow; `EnterContract c`, `enterVerified`, `enterProgressing` and
+    `enterAt` quantify over (or take) the label; `enter_length`, `enter_cfi`, `fnFrag_length`
+    and `fnFrag_cfi` say nothing else depends on it. The prologue's states are indexed by
+    executed instruction: `FnSegmentsBy`'s prologue count is `enterSteps c`, `ProStateAt` is at
+    `proPc c n` for `n < enterSteps c`, and `enter_states` gives `tr.length ≤ enterSteps c` and
+    `u.pc = addrOf (i + proPc c tr.length)` (`enterSteps_of_noLoop`, `proPcs_of_noLoop`: the old
+    indices without a loop). `ReturnsOnce.of_frame` takes the entry's room and
+    `AAPCS64.Call` (a looping prologue does not fall through; its states come from its run,
+    `enter_at`, `enter_count`). Removed: `enter_falls`, `Geometry.enterProg_falls` and
+    `Reach.falls_count`; `stepProg_falls` takes a no-loop premise.
+  - Tests: `tests/A64FrameTests.lean` (the changed code, the descent at its boundaries, the label,
+    the refusals; the symbolic execution follows the loop), `tests/A64FrameStateTests.lean`
+    (`twoLoop_pro`: the loop's states at every executed step), `tests/A64VarargsTests.lean`
+    (`manySlots`, 3.2 MB, now `twoStep` with its CFA on `x29`), and `check_cfi.py`'s
+    counted-loop summary with its self-tests.
 - **The AArch64 frame layout of protected and dynamic frames (milestone 21, step 21.2).**
   Breaking for AArch64 frame layouts and for six layout statements (`shape_spec`, `shape_onePush`,
   `shape_twoStep`, `placement_def`, `placement_eq`, `bodyEnd_def`; `shapeOf` also takes
@@ -2721,7 +2757,7 @@ this library at `076f3f98` (the milestone-13 split):
     with over-aligned slots and of `alloca` without a dynamic area (`checkLayout_spec`);
     `check` is it behind the refusals of the dynamic area, `alloca` and the stack protector,
     whose code comes in 21.5a and 21.7 (`check_static` is unchanged, `valid_layoutValid`).
-  - Not here: the frame pointer forced at a 64 KiB body area (with 21.3's probe loop), the
+  - Not here: the frame pointer forced at a 64 KiB body area (21.3, above), the
     `FnOptions` fields (with the steps that emit them), mark slots (21.4).
   - Tests: `tests/A64FrameTests.lean` (instances of the protected, realigned, dynamic and
     `outPad` layouts; the `many` guard's first local at 53344) and `tests/A64VarargsTests.lean`

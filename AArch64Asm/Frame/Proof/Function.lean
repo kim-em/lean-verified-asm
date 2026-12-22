@@ -16,7 +16,7 @@ statement is proved as it stands.
 
 The run, from the entry state `t` at the function's first instruction:
 * **the linked code** (`fnProg_linked`): the frame code (the prologue, every epilogue, the `ret`s)
-  holds no `bl`, so linking leaves it unchanged (`LinkedAs.eq_of_safe`), and `fl` is the prologue,
+  holds no `bl`, so linking leaves it unchanged (`LinkedAs.eq_of_safeIn`), and `fl` is the prologue,
   a linked body `bfl` (`LinkedAs (bodyProg c parts) bfl`) and the final epilogue. Each early
   epilogue of the body is in `bfl` at its own index (`exit_split`, from `exitsFrom_mem`).
 * **the prologue**, `enter_correct` (`EnterContract`), on the prologue as the part of the unit it
@@ -67,26 +67,33 @@ theorem LinkedAs.split : ∀ {p q r : Code}, LinkedAs (p ++ q) r →
     exact ⟨d' :: r₁, r₂, by rw [he]; rfl, ⟨hd, h₁⟩, h₂⟩
 
 /-- **Code without calls is unchanged by linking**: only a `bl sym` may be linked to another
-directive, and frame-safe code holds none. -/
-theorem LinkedAs.eq_of_safe : ∀ {p q : Code}, LinkedAs p q → p.all frameSafe = true → q = p
+directive, and frame-safe code holds none (the prologue's, branching to its probe loop's label
+`lbl`, too). -/
+theorem LinkedAs.eq_of_safeIn {lbl : Kraken.Label} :
+    ∀ {p q : Code}, LinkedAs p q → p.all (frameSafeIn lbl) = true → q = p
   | [], [], _, _ => rfl
   | d :: _, d' :: _, ⟨hd, h⟩, hs => by
     simp only [List.all_cons, Bool.and_eq_true] at hs
-    rw [LinkedAs.eq_of_safe h hs.2]
+    rw [LinkedAs.eq_of_safeIn h hs.2]
     rcases hd with hd | ⟨sym, off, hbl, -⟩
     · rw [hd]
     · simp only [Link.Seq.bl, List.cons.injEq, and_true] at hbl
       subst hbl
-      simp [frameSafe, isCall] at hs
+      simp [frameSafeIn, isCall] at hs
+
+theorem LinkedAs.eq_of_safe {p q : Code} (h : LinkedAs p q) (hs : p.all frameSafe = true) :
+    q = p :=
+  LinkedAs.eq_of_safeIn (lbl := defaultProbeLabel) h (all_safeIn_of_safe hs)
 
 /-- The linked code of a function is the prologue, a linked body and the final epilogue. -/
-theorem fnProg_linked {c : CheckedFrameConfig} {parts : List FnPart} {fl : Code}
-    (h : LinkedAs (fnProg c parts) fl) :
-    ∃ bfl, fl = (enter c).prog ++ (bfl ++ (epilogue c).prog) ∧ LinkedAs (bodyProg c parts) bfl := by
+theorem fnProg_linked {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
+    {fl : Code} (h : LinkedAs (fnProg c name parts) fl) :
+    ∃ bfl, fl = (enter c (probeLabel name)).prog ++ (bfl ++ (epilogue c).prog) ∧
+      LinkedAs (bodyProg c parts) bfl := by
   obtain ⟨r₁, r₂, rfl, h₁, h₂⟩ := LinkedAs.split h
   obtain ⟨b, e, rfl, hb, he⟩ := LinkedAs.split h₂
-  rw [LinkedAs.eq_of_safe h₁ (geometry c.cfg).enterProg_safe,
-    LinkedAs.eq_of_safe he ((geometry c.cfg).epilogueFrag_safe true)]
+  rw [LinkedAs.eq_of_safeIn h₁ ((geometry c.cfg).enterProg_safeIn (probeLabel name)),
+    LinkedAs.eq_of_safe he ((geometry c.cfg).epilogueFrag_safe (geometry_epilogue_noLoop c) true)]
   exact ⟨b, rfl, hb⟩
 
 /-- **Where the epilogues are**: an index of `exitsFrom c k parts` is the end of the body, or the
@@ -123,21 +130,25 @@ theorem exitsFrom_mem (c : CheckedFrameConfig) (parts : List FnPart) : ∀ {k j 
 /-- **An epilogue in the linked function**: at each exit `j`, the linked function `fl`, in its
 unit, holds the epilogue (`leave` and `ret`) from index `before.length + |enter| + j`. -/
 theorem exit_split {c : CheckedFrameConfig} {parts : List FnPart} {before after bfl : Code}
-    (hb : LinkedAs (bodyProg c parts) bfl) {j : Nat} (hj : j ∈ exits c parts) :
-    ∃ A C, before ++ (((enter c).prog ++ (bfl ++ (epilogue c).prog)) ++ after) =
+    {lbl : Kraken.Label} (hb : LinkedAs (bodyProg c parts) bfl) {j : Nat}
+    (hj : j ∈ exits c parts) :
+    ∃ A C, before ++ (((enter c lbl).prog ++ (bfl ++ (epilogue c).prog)) ++ after) =
         A ++ ((leave c).prog ++ ([retInstr] ++ C)) ∧
       A.length = before.length + (enter c).prog.length + j := by
+  have hlen : (enter c lbl).prog.length = (enter c).prog.length :=
+    (geometry c.cfg).enterProg_length lbl defaultProbeLabel
   rcases exitsFrom_mem c parts hj with h | ⟨pre, post, he, hj⟩
-  · refine ⟨before ++ ((enter c).prog ++ bfl), after, ?_, ?_⟩
+  · refine ⟨before ++ ((enter c lbl).prog ++ bfl), after, ?_, ?_⟩
     · simp [epilogue_prog]
-    · simp [h, ← LinkedAs.length_eq hb, Nat.add_assoc]
+    · simp [h, ← LinkedAs.length_eq hb, Nat.add_assoc, hlen]
   · rw [he] at hb
     obtain ⟨b₁, b₂, rfl, h₁, h₂⟩ := LinkedAs.split hb
     obtain ⟨b₃, b₄, rfl, h₃, -⟩ := LinkedAs.split h₂
-    rw [LinkedAs.eq_of_safe h₃ ((geometry c.cfg).epilogueFrag_safe false)]
-    refine ⟨before ++ ((enter c).prog ++ b₁), b₄ ++ ((epilogue c).prog ++ after), ?_, ?_⟩
+    rw [LinkedAs.eq_of_safe h₃
+      ((geometry c.cfg).epilogueFrag_safe (geometry_epilogue_noLoop c) false)]
+    refine ⟨before ++ ((enter c lbl).prog ++ b₁), b₄ ++ ((epilogue c).prog ++ after), ?_, ?_⟩
     · simp [epilogue_prog]
-    · simp [hj, ← LinkedAs.length_eq h₁, Nat.add_assoc]
+    · simp [hj, ← LinkedAs.length_eq h₁, Nat.add_assoc, hlen]
 
 /-! ## Runs of a part of the unit, linked -/
 
@@ -248,10 +259,12 @@ theorem function_correct (c : CheckedFrameConfig) (parts : List FnPart) :
     _hok hlink _hvalid hd hQ hroom hbody hcall
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
   -- The prologue, at `before.length`.
-  obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before) (p := (enter c).prog)
+  obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before) (p := (enter c (probeLabel name)).prog)
     (C := bfl ++ (epilogue c).prog ++ after) (by simp [W])
-  have hpro := run_of_fragmentSpec hle (enter_closed c) (enter_resolverFree c) Rs
-    (enter_correct c e R ra t hroom hcall) (rfl : t = t)
+  have hpro := run_of_fragmentSpec hle (enter_closed c _) (enter_resolverFree c _) Rs
+    (enter_correct c (probeLabel name) e R ra t hroom hcall) (rfl : t = t)
+  rw [show (enter c (probeLabel name)).prog.length = (enter c).prog.length from
+    (geometry c.cfg).enterProg_length _ _] at hpro
   refine eventually_trans _ _ _ _ hpro ?_
   rintro ⟨s, pc⟩ ⟨hpc, hinv, hargs, -, -⟩
   dsimp only at hpc hinv hargs
@@ -274,7 +287,8 @@ theorem function_correct (c : CheckedFrameConfig) (parts : List FnPart) :
   -- Its `ret`, to `x30 = ra`.
   have hk : W[before.length + (enter c).prog.length + j + (leave c).prog.length]? =
       some retInstr := by
-    show (before ++ (((enter c).prog ++ (bfl ++ (epilogue c).prog)) ++ after))[_]? = _
+    show (before ++ (((enter c (probeLabel name)).prog ++ (bfl ++ (epilogue c).prog)) ++
+      after))[_]? = _
     rw [hW, ← hA, List.getElem?_append_right (by omega), Nat.add_sub_cancel_left]
     simp
   refine ret_step Rs hk hal ⟨?_, hal, ⟨hsp', hsaved, hm⟩,

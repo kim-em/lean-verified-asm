@@ -10,12 +10,15 @@ public import AArch64Asm.Effect
 /-!
 # The frame code falls through
 
-Milestone 20, step 20.14b: every instruction of the prologue and of the epilogue (without
-`ret`) continues only to the next instruction, whatever the state (`fallsB`, `enter_falls`,
-`leave_falls`). So a raw run of either, placed in a unit, is at the `k`-th address after `k`
-transitions (`Reach.falls`), and visits each of its addresses once. `ReturnsOnce.of_frame`
-uses it to exclude a return to the epilogue's first instruction, a recursive call's
-continuation in `bl f` followed by an epilogue, after the epilogue's first state.
+Milestone 20, step 20.14b: every instruction of the epilogue (without `ret`) continues only to
+the next instruction, whatever the state (`fallsB`, `leave_falls`), and so does every step's code
+but the probe loop's (`stepProg_falls`; milestone 21, step 21.3: the loop's `cbnz` branches back,
+so a looping prologue does not fall through, and its states come from its executed-step chain,
+`enter_states`). So a raw run of fall-through code, placed in a unit, is at the `k`-th address
+after `k` transitions (`Reach.falls`), and visits each of its addresses once.
+`ReturnsOnce.of_frame` uses it to exclude a return to the epilogue's first instruction, a
+recursive call's continuation in `bl f` followed by an epilogue, after the epilogue's first
+state.
 
 * `Nexts P t`: every resolution of `t` that reaches a next state reaches one satisfying `P`
   (rejections are allowed). It is closed under the effect constructors and under the semantics'
@@ -223,8 +226,12 @@ theorem addSp_falls (a : Adjust) : (addSp a).all fallsB = true := by
   · split <;> rfl
   · rfl
 
-theorem stepProg_falls (st : Step) : (stepProg st).all fallsB = true := by
+/-- A step's code falls through, but for the probe loop's (its `cbnz` branches back). -/
+theorem stepProg_falls (lbl : Kraken.Label) {st : Step} (hl : st.isLoop = false) :
+    (stepProg lbl st).all fallsB = true := by
   cases st with
+  | probeLoop q => simp [Step.isLoop] at hl
+  | probe => rfl
   | pushRecord n => rfl
   | popRecord n => rfl
   | down n => exact subSp_falls _
@@ -256,30 +263,25 @@ theorem reloadsProg_falls (depth : Nat) :
     rw [reloadsProg_cons₂, List.all_append, reloadsProg_falls depth rest]
     rfl
 
-theorem flatMap_stepProg_falls (l : List Step) : (l.flatMap stepProg).all fallsB = true := by
+theorem flatMap_stepProg_falls (lbl : Kraken.Label) {l : List Step}
+    (hl : ∀ st ∈ l, st.isLoop = false) : (l.flatMap (stepProg lbl)).all fallsB = true := by
   simp only [List.all_flatMap, List.all_eq_true]
-  exact fun st _ => List.all_eq_true.mp (stepProg_falls st)
+  exact fun st h => List.all_eq_true.mp (stepProg_falls lbl (hl st h))
 
-theorem Geometry.enterProg_falls (g : Geometry) : g.enterProg.all fallsB = true := by
-  rw [g.enterProg_eq]
-  split <;> simp only [List.all_append, stepProg_falls, flatMap_stepProg_falls,
-    Geometry.saveProg, Geometry.gpSaveProg] <;> rw [storesProg_falls, storesProg_falls] <;> rfl
-
-theorem Geometry.leaveProg_falls (g : Geometry) : g.leaveProg.all fallsB = true := by
+theorem Geometry.leaveProg_falls (g : Geometry) (hl : ∀ st ∈ g.epilogue, st.isLoop = false) :
+    g.leaveProg.all fallsB = true := by
   rcases List.eq_nil_or_concat g.epilogue with h | ⟨init, last, h⟩
   · rw [g.leaveProg_eq_nil h]; exact reloadsProg_falls _ _
   · rw [List.concat_eq_append] at h
+    rw [h] at hl
     rw [g.leaveProg_eq_snoc h]
-    simp only [List.all_append, stepProg_falls, flatMap_stepProg_falls, Geometry.reloadProg]
+    have hi := flatMap_stepProg_falls defaultProbeLabel (l := init) fun st h => hl st (by simp [h])
+    simp only [List.all_append, stepProg_falls _ (hl last (by simp)), hi, Geometry.reloadProg]
     rw [reloadsProg_falls]; rfl
-
-/-- **The prologue falls through.** -/
-theorem enter_falls (c : CheckedFrameConfig) : (enter c).prog.all fallsB = true :=
-  (geometry c.cfg).enterProg_falls
 
 /-- **The epilogue (without `ret`) falls through.** -/
 theorem leave_falls (c : CheckedFrameConfig) : (leave c).prog.all fallsB = true :=
-  (geometry c.cfg).leaveProg_falls
+  (geometry c.cfg).leaveProg_falls (geometry_epilogue_noLoop c)
 
 /-! ## Runs of fall-through code -/
 
@@ -298,12 +300,15 @@ theorem addrOf_ne_of_pos {W : Code} [l : WellFormedLayout W] {i n : Nat} {d : Di
   omega
 
 /-- An instruction has positive size. -/
+theorem size_pos_of_instr {W : Code} [l : WellFormedLayout W] {i : Nat} {ins}
+    (hd : W[i]? = some (.instr ins)) : 0 < l.size i := by
+  simp only [Kraken.Layout.size, hd]
+  exact l.instrSize_pos i
+
 theorem size_pos_of_fallsB {W : Code} [l : WellFormedLayout W] {i : Nat} {d : Directive}
     (hd : W[i]? = some d) (hf : fallsB d = true) : 0 < l.size i := by
   cases d with
-  | instr ins =>
-    simp only [Kraken.Layout.size, hd]
-    exact l.instrSize_pos i
+  | instr ins => exact size_pos_of_instr hd
   | _ => simp [fallsB] at hf
 
 /-- **A raw run of fall-through code is at its `n`-th address after `n` transitions**: with code

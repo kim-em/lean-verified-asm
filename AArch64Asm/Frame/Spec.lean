@@ -522,15 +522,16 @@ def AfterLeave (cfg : FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
 /-- **The prologue's contract** (proved: `enter_correct`, in `AArch64Asm.Frame.Proof.Enter`): from the entry state `t`, with
 `AAPCS64.Call (stackNeed cfg e t) R ra t` and room for the frame, the prologue runs aligned to
 its end in `FrameInv`, with the arguments unchanged (`enterClobbers` is disjoint from `x0`–`x8`),
-`sp` aligned, and only `enterClobbers` changed. -/
+`sp` aligned, and only `enterClobbers` changed; for every label `lbl` of its probe loop (a
+prologue of 64 KiB or more loops). -/
 def EnterContract (c : CheckedFrameConfig) : Prop :=
-  ∀ [WellFormedLayout (enter c).prog] (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
-    (t : MachineData),
+  ∀ (lbl : Kraken.Label) [WellFormedLayout (enter c lbl).prog] (e : Nat) (R : Mem 64 → Prop)
+    (ra : Int64) (t : MachineData),
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat →
     AAPCS64.Call (stackNeed c.cfg e t) R ra t →
-    Kraken.FragmentSpec alignedStep (enter c).prog (fun s => s = t)
+    Kraken.FragmentSpec alignedStep (enter c lbl).prog (fun s => s = t)
       (fun _ s => FrameInv c.cfg e R ra t s ∧ SameArgs t s ∧ SpAligned s ∧
-        (enter c).clobbers.Agree t s)
+        (enter c lbl).clobbers.Agree t s)
 
 /-- **The epilogue leaves memory as it was** (proved: `leave_preservesMem`): its final memory equals its initial
 memory, so the rest of memory, and a result predicate over it (an `x8` buffer), survive. This
@@ -598,10 +599,11 @@ def dispatchBrsFrom (c : CheckedFrameConfig) : Nat → List FnPart → List (Nat
 def dispatchBrs (c : CheckedFrameConfig) (parts : List FnPart) : List (Nat × List Kraken.Label) :=
   dispatchBrsFrom c 0 parts
 
-/-- The code of a function, as `Frame.function` emits it (its label and CFI aside): the
-prologue, the body (`bodyProg`) and the final epilogue with its `ret`. -/
-def fnProg (c : CheckedFrameConfig) (parts : List FnPart) : Code :=
-  (enter c).prog ++ (bodyProg c parts ++ (epilogue c).prog)
+/-- The code of the function `name`, as `Frame.function` emits it (its label and CFI aside): the
+prologue (its probe loop's label `probeLabel name`), the body (`bodyProg`) and the final
+epilogue with its `ret`. -/
+def fnProg (c : CheckedFrameConfig) (name : String) (parts : List FnPart) : Code :=
+  (enter c (probeLabel name)).prog ++ (bodyProg c parts ++ (epilogue c).prog)
 
 /-- A body part's fragment, with its CFI (a part `Frame.function` accepts has none), and for an
 `earlyReturn` the early epilogue `early`. -/
@@ -618,10 +620,13 @@ def bodyFrags (c : CheckedFrameConfig) (parts : List FnPart) : List Fragment :=
 
 /-- **The function as a fragment**: the prologue, the body and the final epilogue, with the CFI
 `Frame.function` emits between them (`.cfi_startproc` and `.cfi_endproc` aside), assembled in
-one pass (`concat`: each fragment's CFI shifted once). Its code is `fnProg c parts`
-(`fnFrag_prog`). -/
-def fnFrag (c : CheckedFrameConfig) (parts : List FnPart) : Fragment :=
-  concat (enter c :: (bodyFrags c parts ++ [epilogue c]))
+one pass (`concat`: each fragment's CFI shifted once), with `lbl` the label of the prologue's
+probe loop. Its code is `fnProg c name parts` for `lbl = probeLabel name` (`fnFrag_prog`); its
+CFI and length do not depend on `lbl` (`fnFrag_cfi`, `fnFrag_length`), so the unwind rows are
+read from `fnFrag c parts` at the default label. -/
+def fnFrag (c : CheckedFrameConfig) (parts : List FnPart)
+    (lbl : Kraken.Label := defaultProbeLabel) : Fragment :=
+  concat (enter c lbl :: (bodyFrags c parts ++ [epilogue c]))
 
 theorem bodyFrags_prog (c : CheckedFrameConfig) :
     ∀ parts, (bodyFrags c parts).flatMap (·.prog) = bodyProg c parts
@@ -631,8 +636,8 @@ theorem bodyFrags_prog (c : CheckedFrameConfig) :
     simp only [bodyFrags, List.map_cons, List.flatMap_cons] at ih ⊢
     rw [ih]; rfl
 
-theorem fnFrag_prog (c : CheckedFrameConfig) (parts : List FnPart) :
-    (fnFrag c parts).prog = fnProg c parts := by
+theorem fnFrag_prog (c : CheckedFrameConfig) (name : String) (parts : List FnPart) :
+    (fnFrag c parts (probeLabel name)).prog = fnProg c name parts := by
   rw [fnFrag, concat_prog, List.flatMap_cons, List.flatMap_append, bodyFrags_prog]
   simp [fnProg]
 
@@ -751,8 +756,9 @@ def fragRows (f : Fragment) : Array UnwindRow :=
 def fnRows (c : CheckedFrameConfig) (parts : List FnPart) : Array UnwindRow :=
   fragRows (fnFrag c parts)
 
-/-- The instructions of `fnProg c parts` whose row is `ok`'s, in one pass over the assembled
-function (`fnFrag`, built once: its code is `fnProg c parts`, `fnFrag_prog`) and its rows. -/
+/-- The instructions of `fnProg c name parts` whose row is `ok`'s, in one pass over the assembled
+function (`fnFrag`, built once: its code is `fnProg c name parts` but for the loop's label,
+`fnFrag_prog`, `fnFrag_length`) and its rows. -/
 def idxWhere (c : CheckedFrameConfig) (parts : List FnPart) (ok : UnwindRow → Bool) : List Nat :=
   let f := fnFrag c parts
   let p := f.prog.toArray
@@ -760,13 +766,13 @@ def idxWhere (c : CheckedFrameConfig) (parts : List FnPart) (ok : UnwindRow → 
   (List.range p.size).filter fun j =>
     (match p[j]? with | some (.instr _) => true | _ => false) && ok (rows[j]?.getD cieRow)
 
-/-- The instructions of `fnProg c parts` whose row is the body's (`bodyRow`): the body's, each
+/-- The instructions of `fnProg c name parts` whose row is the body's (`bodyRow`): the body's, each
 epilogue's first, and in a frame without a stack, all of them. -/
 def bodyIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
   let br := bodyRow c
   idxWhere c parts (· == br)
 
-/-- The instructions of `fnProg c parts` whose row is the CIE's but not the body's: in a frame
+/-- The instructions of `fnProg c name parts` whose row is the CIE's but not the body's: in a frame
 with a record, the entry and each epilogue's `ret`. -/
 def cieIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
   let br := bodyRow c
@@ -800,9 +806,9 @@ instance (W : Code) [Kraken.Layout W] (start : Nat) (js : List Nat) (pc : Int64)
     Decidable (atIdx W start js pc) :=
   decidable_of_iff _ mem_idxAddrs
 
-/-- **The function's code**, linked in `W` from index `start`: every address of `fnProg c parts`,
-counted from the assembled function (`fnFrag`, whose code it is: `fnFrag_prog`), not by a
-traversal of `bodyProg`. -/
+/-- **The function's code**, linked in `W` from index `start`: every address of
+`fnProg c name parts`, counted from the assembled function (`fnFrag`, whose code it is but for
+the loop's label: `fnFrag_prog`, `fnFrag_length`), not by a traversal of `bodyProg`. -/
 def fnCode (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Kraken.Layout W]
     (start : Nat) : Int64 → Prop :=
   atIdx W start (List.range (fnFrag c parts).prog.length)
@@ -1039,7 +1045,7 @@ def BodyInv (cfg : FrameConfig) (ra : Int64) (t : MachineData) (X : Executable)
 
 /-- **The function's contract**, the counterpart of the feasibility theorem's
 `frame_correct` (`AArch64Asm.Feasibility.Frame`). The function is linked as `fl`, the code
-`fnProg c parts` as linked (`LinkedAs`, a shape relation: each call site's `bl` either
+`fnProg c name parts` as linked (`LinkedAs`, a shape relation: each call site's `bl` either
 unchanged or replaced by a `bl` with some displacement, which it does not require to reach the
 symbol), in a unit
 `before ++ (fl ++ after)` (which may hold its callees) run under `Rs`: the same executable in
@@ -1108,7 +1114,7 @@ def FunctionContract (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
     let I := BodyInv c.cfg ra t X inBody own ValidEntry targets
     (∃ items, Frame.function c.cfg name parts = .ok items) →
-    LinkedAs (fnProg c parts) fl →
+    LinkedAs (fnProg c name parts) fl →
     (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →
       pc ≠ W.toExecutable.addrOf (before.length + j)) →
     d.disjoint (geometry c.cfg).leaveClobbers = true →

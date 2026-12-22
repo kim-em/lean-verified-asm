@@ -338,7 +338,7 @@ def recParts : List Frame.FnPart :=
 
 /-- The function, its label then its code (`fnProg`: the prologue, the body (`cbz`, `sub`, `bl`,
 the early epilogue, the label), the final epilogue), linked alone at `0x4000`. -/
-abbrev recUnit : Code := .label "ex_rec" :: Frame.fnProg recCfg recParts
+abbrev recUnit : Code := .label "ex_rec" :: Frame.fnProg recCfg "ex_rec" recParts
 
 @[instance_reducible]
 def recLayout : Kraken.WellFormedLayout recUnit where
@@ -518,7 +518,7 @@ def leafParts : List Frame.FnPart :=
 
 #guard (Frame.function leafCfg.cfg "leaf" leafParts).isOk
 
-abbrev leafProg : Code := Frame.fnProg leafCfg leafParts
+abbrev leafProg : Code := Frame.fnProg leafCfg "leaf" leafParts
 
 @[instance_reducible]
 def leafLayout : Kraken.WellFormedLayout leafProg where

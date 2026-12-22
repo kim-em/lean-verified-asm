@@ -248,7 +248,8 @@ private theorem movInto_epi {g : EpiGhost} {n j : Nat} (hc : CodeAt W k (movInto
 
 /-- **`add sp, x29, #0`**, with `x29 = E − f` at the exit (`FrameInv`'s `fpToCfa`) and the
 record not yet popped. -/
-private theorem fromFp_epi {g : EpiGhost} {f : Nat} (hc : CodeAt W k (stepProg .fromFp))
+private theorem fromFp_epi {g : EpiGhost} {f : Nat}
+    (hc : CodeAt W k (stepProg defaultProbeLabel .fromFp))
     (h29 : s.regs.X29.toBitVec = below t.regs.SP.toBitVec f) (hpop : g.popped = false)
     (hal : (below t.regs.SP.toBitVec f).toNat % 16 = 0) :
     EpiStep cfg ra t s R W k (.fromFp f) g := fun u hu => by
@@ -445,7 +446,7 @@ private theorem addSp_egsteps {g : EpiGhost} {d n : Nat} (hn : n < 2 ^ 64) (h16 
 /-- **The `add sp`s by the amounts `L`** (`Step.up`s), from `sp = E − d` with `ΣL ≤ d`. -/
 private theorem ups_egsteps (f : Nat) : ∀ (L : List Nat) {g : EpiGhost} {d k : Nat},
     (∀ x ∈ L, x % 16 = 0) → L.sum ≤ d → d < 2 ^ 64 →
-    CodeAt W k ((L.map Step.up).flatMap stepProg) → g.sp = .depth d →
+    CodeAt W k ((L.map Step.up).flatMap (stepProg defaultProbeLabel)) → g.sp = .depth d →
     GSteps R W k (EpiInv cfg ra t s) EpiOp.apply ((L.map Step.up).flatMap (EpiOp.ofStep f)) g
   | [], _, _, _, _, _, _, _, _ => GSteps.nil _
   | x :: L, g, d, k, h16, hle, hlt, hc, hsp => by
@@ -662,14 +663,16 @@ then the last step's, each segment's chain given. -/
 private theorem snoc_egsteps {init : List Step} {last : Step} {i : Nat}
     (he : cfg.epilogue = init ++ [last]) (hc : CodeAt W i (geometry cfg).leaveProg)
     (hs : FrameInv cfg e R' ra t s)
-    (hinit : CodeAt W i (init.flatMap stepProg) → GSteps R W i (EpiInv cfg ra t s) EpiOp.apply
+    (hinit : CodeAt W i (init.flatMap (stepProg defaultProbeLabel)) →
+      GSteps R W i (EpiInv cfg ra t s) EpiOp.apply
       (init.flatMap (EpiOp.ofStep (cfg.fpToCfa.getD 0))) (geometry cfg).epiStart)
     (hsp : ((init.flatMap (EpiOp.ofStep (cfg.fpToCfa.getD 0))).foldl
       (fun (a : EpiGhost) (o : EpiOp) => o.apply a) (geometry cfg).epiStart).sp =
         .depth cfg.storeDepth)
     (hrl : ((init.flatMap (EpiOp.ofStep (cfg.fpToCfa.getD 0))).foldl
       (fun (a : EpiGhost) (o : EpiOp) => o.apply a) (geometry cfg).epiStart).reloads = 0)
-    (hlast : ∀ i, CodeAt W i (stepProg last) → GSteps R W i (EpiInv cfg ra t s) EpiOp.apply
+    (hlast : ∀ i, CodeAt W i (stepProg defaultProbeLabel last) →
+      GSteps R W i (EpiInv cfg ra t s) EpiOp.apply
       (EpiOp.ofStep (cfg.fpToCfa.getD 0) last)
         { ((init.flatMap (EpiOp.ofStep (cfg.fpToCfa.getD 0))).foldl
           (fun (a : EpiGhost) (o : EpiOp) => o.apply a) (geometry cfg).epiStart) with
@@ -964,6 +967,8 @@ theorem epiOps_fromFp (cfg : FrameConfig) :
     | down _ => simp [EpiOp.ofStep] at ho
     | setFp => simp [EpiOp.ofStep] at ho
     | realign _ _ => simp [EpiOp.ofStep] at ho
+    | probe => simp [EpiOp.ofStep] at ho
+    | probeLoop _ => simp [EpiOp.ofStep] at ho
   have hrel : ∀ o ∈ (geometry cfg).reloadOps, ∀ f, o ≠ .fromFp f := by
     intro o ho f hf; subst hf; simp [Geometry.reloadOps] at ho
   intro o ho f hf

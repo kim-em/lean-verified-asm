@@ -647,58 +647,6 @@ theorem casLoop_labels_take (w : Width) (weak : Bool) (sOrd : Order) (a e des ex
   simp only [casLoop, h0, h1, h2, h3, h4]
   exact ⟨rfl, rfl, rfl⟩
 
-/-! ## Layout facts at an arbitrary layout -/
-
-section Layout
-variable {p : Kraken.AArch64.Program} [l : WellFormedLayout p]
-
-/-- **A label's address** (G3, C5): the address of the directive that defines it, when the
-layout's labels are distinct (`WellFormedLayout.unique_labels`). -/
-theorem label!_eq_addrOf {j : Nat} {lb : Kraken.Label} (hj : p[j]? = some (.label lb)) :
-    @Kraken.Labels.label! p.toExecutable.labels lb = p.toExecutable.addrOf j := by
-  apply Kraken.Labels.label!_of_label?
-  apply Kraken.label?_eq_some_addrOf
-  have hjl : j < p.length := (List.getElem?_eq_some_iff.mp hj).1
-  have hpj : p[j] = .label lb := (List.getElem?_eq_some_iff.mp hj).2
-  rw [List.findIdx?_eq_some_iff_getElem]
-  refine ⟨hjl, by simp [hpj], fun i hij hi => ?_⟩
-  have hpi : p[i] = .label lb := by simpa using hi
-  have hnd := l.unique_labels
-  rw [Kraken.Program.labels, ← List.take_append_drop j p, List.filterMap_append] at hnd
-  refine (List.nodup_append.mp hnd).2.2 lb ?_ lb ?_ rfl
-  · rw [List.mem_filterMap]
-    exact ⟨p[i], List.mem_iff_getElem.mpr ⟨i, by simp; omega, by simp [List.getElem_take]⟩,
-      by simp [hpi]⟩
-  · rw [List.mem_filterMap]
-    exact ⟨p[j], List.mem_iff_getElem.mpr ⟨0, by simp; omega, by simp⟩, by simp [hpj]⟩
-
-/-- A later directive's address differs from a positive-size directive's (G2). -/
-theorem addrOf_ne_of_lt {k j : Nat} {d : Directive} (hk : p[k]? = some d) (hpos : 0 < l.size k)
-    (hkj : k < j) : p.toExecutable.addrOf j ≠ p.toExecutable.addrOf k := by
-  intro h
-  have hs : p.toExecutable.sizeBefore j = p.toExecutable.sizeBefore k :=
-    Kraken.Program.sizeBefore_eq_of_addrOf_eq p h
-  have hc : p.toExecutable.program[k]? = some { directive := d, size := l.size k } := by
-    simp [Kraken.Layout.apply_getElem?, hk]
-  have h1 := p.toExecutable.sizeBefore_succ hc
-  have h2 := p.toExecutable.sizeBefore_mono (show k + 1 ≤ j by omega)
-  simp only at h1
-  omega
-
-/-- **An instruction is not at the end** (G2): the `¬ stop` premise of a budgeted step whose
-stop is the end. -/
-theorem addrOf_ne_end {k : Nat} {d : Directive} (hk : p[k]? = some d) (hpos : 0 < l.size k) :
-    p.toExecutable.addrOf k ≠ p.toExecutable.addrOf p.length :=
-  (addrOf_ne_of_lt hk hpos (List.getElem?_eq_some_iff.mp hk).1).symm
-
-/-- **A branch target at a label** (G3, C5), at any directive `k`. -/
-theorem label_target {R : SymbolResolver} {j k : Nat} {lb : Kraken.Label}
-    (hj : p[j]? = some (.label lb)) :
-    @ConstExpr.evalBranchTarget p.toExecutable.labels R (.label lb) (Step.range p k) =
-      p.toExecutable.addrOf j := by
-  rw [evalBranchTarget_label, label!_eq_addrOf hj]
-
-end Layout
 
 
 /-! ## Plain runs (C4)

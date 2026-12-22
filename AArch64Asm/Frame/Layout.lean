@@ -250,6 +250,24 @@ end Adjust
 offset of `str`/`ldr` (unsigned offset, a 12-bit multiple of 8). -/
 def Imm7x8 (n : Nat) : Prop := n % 8 = 0 ∧ n ≤ 504
 
+/-! ## Stack probes
+
+Stack-clash protection (milestone 21, step 21.3): the prologue never moves `sp` more than
+`probeInterval` (a page) below the last stack address it touched before touching again, and a
+descent of `probeMin` (1 KiB) or more ends with a touch at the new `sp`, so that at every call
+`sp` is within 1 KiB of a touched address (the caller's guard, GCC's convention). A descent of
+`loopMin` (64 KiB) or more is a loop, with the CFA on `x29` (a frame pointer is forced there:
+`FrameConfig.fp`). -/
+
+/-- The probe interval: a page. -/
+def probeInterval : Nat := 4096
+
+/-- A descent of this much or more ends with a probe: the caller's guard, 1 KiB. -/
+def probeMin : Nat := 1024
+
+/-- A body area of this much or more is allocated by a loop, with a frame pointer: 64 KiB. -/
+def loopMin : Nat := 2 ^ 16
+
 /-! ## The frame's steps and the CFA -/
 
 /-- The CFA rule: the CFA is `reg + offset` (`reg` a DWARF register number, `dwarfSp` or
@@ -284,6 +302,14 @@ inductive Step where
   when `n = 0`), then `and sp, x16, #-2^k`, that is `sp := alignDown (sp − n) (2^k)`. The mask
   `-2^k` is the logical immediate of 64 − `k` ones and `k` zeros. -/
   | realign (a : Adjust) (k : Nat)
+  /-- `ldr xzr, [sp]`: a stack probe, an 8-byte read at `sp` that writes nothing; `sp` does not
+  move. -/
+  | probe
+  /-- `movz`/`movk x16, #q`, then `q` times `sub sp, sp, #1, lsl #12; ldr xzr, [sp];
+  sub x16, x16, #1; cbnz x16` back to a label before the `sub`: move `sp` down by `q` pages,
+  probing each (`q · probeInterval` bytes). Emitted only with the CFA on `x29`
+  (`FrameConfig.probeLoop_fp`), so the loop needs no CFI. -/
+  | probeLoop (q : Nat)
   /-- `add sp, x29, #0`. -/
   | fromFp
   /-- `add sp, sp, …`: move `sp` up by `n`. -/
@@ -298,7 +324,8 @@ namespace Step
 move it). -/
 def amount : Step → Nat
   | .pushRecord n | .down n | .up n | .popRecord n => n
-  | .setFp | .realign .. | .fromFp => 0
+  | .probeLoop q => q * probeInterval
+  | .setFp | .realign .. | .probe | .fromFp => 0
 
 /-- The step's effect on the tracked state. While the CFA is `sp`-based, its offset follows
 `sp`; `setFp` bases it on `x29`, and `fromFp` and `popRecord` (which reloads `x29`) back on
@@ -307,8 +334,10 @@ def apply : Step → Track → Track
   | .pushRecord n, t | .down n, t =>
     ⟨t.depth + n, if t.cfa.reg = dwarfSp then ⟨dwarfSp, t.depth + n⟩ else t.cfa⟩
   | .up n, t => ⟨t.depth - n, if t.cfa.reg = dwarfSp then ⟨dwarfSp, t.depth - n⟩ else t.cfa⟩
+  | .probeLoop q, t => ⟨t.depth + q * probeInterval,
+      if t.cfa.reg = dwarfSp then ⟨dwarfSp, t.depth + q * probeInterval⟩ else t.cfa⟩
   | .setFp, t => ⟨t.depth, ⟨dwarfFp, t.depth⟩⟩
-  | .realign .., t => t
+  | .realign .., t | .probe, t => t
   | .fromFp, t => ⟨t.cfa.offset, ⟨dwarfSp, t.cfa.offset⟩⟩
   | .popRecord n, t => ⟨t.depth - n, ⟨dwarfSp, t.depth - n⟩⟩
 
@@ -517,15 +546,217 @@ def shapeOf (record realign noOnePush : Bool) (N out : Nat) : Shape :=
   else if noOnePush = false ∧ out = 0 ∧ N ≤ 504 then .onePush
   else .twoStep
 
-/-- The prologue's steps for a shape, the frame pointer flag, `P`, `N`, `A_b` and the
-realignment's `k`. -/
-def prologueOf (shape : Shape) (fp : Bool) (P N A_b k : Nat) : List Step :=
+/-- The pages of a probed descent of `d` bytes: whole pages, then the rest if any. -/
+def probedPieces (d : Nat) : List Nat :=
+  List.replicate (d / probeInterval) probeInterval ++
+    (if d % probeInterval = 0 then [] else [d % probeInterval])
+
+/-- **A probed descent of `d` bytes**: below `loopMin`, each piece of `probedPieces d` (a page or
+the rest) a `sub sp` followed by a probe; from `loopMin` on, the page loop (`probeLoop`), then the
+rest and its probe. Every `sp` move is at most a page and is followed by a probe. -/
+def probedDescent (d : Nat) : List Step :=
+  if d < loopMin then (probedPieces d).flatMap fun n => [.down n, .probe]
+  else .probeLoop (d / probeInterval) ::
+    (if d % probeInterval = 0 then [] else [.down (d % probeInterval), .probe])
+
+/-- **The descent of the body area, `d` bytes**: below `probeMin`, the pieces of `Adjust.of d`
+with no probe (the move stays within the caller's guard of the last touch); otherwise probed
+(`probedDescent`). -/
+def descentSteps (d : Nat) : List Step :=
+  if d < probeMin then (Adjust.of d).pieces.map .down else probedDescent d
+
+/-- The realignment is probed: the record's push is the last touch before it, and `sp` may move
+by `A_b` and up to `2^k − 16` of gap, which reaches `probeMin`. -/
+def realignProbed (A_b k : Nat) : Bool := decide (probeMin ≤ A_b + (2 ^ k - 16))
+
+namespace Step
+
+/-- The probe loop, the only step whose code branches. -/
+def isLoop : Step → Bool
+  | .probeLoop _ => true
+  | _ => false
+
+/-- A step that only moves `sp` down (or not at all): `sub sp`, a probe, the probe loop. -/
+def Descends : Step → Prop
+  | .down _ | .probe | .probeLoop _ => True
+  | _ => False
+
+/-- The total amount of a list of steps. -/
+def total (l : List Step) : Nat := (l.map amount).sum
+
+@[simp] theorem total_nil : total [] = 0 := rfl
+@[simp] theorem total_cons (s : Step) (l : List Step) : total (s :: l) = s.amount + total l := by
+  simp [total]
+theorem total_append (l₁ l₂ : List Step) : total (l₁ ++ l₂) = total l₁ + total l₂ := by
+  simp [total]
+
+/-- **Descending steps from an `sp`-based CFA**: the depth and the CFA offset grow by the total. -/
+theorem run_descends_sp : ∀ (l : List Step), (∀ s ∈ l, s.Descends) → ∀ d,
+    run l ⟨d, ⟨dwarfSp, d⟩⟩ = ⟨d + total l, ⟨dwarfSp, d + total l⟩⟩
+  | [], _, d => rfl
+  | s :: l, h, d => by
+    have hs := h s (List.mem_cons_self ..)
+    have ih := run_descends_sp l (fun x hx => h x (List.mem_cons_of_mem _ hx))
+    rw [run_cons, total_cons]
+    cases s <;> simp only [Descends] at hs <;> simp only [apply, amount, ↓reduceIte] <;>
+      rw [ih] <;> simp [Nat.add_assoc]
+
+/-- **Descending steps from an `x29`-based CFA**: the depth grows by the total, the CFA stays. -/
+theorem run_descends_fp : ∀ (l : List Step), (∀ s ∈ l, s.Descends) → ∀ d f,
+    run l ⟨d, ⟨dwarfFp, f⟩⟩ = ⟨d + total l, ⟨dwarfFp, f⟩⟩
+  | [], _, d, _ => rfl
+  | s :: l, h, d, f => by
+    have hs := h s (List.mem_cons_self ..)
+    have ih := run_descends_fp l (fun x hx => h x (List.mem_cons_of_mem _ hx))
+    have hne : ¬dwarfFp = dwarfSp := by decide
+    rw [run_cons, total_cons]
+    cases s <;> simp only [Descends] at hs <;> simp only [apply, amount, hne, ↓reduceIte] <;>
+      rw [ih] <;> simp [Nat.add_assoc]
+
+end Step
+
+theorem probedPieces_sum (d : Nat) : (probedPieces d).sum = d := by
+  unfold probedPieces
+  have := Nat.div_add_mod d probeInterval
+  split <;> simp [List.sum_replicate_nat] <;> unfold probeInterval at * <;> omega
+
+theorem probedPieces_mod16 {d : Nat} (h : d % 16 = 0) : ∀ n ∈ probedPieces d, n % 16 = 0 := by
+  intro n hn
+  simp only [probedPieces, List.mem_append, List.mem_replicate] at hn
+  rcases hn with ⟨-, rfl⟩ | hn
+  · rfl
+  · split at hn
+    · simp at hn
+    · simp only [List.mem_singleton] at hn; subst hn; unfold probeInterval; omega
+
+theorem probedPieces_pos (d : Nat) : ∀ n ∈ probedPieces d, 0 < n := by
+  intro n hn
+  simp only [probedPieces, List.mem_append, List.mem_replicate] at hn
+  rcases hn with ⟨-, rfl⟩ | hn
+  · decide
+  · split at hn
+    · cases hn
+    · simp only [List.mem_singleton] at hn; omega
+
+theorem probedPieces_le (d : Nat) : ∀ n ∈ probedPieces d, n ≤ probeInterval := by
+  intro n hn
+  simp only [probedPieces, List.mem_append, List.mem_replicate] at hn
+  rcases hn with ⟨-, rfl⟩ | hn
+  · exact Nat.le_refl _
+  · split at hn
+    · simp at hn
+    · simp only [List.mem_singleton] at hn; subst hn; exact Nat.le_of_lt (Nat.mod_lt _ (by decide))
+
+theorem total_probes (l : List Nat) :
+    Step.total (l.flatMap fun n => [Step.down n, .probe]) = l.sum := by
+  induction l with
+  | nil => rfl
+  | cons x l ih => simp [Step.total] at ih ⊢; simp [ih, Step.amount]
+
+/-- **A probed descent moves `sp` by `d`.** -/
+theorem probedDescent_total (d : Nat) : Step.total (probedDescent d) = d := by
+  unfold probedDescent
+  split
+  · rw [total_probes, probedPieces_sum]
+  · have := Nat.div_add_mod d probeInterval
+    have hc : d / probeInterval * probeInterval = probeInterval * (d / probeInterval) :=
+      Nat.mul_comm _ _
+    split <;> simp [Step.amount] <;> omega
+
+theorem total_downs (l : List Nat) : Step.total (l.map .down) = l.sum := by
+  induction l with
+  | nil => rfl
+  | cons x l ih => simp only [List.map_cons, Step.total_cons, ih, Step.amount, List.sum_cons]
+
+/-- **The body area's descent moves `sp` by `d`.** -/
+theorem descentSteps_total (d : Nat) : Step.total (descentSteps d) = d := by
+  unfold descentSteps
+  split
+  · rw [total_downs, Adjust.pieces_sum]
+  · exact probedDescent_total d
+
+/-- A descending step is not the record's push. -/
+theorem Step.Descends.ne_push {s : Step} (h : s.Descends) (n : Nat) : s ≠ .pushRecord n := by
+  rintro rfl; exact h
+
+theorem probedDescent_descends (d : Nat) : ∀ s ∈ probedDescent d, s.Descends := by
+  intro s hs
+  unfold probedDescent at hs
+  split at hs
+  · obtain ⟨n, -, hn⟩ := List.mem_flatMap.mp hs
+    simp only [List.mem_cons, List.mem_nil_iff, or_false] at hn
+    rcases hn with rfl | rfl <;> trivial
+  · simp only [List.mem_cons] at hs
+    rcases hs with rfl | hs
+    · trivial
+    · split at hs
+      · simp at hs
+      · simp only [List.mem_cons, List.mem_nil_iff, or_false] at hs
+        rcases hs with rfl | rfl <;> trivial
+
+theorem descentSteps_descends (d : Nat) : ∀ s ∈ descentSteps d, s.Descends := by
+  intro s hs
+  unfold descentSteps at hs
+  split at hs
+  · obtain ⟨n, -, rfl⟩ := List.mem_map.mp hs; trivial
+  · exact probedDescent_descends d s hs
+
+theorem probedDescent_mod16 {d : Nat} (h : d % 16 = 0) :
+    ∀ s ∈ probedDescent d, s.amount % 16 = 0 := by
+  intro s hs
+  unfold probedDescent at hs
+  split at hs
+  · obtain ⟨n, hn, hs⟩ := List.mem_flatMap.mp hs
+    simp only [List.mem_cons, List.mem_nil_iff, or_false] at hs
+    rcases hs with rfl | rfl
+    · exact probedPieces_mod16 h n hn
+    · rfl
+  · simp only [List.mem_cons] at hs
+    rcases hs with rfl | hs
+    · simp only [Step.amount, probeInterval]; omega
+    · split at hs
+      · simp at hs
+      · simp only [List.mem_cons, List.mem_nil_iff, or_false] at hs
+        rcases hs with rfl | rfl
+        · simp only [Step.amount, probeInterval]; omega
+        · rfl
+
+theorem descentSteps_mod16 {d : Nat} (h : d % 16 = 0) :
+    ∀ s ∈ descentSteps d, s.amount % 16 = 0 := by
+  intro s hs
+  unfold descentSteps at hs
+  split at hs
+  · obtain ⟨n, hn, rfl⟩ := List.mem_map.mp hs; exact Adjust.pieces_mod16 h n hn
+  · exact probedDescent_mod16 h s hs
+
+/-- The header's probe of a recordless frame: with 8 bytes of padding at the bottom of the save
+area (`pad ≠ 0`, at `E − P`) and a probed body area, a probe of the padding after the saves, so
+that the first page of the body area is at most a page below a touched address (the lowest save
+is 8 bytes above `E − P`). -/
+def headerProbe (pad A_b : Nat) : List Step := if pad ≠ 0 ∧ probeMin ≤ A_b then [.probe] else []
+
+theorem headerProbe_run (pad A_b : Nat) (t : Track) : Step.run (headerProbe pad A_b) t = t := by
+  unfold headerProbe; split <;> rfl
+
+theorem headerProbe_mem {pad A_b : Nat} {s : Step} (h : s ∈ headerProbe pad A_b) :
+    s = .probe := by
+  unfold headerProbe at h; split at h <;> simp_all
+
+/-- The prologue's steps for a shape, the frame pointer flag, `P`, `N`, `A_b`, the
+realignment's `k` and the save area's padding `pad` (`headerProbe`). A realignment that moves
+`sp` by `probeMin` or more (`realignProbed`) descends by `A_b` with probes first, then aligns
+`sp` (`x16 := sp`, `and sp, x16, #-2^k`), at most `2^k − 16 < probeInterval` further; every
+realignment ends with a probe of the realigned `sp`. -/
+def prologueOf (shape : Shape) (fp : Bool) (P N A_b k pad : Nat) : List Step :=
   match shape with
   | .empty => []
-  | .noRecord => (if P = 0 then [] else [.down P]) ++ (Adjust.of A_b).pieces.map .down
+  | .noRecord => (if P = 0 then [] else .down P :: headerProbe pad A_b) ++ descentSteps A_b
   | .onePush => .pushRecord N :: (if fp then [.setFp] else [])
-  | .twoStep => .pushRecord P :: ((if fp then [.setFp] else []) ++ (Adjust.of A_b).pieces.map .down)
-  | .realigned => [.pushRecord P, .setFp, .realign (Adjust.fromSp A_b) k]
+  | .twoStep => .pushRecord P :: ((if fp then [.setFp] else []) ++ descentSteps A_b)
+  | .realigned =>
+    if realignProbed A_b k then
+      [.pushRecord P, .setFp] ++ probedDescent A_b ++ [.realign (Adjust.fromSp 0) k, .probe]
+    else [.pushRecord P, .setFp, .realign (Adjust.fromSp A_b) k, .probe]
 
 /-- The epilogue's steps for a shape, `P`, `N` and `A_b`. -/
 def epilogueOf (shape : Shape) (P N A_b : Nat) : List Step :=
@@ -637,8 +868,10 @@ realignment gap, the record and the saves. Without a gap it is just below the re
 def canaryOff : Nat := cfg.A_b - 8
 
 /-- A frame pointer is kept in `x29`: requested, or forced by over-aligned slots or a dynamic
-area (whose body moves `sp`, so the slots and the CFA are on `x29`). -/
-def fp : Bool := cfg.framePointer || cfg.overAligned || cfg.dynamic
+area (whose body moves `sp`, so the slots and the CFA are on `x29`), or by a body area of
+`loopMin` (64 KiB) or more, which the prologue allocates by a loop (`probeLoop`) with the CFA on
+`x29`. -/
+def fp : Bool := cfg.framePointer || cfg.overAligned || cfg.dynamic || decide (loopMin ≤ cfg.A_b)
 
 /-- The frame record (`x29`, `x30`) is stored: with a frame pointer, in a function that makes
 calls (which overwrite `x30`), or with a stack protector (so the failure call unwinds exactly). -/
@@ -698,6 +931,7 @@ def gap (E : Nat) : Nat := if cfg.realign then (E - cfg.N) % 2 ^ cfg.maxLog2Alig
 and of the general-purpose save area. -/
 def prologue : List Step :=
   prologueOf cfg.shape cfg.fp cfg.P cfg.N cfg.A_b cfg.maxLog2Align
+    (cfg.P - cfg.recordSize - cfg.Sv - cfg.G)
 
 /-- The epilogue's steps (the `ret` aside). The saved registers are reloaded before the last. -/
 def epilogue : List Step := epilogueOf cfg.shape cfg.P cfg.N cfg.A_b
@@ -1088,6 +1322,18 @@ theorem realignGap_le {E : Nat} (hE : E % 16 = 0) (hN : cfg.N ≤ E) : cfg.gap E
     omega
   · exact Nat.le_refl _
 
+/-- **The realignment gap is a multiple of 16.** -/
+theorem gap_mod16 {E : Nat} (hE : E % 16 = 0) (hN : cfg.N ≤ E) : cfg.gap E % 16 = 0 := by
+  unfold gap
+  split
+  · rename_i h
+    obtain ⟨h32, h16⟩ := cfg.realign_pow h
+    have hmod : (E - cfg.N) % 2 ^ cfg.maxLog2Align % 16 = (E - cfg.N) % 16 :=
+      Nat.mod_mod_of_dvd _ (Nat.dvd_of_mod_eq_zero h16)
+    have := cfg.N_mod16
+    omega
+  · rfl
+
 /-- **`realignMax` is reached**: some 16-aligned entry `sp` loses exactly `realignMax` bytes. -/
 theorem realignGap_max (h : cfg.realign = true) :
     ∃ E, E % 16 = 0 ∧ cfg.N ≤ E ∧ cfg.gap E = cfg.realignMax := by
@@ -1157,13 +1403,16 @@ theorem aligned_up {l : List Nat} (h : ∀ d ∈ l, d % 16 = 0) : Aligned (l.rev
 /-- **Every step moves `sp` by a multiple of 16.** -/
 theorem steps_mod16 : ∀ s ∈ cfg.prologue ++ cfg.epilogue, s.amount % 16 = 0 := by
   have hP := cfg.P_mod16; have hN := cfg.N_mod16
-  have hd := aligned_down (Adjust.pieces_mod16 cfg.A_b_mod16)
+  have hd : Aligned (descentSteps cfg.A_b) := descentSteps_mod16 cfg.A_b_mod16
+  have hpd : Aligned (probedDescent cfg.A_b) := probedDescent_mod16 cfg.A_b_mod16
+  have hh : ∀ pad, Aligned (headerProbe pad cfg.A_b) := fun _ s hs => by
+    rw [headerProbe_mem hs]; rfl
   have hu := aligned_up (Adjust.pieces_mod16 cfg.A_b_mod16)
   show Aligned _
   rw [aligned_append]
   constructor
   · unfold prologue prologueOf; split <;> (repeat' split) <;>
-      simp only [aligned_cons, aligned_nil, Step.amount, hP, hN, hd,
+      simp only [aligned_append, aligned_cons, aligned_nil, Step.amount, hP, hN, hd, hpd, hh,
         Nat.zero_mod, and_self, List.nil_append, List.cons_append]
   · unfold epilogue epilogueOf; split <;> (repeat' split) <;>
       simp only [aligned_append, aligned_cons, aligned_nil, Step.amount, hP, hN, hu,
@@ -1191,9 +1440,9 @@ theorem epilogue_aligned (k : Nat) :
     (List.mem_append_right _ (List.mem_of_mem_take hs))) _
     cfg.bodyTrack_aligned.1 cfg.bodyTrack_aligned.2
 
-/-- The state in the body, per shape: `sp` is `N` below `E` (`P` in `realigned`, where the
-realignment then moves it to `bodyFromE E`), and the CFA is `sp + N`, or `x29 + fpToCfa` with a
-frame pointer. -/
+/-- The state in the body, per shape: `sp` is `N` below `E` (in `realigned`, `N` after the
+probed descent and `P` without it, the realignment then moving `sp` to `bodyFromE E`), and the
+CFA is `sp + N`, or `x29 + fpToCfa` with a frame pointer. -/
 theorem bodyTrack_spec :
     cfg.bodyTrack =
       match cfg.shape with
@@ -1201,20 +1450,22 @@ theorem bodyTrack_spec :
       | .noRecord => ⟨cfg.N, ⟨dwarfSp, cfg.N⟩⟩
       | .onePush => ⟨cfg.N, if cfg.fp then ⟨dwarfFp, cfg.N⟩ else ⟨dwarfSp, cfg.N⟩⟩
       | .twoStep => ⟨cfg.N, if cfg.fp then ⟨dwarfFp, cfg.P⟩ else ⟨dwarfSp, cfg.N⟩⟩
-      | .realigned => ⟨cfg.P, ⟨dwarfFp, cfg.P⟩⟩ := by
-  have hA := Adjust.pieces_sum cfg.A_b
+      | .realigned =>
+        ⟨if realignProbed cfg.A_b cfg.maxLog2Align then cfg.N else cfg.P, ⟨dwarfFp, cfg.P⟩⟩ := by
+  have hA := descentSteps_total cfg.A_b
+  have hD := descentSteps_descends cfg.A_b
   have hN : cfg.N = cfg.P + cfg.A_b := rfl
   unfold bodyTrack prologue prologueOf
   cases cfg.shape
   · rfl
   · dsimp only
     split
-    · rw [List.nil_append, show Track.entry = ⟨0, ⟨dwarfSp, 0⟩⟩ from rfl, Step.run_down_sp]
+    · rw [List.nil_append, show Track.entry = ⟨0, ⟨dwarfSp, 0⟩⟩ from rfl,
+        Step.run_descends_sp _ hD]
       congr 2 <;> omega
     · rw [Step.run_append]
-      simp only [Step.run_cons, Step.run_nil, Step.apply, Track.entry, ↓reduceIte,
-        Nat.zero_add]
-      rw [Step.run_down_sp, hA]; rfl
+      simp only [Step.run_cons, Step.apply, Track.entry, ↓reduceIte, Nat.zero_add]
+      rw [headerProbe_run, Step.run_descends_sp _ hD, hA]; rfl
   · dsimp only
     split <;> simp [Step.run, Step.apply, Track.entry, *]
   · dsimp only
@@ -1223,9 +1474,17 @@ theorem bodyTrack_spec :
     split
     · rw [List.cons_append, Step.run_cons, List.nil_append]
       simp only [Step.apply]
-      rw [Step.run_down_fp, hA]; rfl
-    · rw [List.nil_append, Step.run_down_sp, hA]; rfl
-  · simp [Step.run, Step.apply, Track.entry]
+      rw [Step.run_descends_fp _ hD, hA]; rfl
+    · rw [List.nil_append, Step.run_descends_sp _ hD, hA]; rfl
+  · dsimp only
+    by_cases hpr : realignProbed cfg.A_b cfg.maxLog2Align = true
+    · simp only [hpr, ↓reduceIte, List.cons_append, List.nil_append, Step.run_cons]
+      simp only [Step.apply, Track.entry, ↓reduceIte, Nat.zero_add]
+      rw [Step.run_append, Step.run_descends_fp _ (probedDescent_descends _),
+        probedDescent_total]
+      simp [Step.run, Step.apply, hN]
+    · simp only [hpr, Bool.false_eq_true, ↓reduceIte]
+      simp [Step.run, Step.apply, Track.entry]
 
 theorem dwarfFp_ne : ¬dwarfFp = dwarfSp := by decide
 
@@ -1324,9 +1583,21 @@ theorem push_imm_ok :
   have hP := cfg.P_mod16; have hN := cfg.N_mod16; have hle := cfg.P_le
   refine ⟨fun n hn => ?_, fun _ => by omega⟩
   have h1 := cfg.shape_onePush
+  have hd : Step.pushRecord n ∉ descentSteps cfg.A_b := fun h =>
+    (descentSteps_descends _ _ h).ne_push n rfl
+  have hpd : Step.pushRecord n ∉ probedDescent cfg.A_b := fun h =>
+    (probedDescent_descends _ _ h).ne_push n rfl
+  have hh : ∀ pad, Step.pushRecord n ∉ headerProbe pad cfg.A_b := fun _ h => by
+    cases headerProbe_mem h
+  have hite : ∀ (c : Prop) [Decidable c] (A B : List Step) (x : Step),
+      x ∈ (if c then A else B) → x ∈ A ∨ x ∈ B := fun c _ A B x h => by
+    split at h
+    · exact .inl h
+    · exact .inr h
   unfold prologue prologueOf epilogue epilogueOf at hn
   cases hsh : cfg.shape <;> rw [hsh] at hn <;> dsimp only at hn <;>
-    simp only [List.mem_append, List.mem_cons, List.mem_map, List.mem_reverse,
+    (try replace hn := hn.imp_left (hite _ _ _ _)) <;>
+    simp only [List.mem_append, List.mem_cons, List.mem_map, List.mem_reverse, hd, hpd, hh,
       List.mem_ite_nil_left, List.mem_ite_nil_right, List.not_mem_nil, reduceCtorEq,
       Step.pushRecord.injEq, Step.popRecord.injEq, and_false, exists_false, or_false,
       false_or, or_self] at hn
@@ -1336,6 +1607,14 @@ theorem push_imm_ok :
     | (subst hn; exact ⟨by omega, by omega⟩)
     | (rcases hn with ⟨-, rfl⟩ | rfl <;> exact ⟨by omega, by omega⟩)
     | (rcases hn with rfl | ⟨-, rfl⟩ <;> exact ⟨by omega, by omega⟩)
+
+/-- **The epilogue does not loop.** -/
+theorem epilogue_noLoop : ∀ s ∈ cfg.epilogue, s.isLoop = false := by
+  suffices h : cfg.epilogue.all (fun s => !s.isLoop) = true by
+    intro s hs; simpa using List.all_eq_true.mp h s hs
+  unfold epilogue epilogueOf
+  split <;> (repeat' split) <;>
+    simp [Step.isLoop, List.all_map, List.all_append, List.all_reverse, Function.comp_def]
 
 theorem storeDepth_ge : cfg.P ≤ cfg.storeDepth ∧ cfg.storeDepth ≤ 504 ∧
     cfg.storeDepth % 16 = 0 := by
@@ -1483,8 +1762,10 @@ computes `x16 := sp − A_b` by `Adjust.fromSp A_b` (never `none`: `mov x16, sp`
 body area, its pieces adding up to `A_b`, encodable) and masks with `-2^k` for the largest slot
 alignment `2^k`, `5 ≤ k` (`k ≤ 12` in a valid configuration, where the mask is a logical
 immediate, `realignMask_encodable`). -/
-theorem realign_step (h : cfg.shape = .realigned) :
-    cfg.prologue = [.pushRecord cfg.P, .setFp, .realign (Adjust.fromSp cfg.A_b) cfg.maxLog2Align] ∧
+theorem realign_step (h : cfg.shape = .realigned)
+    (hp : realignProbed cfg.A_b cfg.maxLog2Align = false) :
+    cfg.prologue =
+      [.pushRecord cfg.P, .setFp, .realign (Adjust.fromSp cfg.A_b) cfg.maxLog2Align, .probe] ∧
     Adjust.fromSp cfg.A_b ≠ .none ∧ (Adjust.fromSp cfg.A_b).pieces.sum = cfg.A_b ∧
     (cfg.A_b < 2 ^ 64 → (Adjust.fromSp cfg.A_b).Encodable) ∧
     5 ≤ cfg.maxLog2Align ∧ (cfg.valid = true → cfg.maxLog2Align ≤ 12) ∧
@@ -1493,9 +1774,19 @@ theorem realign_step (h : cfg.shape = .realigned) :
   have hre := cfg.shape_realigned h
   have h5 : 5 ≤ cfg.maxLog2Align := by
     simp only [realign, FrameDesc.overAligned, decide_eq_true_eq] at hre; omega
-  refine ⟨by simp [prologue, prologueOf, h], Adjust.fromSp_ne_none _, Adjust.fromSp_pieces_sum _,
-    Adjust.fromSp_encodable, h5, fun hv => (cfg.check_static.1 hv).2.2.2.1,
+  refine ⟨by simp [prologue, prologueOf, h, hp], Adjust.fromSp_ne_none _,
+    Adjust.fromSp_pieces_sum _, Adjust.fromSp_encodable, h5,
+    fun hv => (cfg.check_static.1 hv).2.2.2.1,
     fun hv => realignMask_encodable h5 (cfg.check_static.1 hv).2.2.2.1⟩
+
+/-- **The probed realignment's steps**: with `realignProbed`, the record's push and
+`add x29, sp, #0`, the probed descent by `A_b`, then `x16 := sp` (`Adjust.fromSp 0`, `mov x16,
+sp`) and `and sp, x16, #-2^k`, and a probe of the realigned `sp`. -/
+theorem realignProbed_step (h : cfg.shape = .realigned)
+    (hp : realignProbed cfg.A_b cfg.maxLog2Align = true) :
+    cfg.prologue = [.pushRecord cfg.P, .setFp] ++ probedDescent cfg.A_b ++
+      [.realign (Adjust.fromSp 0) cfg.maxLog2Align, .probe] := by
+  simp [prologue, prologueOf, h, hp]
 
 end FrameConfig
 
@@ -1566,7 +1857,7 @@ def geometry (cfg : FrameConfig) : Geometry :=
   let offs := offsetTable cfg.slots.length (placeSpecs outs 0 ++ placeSpecs locs outPad)
   -- Constant work from here on.
   let over := decide (k > 4)
-  let fp := cfg.framePointer || over || cfg.dynamic
+  let fp := cfg.framePointer || over || cfg.dynamic || decide (loopMin ≤ A_b)
   let record := fp || !cfg.leaf || cfg.stackProtector
   let G := cfg.G
   let Sv := cfg.Sv
@@ -1575,7 +1866,7 @@ def geometry (cfg : FrameConfig) : Geometry :=
   let shape := shapeOf record over (cfg.stackProtector || cfg.dynamic) N out
   let align := 2 ^ k
   let recordFromE := if record then some (if shape = .onePush then N else P) else none
-  let pro := prologueOf shape fp P N A_b k
+  let pro := prologueOf shape fp P N A_b k (P - (if record then 16 else 0) - Sv - G)
   let epi := epilogueOf shape P N A_b
   let body := Step.run pro .entry
   { shape := shape
@@ -1732,12 +2023,21 @@ theorems hold for every configuration (or every one that passes `checkLayout`). 
 /-- **When there is a frame pointer**: requested, or forced by over-aligned slots or a dynamic
 area. -/
 theorem fp_spec : cfg.fp = true ↔
-    cfg.framePointer = true ∨ cfg.overAligned = true ∨ cfg.dynamic = true := by
+    cfg.framePointer = true ∨ cfg.overAligned = true ∨ cfg.dynamic = true ∨ loopMin ≤ cfg.A_b := by
   simp [fp, Bool.or_eq_true, or_assoc]
 
 /-- **A dynamic area forces a frame pointer.** -/
 theorem dynamic_fp (h : cfg.dynamic = true) : cfg.fp = true :=
-  cfg.fp_spec.2 (.inr (.inr h))
+  cfg.fp_spec.2 (.inr (.inr (.inl h)))
+
+/-- **A body area of 64 KiB or more forces a frame pointer** (Q7 a), so the prologue's probe
+loop runs with the CFA on `x29`. -/
+theorem large_fp (h : loopMin ≤ cfg.A_b) : cfg.fp = true :=
+  cfg.fp_spec.2 (.inr (.inr (.inr h)))
+
+/-- **And so a frame record.** -/
+theorem large_record (h : loopMin ≤ cfg.A_b) : cfg.record = true :=
+  cfg.fp_record (cfg.large_fp h)
 
 /-- **A stack protector forces a frame record**, leaf or not. -/
 theorem protector_record (h : cfg.stackProtector = true) : cfg.record = true := by
