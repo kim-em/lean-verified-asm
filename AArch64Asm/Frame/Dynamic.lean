@@ -16,7 +16,9 @@ the current `sp`, `Frame.mark` saves `sp` in a slot and `Frame.release` restores
 contracts are in `AArch64Asm.Frame.Proof.Dynamic`. The body parts that carry them are
 `FnPart.dynAlloc`, `alloca`, `mark` and `release` (`AArch64Asm.Frame.Function`, step 21.5a), and
 the frame invariant with the live blocks is `FrameInvD` (`AArch64Asm.Frame.DynSpec`). These
-builders take a `FrameConfig` and check what they need of it themselves.
+builders take a `FrameConfig` and check what they need of it themselves; each is its `…In` form
+(`dynAllocIn`, `allocaIn`, `markIn`, `releaseIn`) at the frame's `DynCtx`, which holds the
+geometry, the slots and the layout check, so a body's parts share one (`FnPart.ok`).
 
 **The allocation** of `N` bytes (`size`: a register, or a constant below `2^31`) at the current
 `sp = C`, aligned to `2^k` (`4 ≤ k ≤ 12`), with the padded outgoing area `O` (`outPad`) below it,
@@ -243,55 +245,61 @@ def Geometry.markFromFp (g : Geometry) (i : Nat) : Nat := g.A_b - g.slotOff i
 
 /-- What every dynamic-area builder needs of the frame: a dynamic area, and a valid layout
 (`FrameConfig.check` adds only the refusal of a dynamic area with a stack protector). -/
-def checkDynamic (cfg : FrameConfig) (what : String) : Except String Unit := do
-  unless cfg.dynamic do throw s!"{what}: the frame has no dynamic area"
-  match cfg.checkLayout with
+def checkDynamic (d : DynCtx) (what : String) : Except String Unit := do
+  unless d.cfg.dynamic do throw s!"{what}: the frame has no dynamic area"
+  match d.layout with
   | .ok _ => pure ()
   | .error e => throw s!"{what}: {e}"
 
 /-- A slot that can hold a mark: in range, at least 8 bytes, 8-byte aligned, and not an
 outgoing-argument slot (those are at the moving `sp`), in a dynamic frame without `alloca`
 (whose blocks a release could free). -/
-def checkMarkSlot (cfg : FrameConfig) (i : Nat) : Except String Unit := do
-  checkDynamic cfg "Frame.mark/release"
-  if cfg.alloca then
+def checkMarkSlotIn (d : DynCtx) (i : Nat) : Except String Unit := do
+  checkDynamic d "Frame.mark/release"
+  if d.cfg.alloca then
     throw "Frame.mark/release: the frame uses Frame.alloca (FrameConfig.alloca), whose blocks \
       a release could free"
-  unless i < cfg.slots.length do throw s!"Frame.mark/release: no slot {i}"
-  let sl := slotAt cfg.slots i
+  unless i < d.slots.size do throw s!"Frame.mark/release: no slot {i}"
+  let sl := d.slot i
   unless 8 ≤ sl.size do throw s!"Frame.mark/release: slot {i} is smaller than 8 bytes"
   unless 3 ≤ sl.log2Align do throw s!"Frame.mark/release: slot {i} is not 8-byte aligned"
   if sl.purpose == .outgoingArgs then
     throw s!"Frame.mark/release: slot {i} is an outgoing-argument slot"
 
+/-- `checkMarkSlotIn` of `cfg`'s context. -/
+def checkMarkSlot (cfg : FrameConfig) (i : Nat) : Except String Unit :=
+  checkMarkSlotIn (DynCtx.of cfg) i
+
+/-- `Frame.mark` in a context. -/
+def markIn (d : DynCtx) (i : Nat) : Except String Fragment := do
+  checkMarkSlotIn d i
+  return { prog := markProg (d.g.markFromFp i), clobbers := { xregs := [.X16, .X17] } }
+
 /-- `Frame.mark`: save `sp` in slot `i`. Clobbers `x16` (and `x17` for a slot more than 256 bytes
 below `x29`). -/
-def mark (cfg : FrameConfig) (i : Nat) : Except String Fragment := do
-  checkMarkSlot cfg i
-  return { prog := markProg ((geometry cfg).markFromFp i), clobbers := { xregs := [.X16, .X17] } }
+def mark (cfg : FrameConfig) (i : Nat) : Except String Fragment := markIn (DynCtx.of cfg) i
+
+/-- `Frame.release` in a context. -/
+def releaseIn (d : DynCtx) (i : Nat) (lbl : String) : Except String Fragment := do
+  checkMarkSlotIn d i
+  return { prog := releaseProg (d.g.markFromFp i) lbl,
+           clobbers := { xregs := [.X16, .X17], sp := true, nzcv := true } }
 
 /-- `Frame.release`: restore `sp` from the mark in slot `i`, freeing everything allocated since;
 trap if the mark is below `sp`. `lbl` must be a fresh label prefix (`lbl_ok`). -/
-def release (cfg : FrameConfig) (i : Nat) (lbl : String) : Except String Fragment := do
-  checkMarkSlot cfg i
-  return { prog := releaseProg ((geometry cfg).markFromFp i) lbl,
-           clobbers := { xregs := [.X16, .X17], sp := true, nzcv := true } }
+def release (cfg : FrameConfig) (i : Nat) (lbl : String) : Except String Fragment :=
+  releaseIn (DynCtx.of cfg) i lbl
 
 /-- What `Frame.dynAlloc` changes: `sp`, `x16`, `x17`, `dst` and NZCV. -/
 def dynClobbers (dst : XReg) : Clobbers := { xregs := [.X16, .X17, dst], sp := true, nzcv := true }
 
-/-- `Frame.dynAlloc`: allocate `size` bytes aligned to `2 ^ max 4 log2Align` and leave the
-block's address in `dst` (see the module docstring). `size` is a register other than `x16` and
-`x17`, or a constant below `2^31`; `dst` is not `x16`, `x17` or `x18`, nor a register the frame
-row keeps (`FnPart.keeps`: `x29`, and the callee-saved registers the frame does not save). `dst`
-may be the size register, which is then not preserved; otherwise the size register is unchanged.
-`lbl` must be a fresh label prefix (`lbl_trap`, `lbl_ok`, `lbl_loop`, `lbl_rest`, `lbl_done`). -/
-def dynAlloc (cfg : FrameConfig) (size : DynSize) (dst : XReg) (lbl : String)
+/-- `Frame.dynAlloc` in a context. -/
+def dynAllocIn (d : DynCtx) (size : DynSize) (dst : XReg) (lbl : String)
     (log2Align : Nat := 4) : Except String Fragment := do
-  checkDynamic cfg "Frame.dynAlloc"
+  checkDynamic d "Frame.dynAlloc"
   if dst == .X16 || dst == .X17 || dst == .X18 then
     throw "Frame.dynAlloc: the destination must not be x16 or x17 (the scratch registers) or x18"
-  let g := geometry cfg
+  let g := d.g
   if let some (_, n) := (FnPart.keeps g).find? (·.1 == dst) then
     throw s!"Frame.dynAlloc: the destination {n} is a register the body must keep"
   match size with
@@ -306,14 +314,29 @@ def dynAlloc (cfg : FrameConfig) (size : DynSize) (dst : XReg) (lbl : String)
   let O := g.outPad
   return { prog := dynAllocProg size k O lbl ++ dynResult O dst, clobbers := dynClobbers dst }
 
+/-- `Frame.dynAlloc`: allocate `size` bytes aligned to `2 ^ max 4 log2Align` and leave the
+block's address in `dst` (see the module docstring). `size` is a register other than `x16` and
+`x17`, or a constant below `2^31`; `dst` is not `x16`, `x17` or `x18`, nor a register the frame
+row keeps (`FnPart.keeps`: `x29`, and the callee-saved registers the frame does not save). `dst`
+may be the size register, which is then not preserved; otherwise the size register is unchanged.
+`lbl` must be a fresh label prefix (`lbl_trap`, `lbl_ok`, `lbl_loop`, `lbl_rest`, `lbl_done`). -/
+def dynAlloc (cfg : FrameConfig) (size : DynSize) (dst : XReg) (lbl : String)
+    (log2Align : Nat := 4) : Except String Fragment :=
+  dynAllocIn (DynCtx.of cfg) size dst lbl log2Align
+
+/-- `Frame.alloca` in a context. -/
+def allocaIn (d : DynCtx) (size : DynSize) (dst : XReg) (lbl : String)
+    (log2Align : Nat := 4) : Except String Fragment := do
+  unless d.cfg.alloca do
+    throw "Frame.alloca: the frame does not have FrameConfig.alloca (which rules out releases)"
+  dynAllocIn d size dst lbl log2Align
+
 /-- `Frame.alloca`: `dynAlloc` without a mark, for `alloca`: the block lives until the function
 returns, when the epilogue (which restores `sp` from `x29` in a dynamic frame) frees it with
 everything else the function allocated. The frame must have `FrameConfig.alloca`, which makes
 `Frame.mark`/`Frame.release` fail, so no release can free the block early. -/
 def alloca (cfg : FrameConfig) (size : DynSize) (dst : XReg) (lbl : String)
-    (log2Align : Nat := 4) : Except String Fragment := do
-  unless cfg.alloca do
-    throw "Frame.alloca: the frame does not have FrameConfig.alloca (which rules out releases)"
-  dynAlloc cfg size dst lbl log2Align
+    (log2Align : Nat := 4) : Except String Fragment :=
+  allocaIn (DynCtx.of cfg) size dst lbl log2Align
 
 end AArch64Asm.Frame

@@ -837,7 +837,8 @@ theorem FrameInvD.dynAlloc {size : DynSize} {dst : XReg} {lbl : String} {la : Na
     N.toNat ≤ C.toNat → c.cfg.outPad ≤ (dynBlock C N (max 4 la)).toNat → B.toNat - e ≤ T.toNat →
     Kraken.FragmentSpec alignedStep f.prog
       (fun s => FrameInvD c.cfg e L Out R ra gh t s ∧ size.value s.regs = N)
-      (fun s s' => FrameInvD c.cfg e L (Owned g.out T) R ra (gh.alloc (dynNewBlock g.out C T Out))
+      (fun s s' => FrameInvD c.cfg e L (Owned g.out T) R ra
+          (gh.allocFrom C (dynNewBlock g.out C T Out))
           t s' ∧ OnlyChanges f.clobbers s s' ∧
         (s'.regs.getXReg dst).toBitVec = dynBlock C N (max 4 la)) := by
   dsimp only
@@ -871,20 +872,56 @@ theorem FrameInvD.dynAlloc {size : DynSize} {dst : XReg} {lbl : String} {la : Na
   refine ⟨hpc, ?_, hk, hdst⟩
   have hx : ∀ r, r ≠ .X16 → r ≠ .X17 → r ≠ dst → st.data.regs.getXReg r = s.regs.getXReg r :=
     fun r h1 h2 h3 => hk.xreg_eq (by rw [hcl]; simp [dynClobbers, h1, h2, h3])
-  refine ⟨hdyn, hal, hroom, hsp', ⟨?_, ?_, hok⟩, ?_, ⟨fun mk hmk' => ?_, hmk.2⟩, fun f hf => ?_,
-    fun r hr => ?_, ?_⟩
+  have hfp' : ∀ f, (geometry c.cfg).fpToCfa = some f →
+      st.data.regs.X29.toBitVec = below t.regs.SP.toBitVec f := fun f hf => by
+    rw [← hfp f hf]
+    exact congrArg UInt64.toBitVec (hx .X29 (by decide) (by decide)
+      (hkeep _ (mem_keeps (n := "x29") (by simp [FnPart.rowRegs]) (x29_not_mayWrite hdyn))))
+  have hcs' : ∀ r : CalleeSaved, r ∉ (geometry c.cfg).saved →
+      st.data.regs.getXReg r.xreg = t.regs.getXReg r.xreg := fun r hr => by
+    obtain ⟨n, hn⟩ := calleeSaved_mem_rowRegs r
+    rw [← hcs r hr]
+    exact hx _ r.xreg_ne_x16 r.xreg_ne_x17
+      (hkeep _ (mem_keeps hn (calleeSaved_not_mayWrite hr)))
+  by_cases hTC : dynTarget (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks) N
+      (max 4 la) c.cfg.outPad = dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks
+  · -- no distance: the ghost is unchanged, the outgoing area at `C` now owned
+    have hg : gh.allocFrom (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks)
+        (dynNewBlock (geometry c.cfg).out
+          (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks)
+          (dynTarget (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks) N
+            (max 4 la) c.cfg.outPad) Out) = gh := if_pos hTC
+    rw [hg]
+    refine ⟨hdyn, hal, hroom, hsp'.trans hTC, hok, hlo, hmk, hfp', hcs', ?_⟩
+    rw [hk.dmem_eq, hTC]
+    generalize FrameParts c.cfg ra t = FP at hm ⊢
+    generalize (geometry c.cfg).LocalArea _ _ = LA at hm ⊢
+    generalize Blocks _ _ _ = Bl at hm ⊢
+    generalize Reserve _ _ = Rs at hm ⊢
+    generalize dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks = C at hm ⊢
+    have hm1 : s.dmem =⋆ Extent (geometry c.cfg).out C Out ⋆ (FP ⋆ LA ⋆ Bl ⋆ Rs ⋆ R) :=
+      sep_of_eq hm (by ac_rfl)
+    have hm2 : s.dmem =⋆ Extent (geometry c.cfg).out C (Owned (geometry c.cfg).out C) ⋆
+        (FP ⋆ LA ⋆ Bl ⋆ Rs ⋆ R) :=
+      sep_mono (fun _ h => Extent.of_owned (Extent.owned h)) (fun _ h => h) hm1
+    exact sep_of_eq hm2 (by ac_rfl)
+  have hg : gh.allocFrom (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks)
+      (dynNewBlock (geometry c.cfg).out
+        (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks)
+        (dynTarget (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks) N
+          (max 4 la) c.cfg.outPad) Out) =
+      gh.alloc (dynNewBlock (geometry c.cfg).out
+        (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks)
+        (dynTarget (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks) N
+          (max 4 la) c.cfg.outPad) Out) := if_neg hTC
+  rw [hg]
+  refine ⟨hdyn, hal, hroom, hsp', ⟨?_, ?_, hok⟩, ?_, ⟨fun mk hmk' => ?_, hmk.2⟩, hfp',
+    hcs', ?_⟩
   · show (dynTarget _ N (max 4 la) c.cfg.outPad).toNat % 16 = 0
     rw [← hsp']; exact ha'
   · show (dynTarget _ N (max 4 la) c.cfg.outPad).toNat ≤ _; omega
   · exact hTe
   · exact List.mem_cons_of_mem _ (hmk.1 mk hmk')
-  · rw [← hfp f hf]
-    exact congrArg UInt64.toBitVec (hx .X29 (by decide) (by decide)
-      (hkeep _ (mem_keeps (n := "x29") (by simp [FnPart.rowRegs]) (x29_not_mayWrite hdyn))))
-  · obtain ⟨n, hn⟩ := calleeSaved_mem_rowRegs r
-    rw [← hcs r hr]
-    exact hx _ r.xreg_ne_x16 r.xreg_ne_x17
-      (hkeep _ (mem_keeps hn (calleeSaved_not_mayWrite hr)))
   · rw [hk.dmem_eq]
     simp only [DynGhost.alloc, blocks_cons, dynSp_cons, dynNewBlock]
     generalize dynTarget (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks) N
@@ -931,7 +968,8 @@ theorem FrameInvD.alloca {size : DynSize} {dst : XReg} {lbl : String} {la : Nat}
     N.toNat ≤ C.toNat → c.cfg.outPad ≤ (dynBlock C N (max 4 la)).toNat → B.toNat - e ≤ T.toNat →
     Kraken.FragmentSpec alignedStep f.prog
       (fun s => FrameInvD c.cfg e L Out R ra gh t s ∧ size.value s.regs = N)
-      (fun s s' => FrameInvD c.cfg e L (Owned g.out T) R ra (gh.alloc (dynNewBlock g.out C T Out))
+      (fun s s' => FrameInvD c.cfg e L (Owned g.out T) R ra
+          (gh.allocFrom C (dynNewBlock g.out C T Out))
           t s' ∧ OnlyChanges f.clobbers s s' ∧
         (s'.regs.getXReg dst).toBitVec = dynBlock C N (max 4 la)) :=
   FrameInvD.dynAlloc (alloca_ok hf).2 N
@@ -1372,31 +1410,49 @@ theorem markCells_retake (g : Geometry) (E : BitVec 64) (i : Nat) (v : UInt64)
     sep_emp] at h
   exact sep_mono (fun _ h => Cell.owned h) (fun _ h => h) h
 
-/-- A release to the mark of the current `sp` `C`, after an allocation from `C` to `T < C`,
-frees the new block and keeps the older ones: the ghost is back where the mark found it. -/
+/-- An allocation leaves the marks as they are. -/
+@[simp] theorem DynGhost.allocFrom_marks (gh : DynGhost) (C : BitVec 64) (b : DynBlock) :
+    (gh.allocFrom C b).marks = gh.marks := by
+  unfold DynGhost.allocFrom; split <;> rfl
+
+/-- A release to the mark of the current `sp` `C`, after an allocation from `C` to `T ≤ C`,
+frees the new block, if any (`DynGhost.allocFrom`: none when `T = C`), and keeps the older ones:
+the ghost is back where the mark found it. -/
 theorem DynGhost.release_scope {B : BitVec 64} (gh : DynGhost) (i : Nat) (b : DynBlock)
-    (v : UInt64) (hv : v.toBitVec = dynSp B gh.blocks) (hb : b.sp.toNat < v.toBitVec.toNat) :
-    ((gh.mark i v).alloc b).release 0 v.toBitVec = gh := by
+    (v : UInt64) (hv : v.toBitVec = dynSp B gh.blocks) (hb : b.sp.toNat ≤ v.toBitVec.toNat) :
+    ((gh.mark i v).allocFrom (dynSp B gh.blocks) b).release 0 v.toBitVec = gh := by
+  have hkeep : gh.blocks.dropWhile (fun b => decide (b.sp.toNat < v.toBitVec.toNat)) =
+      gh.blocks := by
+    cases hbs : gh.blocks with
+    | nil => rfl
+    | cons b' bs =>
+      rw [hbs, dynSp_cons] at hv
+      simp [hv]
   obtain ⟨bs, ms⟩ := gh
-  simp only [DynGhost.release, DynGhost.alloc, DynGhost.mark, List.dropWhile_cons, hb,
-    decide_true, ↓reduceIte, List.drop_succ_cons, List.drop_zero, DynGhost.mk.injEq, and_true]
-  cases bs with
-  | nil => rfl
-  | cons b' bs =>
-    simp only [dynSp_cons] at hv
-    simp [hv]
+  unfold DynGhost.allocFrom
+  split
+  · simp only [DynGhost.release, DynGhost.mark, List.drop_succ_cons, List.drop_zero]
+    exact congrArg (DynGhost.mk · ms) hkeep
+  · next hne =>
+    have hlt : b.sp.toNat < v.toBitVec.toNat := by
+      rw [hv]
+      exact Nat.lt_of_le_of_ne (hv ▸ hb) fun h => hne (BitVec.eq_of_toNat_eq h)
+    simp only [DynGhost.release, DynGhost.alloc, DynGhost.mark, List.dropWhile_cons, hlt,
+      decide_true, ↓reduceIte, List.drop_succ_cons, List.drop_zero, DynGhost.mk.injEq, and_true]
+    exact hkeep
 
 section
 
 variable {c : CheckedFrameConfig} {e : Nat} {L Out R : Mem 64 → Prop} {ra : Int64}
   {gh : DynGhost} {t : MachineData}
 
-/-- **A scope** (`FrameInvD.scope`): `mark i`, the allocation of a constant `n > 0` bytes, and
+/-- **A scope** (`FrameInvD.scope`): `mark i`, the allocation of a constant `n` bytes, and
 `release i`. From `FrameInvD` with slot `i`'s bytes owned in the locals and `sp` at `C`, provided
 the allocation does not trap and stays within the callees' reservation (`FrameInvD.dynAlloc`'s
 conditions), the three fragments run to their end in `FrameInvD` with the same locals and the same
 ghost, `sp` back at `C` and the outgoing area at `C` owned: the mark retired, its cell back in the
-locals as slot `i`'s bytes (`markCells_retake`), and the block freed. -/
+locals as slot `i`'s bytes (`markCells_retake`), and the block freed (none if the allocation
+moved `sp` by nothing: `DynGhost.allocFrom`). -/
 theorem FrameInvD.scope {i n la : Nat} {dst : XReg} {al rl : String} {fm fa fr : Fragment}
     (hm : AArch64Asm.Frame.mark c.cfg i = .ok fm)
     (ha : AArch64Asm.Frame.dynAlloc c.cfg (.imm n) dst al la = .ok fa)
@@ -1408,13 +1464,13 @@ theorem FrameInvD.scope {i n la : Nat} {dst : XReg} {al rl : String} {fm fa fr :
     let C := dynSp B gh.blocks
     let N : BitVec 64 := .ofNat 64 n
     let T := dynTarget C N (max 4 la) c.cfg.outPad
-    0 < N.toNat → N.toNat ≤ C.toNat → c.cfg.outPad ≤ (dynBlock C N (max 4 la)).toNat →
+    N.toNat ≤ C.toNat → c.cfg.outPad ≤ (dynBlock C N (max 4 la)).toNat →
     B.toNat - e ≤ T.toNat →
     Kraken.FragmentSpec alignedStep (fm.prog ++ fa.prog ++ fr.prog)
       (fun s => FrameInvD c.cfg e (Owned 8 A ⋆ L) Out R ra gh t s)
       (fun _ s' => FrameInvD c.cfg e (Owned 8 A ⋆ L) (Owned g.out C) R ra gh t s') := by
   dsimp only
-  intro hn hN hAO hTe
+  intro hN hAO hTe
   have hc₁ : alignedMachine.Closed fm.prog := by
     rw [(mark_ok hm).1]; exact markProg_closed _
   have hc₂ : alignedMachine.Closed fa.prog := dynAlloc_closed ha
@@ -1428,7 +1484,9 @@ theorem FrameInvD.scope {i n la : Nat} {dst : XReg} {al rl : String} {fm fa fr :
       FrameInvD c.cfg e L (Owned (geometry c.cfg).out
         (dynTarget (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks) (.ofNat 64 n)
           (max 4 la) c.cfg.outPad)) R ra
-        ((gh.mark i s.regs.SP).alloc (dynNewBlock (geometry c.cfg).out
+        ((gh.mark i s.regs.SP).allocFrom
+          (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks)
+          (dynNewBlock (geometry c.cfg).out
           (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks)
           (dynTarget (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks)
             (.ofNat 64 n) (max 4 la) c.cfg.outPad) Out)) t s₂ ∧
@@ -1449,21 +1507,26 @@ theorem FrameInvD.scope {i n la : Nat} {dst : XReg} {al rl : String} {fm fa fr :
     refine FragmentSpec.weaken alignedMachine (FrameInvD.release (c := c) (e := e) (L := L)
       (Out := Owned (geometry c.cfg).out (dynTarget (dynSp ((geometry c.cfg).bodySp
         t.regs.SP.toBitVec) gh.blocks) (.ofNat 64 n) (max 4 la) c.cfg.outPad)) (R := R) (ra := ra)
-      (t := t) (gh := (gh.mark i s.regs.SP).alloc (dynNewBlock (geometry c.cfg).out
+      (t := t) (gh := (gh.mark i s.regs.SP).allocFrom
+          (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks)
+          (dynNewBlock (geometry c.cfg).out
           (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks)
           (dynTarget (dynSp ((geometry c.cfg).bodySp t.regs.SP.toBitVec) gh.blocks)
-            (.ofNat 64 n) (max 4 la) c.cfg.outPad) Out)) hr (k := 0) (v := s.regs.SP) rfl)
+            (.ofNat 64 n) (max 4 la) c.cfg.outPad) Out)) hr (k := 0) (v := s.regs.SP)
+        (by rw [DynGhost.allocFrom_marks]; rfl))
       (fun _ h => h.1) fun _ _ hq h => ?_
     have hv := hq.2
     have hF3 := h.1
     rw [DynGhost.release_scope gh i _ s.regs.SP hv (by
-      show (dynTarget _ _ _ _).toNat < _; rw [hv]; omega), hv] at hF3
+      show (dynTarget _ _ _ _).toNat ≤ _; rw [hv]; omega), hv] at hF3
+    simp only [DynGhost.freed, DynGhost.allocFrom_marks, DynGhost.mark, List.take_succ_cons,
+      List.take_zero] at hF3
     exact hF3.mono_locals (markCells_retake _ _ i s.regs.SP L)
 
 /-- **Scopes repeat** (`FrameInvD.twoScopes`): two scopes of slot `i` in a row, each
-`mark i; dynAlloc; release i` with its own labels, compose (the reviewer's sequence, with
-`n = 16`). The second marks afresh, taking slot `i`'s bytes back from the locals, where the
-first scope's release left them. -/
+`mark i; dynAlloc; release i` with its own labels, compose (the reviewer's round 2 sequence,
+with `n = 16`; `twoScopes_zero` the round 3 one, with `n = 0`). The second marks afresh, taking
+slot `i`'s bytes back from the locals, where the first scope's release left them. -/
 theorem FrameInvD.twoScopes {i n la : Nat} {dst : XReg} {al rl al' rl' : String}
     {fm fa fr fm' fa' fr' : Fragment}
     (hm : AArch64Asm.Frame.mark c.cfg i = .ok fm)
@@ -1479,14 +1542,14 @@ theorem FrameInvD.twoScopes {i n la : Nat} {dst : XReg} {al rl al' rl' : String}
     let C := dynSp B gh.blocks
     let N : BitVec 64 := .ofNat 64 n
     let T := dynTarget C N (max 4 la) c.cfg.outPad
-    0 < N.toNat → N.toNat ≤ C.toNat → c.cfg.outPad ≤ (dynBlock C N (max 4 la)).toNat →
+    N.toNat ≤ C.toNat → c.cfg.outPad ≤ (dynBlock C N (max 4 la)).toNat →
     B.toNat - e ≤ T.toNat →
     Kraken.FragmentSpec alignedStep
       ((fm.prog ++ fa.prog ++ fr.prog) ++ (fm'.prog ++ fa'.prog ++ fr'.prog))
       (fun s => FrameInvD c.cfg e (Owned 8 A ⋆ L) Out R ra gh t s)
       (fun _ s' => FrameInvD c.cfg e (Owned 8 A ⋆ L) (Owned g.out C) R ra gh t s') := by
   dsimp only
-  intro hn hN hAO hTe
+  intro hN hAO hTe
   have hcl : ∀ {fm fa fr : Fragment} {al rl : String},
       AArch64Asm.Frame.mark c.cfg i = .ok fm →
       AArch64Asm.Frame.dynAlloc c.cfg (.imm n) dst al la = .ok fa →
@@ -1496,10 +1559,35 @@ theorem FrameInvD.twoScopes {i n la : Nat} {dst : XReg} {al rl al' rl' : String}
     · rw [(mark_ok hm).1]; exact markProg_closed _
     · rw [(release_ok hr).1]; exact releaseProg_closed _ _
   have h₁ := (letI := layoutLeft l
-    FrameInvD.scope (L := L) (Out := Out) (R := R) (ra := ra) hm ha hr hn hN hAO hTe)
+    FrameInvD.scope (L := L) (Out := Out) (R := R) (ra := ra) hm ha hr hN hAO hTe)
   refine FragmentSpec.seq alignedMachine (hcl hm ha hr) (hcl hm' ha' hr') h₁ fun _ _ => ?_
   · letI := layoutRight l
-    exact FrameInvD.scope hm' ha' hr' hn hN hAO hTe
+    exact FrameInvD.scope hm' ha' hr' hN hAO hTe
+
+/-- **Scopes of no bytes repeat** (`FrameInvD.twoScopes_zero`): `FrameInvD.twoScopes` with
+`n = 0` (the reviewer's round 3 sequence), whose allocations move `sp` by nothing when `outPad`
+is 0 and `C` is aligned. Its only premises are the allocations' (no trap, within the budget):
+the two scopes restore the ghost, adding no empty block. -/
+theorem FrameInvD.twoScopes_zero {i la : Nat} {dst : XReg} {al rl al' rl' : String}
+    {fm fa fr fm' fa' fr' : Fragment}
+    (hm : AArch64Asm.Frame.mark c.cfg i = .ok fm)
+    (ha : AArch64Asm.Frame.dynAlloc c.cfg (.imm 0) dst al la = .ok fa)
+    (hr : AArch64Asm.Frame.release c.cfg i rl = .ok fr)
+    (hm' : AArch64Asm.Frame.mark c.cfg i = .ok fm')
+    (ha' : AArch64Asm.Frame.dynAlloc c.cfg (.imm 0) dst al' la = .ok fa')
+    (hr' : AArch64Asm.Frame.release c.cfg i rl' = .ok fr')
+    [WellFormedLayout ((fm.prog ++ fa.prog ++ fr.prog) ++ (fm'.prog ++ fa'.prog ++ fr'.prog))] :
+    let g := geometry c.cfg
+    let A := g.markAddr t.regs.SP.toBitVec i
+    let B := g.bodySp t.regs.SP.toBitVec
+    let C := dynSp B gh.blocks
+    let T := dynTarget C 0 (max 4 la) c.cfg.outPad
+    c.cfg.outPad ≤ (dynBlock C 0 (max 4 la)).toNat → B.toNat - e ≤ T.toNat →
+    Kraken.FragmentSpec alignedStep
+      ((fm.prog ++ fa.prog ++ fr.prog) ++ (fm'.prog ++ fa'.prog ++ fr'.prog))
+      (fun s => FrameInvD c.cfg e (Owned 8 A ⋆ L) Out R ra gh t s)
+      (fun _ s' => FrameInvD c.cfg e (Owned 8 A ⋆ L) (Owned g.out C) R ra gh t s') :=
+  fun hAO hTe => FrameInvD.twoScopes hm ha hr hm' ha' hr' (Nat.zero_le _) hAO hTe
 
 end
 

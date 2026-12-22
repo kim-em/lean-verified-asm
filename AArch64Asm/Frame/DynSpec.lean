@@ -121,8 +121,15 @@ structure DynGhost where
 
 namespace DynGhost
 
-/-- An allocation's ghost step: the block `b` is the most recent. -/
+/-- A block's ghost step: the block `b` is the most recent. -/
 def alloc (gh : DynGhost) (b : DynBlock) : DynGhost := { gh with blocks := b :: gh.blocks }
+
+/-- An allocation's ghost step from `sp = C`: the new block `b` is the most recent, unless the
+allocation moved `sp` by nothing (`b.sp = C`), which leaves the ghost as it was. An empty block
+is never live, so a release to a mark of `C` frees all the blocks since, and a scope whose
+allocation is of no bytes restores its ghost. -/
+def allocFrom (gh : DynGhost) (C : BitVec 64) (b : DynBlock) : DynGhost :=
+  if b.sp = C then gh else gh.alloc b
 
 /-- A mark's ghost step: slot `i` holds the live mark `v`. -/
 def mark (gh : DynGhost) (i : Nat) (v : UInt64) : DynGhost :=

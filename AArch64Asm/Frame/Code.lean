@@ -882,6 +882,35 @@ end Writes
 What `Frame.function` (`AArch64Asm.Frame.Function`) checks of each directive of a body's code
 parts. -/
 
+/-- **A frame's dynamic-area context**, computed once per frame (`DynCtx.of`): the frame, its
+geometry, its slots as an array (constant-time lookup) and its layout check. The builders
+`Frame.dynAlloc`, `alloca`, `mark` and `release` (`AArch64Asm.Frame.Dynamic`) are the `…In`
+builders at `DynCtx.of cfg`; `FnPart.ok` builds one context per body, so checking `P` dynamic
+parts of a frame of `S` slots walks the slots once, not once per part. -/
+structure DynCtx where
+  cfg : FrameConfig
+  g : Geometry
+  slots : Array VerifiedAsm.Frame.SlotSpec
+  layout : Except String Unit
+
+/-- The context of `cfg`: `geometry cfg`, the slots and `cfg.checkLayout`, each computed once. -/
+def DynCtx.of (cfg : FrameConfig) : DynCtx :=
+  { cfg, g := geometry cfg, slots := cfg.slots.toArray, layout := cfg.checkLayout }
+
+/-- Slot `i` of the context's frame (`slotAt`, from the array). -/
+def DynCtx.slot (d : DynCtx) (i : Nat) : VerifiedAsm.Frame.SlotSpec :=
+  d.slots[i]?.getD { size := 0 }
+
+@[simp] theorem DynCtx.of_cfg (cfg : FrameConfig) : (DynCtx.of cfg).cfg = cfg := rfl
+@[simp] theorem DynCtx.of_g (cfg : FrameConfig) : (DynCtx.of cfg).g = geometry cfg := rfl
+@[simp] theorem DynCtx.of_layout (cfg : FrameConfig) :
+    (DynCtx.of cfg).layout = cfg.checkLayout := rfl
+@[simp] theorem DynCtx.of_size (cfg : FrameConfig) :
+    (DynCtx.of cfg).slots.size = cfg.slots.length := List.size_toArray
+@[simp] theorem DynCtx.of_slot (cfg : FrameConfig) (i : Nat) :
+    (DynCtx.of cfg).slot i = VerifiedAsm.Frame.slotAt cfg.slots i := by
+  simp [DynCtx.slot, DynCtx.of, VerifiedAsm.Frame.slotAt]
+
 namespace FnPart
 
 /-- The direct branch target of an instruction (`b`, `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`),
@@ -923,8 +952,9 @@ def keeps (g : Geometry) : List (XReg × String) :=
 
 /-- What the checks of a body read: the configuration's `leaf`, the registers the body must
 leave as they are (`keeps`), the function's entry symbol, the labels the body defines that its
-branches may target (`defs`: the code parts'), the configuration itself (a dynamic-area part's
-fragment must be the one its builder makes for it), and how many times each label of the
+branches may target (`defs`: the code parts'), the frame's dynamic-area context (`DynCtx`: a
+dynamic-area part's fragment must be the one its builder makes for it), and how many times each
+label of the
 dynamic-area parts is defined (`dynCount`: each must be defined once, and none may be a branch's
 or a call's target). -/
 structure Ctx where
@@ -932,7 +962,7 @@ structure Ctx where
   keep : List (XReg × String)
   entry : Kraken.Label
   defs : Std.HashSet Kraken.Label
-  cfg : FrameConfig
+  dyn : Frame.DynCtx
   dynCount : Std.HashMap Kraken.Label Nat
 
 /-- Why a direct call `bl t` breaks the body's obligations: its target must be exactly a label

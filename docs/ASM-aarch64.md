@@ -4044,7 +4044,9 @@ frame with `alloca`. `Frame.mark cfg i` stores `sp` in the 8-byte slot `i`, addr
 **In a body** (step 21.5a). The parts `dynAlloc size dst lbl log2Align f`,
 `alloca size dst lbl log2Align f`, `mark i f` and `release i lbl f` carry the fragment `f` of
 their builder (`FnPart.dynAllocOf`, `allocaOf`, `markOf`, `releaseOf` make them), and are the
-body's only writes to `sp`. `FnPart.ok` rebuilds each part's fragment for the frame and refuses
+body's only writes to `sp`. `FnPart.ok` rebuilds each part's fragment for the frame (with the
+`…In` builders at one `DynCtx` per body: the geometry, the slots and the layout check computed
+once) and refuses
 a part whose code or clobbers are not exactly the builder's, that carries CFI, whose label prefix
 is not a `.L` label or starts with `.Lprobe` or `.Lssp_ok`, or one of whose labels is defined
 twice in the body or also by a code part (the labels are counted once per body). A code part's
@@ -4080,11 +4082,12 @@ Proved (`AArch64Asm.Frame.Proof.DynFrame`, `Proof.DynCall`):
 * `FrameInvD.dynAlloc`, `FrameInvD.alloca`, `FrameInvD.mark`, `FrameInvD.release`: from
   `FrameInvD`, each part's fragment, as `FnPart.ok` accepts it, runs to its end in `FrameInvD`
   with the ghost updated (a new block below `C`, its extent holding the block and the previous
-  outgoing area; a new live mark, its slot owned in the locals beforehand; a release to the
-  `k`-th live mark `v`, `sp := v`, the blocks below `v` freed into the budget and that mark and
-  the `k` younger ones retired into the locals), changing nothing but its clobbers and keeping
-  `x29` and the callee-saved registers. An allocation's premises are that it does not trap and stays within the budget;
-  a release's, that its mark is live;
+  outgoing area, or none for an allocation that moves `sp` by nothing, `DynGhost.allocFrom`; a
+  new live mark, its slot owned in the locals beforehand; a release to the `k`-th live mark `v`,
+  `sp := v`, the blocks below `v` freed into the budget and that mark and the `k` younger ones
+  retired into the locals), changing nothing but its clobbers and keeping `x29` and the
+  callee-saved registers. An allocation's premises are that it does not trap and stays within
+  the budget; a release's, that its mark is live;
 * `callRule_dyn_correct` and `callRuleP_dyn_correct`: `CallRuleD` and `CallRulePD` hold for
   every configuration (the same cores as `callRule_correct` and `callRuleP_correct`, at `C`);
   `FrameInvD.callArgs` and `FrameInvD.of_retArgs` connect `FrameInvD` with the callee's
@@ -4095,11 +4098,11 @@ Proved (`AArch64Asm.Frame.Proof.DynFrame`, `Proof.DynCall`):
   its offset, and `va_start`'s CFA and save-area operands to `E` and `E − G`;
 * `atExit_dyn`: from `FrameInvD`, the epilogue runs as from `FrameInv` at `B`, whatever `sp` the
   dynamic area left (`FrameInvD.toFrameInv`);
-* `FrameInvD.scope` and `FrameInvD.twoScopes`: `mark i`, an allocation of a constant and
-  `release i` compose by `FragmentSpec.seq` (the parts are label-closed: `markProg_closed`,
-  `releaseProg_closed`, `dynAlloc_closed`) and end in the ghost they began with, slot `i`'s cell
-  back in the locals as its bytes (`markCells_retake`, `FrameInvD.mono_locals`), so a second
-  scope of the same slot follows.
+* `FrameInvD.scope`, `FrameInvD.twoScopes` and `FrameInvD.twoScopes_zero`: `mark i`, an
+  allocation of a constant (0 included) and `release i` compose by `FragmentSpec.seq` (the
+  parts are label-closed: `markProg_closed`, `releaseProg_closed`, `dynAlloc_closed`) and end in
+  the ghost they began with, slot `i`'s cell back in the locals as its bytes
+  (`markCells_retake`, `FrameInvD.mono_locals`), so a second scope of the same slot follows.
 
 Not yet: the composition of a whole dynamic body into the function contract (step 21.5b), and
 the protector's dynamic form.

@@ -139,12 +139,12 @@ def problem? (cx : Ctx) : FnPart → Option String
     | none, none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
     | none, none, [] => none
   | .dynAlloc size dst lbl la f =>
-    dynProblem cx "a dynAlloc part" (some lbl) (Frame.dynAlloc cx.cfg size dst lbl la) f
+    dynProblem cx "a dynAlloc part" (some lbl) (Frame.dynAllocIn cx.dyn size dst lbl la) f
   | .alloca size dst lbl la f =>
-    dynProblem cx "an alloca part" (some lbl) (Frame.alloca cx.cfg size dst lbl la) f
-  | .mark i f => dynProblem cx "a mark part" none (Frame.mark cx.cfg i) f
+    dynProblem cx "an alloca part" (some lbl) (Frame.allocaIn cx.dyn size dst lbl la) f
+  | .mark i f => dynProblem cx "a mark part" none (Frame.markIn cx.dyn i) f
   | .release i lbl f =>
-    dynProblem cx "a release part" (some lbl) (Frame.release cx.cfg i lbl) f
+    dynProblem cx "a release part" (some lbl) (Frame.releaseIn cx.dyn i lbl) f
 
 /-- The labels a body's code parts define: its branch targets. -/
 def bodyLabels (parts : List FnPart) : Std.HashSet Kraken.Label :=
@@ -156,8 +156,8 @@ def bodyDynCount (parts : List FnPart) : Std.HashMap Kraken.Label Nat :=
 
 /-- The context of a body `parts` of the function `entry` in a frame `cfg`. -/
 def Ctx.of (cfg : FrameConfig) (entry : Kraken.Label) (parts : List FnPart) : Ctx :=
-  { leaf := cfg.leaf, keep := keeps (geometry cfg), entry, defs := bodyLabels parts, cfg,
-    dynCount := bodyDynCount parts }
+  { leaf := cfg.leaf, keep := keeps (geometry cfg), entry, defs := bodyLabels parts,
+    dyn := DynCtx.of cfg, dynCount := bodyDynCount parts }
 
 /-- **The body's syntactic obligations** (section 2 of the milestone-17 plan, and the unwind
 row) of the function `entry`: no part of `parts` has a problem (`problem?`) in the context

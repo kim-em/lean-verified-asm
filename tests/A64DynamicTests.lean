@@ -571,4 +571,60 @@ def emptyOutAfterAlloc (E : Nat) : Bool :=
 
 #guard emptyOutAfterAlloc 4096 && emptyOutAfterAlloc C0
 
+/-! ## Review round 3: allocations of no distance, and one context per body -/
+
+/-- Two 8-byte locals and no outgoing area: an allocation of 0 bytes from an aligned `sp` moves
+it by nothing (`outPad = 0`). -/
+def dynTwo : FrameConfig := { dynamic := true, slots := [{ size := 8 }, { size := 8 }] }
+
+#guard (geometry dynTwo).outPad == 0
+
+-- The ghost: an allocation that moves `sp` by nothing adds no block, so a release to the mark of
+-- that `sp` restores the ghost (`DynGhost.release_scope`); one that moves it adds the block.
+#guard ((({} : DynGhost).mark 0 4064).allocFrom 4064 ⟨4064, fun _ => True⟩).blocks.isEmpty
+#guard ((({} : DynGhost).mark 0 4064).allocFrom 4064 ⟨4048, fun _ => True⟩).blocks.length == 1
+#guard (((({} : DynGhost).mark 0 4064).allocFrom 4064 ⟨4064, fun _ => True⟩).release 0
+  4064).blocks.isEmpty
+
+/-- The reviewer's sequence, `mark 0; dynAlloc 0; release 0` twice with fresh labels
+(`FrameInvD.twoScopes_zero`). -/
+def zeroScopes (cfg : FrameConfig) : Except String (List FnPart) := do
+  return [← FnPart.markOf cfg 0, ← FnPart.dynAllocOf cfg (.imm 0) .X1 ".La1",
+    ← FnPart.releaseOf cfg 0 ".Lr1", ← FnPart.markOf cfg 0,
+    ← FnPart.dynAllocOf cfg (.imm 0) .X1 ".La2", ← FnPart.releaseOf cfg 0 ".Lr2"]
+
+#guard accepted dynTwo (zeroScopes dynTwo)
+
+/-- From entry `sp = E`: the prologue, then the two scopes of no bytes. `sp` is `B = E − N`
+after the prologue and stays there through both scopes, which read and write only slot 0. -/
+def zeroScopesRun (E : Nat) : Bool :=
+  let g := geometry dynTwo
+  match FrameConfig.checked dynTwo, zeroScopes dynTwo with
+  | .ok _, .ok ps =>
+    let frag : FnPart → Code
+      | .mark _ f | .dynAlloc _ _ _ _ f | .release _ _ f => f.prog
+      | _ => []
+    let pro := (g.enter (probeLabel "f")).prog
+    let body := ps.flatMap frag
+    match runTo pro (init E 0 (E - g.N - 64)) pro.length with
+    | .ok (s1, _, _) =>
+      let A := E - g.P - g.markFromFp 0
+      s1.regs.SP.toNat == E - g.N &&
+      match runTo body s1 body.length with
+      | .ok (s2, _, ws) =>
+        s2.regs.SP.toNat == E - g.N && ws == [(A, A + 8), (A, A + 8)]
+      | .error _ => false
+    | .error _ => false
+  | _, _ => false
+
+#guard zeroScopesRun 4096 && zeroScopesRun C0
+
+-- One context per body (`DynCtx`): 512 slots and 512 allocation sites, each part still
+-- compared with its builder's fragment. Validation walks the slots once, not once per part.
+def wide : FrameConfig :=
+  { dynamic := true, slots := (List.range 512).map fun _ => { size := 8 } }
+
+#guard accepted wide do
+  (List.range 512).mapM fun k => FnPart.dynAllocOf wide (.reg .X0) .X1 s!".La{k}"
+
 end A64DynamicTests

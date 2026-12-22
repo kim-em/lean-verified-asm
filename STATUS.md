@@ -2711,8 +2711,13 @@ this library at `076f3f98` (the milestone-13 split):
     refuses other code or clobbers, CFI, a label prefix that is not `.L` or is reserved, and a
     label defined twice or also by a code part. Code parts may branch only to code parts'
     labels (`FnPart.labels`, `dynLabels`), may call no label of the body (`callProblem` also
-    refuses the dynamic parts' labels), and still may not write `sp`. `FnPart.Ctx` gains `cfg`
-    and `dynCount`, the dynamic parts' label counts, built once per body (`bodyDynCount`).
+    refuses the dynamic parts' labels), and still may not write `sp`. `FnPart.Ctx` gains `dyn`
+    (below) and `dynCount`, the dynamic parts' label counts, built once per body
+    (`bodyDynCount`).
+  - The dynamic-area builders are their `…In` forms (`dynAllocIn`, `allocaIn`, `markIn`,
+    `releaseIn`, `checkMarkSlotIn`) at a `DynCtx` (the frame, its geometry, its slots as an
+    array and its layout check); `checkDynamic` takes a `DynCtx`. `FnPart.Ctx.dyn` is one,
+    built once per body, so validating a body walks the slots once.
   - A dynamic frame's local slots are addressed from `x29`: `Geometry.slotAddr` gives a slot of
     a dynamic frame that is not an outgoing-argument slot as `x29 − (A_b − slotOff i)`, an
     outgoing-argument slot (by its purpose, even one of no bytes) relative to the current `sp`;
@@ -2731,7 +2736,8 @@ this library at `076f3f98` (the milestone-13 split):
     marks are `MarksOk` (each at a live block's `sp` or `B`, a younger one at no more than an
     older one), and a release to the `k`-th mark retires it and the `k` younger ones by
     position, their cells back in the locals (`DynGhost.release gh k v`, `freed gh k`), so the
-    next scope marks afresh. The
+    next scope marks afresh. An allocation that moves `sp` by nothing adds no block
+    (`DynGhost.allocFrom`). The
     21.4 `FrameInvD` (any aligned `sp` below `B`), `FrameInvS.toD`, `FrameInvD.of_kept` and
     `FrameInvD.dynAllocProg` are removed; the new `FrameInvD` replaces them.
   - Proved (`AArch64Asm.Frame.Proof.DynFrame`, `Proof.DynCall`): `FrameInv.toD`,
@@ -2740,9 +2746,10 @@ this library at `076f3f98` (the milestone-13 split):
     clobbers), `FrameInvD.callArgs`, `FrameInvD.of_retArgs`, `FrameInvD.toFrameInv`,
     `FrameInvD.slotAddr_local`, `FrameInvD.slotAddr_out`, `FrameInvD.vaStart_operands` (the
     static frame's addressing from a dynamic body),
-    `FrameInvD.scope` and `FrameInvD.twoScopes` (`mark i; dynAlloc; release i`, once and twice,
-    composed by `FragmentSpec.seq`; with `markProg_closed`, `releaseProg_closed`,
-    `dynAlloc_closed`, `FrameInvD.mono_locals`, `markCells_retake`),
+    `FrameInvD.scope`, `FrameInvD.twoScopes` and `FrameInvD.twoScopes_zero` (`mark i; dynAlloc;
+    release i`, once and twice, any constant size, composed by `FragmentSpec.seq`; with
+    `markProg_closed`, `releaseProg_closed`, `dynAlloc_closed`, `FrameInvD.mono_locals`,
+    `markCells_retake`, `DynGhost.release_scope`),
     `atExit_dyn`, `callRule_dyn_correct : CallRuleD cfg` and `callRuleP_dyn_correct :
     CallRulePD cfg`, the last two instances of `callRule_run` and `callRuleP_run`, the cores
     `callRule_correct` and `callRuleP_correct` now instantiate (their statements unchanged).
@@ -2758,8 +2765,8 @@ this library at `076f3f98` (the milestone-13 split):
   - Tests: `tests/A64DynamicTests.lean` (the parts accepted and refused by `Frame.function`,
     calls into a dynamic part refused, 1000 allocation sites in one body, two marks of one `sp`
     released by position, `va_start` into a local slot after an allocation landing in the slot,
-    the prologue's probe before a first allocation, two scopes of one slot, a zero-sized
-    outgoing slot addressed from `sp`,
+    the prologue's probe before a first allocation, two scopes of one slot, two scopes of no
+    bytes, a zero-sized outgoing slot addressed from `sp`, 512 slots with 512 allocation sites,
     the dynamic epilogue's `add sp, x29, #0`, `AArch64Asm.check` of a function with every
     part under every code model, and a run of prologue, body and epilogue in Kraken's
     semantics returning with the caller's `sp`, `x29` and `x30`), `tests/A64FrameTests.lean`

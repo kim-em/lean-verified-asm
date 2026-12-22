@@ -1278,7 +1278,8 @@ theorem dynAlloc_ok {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : Str
       f.clobbers = dynClobbers dst ∧ cfg.dynamic = true ∧ size.ok ∧ la ≤ maxDynLog2Align ∧
       dst ≠ .X16 ∧ dst ≠ .X17 ∧ dst ≠ .X18 ∧ cfg.layoutValid = true ∧
       ∀ x ∈ FnPart.keeps (geometry cfg), x.1 ≠ dst := by
-  unfold dynAlloc checkDynamic at h
+  unfold dynAlloc dynAllocIn checkDynamic at h
+  simp only [DynCtx.of_cfg, DynCtx.of_g, DynCtx.of_layout] at h
   cases hdyn : cfg.dynamic <;>
     simp only [hdyn, bind, Except.bind, throw, throwThe, MonadExceptOf.throw,
       pure, Except.pure, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at h
@@ -1377,7 +1378,8 @@ theorem checkMarkSlot_ok {cfg : FrameConfig} {i : Nat} {u : Unit}
       8 ≤ (VerifiedAsm.Frame.slotAt cfg.slots i).size ∧
       (VerifiedAsm.Frame.slotAt cfg.slots i).purpose ≠
         VerifiedAsm.Frame.SlotPurpose.outgoingArgs := by
-  unfold checkMarkSlot checkDynamic at h
+  unfold checkMarkSlot checkMarkSlotIn checkDynamic at h
+  simp only [DynCtx.of_cfg, DynCtx.of_layout, DynCtx.of_size, DynCtx.of_slot] at h
   cases hdyn : cfg.dynamic <;>
     simp only [hdyn, bind, Except.bind, throw, throwThe, MonadExceptOf.throw,
       pure, Except.pure, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at h
@@ -1398,10 +1400,10 @@ clobbers, and the slot's checks (`checkMarkSlot_ok`). -/
 theorem mark_ok {cfg : FrameConfig} {i : Nat} {f : Fragment} (h : mark cfg i = .ok f) :
     f.prog = markProg ((geometry cfg).markFromFp i) ∧ f.clobbers = markClobbers ∧
       checkMarkSlot cfg i = .ok () := by
-  unfold mark at h
-  cases hc : checkMarkSlot cfg i <;>
+  unfold mark markIn at h
+  cases hc : checkMarkSlotIn (DynCtx.of cfg) i <;>
     simp only [hc, bind, Except.bind, pure, Except.pure, reduceCtorEq, Except.ok.injEq] at h
-  subst h; exact ⟨rfl, rfl, rfl⟩
+  subst h; exact ⟨rfl, rfl, hc⟩
 
 /-- **What `Frame.release` builds**: the release program for slot `i`'s offset below `x29`, its
 clobbers, and the slot's checks (`checkMarkSlot_ok`). -/
@@ -1409,16 +1411,17 @@ theorem release_ok {cfg : FrameConfig} {i : Nat} {lbl : String} {f : Fragment}
     (h : release cfg i lbl = .ok f) :
     f.prog = releaseProg ((geometry cfg).markFromFp i) lbl ∧ f.clobbers = releaseClobbers ∧
       checkMarkSlot cfg i = .ok () := by
-  unfold release at h
-  cases hc : checkMarkSlot cfg i <;>
+  unfold release releaseIn at h
+  cases hc : checkMarkSlotIn (DynCtx.of cfg) i <;>
     simp only [hc, bind, Except.bind, pure, Except.pure, reduceCtorEq, Except.ok.injEq] at h
-  subst h; exact ⟨rfl, rfl, rfl⟩
+  subst h; exact ⟨rfl, rfl, hc⟩
 
 /-- **What `Frame.alloca` builds**: `Frame.dynAlloc`'s fragment, in a frame with `alloca`. -/
 theorem alloca_ok {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : String}
     {la : Nat} {f : Fragment} (h : alloca cfg size dst lbl la = .ok f) :
     cfg.alloca = true ∧ dynAlloc cfg size dst lbl la = .ok f := by
-  unfold alloca at h
+  unfold alloca allocaIn at h
+  simp only [DynCtx.of_cfg] at h
   cases hal : cfg.alloca
   · simp [hal, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
   · simp only [hal, ↓reduceIte] at h
