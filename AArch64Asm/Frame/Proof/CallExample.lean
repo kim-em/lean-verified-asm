@@ -348,7 +348,7 @@ theorem ex_correct (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkMo
     R R ra (fun _ _ => True) {} t "ex_fn" (· = addr (off := off) 5)
   simp only [toExecutable_cast hU l] at hfn
   refine eventually_weaken _ _ _ _ (fun _ ⟨h1, h1a, h3, _⟩ => ⟨h1, h1a, h3⟩)
-    (hfn exParts_function (exParts_linked off) ?_ rfl (fun _ _ _ _ _ => trivial) ?_ ?_ hcall)
+    (hfn rfl exParts_function (exParts_linked off) ?_ rfl (fun _ _ _ _ _ => trivial) ?_ ?_ hcall)
   · -- The helper is not inside the function.
     rintro pc rfl j hj0 hj
     have : (exFl off).length = 5 := rfl
