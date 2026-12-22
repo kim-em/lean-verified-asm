@@ -17,10 +17,12 @@ stack protector") in a static frame, and the two-outcome contract of a protected
 
 **The code.** `fnProgSP c name parts` is the code `Frame.function` emits with a stack protector
 (its label and CFI aside): the prologue, the canary store (`canaryStore`), the body
-(`bodyProgSP`, a protected exit `protExit` for each `earlyReturn`: the canary check `canaryCheck`,
-then the epilogue and `ret`), the final protected exit, and the failure call
-`failLabel name: bl __stack_chk_fail`. `fnFragSP` is it with the CFI (`fnFragSP_prog`), which
-the tests compare with `Frame.function`'s output and read the unwind rows from.
+(`bodyProgSP`, a protected exit `protExit` for each `earlyReturn`: the canary check
+`canaryCheck`, with its inline failure call `b.eq #8; bl __stack_chk_fail`, then the epilogue
+and `ret`) and the final protected exit. `fnFragSP` is it with the CFI (`fnFragSP_prog`), which
+the tests compare with `Frame.function`'s output and read the unwind rows from. The check's
+`b.eq` has a displacement, not a label, as its target, so branch relaxation leaves it alone; the
+`bl` may be linked to any displacement (`LinkedAs`), and the run stops at it.
 
 **The guard.** glibc's `__stack_chk_guard` is reached through its GOT slot: under a resolver with
 `R.symbol? .got __stack_chk_guard = some slot`, `GuardCells slot g G` says the slot holds the
@@ -37,21 +39,27 @@ with `sp = E`, the canary is the top 8 bytes of the body area (`canaryAddr`, `ca
 * **`canaryCheck_spec`**: the comparison leaves `CheckOut v G`: only `x16`, `x17` and the flags
   changed (`checkClobbers`), `x16 = x17 = 0`, `Z` set exactly when the canary `v` is `G`, and
   memory unchanged;
-* **`canaryCheck_contract`**: with `b.ne fail`, the run goes on when the canary is intact and
-  to `fail` when it is not, in `CheckOut` either way.
+* **`canaryCheck_contract`**: with `b.eq #8` and the (linked) failure call, under the AArch64
+  layout (`A64Sized`: every instruction 4 bytes, so `#8` skips exactly the call), the run goes
+  past the call when the canary is intact and to the call when it is not, in `CheckOut` either
+  way.
 
 **The frame.** `frameInv_canary_mem` and `frameInvS_canary_mem` take the canary's cell out of the
 frame invariant's memory, `bodyArea_canary` puts it back, and `FrameInvS.of_regs` carries the
-invariant over code that changes only `x16`, `x17` and the flags.
+invariant over code that changes only `x16`, `x17` and the flags. `CanaryExit` is what the check
+reads: `sp` at the body's, and the guard's cells and the canary's in memory;
+`FrameInvS.canaryExit` gives it from the frame invariant.
 
 **The function.** `function_correct_sp`: from `AAPCS64.Call` with the guard in the rest of
-memory, and a body that runs from `FrameInvS` with the canary holding `G` to a protected exit
-with it holding some `v` (`K v`), either `v = G` and the function returns to `ra` with
-`AAPCS64.Ret` and `Q`, or `v ≠ G` and the run reaches the failure call, the function's last
-directive, in the body's state (`FrameInvS`, whose unwind state is intact: `FrameInvS.unwindOk`).
-`function_correct_sp_intact`: a body that keeps the canary returns. The linked code
-(`fnProgSP_linked`): the frame code and the protector's hold no call, so linking leaves them
-unchanged (`LinkedAs.eq_of_noCall`); the failure call's `bl` may be linked to a displacement.
+memory, and a body that runs from `FrameInvS` with the canary holding `G` to a protected exit in
+`CanaryExit` with the canary holding some `v` (`K v`), and in `FrameInvS` with `Q` if `v = G`:
+either `v = G` and the function returns to `ra` with `AAPCS64.Ret` and `Q`, or `v ≠ G` and the
+run reaches that exit's failure call, with `sp` at the body's and the cells as the check read
+them. Nothing of the frame but the canary need be intact for the second outcome: a body that
+also overwrites a saved register's slot still reaches the call. `function_correct_sp_intact`: a
+body that keeps the canary and the frame returns. The linked code (`fnProgSP_linked`): the frame
+code and the protector's hold no call but the failure calls, so linking changes only those
+(`LinkedAs.eq_of_noCall`, `protExit_linked`).
 
 **Not here.** The dynamic form (`function_correct_dyn_sp`) needs the dynamic area (step 21.5b).
 `function_correct_sp`'s body premise is an aligned run, not `FunctionContract`'s `Always` run
@@ -59,6 +67,7 @@ with its body invariant (a run of that kind is one, `Always.toAligned`); the tra
 contracts (`FunctionContractP`) are for unprotected frames. That the failure call unwinds under
 the body's row is checked on the emitted CFI (`tests/A64FrameTests.lean`).
 -/
+
 
 open Kraken (WellFormedLayout Layout)
 open Kraken.AArch64
@@ -72,99 +81,87 @@ open Std.ExtHashMap
 
 namespace AArch64Asm.Frame
 
+
 /-! ## The code -/
 
 /-- The canary store, for a checked configuration (`Geometry.canaryStore`). -/
 def canaryStore (c : CheckedFrameConfig) : Fragment := (geometry c.cfg).canaryStore
 
-/-- The canary check, branching to `fail`, for a checked configuration. -/
-def canaryCheck (c : CheckedFrameConfig) (fail : Kraken.Label) : Fragment :=
-  (geometry c.cfg).canaryCheck fail
+/-- The canary check with its failure call, for a checked configuration. -/
+def canaryCheck (c : CheckedFrameConfig) : Fragment := (geometry c.cfg).canaryCheck
 
 /-- **A protected exit**: the canary check, then the epilogue and its `ret`. -/
-def protExit (c : CheckedFrameConfig) (fail : Kraken.Label) : Code :=
-  (canaryCheck c fail).prog ++ (epilogue c false).prog
+def protExit (c : CheckedFrameConfig) : Code :=
+  (canaryCheck c).prog ++ (epilogue c false).prog
 
 /-- A protected function's body as code: as `bodyProg`, with a protected exit (`protExit`) for
 each `earlyReturn`. -/
-def bodyProgSP (c : CheckedFrameConfig) (fail : Kraken.Label) : List FnPart → Code
+def bodyProgSP (c : CheckedFrameConfig) : List FnPart → Code
   | [] => []
-  | .code f :: ps | .dispatch f _ :: ps => f.prog ++ bodyProgSP c fail ps
-  | .earlyReturn :: ps => protExit c fail ++ bodyProgSP c fail ps
+  | .code f :: ps | .dispatch f _ :: ps => f.prog ++ bodyProgSP c ps
+  | .earlyReturn :: ps => protExit c ++ bodyProgSP c ps
 
-/-- The indices in `bodyProgSP c fail parts`, from `k`, where a protected exit starts: each
+/-- The indices in `bodyProgSP c parts`, from `k`, where a protected exit starts: each
 `earlyReturn`'s, then the final one's, at the end. -/
-def exitsFromSP (c : CheckedFrameConfig) (fail : Kraken.Label) : Nat → List FnPart → List Nat
+def exitsFromSP (c : CheckedFrameConfig) : Nat → List FnPart → List Nat
   | k, [] => [k]
-  | k, .code f :: ps | k, .dispatch f _ :: ps => exitsFromSP c fail (k + f.prog.length) ps
-  | k, .earlyReturn :: ps => k :: exitsFromSP c fail (k + (protExit c fail).length) ps
+  | k, .code f :: ps | k, .dispatch f _ :: ps => exitsFromSP c (k + f.prog.length) ps
+  | k, .earlyReturn :: ps => k :: exitsFromSP c (k + (protExit c).length) ps
 
-/-- The indices in `bodyProgSP c fail parts` where a protected exit starts. -/
-def exitsSP (c : CheckedFrameConfig) (fail : Kraken.Label) (parts : List FnPart) : List Nat :=
-  exitsFromSP c fail 0 parts
+/-- The indices in `bodyProgSP c parts` where a protected exit starts. -/
+def exitsSP (c : CheckedFrameConfig) (parts : List FnPart) : List Nat := exitsFromSP c 0 parts
 
 /-- **The code of the protected function `name`**, as `Frame.function` emits it (its label and
-CFI aside) with a stack protector: the prologue, the canary store, the body (`bodyProgSP`), the
-final protected exit and the failure call `failLabel name: bl __stack_chk_fail`. -/
+CFI aside) with a stack protector: the prologue, the canary store, the body (`bodyProgSP`) and
+the final protected exit. -/
 def fnProgSP (c : CheckedFrameConfig) (name : String) (parts : List FnPart) : Code :=
-  (enter c (probeLabel name)).prog ++ ((canaryStore c).prog ++
-    (bodyProgSP c (failLabel name) parts ++
-      (protExit c (failLabel name) ++ failProg (failLabel name))))
+  (enter c (probeLabel name)).prog ++ ((canaryStore c).prog ++ (bodyProgSP c parts ++ protExit c))
 
 /-- A protected body's fragments, with their CFI: each part's, and for an `earlyReturn` the early
-protected exit `Geometry.exitFrag fail (last := false)`. -/
-def bodyFragsSP (c : CheckedFrameConfig) (fail : Kraken.Label) (parts : List FnPart) :
-    List Fragment :=
-  parts.map (FnPart.frag ((geometry c.cfg).exitFrag fail (last := false)))
+protected exit `Geometry.exitFrag (last := false)`. -/
+def bodyFragsSP (c : CheckedFrameConfig) (parts : List FnPart) : List Fragment :=
+  parts.map (FnPart.frag ((geometry c.cfg).exitFrag (last := false)))
 
 /-- **The protected function as a fragment**, with the CFI `Frame.function` emits between its
 directives (`.cfi_startproc` and `.cfi_endproc` aside): the prologue, the canary store, the body
-and the final exit with the failure call. Its code is `fnProgSP` (`fnFragSP_prog`). -/
+and the final exit. Its code is `fnProgSP` (`fnFragSP_prog`). -/
 def fnFragSP (c : CheckedFrameConfig) (name : String) (parts : List FnPart) : Fragment :=
   concat (enter c (probeLabel name) :: canaryStore c ::
-    (bodyFragsSP c (failLabel name) parts ++ [(geometry c.cfg).exitFrag (failLabel name)]))
+    (bodyFragsSP c parts ++ [(geometry c.cfg).exitFrag]))
 
 theorem canaryStore_prog {c : CheckedFrameConfig} (h : c.cfg.stackProtector = true) :
     (canaryStore c).prog = canaryStoreProg c.cfg.canaryOff := by
   simp [canaryStore, Geometry.canaryStore, h,
     c.cfg.noOnePush_bodyBase (by simp [FrameConfig.noOnePush, h])]
 
-theorem canaryCheck_prog {c : CheckedFrameConfig} (h : c.cfg.stackProtector = true)
-    (fail : Kraken.Label) : (canaryCheck c fail).prog = canaryCheckProg c.cfg.canaryOff fail := by
+theorem canaryCheck_prog {c : CheckedFrameConfig} (h : c.cfg.stackProtector = true) :
+    (canaryCheck c).prog = canaryCheckProg c.cfg.canaryOff := by
   simp [canaryCheck, Geometry.canaryCheck, h,
     c.cfg.noOnePush_bodyBase (by simp [FrameConfig.noOnePush, h])]
 
-theorem exitFrag_early_prog {c : CheckedFrameConfig} (h : c.cfg.stackProtector = true)
-    (fail : Kraken.Label) : ((geometry c.cfg).exitFrag fail false).prog = protExit c fail := by
-  simp only [Geometry.exitFrag, geometry_canaryOff, h, ↓reduceIte, Bool.false_eq_true]
-  rfl
+theorem exitFrag_prog (c : CheckedFrameConfig) (last : Bool) :
+    ((geometry c.cfg).exitFrag last).prog = protExit c := by
+  show (canaryCheck c).prog ++ ((geometry c.cfg).epilogueFrag last).prog =
+    (canaryCheck c).prog ++ ((geometry c.cfg).epilogueFrag false).prog
+  rw [(geometry c.cfg).epilogueFrag_prog, (geometry c.cfg).epilogueFrag_prog]
 
-theorem exitFrag_prog {c : CheckedFrameConfig} (h : c.cfg.stackProtector = true)
-    (fail : Kraken.Label) :
-    ((geometry c.cfg).exitFrag fail).prog = protExit c fail ++ failProg fail := by
-  simp only [Geometry.exitFrag, geometry_canaryOff, h, ↓reduceIte]
-  simp only [protExit, canaryCheck, epilogue, failFrag]
-  show (_ ++ _) ++ _ = _
-  rw [List.append_assoc]
-
-theorem bodyFragsSP_prog {c : CheckedFrameConfig} (h : c.cfg.stackProtector = true)
-    (fail : Kraken.Label) :
-    ∀ parts, (bodyFragsSP c fail parts).flatMap (·.prog) = bodyProgSP c fail parts
+theorem bodyFragsSP_prog (c : CheckedFrameConfig) :
+    ∀ parts, (bodyFragsSP c parts).flatMap (·.prog) = bodyProgSP c parts
   | [] => rfl
   | .code f :: ps | .dispatch f _ :: ps => by
-    have ih := bodyFragsSP_prog h fail ps
+    have ih := bodyFragsSP_prog c ps
     simp only [bodyFragsSP, List.map_cons, List.flatMap_cons] at ih ⊢
     rw [ih]; rfl
   | .earlyReturn :: ps => by
-    have ih := bodyFragsSP_prog h fail ps
+    have ih := bodyFragsSP_prog c ps
     simp only [bodyFragsSP, List.map_cons, List.flatMap_cons] at ih ⊢
-    rw [ih, FnPart.frag, exitFrag_early_prog h]; rfl
+    rw [ih, FnPart.frag, exitFrag_prog]; rfl
 
-theorem fnFragSP_prog {c : CheckedFrameConfig} (h : c.cfg.stackProtector = true) (name : String)
-    (parts : List FnPart) : (fnFragSP c name parts).prog = fnProgSP c name parts := by
+theorem fnFragSP_prog (c : CheckedFrameConfig) (name : String) (parts : List FnPart) :
+    (fnFragSP c name parts).prog = fnProgSP c name parts := by
   rw [fnFragSP, concat_prog, List.flatMap_cons, List.flatMap_cons, List.flatMap_append,
-    bodyFragsSP_prog h]
-  simp [fnProgSP, exitFrag_prog h]
+    bodyFragsSP_prog]
+  simp [fnProgSP, exitFrag_prog]
 
 /-! ## The memory -/
 
@@ -450,36 +447,46 @@ theorem canaryCheck_spec {slot g : Int64} {G v : UInt64}
     simp [ShiftRegExpr.interp, xz]
     exact UInt64.toBitVec_inj
 
-/-- **The canary check** (`canaryCheckProg co fail`, the comparison and `b.ne fail`), with `fail`
-defined at `j`: on with `CheckOut` when the canary is intact, to `fail` with `CheckOut` when it
-is not. -/
-theorem canaryCheck_contract {fail : Kraken.Label} {j : Nat} {slot g : Int64} {G v : UInt64}
+/-- `b.eq #8` at `k`, before an instruction, under the AArch64 layout: its target is past that
+instruction. -/
+theorem skip_target (h4 : A64Sized p) {i i' : Instr} (hk : p[k]? = some (.instr i))
+    (hk1 : p[k + 1]? = some (.instr i')) :
+    @ConstExpr.evalBranchTarget p.toExecutable.labels R (.int64 8) (Step.range p k) =
+      p.toExecutable.addrOf (k + 2) := by
+  rw [show k + 2 = k + 1 + 1 from rfl, addrOf_instr_succ h4 hk1, addrOf_instr_succ h4 hk,
+    Int64.add_assoc]
+  rfl
+
+/-- **The canary check** (`canaryCheckProg co`: the comparison, `b.eq #8` and the failure call,
+here any instruction `i`, the call as linked), under the AArch64 layout: past the call with
+`CheckOut` when the canary is intact, at the call with `CheckOut` when it is not. -/
+theorem canaryCheck_contract (h4 : A64Sized p) {i : Instr} {slot g : Int64} {G v : UInt64}
     (hslot : R.symbol? .got stackChkGuard = some slot)
-    (hc : CodeAt p k (canaryCheckProg co fail)) (hj : p[j]? = some (.label fail))
+    (hc : CodeAt p k (canaryCmpProg co ++ [beqSkip, .instr i]))
     (ha : SpAligned s)
     (hm : s.dmem =⋆ GuardCells slot g G ⋆ Cell v (s.regs.SP.toBitVec + .ofNat 64 co) ⋆ Rest)
     (hok : ∀ s', CheckOut v G s s' → v = G →
-      ARun R p post ⟨s', p.toExecutable.addrOf (k + (canaryCheckProg co fail).length)⟩)
-    (hbad : ∀ s', CheckOut v G s s' → v ≠ G → ARun R p post ⟨s', p.toExecutable.addrOf j⟩) :
+      ARun R p post ⟨s', p.toExecutable.addrOf (k + (canaryCmpProg co).length + 2)⟩)
+    (hbad : ∀ s', CheckOut v G s s' → v ≠ G →
+      ARun R p post ⟨s', p.toExecutable.addrOf (k + (canaryCmpProg co).length + 1)⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
-  unfold canaryCheckProg at hc hok
   refine canaryCheck_spec hslot (CodeAt.left hc) ha hm fun s' hout => ?_
   have hk := CodeAt.head (CodeAt.right hc)
+  have hk1 := CodeAt.head (CodeAt.tail (CodeAt.right hc))
   have ha' : SpAligned s' := by
     unfold SpAligned
     rw [hout.1.2.1 rfl]
     exact ha
   have hz := hout.2.2.2.1
   by_cases hv : v = G
-  · refine alignedStep_at (s' := s') hk ha' (fun _ _ _ => ?_) ?_
-    · rw [Interp.b_cond]
-      simp [CondCode.interp, hz, hv]
-    · simpa [Nat.add_assoc] using hok s' hout hv
-  · refine .step _ (· = ⟨s', p.toExecutable.addrOf j⟩) ⟨ha', ?_⟩
-      (fun _ h' => h' ▸ hbad s' hout hv)
-    rw [Step.step1_at R hk, Interp.b_cond, label_target hj]
+  · refine .step _ (· = ⟨s', p.toExecutable.addrOf (k + (canaryCmpProg co).length + 2)⟩)
+      ⟨ha', ?_⟩ (fun _ h' => h' ▸ hok s' hout hv)
+    rw [Step.step1_at R hk, Interp.b_cond, skip_target h4 hk hk1]
     simp [CondCode.interp, hz, hv]
     rfl
+  · refine alignedStep_at (s' := s') hk ha' (fun _ _ _ => ?_) (hbad s' hout hv)
+    rw [Interp.b_cond]
+    simp [CondCode.interp, hz, hv]
 
 end Runs
 
@@ -567,6 +574,25 @@ theorem frameInvS_canary_mem {v : UInt64} (hF : FrameInvS cfg e
 
 end Frame
 
+/-- **What the canary check reads**, at an exit of a frame entered with `sp = E`: `sp` at the
+body's, the guard through its GOT slot and the canary holding `v`, in any memory. -/
+def CanaryExit (cfg : FrameConfig) (E : BitVec 64) (slot g : Int64) (G v : UInt64)
+    (s : MachineData) : Prop :=
+  s.regs.SP.toBitVec = (geometry cfg).bodySp E ∧
+    ∃ F : Mem 64 → Prop, s.dmem =⋆ GuardCells slot g G ⋆ Cell v (canaryAddr cfg E) ⋆ F
+
+/-- The frame invariant, with the guard in the rest of memory, gives what the check reads. -/
+theorem FrameInvS.canaryExit {cfg : FrameConfig} {e : Nat} {R : Mem 64 → Prop} {ra : Int64}
+    {t s : MachineData} {slot g : Int64} {G v : UInt64}
+    (hF : FrameInvS cfg e (CanaryBody cfg t.regs.SP.toBitVec v) (GuardCells slot g G ⋆ R)
+      ra t s) :
+    CanaryExit cfg t.regs.SP.toBitVec slot g G v s := by
+  refine ⟨hF.2.2.1, FrameParts cfg ra t ⋆
+    Owned cfg.canaryOff ((geometry cfg).bodyAddr t.regs.SP.toBitVec) ⋆
+    Reserve e ((geometry cfg).bodySp t.regs.SP.toBitVec) ⋆ R, ?_⟩
+  have hm := frameInvS_canary_mem hF
+  refine cast (congrFun ?_ _) hm; ac_rfl
+
 /-! ## The linked function -/
 
 /-- **Code without calls is unchanged by linking.** -/
@@ -602,48 +628,68 @@ theorem canaryStoreProg_noCall (co : Nat) :
   simp only [canaryStoreProg, List.all_append, canaryAddrProg_noCall, Bool.and_true]
   rfl
 
-theorem protExit_noCall {c : CheckedFrameConfig} (h : c.cfg.stackProtector = true)
-    (fail : Kraken.Label) : (protExit c fail).all (fun d => !isCall d) = true := by
-  simp only [protExit, canaryCheck_prog h, List.all_append, canaryCheckProg, canaryCmpProg,
-    canaryAddrProg_noCall, noCall_of_safe ((geometry c.cfg).epilogueFrag_safe
-      (geometry_epilogue_noLoop c) false), epilogue, Bool.true_and, Bool.and_true]
+
+theorem canaryCmpProg_noCall (co : Nat) :
+    (canaryCmpProg co).all (fun d => !isCall d) = true := by
+  simp only [canaryCmpProg, List.all_append, canaryAddrProg_noCall, Bool.true_and]
   rfl
 
-/-- The failure call as linked: its label, then the `bl` as linked. -/
-theorem failProg_linked {fail : Kraken.Label} {r : Code} (h : LinkedAs (failProg fail) r) :
-    ∃ d, r = [.label fail, d] := by
-  rcases r with _ | ⟨d₁, _ | ⟨d₂, _ | ⟨d₃, r⟩⟩⟩
-  · exact (h : False).elim
-  · exact (h.2 : False).elim
-  · obtain ⟨hd | ⟨sym, off, hbl, -⟩, -⟩ := h
-    · exact ⟨d₂, by rw [hd]⟩
-    · simp [Link.Seq.bl] at hbl
-  · exact (h.2.2 : False).elim
+theorem leaveRet_noCall (c : CheckedFrameConfig) :
+    ((leave c).prog ++ [retInstr]).all (fun d => !isCall d) = true := by
+  rw [← epilogue_prog c false]
+  exact noCall_of_safe ((geometry c.cfg).epilogueFrag_safe (geometry_epilogue_noLoop c) false)
+
+/-- **A protected exit as linked**, its failure call the instruction `i`. -/
+def protExitL (c : CheckedFrameConfig) (i : Instr) : Code :=
+  (canaryCmpProg c.cfg.canaryOff ++ [beqSkip, .instr i]) ++ ((leave c).prog ++ [retInstr])
+
+theorem protExit_eq {c : CheckedFrameConfig} (h : c.cfg.stackProtector = true) :
+    protExit c = protExitL c ⟨.W64, .BL (.label stackChkFail)⟩ := by
+  rw [protExit, canaryCheck_prog h, epilogue_prog]
+  rfl
+
+/-- **A protected exit, linked**: only its failure call may change, to another instruction. -/
+theorem protExit_linked {c : CheckedFrameConfig} (h : c.cfg.stackProtector = true) {q : Code}
+    (hl : LinkedAs (protExit c) q) : ∃ i, q = protExitL c i := by
+  rw [protExit_eq h, protExitL] at hl
+  obtain ⟨r₁, r₂, rfl, h₁, h₂⟩ := LinkedAs.split hl
+  obtain ⟨r₃, r₄, rfl, h₃, h₄⟩ := LinkedAs.split h₁
+  rw [LinkedAs.eq_of_noCall h₃ (canaryCmpProg_noCall _), LinkedAs.eq_of_noCall h₂
+    (leaveRet_noCall c)]
+  rcases r₄ with _ | ⟨d₁, _ | ⟨d₂, _ | ⟨d₃, r⟩⟩⟩
+  · exact (h₄ : False).elim
+  · exact (h₄.2 : False).elim
+  · obtain ⟨hd₁ | ⟨_, _, hbl₁, -⟩, hd₂ | ⟨_, off, -, hbl⟩, -⟩ := h₄
+    · subst hd₁ hd₂
+      exact ⟨_, rfl⟩
+    · subst hd₁
+      simp only [Link.Seq.blRel, List.cons.injEq, and_true] at hbl
+      subst hbl
+      exact ⟨_, rfl⟩
+    · simp [Link.Seq.bl, beqSkip, Emit.ins] at hbl₁
+    · simp [Link.Seq.bl, beqSkip, Emit.ins] at hbl₁
+  · exact (h₄.2.2 : False).elim
 
 /-- **The linked code of a protected function**: the prologue, the canary store, a linked body
-`bfl`, the final protected exit, the failure label and the linked failure call `bl`. -/
+`bfl` and the final protected exit, its failure call linked to `i`. -/
 theorem fnProgSP_linked {c : CheckedFrameConfig} (h : c.cfg.stackProtector = true)
     {name : String} {parts : List FnPart} {fl : Code} (hl : LinkedAs (fnProgSP c name parts) fl) :
-    ∃ bfl d, fl = (enter c (probeLabel name)).prog ++ ((canaryStore c).prog ++
-        (bfl ++ (protExit c (failLabel name) ++ [.label (failLabel name), d]))) ∧
-      LinkedAs (bodyProgSP c (failLabel name) parts) bfl := by
+    ∃ bfl i, fl = (enter c (probeLabel name)).prog ++ ((canaryStore c).prog ++
+        (bfl ++ protExitL c i)) ∧ LinkedAs (bodyProgSP c parts) bfl := by
   obtain ⟨r₁, r₂, rfl, h₁, h₂⟩ := LinkedAs.split hl
   obtain ⟨r₃, r₄, rfl, h₃, h₄⟩ := LinkedAs.split h₂
   obtain ⟨b, r₅, rfl, hb, h₅⟩ := LinkedAs.split h₄
-  obtain ⟨r₆, r₇, rfl, h₆, h₇⟩ := LinkedAs.split h₅
-  obtain ⟨d, rfl⟩ := failProg_linked h₇
+  obtain ⟨i, rfl⟩ := protExit_linked h h₅
   rw [LinkedAs.eq_of_safeIn h₁ ((geometry c.cfg).enterProg_safeIn (probeLabel name)),
-    LinkedAs.eq_of_noCall h₃ (by rw [canaryStore_prog h]; exact canaryStoreProg_noCall _),
-    LinkedAs.eq_of_noCall h₆ (protExit_noCall h _)]
-  exact ⟨b, d, rfl, hb⟩
+    LinkedAs.eq_of_noCall h₃ (by rw [canaryStore_prog h]; exact canaryStoreProg_noCall _)]
+  exact ⟨b, i, rfl, hb⟩
 
-/-- **Where the protected exits are**: an index of `exitsFromSP c fail k parts` is the end of the
+/-- **Where the protected exits are**: an index of `exitsFromSP c k parts` is the end of the
 body, or the start of an early protected exit in it. -/
-theorem exitsFromSP_mem (c : CheckedFrameConfig) (fail : Kraken.Label) (parts : List FnPart) :
-    ∀ {k j : Nat}, j ∈ exitsFromSP c fail k parts →
-      j = k + (bodyProgSP c fail parts).length ∨
-        ∃ pre post, bodyProgSP c fail parts = pre ++ (protExit c fail ++ post) ∧
-          j = k + pre.length := by
+theorem exitsFromSP_mem (c : CheckedFrameConfig) (parts : List FnPart) :
+    ∀ {k j : Nat}, j ∈ exitsFromSP c k parts →
+      j = k + (bodyProgSP c parts).length ∨
+        ∃ pre post, bodyProgSP c parts = pre ++ (protExit c ++ post) ∧ j = k + pre.length := by
   induction parts with
   | nil =>
     intro k j h
@@ -651,10 +697,10 @@ theorem exitsFromSP_mem (c : CheckedFrameConfig) (fail : Kraken.Label) (parts : 
     exact .inl (by simp [bodyProgSP, h])
   | cons p ps ih =>
     intro k j h
-    have step : ∀ (f : Code), bodyProgSP c fail (p :: ps) = f ++ bodyProgSP c fail ps →
-        j ∈ exitsFromSP c fail (k + f.length) ps →
-        j = k + (bodyProgSP c fail (p :: ps)).length ∨
-          ∃ pre post, bodyProgSP c fail (p :: ps) = pre ++ (protExit c fail ++ post) ∧
+    have step : ∀ (f : Code), bodyProgSP c (p :: ps) = f ++ bodyProgSP c ps →
+        j ∈ exitsFromSP c (k + f.length) ps →
+        j = k + (bodyProgSP c (p :: ps)).length ∨
+          ∃ pre post, bodyProgSP c (p :: ps) = pre ++ (protExit c ++ post) ∧
             j = k + pre.length := fun f hf h => by
       rw [hf]
       rcases ih h with h | ⟨pre, post, he, hj⟩
@@ -666,35 +712,24 @@ theorem exitsFromSP_mem (c : CheckedFrameConfig) (fail : Kraken.Label) (parts : 
     | earlyReturn =>
       simp only [exitsFromSP, List.mem_cons] at h
       rcases h with rfl | h
-      · exact .inr ⟨[], bodyProgSP c fail ps, rfl, by simp⟩
+      · exact .inr ⟨[], bodyProgSP c ps, rfl, by simp⟩
       · exact step _ rfl h
 
 /-- **A protected exit in the linked body**: at each exit `j`, the linked body followed by the
-final protected exit holds a protected exit from index `j`. -/
+final protected exit holds a linked protected exit from index `j`. -/
 theorem exitSP_split {c : CheckedFrameConfig} (h : c.cfg.stackProtector = true)
-    {fail : Kraken.Label} {parts : List FnPart} {bfl : Code}
-    (hb : LinkedAs (bodyProgSP c fail parts) bfl) (F : Code) {j : Nat}
-    (hj : j ∈ exitsSP c fail parts) :
-    ∃ A C, bfl ++ (protExit c fail ++ F) = A ++ (protExit c fail ++ C) ∧ A.length = j := by
-  rcases exitsFromSP_mem c fail parts hj with hj | ⟨pre, post, he, hj⟩
-  · exact ⟨bfl, F, rfl, by simp [hj, ← LinkedAs.length_eq hb]⟩
+    {parts : List FnPart} {bfl : Code} (hb : LinkedAs (bodyProgSP c parts) bfl) (i₀ : Instr)
+    (F : Code) {j : Nat} (hj : j ∈ exitsSP c parts) :
+    ∃ A C i, bfl ++ (protExitL c i₀ ++ F) = A ++ (protExitL c i ++ C) ∧ A.length = j := by
+  rcases exitsFromSP_mem c parts hj with hj | ⟨pre, post, he, hj⟩
+  · exact ⟨bfl, F, i₀, rfl, by simp [hj, ← LinkedAs.length_eq hb]⟩
   · rw [he] at hb
     obtain ⟨b₁, b₂, rfl, h₁, h₂⟩ := LinkedAs.split hb
     obtain ⟨b₃, b₄, rfl, h₃, -⟩ := LinkedAs.split h₂
-    rw [LinkedAs.eq_of_noCall h₃ (protExit_noCall h fail)]
-    exact ⟨b₁, b₄ ++ (protExit c fail ++ F), by simp, by simp [hj, ← LinkedAs.length_eq h₁]⟩
+    obtain ⟨i, rfl⟩ := protExit_linked h h₃
+    exact ⟨b₁, b₄ ++ (protExitL c i₀ ++ F), i, by simp, by simp [hj, ← LinkedAs.length_eq h₁]⟩
 
 /-! ## The protected function -/
-
-/-- The frame's unwind state is intact in every state of `FrameInvS`: at the failure call too. -/
-theorem FrameInvS.unwindOk {cfg : FrameConfig} {e : Nat} {S R : Mem 64 → Prop} {ra : Int64}
-    {t s : MachineData} (h : FrameInvS cfg e S R ra t s) : UnwindOk cfg ra t s :=
-  ⟨h.unwindCells, h.2.2.2.2.1, h.2.2.2.1⟩
-
-/-- The protected function's last directive is the failure call. -/
-theorem fnProgSP_getLast? (c : CheckedFrameConfig) (name : String) (parts : List FnPart) :
-    (fnProgSP c name parts).getLast? = some (Emit.bl (.label stackChkFail)) := by
-  simp [fnProgSP, failProg]
 
 theorem CodeAt.of_eq {W A c C : Code} {k : Nat} (h : W = A ++ (c ++ C)) (hk : A.length = k) :
     CodeAt W k c := by
@@ -712,14 +747,16 @@ theorem SameArgs.of_regs {t s s' : MachineData} (h : SameArgs t s)
 
 /-- **A protected static function: the two outcomes.** As `function_correct`, for a checked
 configuration with a stack protector, the code `fnProgSP` linked as `fl` in a unit run under a
-resolver `Rs` that gives `__stack_chk_guard` a GOT slot `slot`; the slot holds the guard's
-address `g` and the guard holds `G` (`GuardCells slot g G`, part of the rest of memory, kept by
-the body). The body starts with the canary holding `G` (`CanaryBody … G`) and runs to a protected
-exit with the canary holding some `v` it establishes `K v` of. Then for some such `v`:
+resolver `Rs` that gives `__stack_chk_guard` a GOT slot `slot`, at the AArch64 layout
+(`A64Sized`); the slot holds the guard's address `g` and the guard holds `G`
+(`GuardCells slot g G`, part of the rest of memory). The body starts with the canary holding `G`
+(`CanaryBody … G`) and runs to a protected exit with the canary holding some `v` it establishes
+`K v` of, in `CanaryExit` (`sp` at the body's, the guard's cells and the canary's in memory),
+and, if `v = G`, in `FrameInvS` with `Q`. Then for some such `v`:
 * **intact** (`v = G`): the run returns to `ra`, aligned, with `AAPCS64.Ret` and `Q`;
-* **overwritten** (`v ≠ G`): the run reaches the failure call `bl __stack_chk_fail`, the
-  function's last directive (`fl`'s, a `bl` as linked), with the body's state: `FrameInvS` (so
-  `sp` at the body's `B`, aligned, and the unwind state intact, `FrameInvS.unwindOk`) and `Q`.
+* **overwritten** (`v ≠ G`): the run reaches the exit's failure call `bl __stack_chk_fail` (`fl`'s
+  `bl` there, as linked), with `sp` at the body's and the memory the check read
+  (`CanaryExit`). Nothing else of the frame need be intact.
 
 The body premise is a plain aligned run (a `FunctionContract`-shaped `Always` run is one,
 `Always.toAligned`). -/
@@ -732,7 +769,11 @@ theorem function_correct_sp (c : CheckedFrameConfig) (hsp : c.cfg.stackProtector
     let X := Executable.withResolver W.toExecutable Rs
     let base := before.length + (enter c).prog.length + (canaryStore c).prog.length
     let atExit : MachineState → Prop := fun st =>
-      ∃ j ∈ exitsSP c (failLabel name) parts, st.pc = W.toExecutable.addrOf (base + j)
+      ∃ j ∈ exitsSP c parts, st.pc = W.toExecutable.addrOf (base + j)
+    let atFail : MachineState → Prop := fun st =>
+      ∃ j ∈ exitsSP c parts,
+        st.pc = W.toExecutable.addrOf (base + j + (canaryCmpProg c.cfg.canaryOff).length + 1)
+    A64Sized W →
     Rs.symbol? .got stackChkGuard = some slot →
     LinkedAs (fnProgSP c name parts) fl →
     d.disjoint (geometry c.cfg).leaveClobbers = true →
@@ -743,8 +784,9 @@ theorem function_correct_sp (c : CheckedFrameConfig) (hsp : c.cfg.stackProtector
         ra t s → SameArgs t s →
       Eventually (alignedStep X)
         (fun st => atExit st ∧ ∃ v, K v ∧
-          FrameInvS c.cfg e (CanaryBody c.cfg t.regs.SP.toBitVec v) (GuardCells slot g G ⋆ R')
-            ra t st.data ∧ Q t st.data)
+          CanaryExit c.cfg t.regs.SP.toBitVec slot g G v st.data ∧
+          (v = G → FrameInvS c.cfg e (CanaryBody c.cfg t.regs.SP.toBitVec G)
+            (GuardCells slot g G ⋆ R') ra t st.data ∧ Q t st.data))
         ⟨s, W.toExecutable.addrOf base⟩) →
     AAPCS64.Call (stackNeed c.cfg e t) (GuardCells slot g G ⋆ R) ra t →
     Eventually (alignedStep X)
@@ -752,12 +794,10 @@ theorem function_correct_sp (c : CheckedFrameConfig) (hsp : c.cfg.stackProtector
         ((v = G ∧ st.pc = ra ∧ SpAligned st.data ∧
             AAPCS64.Ret (stackNeed c.cfg e t) (GuardCells slot g G ⋆ R') ra t st.data ∧
             Q t st.data) ∨
-          (v ≠ G ∧ st.pc = W.toExecutable.addrOf (before.length + fl.length - 1) ∧
-            FrameInvS c.cfg e (CanaryBody c.cfg t.regs.SP.toBitVec v) (GuardCells slot g G ⋆ R')
-              ra t st.data ∧ Q t st.data)))
+          (v ≠ G ∧ atFail st ∧ CanaryExit c.cfg t.regs.SP.toBitVec slot g G v st.data)))
       ⟨t, W.toExecutable.addrOf before.length⟩ := by
-  intro W X base atExit hslot hlink hdl hdc hQ hroom hbody hcall
-  obtain ⟨bfl, dl, rfl, hb⟩ := fnProgSP_linked hsp hlink
+  intro W X base atExit atFail h4 hslot hlink hdl hdc hQ hroom hbody hcall
+  obtain ⟨bfl, i₀, rfl, hb⟩ := fnProgSP_linked hsp hlink
   have hel : (enter c (probeLabel name)).prog.length = (enter c).prog.length :=
     (geometry c.cfg).enterProg_length _ _
   have hA : c.cfg.A_b ≤ 2 ^ 64 := by
@@ -766,8 +806,7 @@ theorem function_correct_sp (c : CheckedFrameConfig) (hsp : c.cfg.stackProtector
     omega
   -- The prologue, at `before.length`.
   obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before) (p := (enter c (probeLabel name)).prog)
-    (C := ((canaryStore c).prog ++ (bfl ++ (protExit c (failLabel name) ++
-      [.label (failLabel name), dl]))) ++ after) (by simp [W])
+    (C := ((canaryStore c).prog ++ (bfl ++ protExitL c i₀)) ++ after) (by simp [W])
   have hpro := run_of_fragmentSpec hle (enter_closed c _) (enter_resolverFree c _) Rs
     (enter_correct c (probeLabel name) e (GuardCells slot g G ⋆ R) ra t hroom hcall) (rfl : t = t)
   rw [hel] at hpro
@@ -780,8 +819,7 @@ theorem function_correct_sp (c : CheckedFrameConfig) (hsp : c.cfg.stackProtector
       (canaryStoreProg c.cfg.canaryOff) := by
     rw [← canaryStore_prog hsp]
     exact CodeAt.of_eq (A := before ++ (enter c (probeLabel name)).prog)
-      (C := (bfl ++ (protExit c (failLabel name) ++ [.label (failLabel name), dl])) ++ after)
-      (by simp [W]) (by simp [hel])
+      (C := (bfl ++ protExitL c i₀) ++ after) (by simp [W]) (by simp [hel])
   have ha := FrameInvS.sp_aligned hinv
   have hca : canaryAddr c.cfg t.regs.SP.toBitVec =
       s.regs.SP.toBitVec + .ofNat 64 c.cfg.canaryOff := by
@@ -813,77 +851,73 @@ theorem function_correct_sp (c : CheckedFrameConfig) (hsp : c.cfg.stackProtector
   rw [hbase]
   -- The body, to a protected exit.
   refine eventually_trans _ _ _ _ (hbody s' hF (SameArgs.of_regs hargs hx)) ?_
-  rintro ⟨s3, pc⟩ ⟨⟨j, hj, hpc⟩, v, hK, hF3, hq3⟩
-  dsimp only at hpc hF3 hq3
+  rintro ⟨s3, pc⟩ ⟨⟨j, hj, hpc⟩, v, hK, ⟨hsp3, F, hm3⟩, hint⟩
+  dsimp only at hpc hsp3 hm3 hint
   subst hpc
-  obtain ⟨A, C, hAC, hAl⟩ := exitSP_split hsp hb [.label (failLabel name), dl] hj
+  obtain ⟨A, C, i, hAC, hAl⟩ := exitSP_split hsp hb i₀ [] hj
   have hW : W = (before ++ (enter c (probeLabel name)).prog ++ (canaryStore c).prog ++ A) ++
-      ((canaryCheckProg c.cfg.canaryOff (failLabel name)) ++
+      ((canaryCmpProg c.cfg.canaryOff ++ [beqSkip, .instr i]) ++
         ((leave c).prog ++ ([retInstr] ++ (C ++ after)))) := by
     show before ++ (((enter c (probeLabel name)).prog ++ ((canaryStore c).prog ++
-      (bfl ++ (protExit c (failLabel name) ++ [.label (failLabel name), dl])))) ++ after) = _
-    rw [hAC, protExit, canaryCheck_prog hsp, epilogue_prog]
+      (bfl ++ protExitL c i₀))) ++ after) = _
+    have hAC' := hAC
+    rw [List.append_nil] at hAC'
+    rw [hAC', protExitL]
     simp
   have hPl : (before ++ (enter c (probeLabel name)).prog ++ (canaryStore c).prog ++ A).length =
       base + j := by
     simp [base, hel, hAl]
     omega
   have hcc := CodeAt.of_eq hW hPl
-  -- The failure label.
-  have hjf : W[(before ++ (enter c (probeLabel name)).prog ++ (canaryStore c).prog ++ bfl ++
-      protExit c (failLabel name)).length]? = some (.label (failLabel name)) := by
-    refine CodeAt.head (d := .label (failLabel name)) (c := [dl])
-      (CodeAt.of_eq (C := after) ?_ rfl)
-    simp [W]
-  have hfl : (before ++ (enter c (probeLabel name)).prog ++ (canaryStore c).prog ++ bfl ++
-      protExit c (failLabel name)).length + 1 = before.length +
-      ((enter c (probeLabel name)).prog ++ ((canaryStore c).prog ++ (bfl ++
-        (protExit c (failLabel name) ++ [.label (failLabel name), dl])))).length - 1 := by
-    simp only [List.length_append, List.length_cons, List.length_nil]
-    omega
   -- The canary check.
-  have ha3 := FrameInvS.sp_aligned hF3
-  have hm3 := frameInvS_canary_mem hF3
+  have ha3 : SpAligned s3 := by
+    have h1 : s.regs.SP.toBitVec.toNat % 16 = 0 := ha
+    show s3.regs.SP.toBitVec.toNat % 16 = 0
+    rw [hsp3, ← hinv.2.2.1]
+    exact h1
   have hca3 : canaryAddr c.cfg t.regs.SP.toBitVec =
       s3.regs.SP.toBitVec + .ofNat 64 c.cfg.canaryOff := by
-    rw [canaryAddr_eq hsp, hF3.2.2.1]
+    rw [canaryAddr_eq hsp, hsp3]
   rw [hca3] at hm3
-  refine canaryCheck_contract (R := Rs) (p := W) (G := G) (g := g) (v := v)
-    (Rest := FrameParts c.cfg ra t ⋆
-      Owned c.cfg.canaryOff ((geometry c.cfg).bodyAddr t.regs.SP.toBitVec) ⋆
-      Reserve e ((geometry c.cfg).bodySp t.regs.SP.toBitVec) ⋆ R') hslot hcc hjf ha3
-    (by refine cast (congrFun ?_ _) hm3; ac_rfl) (fun s4 hout hv => ?_) (fun s4 hout hv => ?_)
-  all_goals
+  refine canaryCheck_contract (R := Rs) (p := W) (G := G) (g := g) (v := v) (Rest := F) h4 hslot
+    hcc ha3 hm3 (fun s4 hout hv => ?_) (fun s4 hout hv => ?_)
+  -- Intact: the epilogue and its `ret`.
+  · obtain ⟨hF3, hq3⟩ := hint hv
     have hx4 : ∀ r, r ≠ .X16 → r ≠ .X17 → s4.regs.getXReg r = s3.regs.getXReg r :=
       fun r h16 h17 => hout.1.1 r (by simp [checkClobbers, h16, h17])
-    have hF4 : FrameInvS c.cfg e (CanaryBody c.cfg t.regs.SP.toBitVec v)
+    have hF4 : FrameInvS c.cfg e (CanaryBody c.cfg t.regs.SP.toBitVec G)
         (GuardCells slot g G ⋆ R') ra t s4 :=
       FrameInvS.of_regs hF3 hx4 (hout.1.2.1 rfl) (by rw [hout.2.2.2.2]; exact hF3.2.2.2.2.2.2)
     have hmem4 : memory s4 = memory s3 :=
       memory_eq_iff.2 ⟨hout.2.2.2.2, hout.1.2.2.2.2.1 rfl⟩
     have hq4 : Q t s4 := hQ _ _ (Clobbers.agreeOn_of_agree hdc hout.1) hmem4 hq3
-  -- Intact: the epilogue and its `ret`.
-  · have hW' : W = (before ++ (enter c (probeLabel name)).prog ++ (canaryStore c).prog ++ A ++
-        canaryCheckProg c.cfg.canaryOff (failLabel name)) ++
+    have hW' : W = (before ++ (enter c (probeLabel name)).prog ++ (canaryStore c).prog ++ A ++
+        (canaryCmpProg c.cfg.canaryOff ++ [beqSkip, .instr i])) ++
         ((leave c).prog ++ ([retInstr] ++ (C ++ after))) := by
       rw [hW]
       simp
+    have hPl' : (before ++ (enter c (probeLabel name)).prog ++ (canaryStore c).prog ++ A ++
+        (canaryCmpProg c.cfg.canaryOff ++ [beqSkip, .instr i])).length =
+        base + j + (canaryCmpProg c.cfg.canaryOff).length + 2 := by
+      rw [List.length_append, hPl]
+      simp
+      omega
     obtain ⟨ll, hll⟩ := sub_of_eq hW'
     have hepi := run_of_fragmentSpec hll (leave_closed c) (leave_resolverFree c) Rs
       (leave_correct c e (GuardCells slot g G ⋆ R') ra t) hF4.toFrameInv
-    rw [List.length_append, hPl] at hepi
+    rw [hPl'] at hepi
     refine eventually_trans _ _ _ _ hepi ?_
     rintro ⟨u, pc⟩ ⟨hpc, ⟨hsp', hsaved, h30, hmu⟩, hal, hag, hdm⟩
     dsimp only at hpc hsp' hsaved h30 hmu hal hag hdm
     subst hpc
-    have hk : W[base + j + (canaryCheckProg c.cfg.canaryOff (failLabel name)).length +
+    have hk : W[base + j + (canaryCmpProg c.cfg.canaryOff).length + 2 +
         (leave c).prog.length]? = some retInstr := by
       refine CodeAt.head (c := C ++ after) (CodeAt.of_eq (A := before ++
         (enter c (probeLabel name)).prog ++ (canaryStore c).prog ++ A ++
-        canaryCheckProg c.cfg.canaryOff (failLabel name) ++ (leave c).prog) (C := []) ?_ ?_)
+        (canaryCmpProg c.cfg.canaryOff ++ [beqSkip, .instr i]) ++ (leave c).prog) (C := []) ?_ ?_)
       · rw [hW']
         simp
-      · rw [List.length_append, List.length_append, hPl]
+      · rw [List.length_append, hPl']
     refine ret_step Rs hk hal ⟨v, hK, .inl ⟨hv, ?_, hal, ⟨hsp', hsaved, hmu⟩,
       hQ _ _ (Clobbers.agreeOn_of_agree hdl hag) hdm hq4⟩⟩
     show Int64.ofBitVec (u.regs.getRegOrZr (xz .X30)) = ra
@@ -892,14 +926,17 @@ theorem function_correct_sp (c : CheckedFrameConfig) (hsp : c.cfg.stackProtector
       exact h30
     rw [this]
     rfl
-  -- Overwritten: at the failure call.
-  · refine .done _ ⟨v, hK, .inr ⟨hv, ?_, hF4, hq4⟩⟩
-    show W.toExecutable.addrOf _ = W.toExecutable.addrOf _
-    rw [← hfl, addrOf_label_succ hjf]
+  -- Overwritten: at the exit's failure call, in what the check read.
+  · refine .done _ ⟨v, hK, .inr ⟨hv, ⟨j, hj, rfl⟩, ?_, F, ?_⟩⟩
+    · show s4.regs.SP.toBitVec = _
+      rw [hout.1.2.1 rfl]
+      exact hsp3
+    · rw [← hca3] at hm3
+      exact hout.2.2.2.2 ▸ hm3
 
-/-- **A body that keeps the canary returns.** `function_correct_sp` with the body leaving the
-canary holding the guard `G`: the function goes from `AAPCS64.Call` to `ra` with `AAPCS64.Ret`
-and `Q`. -/
+/-- **A body that keeps the canary and the frame returns.** `function_correct_sp` with the body
+leaving the canary holding the guard `G` in `FrameInvS`: the function goes from `AAPCS64.Call`
+to `ra` with `AAPCS64.Ret` and `Q`. -/
 theorem function_correct_sp_intact (c : CheckedFrameConfig) (hsp : c.cfg.stackProtector = true)
     (parts : List FnPart) (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (slot g : Int64) (G : UInt64) (e : Nat) (R R' : Mem 64 → Prop)
@@ -909,7 +946,8 @@ theorem function_correct_sp_intact (c : CheckedFrameConfig) (hsp : c.cfg.stackPr
     let X := Executable.withResolver W.toExecutable Rs
     let base := before.length + (enter c).prog.length + (canaryStore c).prog.length
     let atExit : MachineState → Prop := fun st =>
-      ∃ j ∈ exitsSP c (failLabel name) parts, st.pc = W.toExecutable.addrOf (base + j)
+      ∃ j ∈ exitsSP c parts, st.pc = W.toExecutable.addrOf (base + j)
+    A64Sized W →
     Rs.symbol? .got stackChkGuard = some slot →
     LinkedAs (fnProgSP c name parts) fl →
     d.disjoint (geometry c.cfg).leaveClobbers = true →
@@ -927,10 +965,11 @@ theorem function_correct_sp_intact (c : CheckedFrameConfig) (hsp : c.cfg.stackPr
       (fun st => st.pc = ra ∧ SpAligned st.data ∧
         AAPCS64.Ret (stackNeed c.cfg e t) (GuardCells slot g G ⋆ R') ra t st.data ∧ Q t st.data)
       ⟨t, W.toExecutable.addrOf before.length⟩ := by
-  intro W X base atExit hslot hlink hdl hdc hQ hroom hbody hcall
+  intro W X base atExit h4 hslot hlink hdl hdc hQ hroom hbody hcall
   refine eventually_weaken _ _ _ _ ?_ (function_correct_sp c hsp parts before fl after Rs slot g G
-    e R R' ra Q d t name (· = G) hslot hlink hdl hdc hQ hroom
-    (fun s hs ha => eventually_weaken _ _ _ _ (fun _ ⟨hx, hF, hq⟩ => ⟨hx, G, rfl, hF, hq⟩)
+    e R R' ra Q d t name (· = G) h4 hslot hlink hdl hdc hQ hroom
+    (fun s hs ha => eventually_weaken _ _ _ _
+      (fun _ ⟨hx, hF, hq⟩ => ⟨hx, G, rfl, hF.canaryExit, fun _ => ⟨hF, hq⟩⟩)
       (hbody s hs ha)) hcall)
   rintro st ⟨v, rfl, ⟨-, h⟩ | ⟨hne, -⟩⟩
   · exact h

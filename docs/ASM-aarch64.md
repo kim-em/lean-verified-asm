@@ -3757,8 +3757,8 @@ rows of `tests/A64FrameTests.lean`, the block-invariants test and `check_cfi.py`
 **The stack protector** (step 21.7, static frames). With `stackProtector` the canary is the top
 8 bytes of the body area, `canaryOff` bytes above the body's `sp`. The guard is glibc's
 `__stack_chk_guard`, reached through its GOT slot in every code model. The prologue ends with
-the canary store, every epilogue starts with the check, before `sp` moves, and the final
-epilogue is followed by the failure call:
+the canary store, and every epilogue starts with the check, before `sp` moves, with its own
+failure call:
 
     adrp x16, :got:__stack_chk_guard            // the store, after the prologue
     ldr x16, [x16, :got_lo12:__stack_chk_guard]
@@ -3773,18 +3773,19 @@ epilogue is followed by the failure call:
     cmp x17, x16
     mov x16, #0
     mov x17, #0
-    b.ne .Lssp_fail.<name>
-    ...                                         // the epilogue and its ret
-    .Lssp_fail.<name>:
+    b.eq #8                                     // past the failure call
     bl __stack_chk_fail
+    ...                                         // the epilogue and its ret
 
 Neither `x16` nor `x17` is left holding the canary, the guard or their difference. Beyond the
 scaled range of `ldr`/`str` (`co > 32760`) the canary's address is put in `x16` first
-(`movz`/`movk x16`; `add x16, sp, x16, uxtx`) and accessed as `[x16]`. The final epilogue is
-bracketed by `.cfi_remember_state`/`.cfi_restore_state`, so the failure call unwinds under the
-body's row. The label prefix `.Lssp_fail` is reserved: a body may not define or branch to it.
-The code is `fnProgSP` (`AArch64Asm.Frame.Proof.Protector`), and its contract
-`function_correct_sp` ("Frame and call proofs").
+(`movz`/`movk x16`; `add x16, sp, x16, uxtx`) and accessed as `[x16]`. The failure call is
+inline, before the epilogue, so it runs under the body's unwind row. The `b.eq` skips exactly
+the `bl`; its target is a displacement, not a label, so branch relaxation ("Branch
+relaxation") never rewrites it, however far the exit is from the function's end, and the `bl`
+reaches any distance through the linker's veneers. The code is `fnProgSP`
+(`AArch64Asm.Frame.Proof.Protector`), and its contract `function_correct_sp` ("Frame and call
+proofs").
 
 The public fragments' clobbers are what they *may* change, a conservative summary: the
 prologue's are `sp`, `x16` and, with a record, `x29` (`enterClobbers`), and the epilogue's
@@ -4203,7 +4204,7 @@ early returns, and the unwind cells at every state of a call.
 | `AArch64Asm.Link.Aligned` | the call sequences as aligned guarded runs (`blRel_runs_aligned`, `pageAddr_runs_aligned`, `gotAddr_runs_aligned`, `gotCall_runs_aligned`), `callSeq_always` (a state invariant kept at every state of the call, given at the call sequence's own states and its ends, a boundary `Halt` never stepped from) and `call_correct_aligned` |
 | `AArch64Asm.Frame.Proof.Call` | `callRule_correct : ∀ cfg, cfg.record = true → CallRule cfg`, from `callSeq_always`, `FrameInvS.callArgs` (the callee's `AAPCS64.CallArgs`, with the outgoing arguments at its entry `sp`) and `FrameInvS.of_retArgs` (back in `FrameInvS` at the return); `bodyInv_of_staysOut` (`BodyInv` at every state of a call, for any body), `ownState_of_bodyCode` and `CallRule.cells` (`Own := fun _ => False`) |
 | `AArch64Asm.Frame.Proof.Function` | `function_correct : ∀ c parts, FunctionContract c parts`: the prologue (`enter_correct`), the body premise, then the epilogue it reaches, final or early (`leave_correct`), and its `ret` |
-| `AArch64Asm.Frame.Proof.Protector` | the stack protector of a static frame: `canaryStore_spec` (the store leaves the guard's value in the canary, `x17` cleared), `canaryCheck_spec` (the comparison sets `Z` exactly when the canary equals the guard, `x16` and `x17` cleared, memory unchanged) and `canaryCheck_contract` (with its `b.ne fail`: on to the next instruction when intact, to `fail` otherwise); `function_correct_sp`: a protected function (`fnProgSP`) from a body premise that ends at an exit with the canary's value `v`, either returns (`v = G`, `AAPCS64.Ret`) or reaches its `bl __stack_chk_fail` (`v ≠ G`) in the body's frame invariant; `function_correct_sp_intact`, its case for a body that leaves the canary intact |
+| `AArch64Asm.Frame.Proof.Protector` | the stack protector of a static frame: `canaryStore_spec` (the store leaves the guard's value in the canary, `x17` cleared), `canaryCheck_spec` (the comparison sets `Z` exactly when the canary equals the guard, `x16` and `x17` cleared, memory unchanged) and `canaryCheck_contract` (with its `b.eq #8` and failure call, at the AArch64 layout, `A64Sized`: past the call when intact, at it otherwise); `function_correct_sp`: a protected function (`fnProgSP`) from a body premise that ends at an exit in `CanaryExit` (`sp` at the body's, the guard's cells and the canary's value `v` in memory), and in its frame invariant if `v = G`, either returns (`v = G`, `AAPCS64.Ret`) or reaches that exit's `bl __stack_chk_fail` (`v ≠ G`, with nothing else of the frame intact); `function_correct_sp_intact`, its case for a body that keeps the canary and the frame |
 | `AArch64Asm.Frame.Proof.CallExample` | `CallExample.ex_correct`: a function with a frame pointer whose body is one `bl` to a helper, through `function_correct` with the body premise met by `callRule_correct` and `bodyInv_of_staysOut`, from `BodyInv` at the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`) |
 | `AArch64Asm.Frame.Proof.Falls` | `Reach.falls`: a raw prefix through code that falls through (`fallsB`: the frame code's operations, which continue only to the next directive; `stepProg_falls` for every step but the probe loop, `leave_falls`) is at the address its length gives, up to the code's end |
 | `AArch64Asm.Frame.Proof.CallP` | `callRuleP_correct : ∀ cfg, cfg.record = true → CallRuleP cfg`, from `callSeq_chain` (the call sequence's `callSeqLen` determined steps through `callChain`'s states), `Guarantee.chain_then`, the veneer's guarded derivation cut at its first end (`Always.cutFin`) and `Guarantee.always_then_reach`, with the trace cut by `Reach.chain` and `Reach.split_always_src`; the adapters `CalleeContract.toP`, `EntersValidCallee.toP`, `BodyInv.toP`, `CalleeContractP.routed` (the callee premise at routed entries); `EntersValidCalleeP.of_bl` and `of_blr` (the callee's guarantee at the arrivals the call actually produces, `EntryFrom` after the veneer or the `blr`'s one entry, gives the call's, with `OwnState.of_keeps` for the `blr`'s `x16`, `x17` and `x30`; `CallRouted.of_step` and `CallRouted.entryFrom` relate `EntryFrom` to `CallRouted`); `bodyInvP_of_callSeg` and `bodyInvP_of_calleeSeg` |

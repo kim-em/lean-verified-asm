@@ -1441,10 +1441,9 @@ def protCfgs : List FrameConfig :=
 
 /-- **The protected function is `fnFragSP`**: `Frame.function` emits its items (its label and
 `.cfi_startproc`/`.cfi_endproc` aside), whose code is `fnProgSP`. The store follows the
-prologue, each early exit and the final one starts with the canary check, the failure call is
-last, and the failure label and the call are under the body's unwind row (the final epilogue is
-bracketed by `.cfi_remember_state`/`.cfi_restore_state`), as is every exit's first instruction.
-`Frame.rowAt` agrees with `CfiRows.interp` before every directive. -/
+prologue, each early exit and the final one starts with the canary check, whose every
+directive, the inline failure call included, is under the body's unwind row. `Frame.rowAt`
+agrees with `CfiRows.interp` before every directive. -/
 def protProblems (cfg : FrameConfig) (parts : List Frame.FnPart) : Except String Unit := do
   let c ← cfg.checked
   let f := Frame.fnFragSP c "f" parts
@@ -1458,7 +1457,6 @@ def protProblems (cfg : FrameConfig) (parts : List Frame.FnPart) : Except String
       canaryStoreProg cfg.canaryOff do
     throw "the store does not follow the prologue"
   let n := f.prog.length
-  unless f.prog.drop (n - 2) == failProg (failLabel "f") do throw "the failure call is not last"
   let rows ← CfiRows.interp aCie aCie f.cfi n
   for j in [0:n+1] do
     let r := Frame.rowAt f.cfi j
@@ -1466,15 +1464,16 @@ def protProblems (cfg : FrameConfig) (parts : List Frame.FnPart) : Except String
         rows[j]!.saved == r.saved do
       throw s!"Frame.rowAt and CfiRows.interp differ before directive {j}"
   let br := Frame.bodyRow c
-  unless Frame.rowAt f.cfi (n - 2) == br && Frame.rowAt f.cfi (n - 1) == br do
-    throw "the failure call is not under the body's row"
   let base := k + (Frame.canaryStore c).prog.length
-  let check := canaryCheckProg cfg.canaryOff (failLabel "f")
-  for j in Frame.exitsSP c (failLabel "f") parts do
+  let check := canaryCheckProg cfg.canaryOff
+  unless check.getLast? == some failCall do throw "the check does not end with the failure call"
+  for j in Frame.exitsSP c parts do
     unless (f.prog.drop (base + j)).take check.length == check do
       throw s!"no canary check at exit {j}"
-    unless Frame.rowAt f.cfi (base + j) == br do throw s!"exit {j} is not under the body's row"
-  unless (Frame.exitsSP c (failLabel "f") parts).length ==
+    for i in [0:check.length] do
+      unless Frame.rowAt f.cfi (base + j + i) == br do
+        throw s!"the check of exit {j} is not under the body's row at {i}"
+  unless (Frame.exitsSP c parts).length ==
       parts.countP (· matches .earlyReturn) + 1 do
     throw "not one exit per early return and the end"
 
@@ -1484,9 +1483,8 @@ def protOk (cfg : FrameConfig) (parts : List Frame.FnPart) : Bool :=
 #guard protCfgs.all fun cfg => protOk cfg rowParts && protOk cfg [] &&
   protOk cfg [.earlyReturn, .earlyReturn, code [nop]]
 
--- The code, printed: the store, the check through `[sp, #co]`, the final epilogue bracketed by
--- `.cfi_remember_state`/`.cfi_restore_state`, and the failure call; beyond the scaled range,
--- the canary's address in `x16`.
+-- The code, printed: the store, the check through `[sp, #co]` with its inline failure call, and
+-- the final epilogue; beyond the scaled range, the canary's address in `x16`.
 #guard match Frame.function { stackProtector := true, slots := [{ size := 8 }] } "f" [] with
   | .ok items => items.map itemKey == ["f:", "\t.cfi_startproc", "stp x29, x30, [sp, #-16]!",
     "\t.cfi_def_cfa_offset 16", "\t.cfi_offset 29, -16", "\t.cfi_offset 30, -8", "sub sp, sp, #16",
@@ -1494,10 +1492,9 @@ def protOk (cfg : FrameConfig) (parts : List Frame.FnPart) : Bool :=
     "ldr x16, [x16, :got_lo12:__stack_chk_guard]", "ldr x17, [x16]", "str x17, [sp, #8]",
     "movz x17, #0, lsl #0", "ldr x17, [sp, #8]", "adrp x16, :got:__stack_chk_guard",
     "ldr x16, [x16, :got_lo12:__stack_chk_guard]", "ldr x16, [x16]", "subs xzr, x17, x16",
-    "movz x16, #0, lsl #0", "movz x17, #0, lsl #0", "b.ne .Lssp_fail.f", "\t.cfi_remember_state",
+    "movz x16, #0, lsl #0", "movz x17, #0, lsl #0", "b.eq #8", "bl __stack_chk_fail",
     "add sp, sp, #16", "\t.cfi_def_cfa_offset 16", "ldp x29, x30, [sp], #16", "\t.cfi_restore 30",
-    "\t.cfi_restore 29", "\t.cfi_def_cfa_offset 0", "ret", "\t.cfi_restore_state",
-    ".Lssp_fail.f:", "bl __stack_chk_fail", "\t.cfi_endproc"]
+    "\t.cfi_restore 29", "\t.cfi_def_cfa_offset 0", "ret", "\t.cfi_endproc"]
   | .error _ => false
 #guard match Frame.function { stackProtector := true, slots := [{ size := 40000 }] } "f" [] with
   | .ok items =>
@@ -1506,11 +1503,19 @@ def protOk (cfg : FrameConfig) (parts : List Frame.FnPart) : Bool :=
       ks.contains "str x17, [x16]" && ks.contains "ldr x17, [x16]"
   | .error _ => false
 
--- The failure label's prefix is reserved like the probe loop's.
-#guard failLabel "f" == ".Lssp_fail.f" && Names.isPlain (failLabel "a b")
-#guard (Frame.function { stackProtector := true } ".Lssp_fail.f" [code [nop]]) matches .error _
-#guard refused {} [code [.label ".Lssp_fail.x", nop]] &&
-  refused {} [code [ins (.BL (lbl ".Lssp_fail.f"))]]
+-- Branch relaxation never rewrites the protector's code: the check's `b.eq` has a
+-- displacement, not a label, so it is no candidate (the only ones are the probe loop's `cbnz`),
+-- even with an early return 1 MiB before the end (a `b.ne` to a shared failure label there
+-- would be relaxed to `b.eq #8; b fail`).
+#guard protCfgs.all fun cfg =>
+  match fnProgram cfg [.earlyReturn, .earlyReturn, code [nop]] [chkGuard, chkFail] with
+  | .ok p => (Layout.candidates p).all (·.target == probeLabel "f")
+  | .error _ => false
+#guard match fnProgram { stackProtector := true }
+    [.earlyReturn, code (List.replicate 262144 nop)] [chkGuard, chkFail] with
+  | .ok p => (Layout.candidates p).isEmpty && (Layout.relax p).sections.map (·.items.length) ==
+    p.sections.map (·.items.length)
+  | .error _ => false
 -- Without a protector, the code is unchanged: `fnProg`.
 #guard [leafSaves, callerLocal, fpBody, big].all fun cfg =>
   match cfg.checked, Frame.function cfg "f" rowParts with

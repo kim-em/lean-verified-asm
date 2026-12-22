@@ -2703,31 +2703,33 @@ this library at `076f3f98` (the milestone-13 split):
   - `check` accepts `stackProtector` (it still refuses a dynamic area and `alloca`), and
     `check_static` loses its `stackProtector = false` conjunct. `Frame.function` emits, for a
     protected frame, the canary store at the end of the prologue (the guard through its GOT
-    slot, `adrp`/`ldr x16`, `ldr x17, [x16]`, `str x17, [sp, #co]`, `mov x17, #0`), the check
-    first in every epilogue (`ldr x17, [sp, #co]`, the guard into `x16`, `cmp x17, x16`,
-    `mov x16, #0`, `mov x17, #0`, `b.ne fail`) and, after the final epilogue, bracketed by
-    `.cfi_remember_state`/`.cfi_restore_state`, `fail: bl __stack_chk_fail`. Beyond the scaled
-    range (`co > 32760`) the canary is addressed through `x16`. Unprotected frames are unchanged.
-  - The failure label is `failLabel name` (`.Lssp_fail.` and the function's name, or its bytes
-    in hex, as `probeLabel`, both now through `frameLabel`). `Frame.function` refuses a function
-    named with the reserved prefix `.Lssp_fail`, a body that defines such a label and a call to
-    one.
+    slot, `adrp`/`ldr x16`, `ldr x17, [x16]`, `str x17, [sp, #co]`, `mov x17, #0`) and, first
+    in every epilogue, the check with its own failure call (`ldr x17, [sp, #co]`, the guard into
+    `x16`, `cmp x17, x16`, `mov x16, #0`, `mov x17, #0`, `b.eq #8`, `bl __stack_chk_fail`).
+    The failure call runs under the body's unwind row, and the `b.eq`'s displacement target is
+    never a relaxation candidate. Beyond the scaled range (`co > 32760`) the canary is addressed
+    through `x16`. Unprotected frames are unchanged.
   - Changed statements: `FunctionContract`, `FunctionContractP` and `FunctionContractPK` gain
     the premise `c.cfg.stackProtector = false` (`fnProg` is the unprotected code). A protected
     function's contract is `function_correct_sp` (`AArch64Asm.Frame.Proof.Protector`, over
-    `fnProgSP`): from a body premise that runs to an exit with the canary's value `v`, the
-    function returns (`v = G`, `AAPCS64.Ret`) or reaches its `bl __stack_chk_fail` with the
-    body's frame invariant (`v ≠ G`); `function_correct_sp_intact` is its case for a body that
-    leaves the canary intact. The block specs are `canaryStore_spec`, `canaryCheck_spec` and
+    `fnProgSP`, at the AArch64 layout `A64Sized`): from a body premise that runs to an exit in
+    `CanaryExit` (`sp` at the body's, the guard's cells and the canary's value `v`) and, if
+    `v = G`, in the frame invariant with `Q`, the function returns (`v = G`, `AAPCS64.Ret`)
+    or reaches that exit's `bl __stack_chk_fail` (`v ≠ G`), whatever else of the frame the body
+    overwrote; `function_correct_sp_intact` is its case for a body that keeps the canary and
+    the frame. The block specs are `canaryStore_spec`, `canaryCheck_spec` and
     `canaryCheck_contract`.
   - Not here: the dynamic form (`function_correct_dyn_sp`, after 21.5b), trace-level contracts
     for protected frames, and the Driver's `--stack-protector` (21.12). The CFI rows of the
     protected code are tested, not proved.
   - Tests: `tests/A64FrameTests.lean` (the emission against `fnFragSP` and `fnProgSP` for eight
-    configurations and three bodies, every code model, the rows at the store, the checks and the
-    failure call, the exact items of a small frame and beyond the scaled range, the refusals);
-    a one-off QEMU run (eight protected functions, intact returns and smashed canaries aborting
-    with glibc's `*** stack smashing detected ***`; `check_cfi.py`: no errors).
+    configurations and three bodies, every code model, the body's row at every directive of
+    every check, the exact items of a small frame and beyond the scaled range, no relaxation
+    candidate in the protector's code, an early return 1 MiB from the end unrelaxed); a one-off
+    QEMU run (nine protected functions; intact returns at early and final exits; canaries
+    smashed, alone or with the record and saves, aborting with glibc's
+    `*** stack smashing detected ***` at early and final exits chosen independently;
+    `check_cfi.py`: no errors on the functions that do not overwrite their frame).
 - **Stack probes for static and realigned AArch64 frames (milestone 21, step 21.3).** Breaking
   for AArch64 frame code of 1 KiB or more and every realigned frame, and for the statements
   below; no contract changes its pre- or postcondition.
