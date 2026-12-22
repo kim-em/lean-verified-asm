@@ -3706,8 +3706,9 @@ xzr, [sp]` at the new `sp` (`descentSteps`), so a body area below 1 KiB leaves `
 below a touch. The guard is not kept at every prologue exit: a recordless leaf with a 1008-byte
 local emits only `sub sp, sp, #1008`, and its body starts up to 2032 bytes below the caller's touch,
 within the first gap's bound, and the leaf makes no call. Stating and proving these bounds is 21.6's
-work. Below 64 KiB the descent is page pieces, each followed by its probe; from 64 KiB it is a
-counted loop, `movz x16, #q; lbl: sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1; cbnz
+work. For a body area `A_b` below 64 KiB the descent is page pieces, each followed by its probe; from
+64 KiB it is a counted loop (the cutoff is on `A_b`, not the whole descent: a 16-byte record and a
+65,520-byte body descend 64 KiB without a loop), `movz x16, #q; lbl: sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1; cbnz
 x16, lbl`, then the remainder and its probe. Such a body area forces a frame pointer (`fp_spec`), so
 the loop runs under the `x29`-based CFA (`probeLoop_fp`), changes no CFA (`probeLoop_cfa`) and
 carries no CFI (`Geometry.enterStep_loop_cfi`), and the body may not write `x29`. A realigned

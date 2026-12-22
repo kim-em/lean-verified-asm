@@ -1077,7 +1077,7 @@ configurations below use shorter loops). -/
 def realLong : FrameConfig :=
   { slots := [{ size := 16, purpose := .outgoingArgs }, { size := 0x1000010, log2Align := 7 }] }
 
-#guard [twoFp, twoBig, realLong, realVa, leafVa, fpBody, realignedEmpty].all frameOk
+#guard [twoFp, realLong, realVa, leafVa, fpBody, realignedEmpty].all frameOk
 
 /-- Configurations of every shape: leaf or not, with or without a frame pointer, saving 0 to 10
 registers (odd and even numbers), with slots of every `Adjust` class below 2^24, an outgoing

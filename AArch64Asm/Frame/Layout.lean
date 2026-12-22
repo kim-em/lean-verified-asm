@@ -260,7 +260,7 @@ most 1024 + `probeInterval` (a recordless leaf with a 4096-byte body area first 
 `E − 4096`); every later new lowest is at most `probeInterval` (a page) below the previous one.
 A descent of `probeMin` (1 KiB) or more ends with a touch at the new `sp`, so that at every call
 `sp` is within 1 KiB of the lowest touched address (the caller's guard, GCC's convention), not
-at every prologue exit. A descent of `loopMin` (64 KiB) or more is a loop, with the CFA on `x29`
+at every prologue exit. A body area `A_b` of `loopMin` (64 KiB) or more descends in a loop, with the CFA on `x29`
 (a frame pointer is forced there: `FrameConfig.fp`). -/
 
 /-- The probe interval: a page. -/

@@ -119,7 +119,8 @@ def lastFour (c : FrameConfig) : List Nat :=
 
 /-- A 256 MiB leaf body area: a 65536-page probe loop. Its trace builds in constant stack
 (`iterOps` and `iterPcs` evaluate as their tail-recursive forms, `@[csimp]`), so querying it
-does not overflow an 8 MiB stack (Codex's PR #197 round-4 reproducer). -/
+does not overflow an 8 MiB stack (Codex's PR #197 round-4 reproducer; the lakefile runs this
+module with `--tstack=8192`). -/
 def huge : FrameConfig := { leaf := true, slots := [{ size := 0x10000000 }] }
 
 #guard ((geometry huge).proGhost 0).sp == .depth 0

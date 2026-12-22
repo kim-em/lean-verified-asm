@@ -306,6 +306,9 @@ srcDir = "tests"
 [[lean_lib]]
 name = "A64FrameStateTests"
 srcDir = "tests"
+# An 8 MiB thread stack, so that the 256 MiB `huge` trace fails here if its tail-recursive
+# evaluation (`@[csimp]`) is lost (the default stack is large enough to hide it).
+moreLeanArgs = ["--tstack=8192"]
 
 # The framed acceptance proof (milestone 20, step 20.14c): a recursive framed function with a
 # local-exec TLS access and a retry block, proved at every depth through `functionPK_correct`.
