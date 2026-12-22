@@ -2763,7 +2763,8 @@ this library at `076f3f98` (the milestone-13 split):
     (moved from `Frame.Proof.GuardCode`, unchanged), `relLabelA`, `markAll`, `isSet`,
     `allNew`, `GuardTabs`, `relSites`, `ownLabels`, `guardTabs`, `guardCheckOf`, `bodyProgW`,
     `exitsW`, `ownPosW` (with the early epilogue built once, `bodyProgW_eq`, `exitsW_eq`,
-    `ownPosW_eq`), `guardCheck`, `guardCheck_eq`, and `FrameConfig.checked_cfg`. `Frame.function` runs `guardCheck` for every function, static
+    `ownPosW_eq`; each a fold in compiled code, `@[csimp]`, with `FnPart.brTargets`), `guardCheck`,
+    `guardCheck_eq`, and `FrameConfig.checked_cfg`. `Frame.function` runs `guardCheck` for every function, static
     frames included, and reads each `dispatch` part's targets once (`FnPart.brTargets`). That
     it refuses no body the other checks accept is tested, not proved.
   - `tests/A64DynRecursionTests.lean`: `rd_callerGuard` and `rd_callerGuard_entry`, the

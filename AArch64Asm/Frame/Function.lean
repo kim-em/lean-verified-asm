@@ -649,6 +649,100 @@ theorem ownPosW_eq (c : CheckedFrameConfig) :
     cases p <;> simp only [ownPosW, ownPosFrom, partPos, partCode, FnPart.frag, ownPosW_eq c _ ps,
       List.singleton_append]
 
+/-! The same passes in constant stack, a fold over the parts each (`@[csimp]`): a body of
+hundreds of thousands of parts runs on a native thread's default stack. -/
+
+/-- A part's code in `bodyProgW`. -/
+def partW (ep : Code) : FnPart → Code
+  | .earlyReturn => ep
+  | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
+  | .release _ _ f => f.prog
+
+/-- `bodyProgW`, a fold. -/
+def bodyProgWTR (ep : Code) (ps : List FnPart) : Code :=
+  (ps.foldl (fun (acc : Array Directive) p => acc ++ (partW ep p).toArray) #[]).toList
+
+theorem bodyProgW_foldl (ep : Code) : ∀ (ps : List FnPart) (acc : Array Directive),
+    (ps.foldl (fun (acc : Array Directive) p => acc ++ (partW ep p).toArray) acc).toList =
+      acc.toList ++ bodyProgW ep ps
+  | [], acc => by simp [bodyProgW]
+  | p :: ps, acc => by
+    rw [List.foldl_cons, bodyProgW_foldl ep ps]
+    cases p <;> simp [bodyProgW, partW]
+
+@[csimp] theorem bodyProgW_eq_TR : @bodyProgW = @bodyProgWTR := by
+  funext ep ps
+  simp [bodyProgWTR, bodyProgW_foldl]
+
+/-- A part's step of `exitsW`: the offset after it, and the exits so far. -/
+def exitStep (el : Nat) (s : Nat × Array Nat) : FnPart → Nat × Array Nat
+  | .earlyReturn => (s.1 + el, s.2.push s.1)
+  | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
+  | .release _ _ f => (s.1 + f.prog.length, s.2)
+
+/-- `exitsW`, a fold. -/
+def exitsWTR (el k : Nat) (ps : List FnPart) : List Nat :=
+  let r := ps.foldl (exitStep el) (k, #[])
+  (r.2.push r.1).toList
+
+theorem exitsW_foldl (el : Nat) : ∀ (ps : List FnPart) (k : Nat) (acc : Array Nat),
+    let r := ps.foldl (exitStep el) (k, acc)
+    (r.2.push r.1).toList = acc.toList ++ exitsW el k ps
+  | [], k, acc => by simp [exitsW]
+  | p :: ps, k, acc => by
+    simp only [List.foldl_cons]
+    cases p <;> simp only [exitStep, exitsW] <;> rw [exitsW_foldl el ps] <;> simp
+
+@[csimp] theorem exitsW_eq_TR : @exitsW = @exitsWTR := by
+  funext el k ps
+  have := exitsW_foldl el ps k #[]
+  simp only [List.nil_append] at this
+  exact this.symm
+
+/-- A part's step of `ownPosW`: the offset after it, and the own positions so far. -/
+def ownStep (el : Nat) (s : Nat × Array Nat) : FnPart → Nat × Array Nat
+  | .earlyReturn => (s.1 + el, s.2.push s.1)
+  | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
+  | .release _ _ f => (s.1 + f.prog.length, s.2 ++ (List.range' s.1 f.prog.length).toArray)
+
+/-- `ownPosW`, a fold. -/
+def ownPosWTR (el k : Nat) (ps : List FnPart) : List Nat :=
+  let r := ps.foldl (ownStep el) (k, #[])
+  (r.2.push r.1).toList
+
+theorem ownPosW_foldl (el : Nat) : ∀ (ps : List FnPart) (k : Nat) (acc : Array Nat),
+    let r := ps.foldl (ownStep el) (k, acc)
+    (r.2.push r.1).toList = acc.toList ++ ownPosW el k ps
+  | [], k, acc => by simp [ownPosW]
+  | p :: ps, k, acc => by
+    simp only [List.foldl_cons]
+    cases p <;> simp only [ownStep, ownPosW] <;> rw [ownPosW_foldl el ps] <;> simp
+
+@[csimp] theorem ownPosW_eq_TR : @ownPosW = @ownPosWTR := by
+  funext el k ps
+  have := ownPosW_foldl el ps k #[]
+  simp only [List.nil_append] at this
+  exact this.symm
+
+/-- `FnPart.brTargets`, a fold. -/
+def brTargetsTR (ps : List FnPart) : List Kraken.Label :=
+  (ps.foldl (fun (acc : Array Kraken.Label) p => match p with
+    | .dispatch _ ts => acc ++ ts.toArray
+    | _ => acc) #[]).toList
+
+theorem brTargets_foldl : ∀ (ps : List FnPart) (acc : Array Kraken.Label),
+    (ps.foldl (fun (acc : Array Kraken.Label) p => match p with
+      | .dispatch _ ts => acc ++ ts.toArray
+      | _ => acc) acc).toList = acc.toList ++ FnPart.brTargets ps
+  | [], acc => by simp [FnPart.brTargets]
+  | p :: ps, acc => by
+    rw [List.foldl_cons, brTargets_foldl ps]
+    cases p <;> simp [FnPart.brTargets]
+
+@[csimp] theorem brTargets_eq_TR : @FnPart.brTargets = @brTargetsTR := by
+  funext ps
+  simp [brTargetsTR, brTargets_foldl]
+
 /-- **The guard's code check** of a function `name` with body `parts` (`GuardCode` and
 `BodyRows`, `guardCheck_sound`), in one pass over its code with the tables (`guardTabs`) built
 once: the release checks' labels are distinct; every own position but an exit has its shape
