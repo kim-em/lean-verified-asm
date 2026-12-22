@@ -3579,8 +3579,8 @@ declarative description, a layout from which everything else is generated, and t
 CFI and the contracts over it. The prologue, the epilogue, the CFI, `va_start` ("Calls and
 varargs on AArch64") and the contracts all read the layout's `Geometry`, and none recomputes an
 address. This section covers static frames for integer code: the dynamic area, `alloca`, the
-stack protector, stack-clash probes, BTI and PAC-ret are milestone 21's, and the saves of
-`d8`–`d15` milestone 18's.
+stack protector, stack-clash probes, BTI and PAC-ret are milestone 21's (their layout, step 21.2,
+is described below; their code is not there yet), and the saves of `d8`–`d15` milestone 18's.
 
 | Module | Contents |
 |---|---|
@@ -3600,14 +3600,19 @@ stack protector, stack-clash probes, BTI and PAC-ret are milestone 21's, and the
 (`AArch64Asm.Call.Start`: NGRN and the named stack arguments' size), which sizes the
 general-purpose save area; `FrameConfig.ofSignature` sets it from a `Signature`. `x29` and `x30`
 are not `CalleeSaved`: they are saved together as the frame record, in every function with a
-frame pointer or that makes calls. There is no red zone. `FrameConfig.check` refuses a dynamic
-area, `alloca` and the stack protector (milestone 21), slot alignments above a page, an NGRN
-above 8, named stack arguments that are not a multiple of 8 bytes, and frames of 2 GiB or more
-with their realignment gap (`N + realignMax ≥ 2^31`). `FrameConfig.checked` gives a
+frame pointer or that makes calls. There is no red zone. `FrameConfig.checkLayout` holds the
+layout's own rules: it refuses slot alignments above a page, an NGRN above 8, named stack
+arguments that are not a multiple of 8 bytes, a dynamic area with over-aligned slots, `alloca`
+without a dynamic area, and frames of 2 GiB or more with their realignment gap
+(`N + realignMax ≥ 2^31`); `checkLayout_spec` says exactly what it accepts. `FrameConfig.check`
+also refuses a dynamic area, `alloca` and the stack protector, whose code is not there yet (steps
+21.5a and 21.7 lift these refusals); `check_static` says exactly what it accepts, and
+`valid_layoutValid` that it implies `checkLayout`. `FrameConfig.checked` gives a
 `CheckedFrameConfig`, which the emitters take.
 
 **The geometry** (`AArch64Asm.Frame.Layout`). The derived flags are `fp := framePointer ||
-overAligned`, `record := fp || !leaf` and `realign := overAligned`. From the entry `sp` `E` (the
+overAligned || dynamic`, `record := fp || !leaf || stackProtector`, `realign := overAligned`
+and `noOnePush := stackProtector || dynamic`. From the entry `sp` `E` (the
 CFA) down: the general-purpose save area (`x_NGRN`–`x7`, `G = 8 × (8 − NGRN)` bytes ending at the
 CFA), the saved registers (in register order from lower to higher addresses, so the highest
 register is nearest the CFA) and padding to 16. In `twoStep` and `realigned` the frame record
@@ -3616,10 +3621,12 @@ body's `sp` (`B`); `empty` and `noRecord` have no record (`areas` gives it size 
 area follows the padding. In `onePush` the record is at `B` and the body area starts at
 `B + 16` (`bodyBase`); `areas` lists each shape's parts from `B` up. The body
 area holds its outgoing-argument slots at its bottom and the locals above them, each at the
-next multiple of its alignment, rounded up to 16 (`A_b`). The outgoing extent `out`
-is the end of the `outgoingArgs` slots; a consumer gives one such slot, as large as the largest
-`CallLayout.stackSize` of the calls the body makes. The save area and the record take `P` bytes
-(at most 160) and the frame `N = P + A_b`. Over-aligned slots force a frame pointer and realign
+next multiple of its alignment, then, with a stack protector, the 8-byte canary, all rounded up
+to 16 (`A_b`). The outgoing extent `out` is the end of the `outgoingArgs` slots; a consumer
+gives one such slot, as large as the largest `CallLayout.stackSize` of the calls the body makes.
+The locals start at `outPad`, `out` rounded up to 16 (as GCC rounds its outgoing-argument
+size), so `[B, B + outPad)` holds only outgoing-argument slots and padding. The save area and
+the record take `P` bytes (at most 160) and the frame `N = P + A_b`. Over-aligned slots force a frame pointer and realign
 `sp` after the saves, leaving a gap of at most `2^k − 16` bytes (`realignMax`). Five shapes
 cover every frame, and `shape_spec` gives their conditions:
 
@@ -3627,7 +3634,7 @@ cover every frame, and `shape_spec` gives their conditions:
 |---|---|---|
 | `empty` | `N = 0` | nothing |
 | `noRecord` | a leaf without a frame pointer | `sub sp, sp, #P`, the saves, then `A_b` more |
-| `onePush` | a record, no realignment, no outgoing area and `N ≤ 504` | `stp x29, x30, [sp, #-N]!`, the saves; the record at `sp`, the body above it |
+| `onePush` | a record, no realignment, no stack protector or dynamic area, no outgoing area and `N ≤ 504` | `stp x29, x30, [sp, #-N]!`, the saves; the record at `sp`, the body above it |
 | `twoStep` | a record and no realignment, otherwise | `stp x29, x30, [sp, #-P]!`, the saves, then `A_b` more |
 | `realigned` | an over-aligned slot | as `twoStep`, then `x16 = sp − A_b` (`mov x16, sp` when `A_b = 0`) and `and sp, x16, #-2^k` |
 
@@ -3666,6 +3673,23 @@ realignment gap is at most `realignMax`, which is reached (`realignGap_le`,
 `[B − e, E)` wraps (`noWrap`), a condition on the entry `sp` that no check of the
 configuration can give, and which the contracts take as a hypothesis; and `check_static` says
 exactly what the check accepts. `tests/A64FrameTests.lean` pins the numbers for each shape.
+
+**Protected and dynamic layouts** (step 21.2). `onePush` puts the record at `B`, below the body
+area, so a dynamic block (below `B`) overflowing upwards would reach the saved `x30` with no
+canary in between, the shape of CVE-2023-4039; protected and dynamic frames are never `onePush`
+(`noOnePush_shape`), so their record is above the body area. A protected frame always has a
+record (`protector_record`) and is `twoStep` or `realigned` (`protected_shape`); a dynamic one
+has a frame pointer (`dynamic_fp`) and, as `checkLayout` refuses it over-aligned slots, is
+`twoStep` (`dynamic_shape`). The canary is the top 8 bytes of the body area, at
+`B + canaryOff` with `canaryOff = A_b − 8` (`canary_top`, `geometry_canaryOff`): above every
+slot and the outgoing area's room (`slot_below_canary`, `outPad_le_canary`), 8-byte aligned
+(`canary_aligned`, `canary_addr_aligned`), and below the realignment gap, the record and the
+saves (`canary_below_record`, `canary_between`), so a contiguous overflow of a local towards
+higher addresses overwrites the canary before the record or a saved register. Without
+realignment it is just below the record, at `E − P − 8`, which is `x29 − 8` with a frame pointer
+(`canary_fp`), as in every protected dynamic frame (`canary_dyn`); GCC's place is the same, but
+it is an example, not an ABI rule. `slot_ge_outPad`, `out_slot_within` and `bodyParts` give the
+body area's parts: the outgoing area's room, the locals and the canary, end to end.
 
 **No stack-clash guarantee.** There is no stack-clash probing: a static frame of 4 KiB or more is
 allocated without probes, and a frame larger than the guard region can skip it. Probing comes

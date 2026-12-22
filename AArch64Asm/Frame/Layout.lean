@@ -21,7 +21,9 @@ AAPCS64 "The stack"; `E` is also the CFA), from `E` down:
     E - P ... E - P + 16        the frame record (x29, x30), if there is one
                                 (in `onePush`, the record is at the bottom instead: see below)
     B + bodyBase ...            the body area: A_b bytes, the outgoing arguments at its bottom
-                                (offset 0) and the locals above them
+                                (offset 0), the locals above them from `outPad` (`out` rounded
+                                up to 16), and with a stack protector the canary, its top
+                                8 bytes (`canaryOff = A_b − 8`)
     B                           sp in the body
 
 `P` (at most 160) is the save-and-record area, `A_b` the body area rounded up to 16, and
@@ -35,12 +37,16 @@ There are five shapes (`Shape`, `shape`; `shape_spec` states their conditions):
 |---|---|---|---|---|---|
 | `empty` | `N = 0` | nothing | E | — | B |
 | `noRecord` | no record, `N > 0` | `sub sp, sp, #P`, `alloc A_b` | E − N | — | B |
-| `onePush` | record, no realignment, no outgoing area, `N ≤ 504` | `stp x29, x30, [sp, #-N]!` | E − N | B | B + 16 |
+| `onePush` | record, no realignment, no protector or dynamic area, no outgoing area, `N ≤ 504` | `stp x29, x30, [sp, #-N]!` | E − N | B | B + 16 |
 | `twoStep` | record, no realignment, otherwise | `stp x29, x30, [sp, #-P]!`, `alloc A_b` | E − N | E − P | B |
 | `realigned` | realignment | `stp x29, x30, [sp, #-P]!`, then x16 := sp − A_b (`Adjust.fromSp`, `mov x16, sp` when `A_b = 0`) and `and sp, x16, #-2^k` | alignDown (E − N) 2^k | E − P | B |
 
-A function has a frame record when it has a frame pointer or makes calls (`record`): the
-plan's decision that non-leaf functions always save `x29` and `x30` as a pair. The callee-saved
+A function has a frame record when it has a frame pointer, makes calls or has a stack protector
+(`record`): the plan's decision that non-leaf functions always save `x29` and `x30` as a pair,
+and protected ones too, so that the failure call unwinds exactly. A dynamic area forces a frame
+pointer (`fp`). Protected and dynamic frames are never `onePush` (`noOnePush`): there the record
+is at `B`, below the body area, where a dynamic block overflowing upwards would reach the saved
+`x30` with no canary in between (CVE-2023-4039's shape). The callee-saved
 registers and the general-purpose save area are stored after the record push (or after
 `sub sp, sp, #P`), at fixed offsets from `sp` (`storeDepth`), and `add x29, sp, #0` makes the
 record the frame pointer when there is one.
@@ -75,7 +81,12 @@ Proved here, for every configuration:
 * the extent: `gpSave_end` and `areas_disjoint` (the areas and the padding tile `[B, E)`);
 * realignment: `realignGap_le`, `realignGap_max`;
 * no wrap: `noWrap`;
-* the check: `check_static`.
+* the outgoing area's room: `outPad_spec`, `slot_ge_outPad`, `out_slot_within`, `bodyParts`;
+* protected and dynamic frames (step 21.2): `fp_spec`, `dynamic_fp`, `protector_record`,
+  `noOnePush_shape`, `protected_shape`, `dynamic_shape`; the canary: `canary_top`,
+  `slot_below_canary`, `outPad_le_canary`, `canary_aligned`, `canary_addr_aligned`,
+  `canary_below_record`, `canary_between`, `canary_fp`, `canary_dyn`, `geometry_canaryOff`;
+* the checks: `checkLayout_spec`, `check_static`, `valid_layoutValid`.
 
 There is no stack-clash probing (milestone 21): a static frame of 4 KiB or more is allocated
 without probes.
@@ -498,11 +509,12 @@ The shape and the steps depend on the configuration only through a few flags and
 functions take them, so that `geometry` builds them from values it computes once.
 `FrameConfig.shape`, `prologue` and `epilogue` are these at the configuration's values. -/
 
-/-- The shape, from whether there is a record, whether `sp` is realigned, `N` and `out`. -/
-def shapeOf (record realign : Bool) (N out : Nat) : Shape :=
+/-- The shape, from whether there is a record, whether `sp` is realigned, whether `onePush` is
+excluded (`noOnePush`: a stack protector or a dynamic area), `N` and `out`. -/
+def shapeOf (record realign noOnePush : Bool) (N out : Nat) : Shape :=
   if !record then (if N = 0 then .empty else .noRecord)
   else if realign then .realigned
-  else if out = 0 ∧ N ≤ 504 then .onePush
+  else if noOnePush = false ∧ out = 0 ∧ N ≤ 504 then .onePush
   else .twoStep
 
 /-- The prologue's steps for a shape, the frame pointer flag, `P`, `N`, `A_b` and the
@@ -528,13 +540,13 @@ namespace FrameConfig
 
 variable (cfg : FrameConfig)
 
-/-- A frame pointer is kept in `x29`: requested, or forced by over-aligned slots. (A dynamic
-area is refused by `check`.) -/
-def fp : Bool := cfg.framePointer || cfg.overAligned
+/-- The stack protector's canary takes 8 bytes at the top of the body area. -/
+def canaryBytes : Nat := if cfg.stackProtector then 8 else 0
 
-/-- The frame record (`x29`, `x30`) is stored: with a frame pointer, or in a function that makes
-calls (which overwrite `x30`). -/
-def record : Bool := cfg.fp || !cfg.leaf
+/-- `onePush` is excluded: in it the record is at `B`, below the body area, so a dynamic block
+(below `B`) overflowing upwards would reach the saved `x30` with no canary in between (the shape
+of CVE-2023-4039). Protected and dynamic frames keep the record above the body area. -/
+def noOnePush : Bool := cfg.stackProtector || cfg.dynamic
 
 /-- `sp` is rounded down to the largest slot alignment. -/
 def realign : Bool := cfg.overAligned
@@ -563,12 +575,6 @@ def G : Nat := match cfg.start with
 /-- The callee-saved registers' size. -/
 def Sv : Nat := 8 * cfg.saves.length
 
-/-- The frame record's size. -/
-def recordSize : Nat := if cfg.record then 16 else 0
-
-/-- The save-and-record area: the save areas rounded up to 16, and the record. -/
-def P : Nat := alignUp (cfg.G + cfg.Sv) 16 + cfg.recordSize
-
 /-- The outgoing-argument slots, in index order. -/
 def outOrder : List Nat :=
   (List.range cfg.slots.length).filter fun i => (slotAt cfg.slots i).purpose == .outgoingArgs
@@ -592,15 +598,26 @@ def outSpecs : List (Nat × SlotSpec) :=
 def localSpecs : List (Nat × SlotSpec) :=
   cfg.indexed.filter fun p => p.2.purpose != .outgoingArgs
 
-/-- `(index, offset)` of every slot, offsets from the body base, in placement order (`order`;
-`placement_def`: it is the core's `place cfg.slots cfg.order 0`). -/
-def placement : List (Nat × Nat) := placeSpecs (cfg.outSpecs ++ cfg.localSpecs) 0
-
 /-- The outgoing-argument extent: the end of the outgoing-argument slots. -/
 def out : Nat := placeEndSpecs cfg.outSpecs 0
 
+/-- The room for the outgoing area: `out` rounded up to 16, as `sp` is 16-byte aligned at every
+call (GCC rounds its outgoing-argument size the same way). The locals are placed from here, so
+`[B, B + outPad)` holds only outgoing-argument slots and padding, in every frame; a dynamic
+frame's outgoing area at its current `sp` (milestone 21) takes these `outPad` bytes. -/
+def outPad : Nat := alignUp cfg.out 16
+
+/-- `(index, offset)` of every slot, offsets from the body base, in placement order (`order`):
+the outgoing-argument slots from 0, then the others from `outPad` (`placement_def`: the core's
+`place` over each). -/
+def placement : List (Nat × Nat) :=
+  placeSpecs cfg.outSpecs 0 ++ placeSpecs cfg.localSpecs cfg.outPad
+
 /-- The end of the body's slots. -/
-def bodyEnd : Nat := placeEndSpecs cfg.localSpecs cfg.out
+def bodyEnd : Nat := placeEndSpecs cfg.localSpecs cfg.outPad
+
+/-- The end of the body's slots and the canary. -/
+def bodyTop : Nat := cfg.bodyEnd + cfg.canaryBytes
 
 /-- The offset of slot `i` from the body base (0 out of range). This is the specification;
 `slotOffsets` holds all of them, computed once. -/
@@ -610,8 +627,28 @@ def slotOff (i : Nat) : Nat := (cfg.placement.lookup i).getD 0
 One pass over the placement. -/
 def slotOffsets : Array Nat := offsetTable cfg.slots.length cfg.placement
 
-/-- The body area: its slots, outgoing area included, rounded up to 16. -/
-def A_b : Nat := alignUp cfg.bodyEnd 16
+/-- The body area: its slots, outgoing area included, and the canary, rounded up to 16. -/
+def A_b : Nat := alignUp cfg.bodyTop 16
+
+/-- The stack protector's canary, at `B + canaryOff` (offset from the body base, which is `B`
+in every protected frame): the top 8 bytes of the body area, above every slot and below the
+realignment gap, the record and the saves. Without a gap it is just below the record, at
+`x29 − 8` when there is a frame pointer. Meaningful only with `stackProtector`. -/
+def canaryOff : Nat := cfg.A_b - 8
+
+/-- A frame pointer is kept in `x29`: requested, or forced by over-aligned slots or a dynamic
+area (whose body moves `sp`, so the slots and the CFA are on `x29`). -/
+def fp : Bool := cfg.framePointer || cfg.overAligned || cfg.dynamic
+
+/-- The frame record (`x29`, `x30`) is stored: with a frame pointer, in a function that makes
+calls (which overwrite `x30`), or with a stack protector (so the failure call unwinds exactly). -/
+def record : Bool := cfg.fp || !cfg.leaf || cfg.stackProtector
+
+/-- The frame record's size. -/
+def recordSize : Nat := if cfg.record then 16 else 0
+
+/-- The save-and-record area: the save areas rounded up to 16, and the record. -/
+def P : Nat := alignUp (cfg.G + cfg.Sv) 16 + cfg.recordSize
 
 /-- The frame's size (without the realignment gap). -/
 def N : Nat := cfg.P + cfg.A_b
@@ -623,7 +660,7 @@ def frameBytes : Nat := cfg.N
 def realignMax : Nat := if cfg.realign then 2 ^ cfg.maxLog2Align - 16 else 0
 
 /-- The frame's shape. -/
-def shape : Shape := shapeOf cfg.record cfg.realign cfg.N cfg.out
+def shape : Shape := shapeOf cfg.record cfg.realign cfg.noOnePush cfg.N cfg.out
 
 /-! ### Addresses -/
 
@@ -688,25 +725,43 @@ def areas (E : Nat) : List (Area × Nat × Nat) :=
 
 /-! ### The check -/
 
-/-- The configurations milestone 17 supports:
-* no dynamic area, `alloca` or stack protector (milestone 21);
+/-- The layout's own rules, which hold whatever the frame code supports:
 * slot alignments up to a page (`2 ^ 12`);
 * at most 8 named general-purpose argument registers, and named stack arguments of a multiple
   of 8 bytes;
+* no dynamic area with over-aligned slots (as on x86-64: the body's `sp` moves, so the slots
+  are addressed from `x29`, which a realignment gap would put at an unknown distance);
+* `alloca` only with a dynamic area;
 * a frame, with the realignment gap, below 2 GiB (`N + realignMax < 2^31`). -/
-def check : Except String Unit :=
-  if cfg.dynamic then .error "FrameConfig: a dynamic area is not supported on AArch64 yet"
-  else if cfg.alloca then .error "FrameConfig: alloca is not supported on AArch64 yet"
-  else if cfg.stackProtector then
-    .error "FrameConfig: the stack protector is not supported on AArch64 yet"
-  else if cfg.maxLog2Align > 12 then
+def checkLayout : Except String Unit :=
+  if cfg.maxLog2Align > 12 then
     .error s!"FrameConfig: slot alignment 2^{cfg.maxLog2Align} is above a page (2^12)"
   else if cfg.ngrn > 8 then
     .error s!"FrameConfig: {cfg.ngrn} named general-purpose argument registers (at most 8)"
   else if cfg.namedStack % 8 ≠ 0 then
     .error s!"FrameConfig: the named stack arguments' size {cfg.namedStack} is not a multiple of 8"
+  else if cfg.dynamic && cfg.overAligned then
+    .error "FrameConfig: a dynamic area with over-aligned slots is not supported"
+  else if cfg.alloca && !cfg.dynamic then
+    .error "FrameConfig: alloca needs a dynamic area (FrameConfig.dynamic)"
   else if cfg.N + cfg.realignMax < 2 ^ 31 then .ok ()
   else .error s!"FrameConfig: the frame ({cfg.N} bytes) is too large (2^31 bytes or more)"
+
+/-- `checkLayout` passes. -/
+def layoutValid : Bool := match cfg.checkLayout with
+  | .ok _ => true
+  | .error _ => false
+
+/-- The configurations the frame code supports: the layout's rules (`checkLayout`), and none of
+the features whose code is not there yet. The layout of a dynamic or protected frame is defined
+and proved here (step 21.2); the dynamic area's code comes in step 21.5a and the stack
+protector's in step 21.7, which remove their refusals here. -/
+def check : Except String Unit :=
+  if cfg.dynamic then .error "FrameConfig: a dynamic area is not supported on AArch64 yet"
+  else if cfg.alloca then .error "FrameConfig: alloca is not supported on AArch64 yet"
+  else if cfg.stackProtector then
+    .error "FrameConfig: the stack protector is not supported on AArch64 yet"
+  else cfg.checkLayout
 
 /-- `check` passes. -/
 def valid : Bool := match cfg.check with
@@ -758,10 +813,10 @@ these five constructors). -/
 theorem shape_spec :
     (cfg.shape = .empty ↔ cfg.N = 0) ∧
     (cfg.shape = .noRecord ↔ cfg.record = false ∧ cfg.N ≠ 0) ∧
-    (cfg.shape = .onePush ↔
-      cfg.record = true ∧ cfg.realign = false ∧ cfg.out = 0 ∧ cfg.N ≤ 504) ∧
-    (cfg.shape = .twoStep ↔
-      cfg.record = true ∧ cfg.realign = false ∧ ¬(cfg.out = 0 ∧ cfg.N ≤ 504)) ∧
+    (cfg.shape = .onePush ↔ cfg.record = true ∧ cfg.realign = false ∧
+      cfg.noOnePush = false ∧ cfg.out = 0 ∧ cfg.N ≤ 504) ∧
+    (cfg.shape = .twoStep ↔ cfg.record = true ∧ cfg.realign = false ∧
+      ¬(cfg.noOnePush = false ∧ cfg.out = 0 ∧ cfg.N ≤ 504)) ∧
     (cfg.shape = .realigned ↔ cfg.realign = true) := by
   have hN : cfg.record = true → cfg.N ≠ 0 := fun h => by
     have := cfg.record_P h; unfold N; omega
@@ -772,11 +827,13 @@ theorem shape_spec :
     (try split) <;> simp_all
 
 theorem shape_onePush (h : cfg.shape = .onePush) :
-    cfg.record = true ∧ cfg.realign = false ∧ cfg.out = 0 ∧ cfg.N ≤ 504 :=
+    cfg.record = true ∧ cfg.realign = false ∧ cfg.noOnePush = false ∧ cfg.out = 0 ∧
+      cfg.N ≤ 504 :=
   (cfg.shape_spec.2.2.1).1 h
 
 theorem shape_twoStep (h : cfg.shape = .twoStep) :
-    cfg.record = true ∧ cfg.realign = false ∧ ¬(cfg.out = 0 ∧ cfg.N ≤ 504) :=
+    cfg.record = true ∧ cfg.realign = false ∧
+      ¬(cfg.noOnePush = false ∧ cfg.out = 0 ∧ cfg.N ≤ 504) :=
   (cfg.shape_spec.2.2.2.1).1 h
 
 theorem shape_realigned (h : cfg.shape = .realigned) : cfg.realign = true :=
@@ -823,20 +880,56 @@ theorem outSpecs_eq : cfg.outSpecs = cfg.outOrder.map fun i => (i, slotAt cfg.sl
 theorem localSpecs_eq : cfg.localSpecs = cfg.localOrder.map fun i => (i, slotAt cfg.slots i) := by
   rw [localSpecs, indexed_eq, List.filter_map]; rfl
 
-theorem placement_def : cfg.placement = place cfg.slots cfg.order 0 := by
-  rw [placement, outSpecs_eq, localSpecs_eq, ← List.map_append, placeSpecs_map]; rfl
+/-- The placement: the outgoing-argument slots from 0, then the others from `outPad`. -/
+theorem placement_def :
+    cfg.placement =
+      place cfg.slots cfg.outOrder 0 ++ place cfg.slots cfg.localOrder cfg.outPad := by
+  rw [placement, outSpecs_eq, localSpecs_eq, placeSpecs_map, placeSpecs_map]
 
 theorem out_def : cfg.out = placeEnd cfg.slots cfg.outOrder 0 := by
   rw [out, outSpecs_eq, placeEndSpecs_map]
 
-theorem bodyEnd_def : cfg.bodyEnd = placeEnd cfg.slots cfg.order 0 := by
-  rw [bodyEnd, out, ← placeEndSpecs_append, outSpecs_eq, localSpecs_eq, ← List.map_append,
-    placeEndSpecs_map]; rfl
+theorem bodyEnd_def : cfg.bodyEnd = placeEnd cfg.slots cfg.localOrder cfg.outPad := by
+  rw [bodyEnd, localSpecs_eq, placeEndSpecs_map]
 
-/-- The placement: the outgoing-argument slots from 0, then the others from `out`. -/
+/-- The placement: the outgoing-argument slots from 0, then the others from `outPad`. -/
 theorem placement_eq :
-    cfg.placement = place cfg.slots cfg.outOrder 0 ++ place cfg.slots cfg.localOrder cfg.out := by
-  rw [placement_def, out_def]; exact place_append _ _ _ _
+    cfg.placement =
+      place cfg.slots cfg.outOrder 0 ++ place cfg.slots cfg.localOrder cfg.outPad :=
+  cfg.placement_def
+
+theorem placement_fst : cfg.placement.map Prod.fst = cfg.order := by
+  rw [placement_def, List.map_append, place_fst, place_fst]; rfl
+
+theorem out_le_outPad : cfg.out ≤ cfg.outPad := le_alignUp _ (by decide)
+
+theorem outPad_le_bodyEnd : cfg.outPad ≤ cfg.bodyEnd := by
+  rw [bodyEnd_def]; exact le_placeEnd _ _ _
+
+/-- Every placed slot is aligned and ends at or below `bodyEnd`. -/
+theorem placement_bounds : ∀ p ∈ cfg.placement,
+    p.2 % (slotAt cfg.slots p.1).align = 0 ∧ p.2 + (slotAt cfg.slots p.1).size ≤ cfg.bodyEnd := by
+  intro p hp
+  rw [placement_def, List.mem_append] at hp
+  rcases hp with hp | hp
+  · obtain ⟨-, h2, h3⟩ := mem_place _ _ _ _ hp
+    have := cfg.out_le_outPad; have := cfg.outPad_le_bodyEnd
+    rw [← out_def] at h3
+    exact ⟨h2, by omega⟩
+  · obtain ⟨-, h2, h3⟩ := mem_place _ _ _ _ hp
+    rw [bodyEnd_def]; exact ⟨h2, h3⟩
+
+/-- Placed slots don't overlap: each ends before every later one starts. Across the two
+segments, an outgoing-argument slot ends at or below `out ≤ outPad`, where every local starts. -/
+theorem placement_pairwise :
+    cfg.placement.Pairwise fun a b => a.2 + (slotAt cfg.slots a.1).size ≤ b.2 := by
+  rw [placement_def, List.pairwise_append]
+  refine ⟨place_pairwise _ _ _, place_pairwise _ _ _, fun a ha b hb => ?_⟩
+  have h1 := (mem_place _ _ _ _ ha).2.2
+  have h2 := (mem_place _ _ _ _ hb).1
+  have := cfg.out_le_outPad
+  rw [← out_def] at h1
+  omega
 
 theorem order_mem {i : Nat} (hi : i < cfg.slots.length) : i ∈ cfg.order := by
   simp only [order, outOrder, localOrder, List.mem_append, List.mem_filter, List.mem_range]
@@ -845,7 +938,7 @@ theorem order_mem {i : Nat} (hi : i < cfg.slots.length) : i ∈ cfg.order := by
 theorem mem_placement {i : Nat} (hi : i < cfg.slots.length) :
     (i, cfg.slotOff i) ∈ cfg.placement := by
   have hs := lookup_isSome (l := cfg.placement) (i := i)
-    (by rw [placement_def, place_fst]; exact cfg.order_mem hi)
+    (by rw [placement_fst]; exact cfg.order_mem hi)
   obtain ⟨o, ho⟩ := Option.isSome_iff_exists.mp hs
   rw [slotOff, ho]
   exact mem_of_lookup ho
@@ -855,27 +948,30 @@ theorem slots_disjoint {i j : Nat} (hi : i < cfg.slots.length) (hj : j < cfg.slo
     (hij : i ≠ j) :
     cfg.slotOff i + (slotAt cfg.slots i).size ≤ cfg.slotOff j ∨
       cfg.slotOff j + (slotAt cfg.slots j).size ≤ cfg.slotOff i :=
-  pairwise_or (place_pairwise cfg.slots cfg.order 0) (cfg.placement_def ▸ cfg.mem_placement hi)
-    (cfg.placement_def ▸ cfg.mem_placement hj) (fun h => hij (Prod.mk.inj h).1)
+  pairwise_or cfg.placement_pairwise (cfg.mem_placement hi) (cfg.mem_placement hj)
+    (fun h => hij (Prod.mk.inj h).1)
 
 /-- **Each slot offset is aligned.** -/
 theorem slot_aligned {i : Nat} (hi : i < cfg.slots.length) :
     cfg.slotOff i % (slotAt cfg.slots i).align = 0 :=
-  (mem_place cfg.slots cfg.order 0 _ (cfg.placement_def ▸ cfg.mem_placement hi)).2.1
+  (cfg.placement_bounds _ (cfg.mem_placement hi)).1
 
-theorem bodyEnd_le : cfg.bodyEnd ≤ cfg.A_b := le_alignUp _ (by decide)
+theorem bodyEnd_le_bodyTop : cfg.bodyEnd ≤ cfg.bodyTop := Nat.le_add_right _ _
+
+theorem bodyTop_le : cfg.bodyTop ≤ cfg.A_b := le_alignUp _ (by decide)
+
+theorem bodyEnd_le : cfg.bodyEnd ≤ cfg.A_b := Nat.le_trans cfg.bodyEnd_le_bodyTop cfg.bodyTop_le
 
 /-- **Each slot lies within the body area.** -/
 theorem slot_within {i : Nat} (hi : i < cfg.slots.length) :
     cfg.slotOff i + (slotAt cfg.slots i).size ≤ cfg.A_b :=
-  Nat.le_trans (cfg.bodyEnd_def ▸
-    (mem_place cfg.slots cfg.order 0 _ (cfg.placement_def ▸ cfg.mem_placement hi)).2.2)
-    cfg.bodyEnd_le
+  Nat.le_trans (cfg.placement_bounds _ (cfg.mem_placement hi)).2 cfg.bodyEnd_le
 
-/-- **The locals are above the outgoing area**: every slot that is not an outgoing-argument slot
-is at or above `out`. -/
-theorem slot_ge_out {i : Nat} (hi : i < cfg.slots.length)
-    (hp : (slotAt cfg.slots i).purpose ≠ .outgoingArgs) : cfg.out ≤ cfg.slotOff i := by
+/-- **The locals are above the outgoing area's room**: every slot that is not an
+outgoing-argument slot is at or above `outPad`, so `[B, B + outPad)` holds only outgoing-argument
+slots and padding. -/
+theorem slot_ge_outPad {i : Nat} (hi : i < cfg.slots.length)
+    (hp : (slotAt cfg.slots i).purpose ≠ .outgoingArgs) : cfg.outPad ≤ cfg.slotOff i := by
   have hm := cfg.mem_placement hi
   rw [placement_eq, List.mem_append] at hm
   rcases hm with hm | hm
@@ -885,16 +981,38 @@ theorem slot_ge_out {i : Nat} (hi : i < cfg.slots.length)
     exact absurd this.2 hp
   · exact (mem_place _ _ _ _ hm).1
 
-theorem out_le_A_b : cfg.out ≤ cfg.A_b := by
-  have h := placeEnd_append cfg.slots cfg.outOrder cfg.localOrder 0
-  have h2 := le_placeEnd cfg.slots cfg.localOrder (placeEnd cfg.slots cfg.outOrder 0)
-  have h3 := cfg.bodyEnd_le
-  rw [bodyEnd_def] at h3; rw [out_def]; unfold order at h3; omega
+/-- **The locals are above the outgoing area**: every slot that is not an outgoing-argument slot
+is at or above `out`. -/
+theorem slot_ge_out {i : Nat} (hi : i < cfg.slots.length)
+    (hp : (slotAt cfg.slots i).purpose ≠ .outgoingArgs) : cfg.out ≤ cfg.slotOff i :=
+  Nat.le_trans cfg.out_le_outPad (cfg.slot_ge_outPad hi hp)
+
+/-- **The outgoing-argument slots are in the outgoing area**: each ends at or below `out`. -/
+theorem out_slot_within {i : Nat} (hi : i < cfg.slots.length)
+    (hp : (slotAt cfg.slots i).purpose = .outgoingArgs) :
+    cfg.slotOff i + (slotAt cfg.slots i).size ≤ cfg.out := by
+  have hm := cfg.mem_placement hi
+  rw [placement_eq, List.mem_append] at hm
+  rcases hm with hm | hm
+  · have := (mem_place _ _ _ _ hm).2.2
+    rw [← out_def] at this; exact this
+  · have := List.mem_map_of_mem (f := Prod.fst) hm
+    rw [place_fst] at this
+    simp only [localOrder, List.mem_filter, bne_iff_ne, ne_eq] at this
+    exact absurd hp this.2
+
+/-- **The outgoing area's room**: `outPad` is `out` rounded up to 16, at most 15 more. -/
+theorem outPad_spec : cfg.outPad % 16 = 0 ∧ cfg.out ≤ cfg.outPad ∧ cfg.outPad < cfg.out + 16 :=
+  ⟨alignUp_mod _ _, cfg.out_le_outPad, alignUp_lt _ (by decide)⟩
+
+theorem outPad_le_A_b : cfg.outPad ≤ cfg.A_b := Nat.le_trans cfg.outPad_le_bodyEnd cfg.bodyEnd_le
+
+theorem out_le_A_b : cfg.out ≤ cfg.A_b := Nat.le_trans cfg.out_le_outPad cfg.outPad_le_A_b
 
 theorem placement_lt : ∀ p ∈ cfg.placement, p.1 < cfg.slots.length := by
   intro p hp
   have := List.mem_map_of_mem (f := Prod.fst) hp
-  rw [placement_def, place_fst] at this
+  rw [placement_fst] at this
   simp only [order, outOrder, localOrder, List.mem_append, List.mem_filter, List.mem_range] at this
   omega
 
@@ -914,10 +1032,10 @@ the body base, where `sp` points in every shape that has an outgoing area. -/
 theorem outgoing_first {i : Nat}
     (h : (List.range cfg.slots.length).find? (fun i => (slotAt cfg.slots i).purpose ==
       .outgoingArgs) = some i) : cfg.slotOff i = 0 := by
-  have hl : cfg.order.head? = some i := by
-    rw [order, outOrder, List.head?_append, List.head?_filter, h]; rfl
-  obtain ⟨rest, hrest⟩ : ∃ rest, cfg.order = i :: rest := by
-    cases ho : cfg.order with
+  have hl : cfg.outOrder.head? = some i := by
+    rw [outOrder, List.head?_filter, h]
+  obtain ⟨rest, hrest⟩ : ∃ rest, cfg.outOrder = i :: rest := by
+    cases ho : cfg.outOrder with
     | nil => rw [ho] at hl; cases hl
     | cons j rest => rw [ho] at hl; cases hl; exact ⟨rest, rfl⟩
   have : cfg.placement.lookup i = some 0 := by
@@ -1295,9 +1413,9 @@ theorem check_static :
       (cfg.dynamic = false ∧ cfg.alloca = false ∧ cfg.stackProtector = false ∧
         cfg.maxLog2Align ≤ 12 ∧ cfg.ngrn ≤ 8 ∧ cfg.namedStack % 8 = 0 ∧
         cfg.N + cfg.realignMax < 2 ^ 31) := by
-  unfold valid check
+  unfold valid check checkLayout
   by_cases h1 : cfg.dynamic <;> simp only [h1, ↓reduceIte, Bool.false_eq_true, true_and,
-    false_and, reduceCtorEq] <;>
+    false_and, reduceCtorEq, Bool.false_and, Bool.not_false, Bool.and_true] <;>
   by_cases h2 : cfg.alloca <;> simp only [h2, ↓reduceIte, Bool.false_eq_true, true_and,
     false_and, reduceCtorEq] <;>
   by_cases h3 : cfg.stackProtector <;> simp only [h3, ↓reduceIte, Bool.false_eq_true, true_and,
@@ -1305,6 +1423,32 @@ theorem check_static :
   by_cases h4 : cfg.maxLog2Align > 12 <;> by_cases h5 : cfg.ngrn > 8 <;>
     by_cases h6 : cfg.namedStack % 8 ≠ 0 <;>
     by_cases h7 : cfg.N + cfg.realignMax < 2 ^ 31 <;> simp [h4, h5, h6, h7] <;> omega
+
+/-- **The layout's check**: `checkLayout` passes exactly when slot alignments are at most a page,
+there are at most 8 named general-purpose argument registers, the named stack arguments take a
+multiple of 8 bytes, a dynamic area has no over-aligned slots, `alloca` comes with a dynamic
+area, and the frame with its realignment gap is below 2 GiB. -/
+theorem checkLayout_spec :
+    cfg.layoutValid = true ↔
+      (cfg.maxLog2Align ≤ 12 ∧ cfg.ngrn ≤ 8 ∧ cfg.namedStack % 8 = 0 ∧
+        ¬(cfg.dynamic = true ∧ cfg.overAligned = true) ∧ (cfg.alloca = true → cfg.dynamic = true) ∧
+        cfg.N + cfg.realignMax < 2 ^ 31) := by
+  unfold layoutValid checkLayout
+  by_cases h4 : cfg.maxLog2Align > 12 <;> by_cases h5 : cfg.ngrn > 8 <;>
+    by_cases h6 : cfg.namedStack % 8 ≠ 0 <;>
+    by_cases h1 : cfg.dynamic <;> by_cases h2 : cfg.overAligned <;> by_cases h3 : cfg.alloca <;>
+    by_cases h7 : cfg.N + cfg.realignMax < 2 ^ 31 <;> simp [h1, h2, h3, h4, h5, h6, h7] <;> omega
+
+/-- **A valid configuration passes the layout's check** (`check` is `checkLayout` behind the
+refusals of the features whose code is not there yet). -/
+theorem valid_layoutValid (h : cfg.valid = true) : cfg.layoutValid = true := by
+  unfold valid at h; unfold layoutValid
+  cases hc : cfg.checkLayout with
+  | ok => rfl
+  | error e =>
+    revert h; unfold check; rw [hc]
+    by_cases h1 : cfg.dynamic <;> by_cases h2 : cfg.alloca <;> by_cases h3 : cfg.stackProtector <;>
+      simp [h1, h2, h3]
 
 /-- **A valid frame fits the bounds every adjustment needs**: `N < 2^31`, so every `alloc` and
 `dealloc` is encodable (`Adjust.alloc_encodable`). -/
@@ -1366,6 +1510,11 @@ structure Geometry where
   P : Nat
   A_b : Nat
   out : Nat
+  /-- The outgoing area's room, `out` rounded up to 16: the locals start at `bodyBase + outPad`. -/
+  outPad : Nat
+  /-- With a stack protector, the canary is at `B + bodyBase + canaryOff` (the top 8 bytes of
+  the body area); `none` without one. -/
+  canaryOff : Option Nat
   /-- The body area is at `B + bodyBase`. -/
   bodyBase : Nat
   /-- Slot `i` is at `B + bodyBase + slotOff i`. -/
@@ -1412,17 +1561,18 @@ def geometry (cfg : FrameConfig) : Geometry :=
   let outs := idx.filter fun p => p.2.purpose == .outgoingArgs
   let locs := idx.filter fun p => p.2.purpose != .outgoingArgs
   let out := placeEndSpecs outs 0
-  let A_b := alignUp (placeEndSpecs locs out) 16
-  let offs := offsetTable cfg.slots.length (placeSpecs (outs ++ locs) 0)
+  let outPad := alignUp out 16
+  let A_b := alignUp (placeEndSpecs locs outPad + (if cfg.stackProtector then 8 else 0)) 16
+  let offs := offsetTable cfg.slots.length (placeSpecs outs 0 ++ placeSpecs locs outPad)
   -- Constant work from here on.
   let over := decide (k > 4)
-  let fp := cfg.framePointer || over
-  let record := fp || !cfg.leaf
+  let fp := cfg.framePointer || over || cfg.dynamic
+  let record := fp || !cfg.leaf || cfg.stackProtector
   let G := cfg.G
   let Sv := cfg.Sv
   let P := alignUp (G + Sv) 16 + (if record then 16 else 0)
   let N := P + A_b
-  let shape := shapeOf record over N out
+  let shape := shapeOf record over (cfg.stackProtector || cfg.dynamic) N out
   let align := 2 ^ k
   let recordFromE := if record then some (if shape = .onePush then N else P) else none
   let pro := prologueOf shape fp P N A_b k
@@ -1433,6 +1583,8 @@ def geometry (cfg : FrameConfig) : Geometry :=
     P := P
     A_b := A_b
     out := out
+    outPad := outPad
+    canaryOff := if cfg.stackProtector then some (A_b - 8) else none
     bodyBase := if shape = .onePush then 16 else 0
     slotOff := fun i => offs.getD i 0
     outOff := 0
@@ -1459,6 +1611,10 @@ variable (cfg : FrameConfig)
 @[simp] theorem geometry_P : (geometry cfg).P = cfg.P := rfl
 @[simp] theorem geometry_A_b : (geometry cfg).A_b = cfg.A_b := rfl
 @[simp] theorem geometry_out : (geometry cfg).out = cfg.out := rfl
+@[simp] theorem geometry_outPad : (geometry cfg).outPad = cfg.outPad := rfl
+/-- The geometry's canary offset is `canaryOff`, with a stack protector. -/
+@[simp] theorem geometry_canaryOff :
+    (geometry cfg).canaryOff = if cfg.stackProtector then some cfg.canaryOff else none := rfl
 @[simp] theorem geometry_bodyBase : (geometry cfg).bodyBase = cfg.bodyBase := rfl
 @[simp] theorem geometry_outOff : (geometry cfg).outOff = 0 := rfl
 @[simp] theorem geometry_recordFromE : (geometry cfg).recordFromE = cfg.recordFromE := rfl
@@ -1566,6 +1722,163 @@ theorem onePush_record_below_slots (h : cfg.shape = .onePush) (i : Nat) :
   have hrec := (cfg.shape_onePush h).1
   refine ⟨by simp [recordFromE, hrec, h], by simp [bodyBase, h], by simp [bodyBase, h],
     fun hf => by simp [fpToCfa, hf, recordFromE, hrec, h]⟩
+
+/-! ### The derived flags, the canary and the outgoing area's room (milestone 21)
+
+The layout of protected and dynamic frames (step 21.2). `check` still refuses the dynamic
+area, `alloca` and the stack protector, whose code comes in steps 21.5a and 21.7; these
+theorems hold for every configuration (or every one that passes `checkLayout`). -/
+
+/-- **When there is a frame pointer**: requested, or forced by over-aligned slots or a dynamic
+area. -/
+theorem fp_spec : cfg.fp = true ↔
+    cfg.framePointer = true ∨ cfg.overAligned = true ∨ cfg.dynamic = true := by
+  simp [fp, Bool.or_eq_true, or_assoc]
+
+/-- **A dynamic area forces a frame pointer.** -/
+theorem dynamic_fp (h : cfg.dynamic = true) : cfg.fp = true :=
+  cfg.fp_spec.2 (.inr (.inr h))
+
+/-- **A stack protector forces a frame record**, leaf or not. -/
+theorem protector_record (h : cfg.stackProtector = true) : cfg.record = true := by
+  simp [record, h]
+
+theorem dynamic_record (h : cfg.dynamic = true) : cfg.record = true :=
+  cfg.fp_record (cfg.dynamic_fp h)
+
+/-- **No `onePush` for protected or dynamic frames**: the record is never at `B`, below the
+body area. -/
+theorem noOnePush_shape (h : cfg.noOnePush = true) : cfg.shape ≠ .onePush := fun hs => by
+  have := (cfg.shape_onePush hs).2.2.1
+  rw [h] at this; cases this
+
+theorem noOnePush_bodyBase (h : cfg.noOnePush = true) : cfg.bodyBase = 0 := by
+  simp [bodyBase, cfg.noOnePush_shape h]
+
+/-- **A protected frame is `twoStep` or `realigned`**: it has a record, above the body area. -/
+theorem protected_shape (h : cfg.stackProtector = true) :
+    cfg.shape = .twoStep ∨ cfg.shape = .realigned := by
+  have hn : cfg.noOnePush = true := by simp [noOnePush, h]
+  cases hre : cfg.realign
+  · exact .inl ((cfg.shape_spec.2.2.2.1).2 ⟨cfg.protector_record h, hre, by simp [hn]⟩)
+  · exact .inr (cfg.realign_shape hre)
+
+/-- **A dynamic frame is `twoStep`**: `checkLayout` refuses over-aligned slots with a dynamic
+area, so there is no realignment, and the record, `x29` and the CFA are fixed offsets from
+`E`. -/
+theorem dynamic_shape (h : cfg.dynamic = true) (hv : cfg.layoutValid = true) :
+    cfg.shape = .twoStep := by
+  have hn : cfg.noOnePush = true := by simp [noOnePush, h]
+  have hre : cfg.realign = false := by
+    have := (cfg.checkLayout_spec.1 hv).2.2.2.1
+    cases hr : cfg.realign
+    · rfl
+    · exact absurd ⟨h, hr⟩ this
+  exact (cfg.shape_spec.2.2.2.1).2 ⟨cfg.dynamic_record h, hre, by simp [hn]⟩
+
+theorem canaryBytes_eq (h : cfg.stackProtector = true) : cfg.canaryBytes = 8 := by
+  simp [canaryBytes, h]
+
+/-- **The canary is the top 8 bytes of the body area.** -/
+theorem canary_top (h : cfg.stackProtector = true) : cfg.canaryOff + 8 = cfg.A_b := by
+  have h1 := cfg.bodyTop_le
+  have h2 : cfg.bodyTop = cfg.bodyEnd + 8 := by simp [bodyTop, cfg.canaryBytes_eq h]
+  unfold canaryOff; omega
+
+/-- **The slots end at or below the canary.** -/
+theorem bodyEnd_le_canary (h : cfg.stackProtector = true) : cfg.bodyEnd ≤ cfg.canaryOff := by
+  have h1 := cfg.bodyTop_le
+  have h2 : cfg.bodyTop = cfg.bodyEnd + 8 := by simp [bodyTop, cfg.canaryBytes_eq h]
+  unfold canaryOff; omega
+
+/-- **The canary is above every slot**, outgoing-argument slots included. -/
+theorem slot_below_canary (h : cfg.stackProtector = true) {i : Nat}
+    (hi : i < cfg.slots.length) :
+    cfg.slotOff i + (slotAt cfg.slots i).size ≤ cfg.canaryOff :=
+  Nat.le_trans (cfg.placement_bounds _ (cfg.mem_placement hi)).2 (cfg.bodyEnd_le_canary h)
+
+/-- **The canary is above the outgoing area's room**: a callee writing its stack arguments
+never reaches it. -/
+theorem outPad_le_canary (h : cfg.stackProtector = true) : cfg.outPad ≤ cfg.canaryOff :=
+  Nat.le_trans cfg.outPad_le_bodyEnd (cfg.bodyEnd_le_canary h)
+
+/-- **The canary is 8-byte aligned** from the 16-aligned body base: its offset is `8 mod 16`. -/
+theorem canary_aligned (h : cfg.stackProtector = true) : cfg.canaryOff % 16 = 8 := by
+  have := cfg.A_b_mod16; have := cfg.canary_top h; omega
+
+/-- **The body's parts**: the outgoing area's room, then the locals, then (with a protector)
+the canary, end to end within the body area. With `slot_ge_outPad`, `out_slot_within` and
+`slot_below_canary`, no two of them overlap; with `areas_disjoint`, none overlaps the gap, the
+record or the saves. -/
+theorem bodyParts :
+    cfg.outPad ≤ cfg.bodyEnd ∧ cfg.bodyEnd ≤ cfg.A_b ∧
+      (cfg.stackProtector = true → cfg.bodyEnd ≤ cfg.canaryOff ∧ cfg.canaryOff + 8 = cfg.A_b) :=
+  ⟨cfg.outPad_le_bodyEnd, cfg.bodyEnd_le, fun h => ⟨cfg.bodyEnd_le_canary h, cfg.canary_top h⟩⟩
+
+/-- The body's `sp` is 16-byte aligned for every 16-aligned entry `sp`. -/
+theorem bodyFromE_mod16 {E : Nat} (hE : E % 16 = 0) : cfg.bodyFromE E % 16 = 0 := by
+  cases hre : cfg.realign
+  · have := cfg.N_mod16; rw [cfg.bodyFromE_static hre]; omega
+  · obtain ⟨-, h16⟩ := cfg.realign_pow hre
+    exact Nat.mod_eq_zero_of_dvd (Nat.dvd_trans (Nat.dvd_of_mod_eq_zero h16)
+      (Nat.dvd_of_mod_eq_zero (cfg.realign_aligned hre E)))
+
+/-- **The canary's address is 8-byte aligned**, for every 16-aligned entry `sp`. -/
+theorem canary_addr_aligned (h : cfg.stackProtector = true) {E : Nat} (hE : E % 16 = 0) :
+    (cfg.bodyFromE E + cfg.canaryOff) % 8 = 0 := by
+  have := cfg.bodyFromE_mod16 hE; have := cfg.canary_aligned h; omega
+
+/-- **The canary is below the record**: from the canary's end, the realignment gap (if any)
+reaches the record at `E − P`, and the saves lie above the record. No slot is involved, so this
+holds for a frame with no static slots too. -/
+theorem canary_below_record (h : cfg.stackProtector = true) {E : Nat} (hN : cfg.N ≤ E) :
+    cfg.bodyFromE E + cfg.canaryOff + 8 + cfg.gap E = E - cfg.P ∧
+      cfg.recordFromE = some cfg.P ∧ E - cfg.P + 16 ≤ E - cfg.G - cfg.Sv := by
+  have hB := cfg.bodyFromE_add hN
+  have hc := cfg.canary_top h
+  have hrec := cfg.protector_record h
+  have hP := cfg.P_ge
+  have hr : cfg.recordSize = 16 := by simp [recordSize, hrec]
+  have hNd : cfg.N = cfg.P + cfg.A_b := rfl
+  have hsh := cfg.noOnePush_shape (by simp [noOnePush, h])
+  refine ⟨by omega, by simp [recordFromE, hrec, hsh], by omega⟩
+
+/-- **The canary lies between the locals and the frame record.** For a protected frame entered
+with `sp = E` (`B = bodyFromE E`), every slot ends at or below the canary, the canary's end and
+the realignment gap reach the record at `E − P` (which holds `x29` and the return address
+`x30`), and the saved registers lie above the record. A contiguous overflow of a local towards
+higher addresses therefore overwrites the canary before the record or any saved register. -/
+theorem canary_between (h : cfg.stackProtector = true) {E : Nat} (hN : cfg.N ≤ E) {i : Nat}
+    (hi : i < cfg.slots.length) :
+    cfg.bodyFromE E + cfg.slotOff i + (slotAt cfg.slots i).size ≤
+        cfg.bodyFromE E + cfg.canaryOff ∧
+      cfg.bodyFromE E + cfg.canaryOff + 8 + cfg.gap E = E - cfg.P ∧
+      cfg.recordFromE = some cfg.P ∧ E - cfg.P + 16 ≤ E - cfg.G - cfg.Sv := by
+  have := cfg.slot_below_canary h hi
+  exact ⟨by omega, cfg.canary_below_record h hN⟩
+
+/-- **Without realignment the canary is just below the record**, at `E − P − 8`: `x29 − 8` when
+there is a frame pointer (`fpToCfa = some P`). -/
+theorem canary_fp (h : cfg.stackProtector = true) (hre : cfg.realign = false) {E : Nat}
+    (hN : cfg.N ≤ E) :
+    cfg.bodyFromE E + cfg.canaryOff = E - cfg.P - 8 ∧
+      (cfg.fp = true → cfg.fpToCfa = some cfg.P) := by
+  obtain ⟨h1, h2, -⟩ := cfg.canary_below_record h hN
+  have hg : cfg.gap E = 0 := by simp [gap, hre]
+  refine ⟨by omega, fun hf => by simp [fpToCfa, hf, h2]⟩
+
+/-- **In a protected dynamic frame the canary is at `x29 − 8`**: there is a frame pointer, at
+the record `E − P`, and the canary is the 8 bytes below it. -/
+theorem canary_dyn (h : cfg.stackProtector = true) (hd : cfg.dynamic = true)
+    (hv : cfg.layoutValid = true) {E : Nat} (hN : cfg.N ≤ E) :
+    cfg.fpToCfa = some cfg.P ∧ cfg.bodyFromE E + cfg.canaryOff = E - cfg.P - 8 := by
+  have hre : cfg.realign = false := by
+    have hs := cfg.dynamic_shape hd hv
+    cases hr : cfg.realign
+    · rfl
+    · rw [cfg.realign_shape hr] at hs; cases hs
+  obtain ⟨h1, h2⟩ := cfg.canary_fp h hre hN
+  exact ⟨h2 (cfg.dynamic_fp hd), h1⟩
 
 end FrameConfig
 

@@ -157,13 +157,14 @@ def twoNoFp : CheckedFrameConfig :=
 #guard (geometry twoNoFp.cfg).gpAddr == ⟨.SP, 72⟩
 #guard valsSlot twoFp 1 == some [0, 0, -64, -56, 0, 0]
 #guard valsSlot twoNoFp 1 == some [0, 0, -64, -56, 0, 0]
--- The slot is above the outgoing area. Slot 0, the 8-byte outgoing area, cannot hold the
--- `va_list`: `vaInSlot` refuses it, so these checks fail if they use the wrong slot.
-#guard slotAddr twoFp 1 == ⟨.SP, 8⟩
+-- The slot is above the outgoing area's room (`outPad`, the 8-byte area rounded up to 16).
+-- Slot 0, the 8-byte outgoing area, cannot hold the `va_list`: `vaInSlot` refuses it, so these
+-- checks fail if they use the wrong slot.
+#guard twoFp.cfg.outPad == 16 && slotAddr twoFp 1 == ⟨.SP, 16⟩
 #guard valsSlot twoFp 0 == none && valsSlot twoNoFp 0 == none
 #guard !vaInSlot twoFp 0 (slotAddr twoFp 0) && vaInSlot twoFp 1 (slotAddr twoFp 1)
 -- Nor does a destination that runs past the slot's end, or one in another slot.
-#guard !vaInSlot twoFp 1 ⟨.SP, 16⟩ && !vaInSlot twoFp 1 (slotAddr twoFp 0)
+#guard !vaInSlot twoFp 1 ⟨.SP, 24⟩ && !vaInSlot twoFp 1 (slotAddr twoFp 0)
 
 -- `noRecord`: a leaf without a frame pointer, `sp + N`.
 def leaf7 : CheckedFrameConfig := frameOf (longs 7) { leaf := true, slots := [vaSlot] }

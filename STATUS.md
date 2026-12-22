@@ -2634,7 +2634,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harness done (19.9: `tests/aarch64/pic-harness.sh`; thread-local data since 20.12); the TLS harness (20.12: `tests/aarch64/tls/run.sh`) |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions (`AdrpFits`, `Prel32Fits`, `relTable`) and stepping lemmas done (19.1: `AArch64Asm.Linked`, `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result`) |
-| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`), and their proofs (19.10–19.16: `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned`), every shape, realignment included, which x86-64's proofs of static and dynamic frames do not cover; the frames harness (17.8: `tests/aarch64/frames/`). The saves of `d8`–`d15`: 18; stack-clash probes, the dynamic area, `alloca`, the stack protector: 21 |
+| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`), and their proofs (19.10–19.16: `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned`), every shape, realignment included, which x86-64's proofs of static and dynamic frames do not cover; the frames harness (17.8: `tests/aarch64/frames/`); the layout of protected and dynamic frames (21.2: the canary, no `onePush`, the outgoing area's room). The saves of `d8`–`d15`: 18; stack-clash probes, the dynamic area's and the stack protector's code, `alloca`: 21 |
 | The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | done for integer, pointer and non-HFA composite arguments and results: `Signature` and the AAPCS64 type layout (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the classifier (17.6: `AArch64Asm.Call.Classify`, `Properties`, every passing row of the probe tables checked); `va_start` (17.7: `AArch64Asm.Call.Varargs`, the `va` rows checked; its contract stated in 17.5 and proved in 19.13, where x86-64 has no execution theorem for `va_start`); the calls and varargs harness with the acceptance test (17.9: `tests/aarch64/calls-harness.sh`). HFAs, floating-point arguments and results and the FP/SIMD save area: 18 |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | done, each with its proof: `Block.copy`/`set` (19.4, 19.5: `AArch64Asm.Block.Code` and `AArch64Asm.Block.Spec`, returning a plain `Fragment` where x86-64's return the `Verified` one, tied by `copy_eq_ok`/`set_eq_ok`); `Jump.table`/`tableChecked` (19.7: `AArch64Asm.Jump.Table`, a `br` dispatch in a frame body as `Frame.FnPart.dispatch`, `bti j` landing pads checked by `AArch64Asm.Program.LandingPads`); the builtins `bswap`, `clz`, `ctz`, `trap`, `Select.gpr`/`csel` and the AArch64-only `Const.movImm` (19.2: `AArch64Asm.Builtin`, `Select`, `Const.MovImm`) |
@@ -2697,6 +2697,33 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **The AArch64 frame layout of protected and dynamic frames (milestone 21, step 21.2).**
+  Breaking for AArch64 frame layouts and for three layout statements; no frame contract
+  changes.
+  - The locals now start at `outPad`, the outgoing extent `out` rounded up to 16 (as GCC rounds
+    its outgoing-argument size), not at `out`. A frame with an 8-byte outgoing area and a local
+    aligned below 16 places that local 8 bytes higher from `sp`, and its body area may grow by
+    16 (more under realignment, and the padding alone can push a frame over the 2 GiB limit).
+    `placement_def`, `placement_eq` and `bodyEnd_def` state the two-segment placement (the
+    outgoing slots from 0, the others from `outPad`); `placement_pairwise` replaces the one-list
+    disjointness.
+  - `shapeOf` takes `noOnePush` (`stackProtector || dynamic`), and `shape_spec`'s `onePush`
+    condition (with `shape_onePush` and `shape_twoStep`) gains `noOnePush = false`: protected
+    and dynamic frames keep the record above the body area (CVE-2023-4039's shape). `fp` is
+    forced by a dynamic area and `record` by a stack protector.
+  - The canary is the top 8 bytes of a protected frame's body area (`canaryOff = A_b − 8`,
+    `Geometry.canaryOff`), above every slot and below the gap, the record and the saves
+    (`canary_between`, `canary_below_record`), at `E − P − 8` without realignment (`x29 − 8`
+    with a frame pointer: `canary_fp`, `canary_dyn`).
+  - `FrameConfig.checkLayout` holds the layout's rules, adding the refusal of a dynamic area
+    with over-aligned slots and of `alloca` without a dynamic area (`checkLayout_spec`);
+    `check` is it behind the refusals of the dynamic area, `alloca` and the stack protector,
+    whose code comes in 21.5a and 21.7 (`check_static` is unchanged, `valid_layoutValid`).
+  - Not here: the frame pointer forced at a 64 KiB body area (with 21.3's probe loop), the
+    `FnOptions` fields (with the steps that emit them), mark slots (21.4).
+  - Tests: `tests/A64FrameTests.lean` (instances of the protected, realigned, dynamic and
+    `outPad` layouts; the `many` guard's first local at 53344) and `tests/A64VarargsTests.lean`
+    (`twoFp`'s `va_list` at `sp + 16`).
 - **The float library's value-type API** (breaking for code that names the library's
   functions; `docs/KRAKEN.md`): Kraken is pinned to `prep/hwfloat-value-types` `ced3a53db`,
   which requires lean-hardware-float at `cc7213acf`. The library's x86 API now takes and returns
