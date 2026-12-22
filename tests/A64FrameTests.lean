@@ -306,6 +306,57 @@ def vaStack (off : Nat) : FrameConfig := { start := some ⟨8, off⟩ }
 #guard !({ slots := [{ size := 2 ^ 31 - 4096, log2Align := 12 }] } : FrameConfig).valid
 #guard (FrameConfig.checked { slots := [{ size := 8 }] }).toBool
 #guard !(FrameConfig.checked { dynamic := true }).toBool
+-- The layout's own rules (`checkLayout`) accept a dynamic area, `alloca` with one and the
+-- stack protector, whose code `check` still refuses; they refuse `alloca` without a dynamic area
+-- and a dynamic area with over-aligned slots.
+#guard ({ dynamic := true, alloca := true, stackProtector := true } : FrameConfig).layoutValid
+#guard !({ alloca := true } : FrameConfig).layoutValid
+#guard !({ dynamic := true, slots := [{ size := 32, log2Align := 5 }] } : FrameConfig).layoutValid
+#guard ({ slots := [{ size := 32, log2Align := 5 }] } : FrameConfig).layoutValid
+
+/-! ## Protected and dynamic layouts (step 21.2)
+
+Executable instances of the layout theorems (`canary_between`, `canary_fp`, `protected_shape`,
+`dynamic_shape`, `slot_ge_outPad`), not evidence for them. -/
+
+-- A protected leaf with one 8-byte local: a record is forced, so `twoStep`, never `onePush`;
+-- the canary is the top 8 bytes of the body area, just below the record (`E − P − 8`).
+def protLeaf : FrameConfig := { leaf := true, stackProtector := true, slots := [{ size := 8 }] }
+#guard protLeaf.record && !protLeaf.fp && protLeaf.shape == .twoStep
+#guard protLeaf.A_b == 16 && protLeaf.canaryOff == 8 && protLeaf.P == 16
+#guard protLeaf.slotOff 0 + 8 ≤ protLeaf.canaryOff
+#guard protLeaf.bodyFromE 4096 + protLeaf.canaryOff == 4096 - protLeaf.P - 8
+#guard (geometry protLeaf).canaryOff == some 8
+-- Without the protector the same frame is `noRecord`, and a small framed one `onePush`.
+#guard ({ leaf := true, slots := [{ size := 8 }] } : FrameConfig).shape == .noRecord
+#guard ({ framePointer := true, slots := [{ size := 8 }] } : FrameConfig).shape == .onePush
+#guard ({ framePointer := true, stackProtector := true, slots := [{ size := 8 }] } :
+  FrameConfig).shape == .twoStep
+-- A protected local of 16 bytes: the canary needs a further 16-byte unit.
+#guard ({ stackProtector := true, slots := [{ size := 16, log2Align := 4 }] } : FrameConfig).A_b
+  == 32
+-- Protected and realigned: the canary is below the gap, at `B + A_b − 8`.
+def protRealigned : FrameConfig :=
+  { stackProtector := true, slots := [{ size := 8, purpose := .outgoingArgs },
+      { size := 32, log2Align := 5 }] }
+#guard protRealigned.shape == .realigned && protRealigned.A_b == 80
+#guard protRealigned.canaryOff == 72 && protRealigned.slotOff 1 == 32
+#guard (List.range 4).all fun j =>
+  let E := 4096 + 16 * j
+  protRealigned.bodyFromE E + protRealigned.canaryOff + 8 + protRealigned.gap E ==
+    E - protRealigned.P
+-- A dynamic frame: a frame pointer and a record, `twoStep`, even with no outgoing area.
+def dynSmall : FrameConfig := { leaf := true, dynamic := true, slots := [{ size := 8 }] }
+#guard dynSmall.fp && dynSmall.record && dynSmall.shape == .twoStep
+#guard dynSmall.fpToCfa == some dynSmall.P
+-- A protected dynamic frame: the canary at `x29 − 8`.
+def dynProt : FrameConfig := { dynamic := true, stackProtector := true }
+#guard dynProt.shape == .twoStep && dynProt.fpToCfa == some 16 && dynProt.A_b == 16
+#guard dynProt.bodyFromE 4096 + dynProt.canaryOff == 4096 - 16 - 8
+-- The locals start at `outPad`: an 8-byte outgoing area, then an 8-byte local at 16, not 8.
+def outPad8 : FrameConfig :=
+  { slots := [{ size := 8, purpose := .outgoingArgs }, { size := 8 }] }
+#guard outPad8.out == 8 && outPad8.outPad == 16 && outPad8.slotOff 1 == 16 && outPad8.A_b == 32
 
 /-! ## Exact restoration -/
 
@@ -328,7 +379,8 @@ def many : FrameConfig := { slots := (List.range 20000).map fun i =>
 
 #guard (layout many).spOffsets.length == 20000
 #guard (geometry many).slotOff 0 == 0 && (geometry many).slotOff 3 == 8
-#guard (geometry many).slotOff 1 == many.out && many.out == 8 * 6667
+#guard (geometry many).slotOff 1 == many.outPad && many.out == 8 * 6667 &&
+  many.outPad == 8 * 6668
 
 -- Every slot's address from the entry `sp`, through one `Geometry`: linear, as `bodyFromE`,
 -- `bodyBase` and `slotOff` close over the precomputed sizes and offset table.

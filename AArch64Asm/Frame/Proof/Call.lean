@@ -72,15 +72,7 @@ theorem sep_of_eq {P Q : Mem 64 → Prop} {m : Mem 64} (h : P m) (e : P = Q) : Q
 
 /-- With an outgoing area the frame is not `onePush`, so the body area starts at `B`. -/
 theorem bodyBase_of_out_ne {cfg : FrameConfig} (h : cfg.out ≠ 0) : cfg.bodyBase = 0 := by
-  have : cfg.shape ≠ .onePush := by
-    unfold FrameConfig.shape shapeOf
-    split
-    · split <;> simp
-    · split
-      · simp
-      · split
-        · rename_i h'; exact absurd h'.1 h
-        · simp
+  have : cfg.shape ≠ .onePush := fun hs => h (cfg.shape_onePush hs).2.2.2.1
   simp [FrameConfig.bodyBase, this]
 
 /-- With an outgoing area, the body area's start is the body's `sp`. -/
