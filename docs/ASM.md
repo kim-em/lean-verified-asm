@@ -206,7 +206,9 @@ round-trips (checked by the data oracle).
 
 **CFI.** `CfiDirective` has `startproc`, `endproc`, `defCfa reg off`, `defCfaRegister reg`,
 `defCfaOffset off`, `offset reg off`, `restore reg`, `rememberState`, `restoreState`,
-`negateRaState` (AArch64's `.cfi_negate_ra_state`, `DW_CFA_AARCH64_negate_ra_state`), and the
+`negateRaState` (AArch64's `.cfi_negate_ra_state`, `DW_CFA_AARCH64_negate_ra_state`, which
+records whether the return address is signed, not with which key: key-B frames need a `zRB` CIE,
+which is not supported, so the unwind tables describe key-A signing only), and the
 two relative forms `adjustCfaOffset delta` and `relOffset reg off`. Register operands are DWARF
 register numbers, printed as numbers (`.cfi_offset 6, -16`). The frame code generates the
 absolute forms (milestone 5).
@@ -419,9 +421,12 @@ The output is, in order:
 **The property note** (module `VerifiedAsm.Program.Property`). `Property` is a `prType` and a
 `mask`; `Property.payload` is the note's 32 bytes (namesz 4, descsz 16, type 5, `GNU\0`, the
 type, size 4, the mask, padding), which the object writer places as is (`Elf.propertyNote`)
-and which each architecture's printer renders: its `FeatureAndNote.print` is proved to
-assemble to `payload` (`X86.propertyNote_bytes`, `AArch64.propertyNote_bytes`, through
-`words32` of the payload, `payload_words`). x86-64's type is `GNU_PROPERTY_X86_FEATURE_1_AND`
+and which each architecture's printer renders. For x86-64 and AArch64 the printed directives'
+words are proved to be the payload's (`X86.propertyNote_bytes`, `AArch64.propertyNote_bytes`,
+through `words32` of the payload, `payload_words`); that GNU `as` assembles those directives to
+those words is not modelled, and is tested (the CET object comparisons, and the AArch64 notes
+under `as` 2.42, 2.45.1 and 2.46). A custom architecture's `FeatureAndNote.print` carries no
+proof obligation. x86-64's type is `GNU_PROPERTY_X86_FEATURE_1_AND`
 (`0xc0000002`: IBT bit 0, SHSTK bit 1), AArch64's `GNU_PROPERTY_AARCH64_FEATURE_1_AND`
 (`0xc0000000`: BTI bit 0, PAC bit 1).
 
