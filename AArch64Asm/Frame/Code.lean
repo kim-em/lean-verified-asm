@@ -697,25 +697,32 @@ def directiveProblem (cx : Ctx) (br : Bool := false) : Kraken.AArch64.Directive 
       | some _ =>
         some s!"a branch whose target is not exactly a label of the body: {Print.directive d}"
 
-/-- The first problem of a part, if any: a directive's (`directiveProblem`), or CFI. A code part
-carries no CFI directive: the frame code's rows are the whole function's, so the row at every
-`earlyReturn` and at the final epilogue is the body's row `Geometry` predicts, which the
-generated epilogue starts from. (Body CFI that changed the row, such as
-`.cfi_def_cfa_register 29` after copying `sp` to `x29` in a frame without a frame pointer, would
-leave the epilogue's rules wrong: its reload of `x29` would then move the CFA.) -/
+/-- The first problem of a fragment's CFI and TLS-descriptor call markers, if any. A code part
+carries no CFI directive (see `problem?`). A marker must mark one of the part's directives
+(`k < prog.length`): `Fragment.items` drops one past the end, and one at the end marks no directive
+of the part, so either would be emitted wrongly or not at all. -/
+def markProblem (f : Fragment) : Option String :=
+  match f.cfi, f.tlsdescCalls.find? (·.1 ≥ f.prog.length) with
+  | (_, d) :: _, _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
+  | [], some (k, s) =>
+    some s!"a TLS-descriptor call marker of {s} at position {k}, which marks no directive of \
+      the part (it has {f.prog.length})"
+  | [], none => none
+
+/-- The first problem of a part, if any: a directive's (`directiveProblem`), then CFI or a
+TLS-descriptor call marker (`markProblem`). A code part carries no CFI directive: the frame
+code's rows are the whole function's, so the row at every `earlyReturn` and at the final
+epilogue is the body's row `Geometry` predicts, which the generated epilogue starts from. (Body
+CFI that changed the row, such as `.cfi_def_cfa_register 29` after copying `sp` to `x29` in a
+frame without a frame pointer, would leave the epilogue's rules wrong: its reload of `x29` would
+then move the CFA.) -/
 def problem? (cx : Ctx) : FnPart → Option String
-  | .code f => match f.prog.findSome? (directiveProblem cx), f.cfi with
-    | some e, _ => some e
-    | none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
-    | none, [] => none
+  | .code f => (f.prog.findSome? (directiveProblem cx)).or (markProblem f)
   | .earlyReturn => none
   | .dispatch f ts =>
     if ts.isEmpty then some "a dispatch part with no targets"
-    else match ts.findSome? (targetProblem cx "a dispatch target"),
-        f.prog.findSome? (directiveProblem cx (br := true)), f.cfi with
-    | some e, _, _ | none, some e, _ => some e
-    | none, none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
-    | none, none, [] => none
+    else (ts.findSome? (targetProblem cx "a dispatch target")).or
+      ((f.prog.findSome? (directiveProblem cx (br := true))).or (markProblem f))
 
 /-- The labels a body defines. -/
 def bodyLabels (parts : List FnPart) : Std.HashSet Kraken.Label :=

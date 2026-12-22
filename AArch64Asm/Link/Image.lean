@@ -446,10 +446,10 @@ theorem address_linked_correct_decoded (M : LinkModel) (cm : CodeModel) (syms : 
     (L G : Kraken.Label → Option Int) (null : Kraken.Label → Bool)
     (T : Kraken.Label → Int → Int → Option Int) (P : Code) [WellFormedLayout P]
     (h4 : A64Layout P) (i : Nat)
-    (hc : ∀ j (hj : j < (Tls.access cm syms sym dst tmp iePic).code.length),
-      P[i + j]? = some (Tls.access cm syms sym dst tmp iePic).code[j])
-    (hsite : ∀ j (hj : j < (Tls.access cm syms sym dst tmp iePic).code.length) d frag,
-      (Tls.access cm syms sym dst tmp iePic).code[j] = .instr d → Encode.encode d = .ok frag →
+    (hc : ∀ j (hj : j < (Tls.access cm syms sym dst tmp iePic).seq.prog.length),
+      P[i + j]? = some (Tls.access cm syms sym dst tmp iePic).seq.prog[j])
+    (hsite : ∀ j (hj : j < (Tls.access cm syms sym dst tmp iePic).seq.prog.length) d frag,
+      (Tls.access cm syms sym dst tmp iePic).seq.prog[j] = .instr d → Encode.encode d = .ok frag →
       ∀ f ∈ frag.fixups, ∃ x,
         M.relocSym null T f.addend (pcOf P (i + j) + f.offset) f.kind f.symbol = some x ∧
         f.kind.InRange (x + f.addend) (pcOf P (i + j) + f.offset) ∧
@@ -462,7 +462,7 @@ theorem address_linked_correct_decoded (M : LinkModel) (cm : CodeModel) (syms : 
     letI := decodedWF (M.symMap L G) P
     Step.Run R (decoded (M.symMap L G) P) (fun st =>
         StaticPost M th sym a.result 0
-          (P.toExecutable.addrOf i + Int64.ofNat (4 * a.code.length)) s st ∧
+          (P.toExecutable.addrOf i + Int64.ofNat (4 * a.seq.prog.length)) s st ∧
           a.clobbers.Agree s st.data)
       ⟨s, P.toExecutable.addrOf i⟩ := by
   intro a
@@ -488,10 +488,10 @@ theorem generalDynamic_linked_runs_decoded (M : LinkModel) (L G : Kraken.Label �
     (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int)
     (sym : Kraken.Label) (dst : XReg) (P : Code) [WellFormedLayout P] (h4 : A64Layout P)
     (i : Nat)
-    (hc : ∀ j (hj : j < (Emit.descriptorSeq sym dst).length),
-      P[i + j]? = some (Emit.descriptorSeq sym dst)[j])
-    (hsite : ∀ j (hj : j < (Emit.descriptorSeq sym dst).length) d frag,
-      (Emit.descriptorSeq sym dst)[j] = .instr d → Encode.encode d = .ok frag →
+    (hc : ∀ j (hj : j < (Emit.descriptorSeq sym dst).prog.length),
+      P[i + j]? = some (Emit.descriptorSeq sym dst).prog[j])
+    (hsite : ∀ j (hj : j < (Emit.descriptorSeq sym dst).prog.length) d frag,
+      (Emit.descriptorSeq sym dst).prog[j] = .instr d → Encode.encode d = .ok frag →
       ∀ f ∈ frag.fixups, ∃ x,
         M.relocSym null T f.addend (pcOf P (i + j) + f.offset) f.kind f.symbol = some x ∧
         f.kind.InRange (x + f.addend) (pcOf P (i + j) + f.offset) ∧

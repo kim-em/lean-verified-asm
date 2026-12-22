@@ -2215,7 +2215,7 @@ theorem ready : dynModel.TlsDescReady bareThread "d" fnD argD 0 Std.ExtHashMap.e
     simp [sD] at ha
 
 theorem req [PACFunction] : AgreesOn (M := machine) dynModel.resolver dynModel.resolver
-    (progRefs (M := machine) (Emit.descriptorSeq "d" .X2)) :=
+    (progRefs (M := machine) (Emit.descriptorSeq "d" .X2).prog) :=
   AgreesOn.of_eq rfl fun k hk => by
     rw [Link.refs_descriptorSeq] at hk
     simp only [List.mem_cons, List.not_mem_nil, or_false, or_self] at hk
@@ -2244,7 +2244,7 @@ descriptor sequence for `d` at `i` (into `x2`), from the ready state `sD` (which
 can return (it allocates `d`'s module's block at `0x9000`); from that return the sequence ends with
 `d`'s address in the new thread, `0x9008`, in `x2`. -/
 theorem roundTrip [PACFunction] (W : Code) [Kraken.WellFormedLayout W] (i : Nat)
-    (hk : Frame.CodeAt W i (Emit.descriptorSeq "d" .X2))
+    (hk : Frame.CodeAt W i (Emit.descriptorSeq "d" .X2).prog)
     (hal : ∀ j ins, W[j]? = some (.instr ins) → (W.toExecutable.addrOf j).toBitVec.toNat % 4 = 0) :
     Step.Run dynModel.resolver W (fun st =>
         dynModel.TlsDescEntry bareThread "d" fnD argD (W.toExecutable.addrOf (i + 4)) 0
@@ -2276,7 +2276,8 @@ resolver, with the return address the sequence's start plus 16 and its end the s
 theorem roundTrip_linked [PACFunction] (L G : Kraken.Label → Option Int) (W : Code)
     [Kraken.WellFormedLayout W]
     (h4 : Link.A64Layout W) (i : Nat)
-    (hW : Link.Resolved (dynModel.symMap L G) W i (Emit.descriptorSeq "d" .X2)) (R : SymbolResolver) :
+    (hW : Link.Resolved (dynModel.symMap L G) W i (Emit.descriptorSeq "d" .X2).prog)
+    (R : SymbolResolver) :
     Step.Run R W (fun st =>
         dynModel.TlsDescEntry bareThread "d" fnD argD (W.toExecutable.addrOf i + 16) 0
           Std.ExtHashMap.emp LpD st ∧
@@ -2340,7 +2341,7 @@ def descImg (a : Int) : UInt8 := if 0x10000 ≤ a then descBytesL.getD (a - 0x10
 
 -- The encoder's fragments, resolved at their places under `symD`, are the image's words there,
 -- and those words decode to `descImage`.
-#guard ((Emit.descriptorSeq "d" .X2).zipIdx.map fun (x, j) => match x with
+#guard ((Emit.descriptorSeq "d" .X2).prog.zipIdx.map fun (x, j) => match x with
     | .instr d => match Encode.encode d with
       | .ok f => match f.resolveWith symD (0x10000 + 4 * j) with
         | .ok bs => bs == Link.imageWord descImg (0x10000 + 4 * j)
@@ -2355,7 +2356,7 @@ def descImg (a : Int) : UInt8 := if 0x10000 ≤ a then descBytesL.getD (a - 0x10
 /-- The image-byte match at instruction `j`, as a check: the fragment resolves at its place to
 the image's word there. -/
 def matchOk (j : Nat) : Bool :=
-  match (Emit.descriptorSeq "d" .X2)[j]? with
+  match (Emit.descriptorSeq "d" .X2).prog[j]? with
   | some (.instr d) => match Encode.encode d with
     | .ok fr => match fr.resolveWith symD (Link.pcOf descImage j) with
       | .ok bs => decide (bs = Link.imageWord descImg (Link.pcOf descImage j))
@@ -2365,7 +2366,7 @@ def matchOk (j : Nat) : Bool :=
 
 /-- The range theorem's facts at fixup `j`'s place in `descImage`, as a check. -/
 def siteOk (j : Nat) : Bool :=
-  match (Emit.descriptorSeq "d" .X2)[j]? with
+  match (Emit.descriptorSeq "d" .X2).prog[j]? with
   | some (.instr d) => match Encode.encode d with
     | .ok fr => fr.fixups.all fun f =>
       match dynModel.relocSym noNull noT f.addend (Link.pcOf descImage j + f.offset) f.kind
@@ -2378,23 +2379,24 @@ def siteOk (j : Nat) : Bool :=
 
 /-- That `descImage` holds instruction `j`'s normal form at its place, as a check. -/
 def imageOk (j : Nat) : Bool :=
-  match (Emit.descriptorSeq "d" .X2)[j]? with
+  match (Emit.descriptorSeq "d" .X2).prog[j]? with
   | some (.instr d) =>
     decide (descImage[j]? = some (.instr (Decode.normalise symD (Link.pcOf descImage j) d)))
   | _ => true
 
-theorem siteOk_all (j : Nat) (hj : j < (Emit.descriptorSeq "d" .X2).length) : siteOk j = true := by
+theorem siteOk_all (j : Nat) (hj : j < (Emit.descriptorSeq "d" .X2).prog.length) :
+    siteOk j = true := by
   have : j < 6 := hj
   rcases j with _ | _ | _ | _ | _ | _ | j
   all_goals first | omega | decide
 
-theorem imageOk_all (j : Nat) (hj : j < (Emit.descriptorSeq "d" .X2).length) :
+theorem imageOk_all (j : Nat) (hj : j < (Emit.descriptorSeq "d" .X2).prog.length) :
     imageOk j = true := by
   have : j < 6 := hj
   rcases j with _ | _ | _ | _ | _ | _ | j
   all_goals first | omega | decide
 
-theorem matchOk_all (j : Nat) (hj : j < (Emit.descriptorSeq "d" .X2).length) :
+theorem matchOk_all (j : Nat) (hj : j < (Emit.descriptorSeq "d" .X2).prog.length) :
     matchOk j = true := by
   have : j < 6 := hj
   rcases j with _ | _ | _ | _ | _ | _ | j
@@ -2402,8 +2404,8 @@ theorem matchOk_all (j : Nat) (hj : j < (Emit.descriptorSeq "d" .X2).length) :
 
 /-- **The relocation facts at `descImage`'s fixups**: the premise `hsite` of
 `resolved_of_relocs`, from the checks `siteOk`. -/
-theorem descSites : ∀ j (hj : j < (Emit.descriptorSeq "d" .X2).length) d frag,
-    (Emit.descriptorSeq "d" .X2)[j] = .instr d → Encode.encode d = .ok frag →
+theorem descSites : ∀ j (hj : j < (Emit.descriptorSeq "d" .X2).prog.length) d frag,
+    (Emit.descriptorSeq "d" .X2).prog[j] = .instr d → Encode.encode d = .ok frag →
     ∀ f ∈ frag.fixups, ∃ x,
       dynModel.relocSym noNull noT f.addend (Link.pcOf descImage (0 + j) + f.offset) f.kind
           f.symbol = some x ∧
@@ -2426,7 +2428,7 @@ theorem descSites : ∀ j (hj : j < (Emit.descriptorSeq "d" .X2).length) d frag,
 /-- **The image-byte match on `descImage`** (`Link.ImageMatch`): at each instruction's place, the
 fragment resolves to the image's word (`matchOk`), and `descImage` holds its decode, by the
 decoder's inverse theorem and the checks `imageOk`. -/
-theorem descMatch : Link.ImageMatch symD descImg descImage 0 (Emit.descriptorSeq "d" .X2) := by
+theorem descMatch : Link.ImageMatch symD descImg descImage 0 (Emit.descriptorSeq "d" .X2).prog := by
   intro j hj
   have hm := matchOk_all j hj
   have hi := imageOk_all j hj
@@ -2450,7 +2452,7 @@ theorem descMatch : Link.ImageMatch symD descImg descImage 0 (Emit.descriptorSeq
 
 /-- The relocation-facts path on the same words: `resolved_of_relocs` from the range theorem's
 facts at each fixup (`descSites`) and the image premise the byte match gives. -/
-theorem descResolved : Link.Resolved symD descImage 0 (Emit.descriptorSeq "d" .X2) :=
+theorem descResolved : Link.Resolved symD descImage 0 (Emit.descriptorSeq "d" .X2).prog :=
   Link.resolved_of_relocs dynModel _ _ noNull noT descImage 0 _
     (Link.descriptorSeq_tlsWord "d" .X2) descSites descMatch.decoded
 
@@ -2530,7 +2532,7 @@ def nopImg (a : Int) : UInt8 := if 0x10000 ≤ a then nopBytesL.getD (a - 0x1000
 #guard ((List.range 6).map fun (j : Nat) =>
     (Decode.decodeBytes (Link.imageWord nopImg (0x10000 + 4 * (j : Int)))).map
       Kraken.Directive.instr) == nopImage.map some
-#guard ((Emit.descriptorSeq "d" .X2).zipIdx.map fun (x, j) => match x with
+#guard ((Emit.descriptorSeq "d" .X2).prog.zipIdx.map fun (x, j) => match x with
     | .instr d => match Encode.encode d with
       | .ok f => match f.resolveWith symNoDesc (0x10000 + 4 * j) with
         | .ok bs => some (bs == Link.imageWord nopImg (0x10000 + 4 * j))
@@ -2540,7 +2542,7 @@ def nopImg (a : Int) : UInt8 := if 0x10000 ≤ a then nopBytesL.getD (a - 0x1000
 
 /-- The `adrp`'s fragment does not resolve under `symNoDesc`, as a check. -/
 def adrpFails : Bool :=
-  match ((Emit.descriptorSeq "d" .X2)[0]? : Option Kraken.AArch64.Directive) with
+  match ((Emit.descriptorSeq "d" .X2).prog[0]? : Option Kraken.AArch64.Directive) with
   | some (.instr d) => match Encode.encode d with
     | .ok fr => match fr.resolveWith symNoDesc (Link.pcOf nopImage 0) with
       | .ok _ => false
@@ -2551,13 +2553,14 @@ def adrpFails : Bool :=
 /-- **The `nop` image is not an image-byte match** without the descriptor: the `adrp`'s fragment
 must resolve to the image's word, and it does not resolve. -/
 theorem nop_not_match :
-    ¬ Link.ImageMatch symNoDesc nopImg nopImage 0 (Emit.descriptorSeq "d" .X2) := by
+    ¬ Link.ImageMatch symNoDesc nopImg nopImage 0 (Emit.descriptorSeq "d" .X2).prog := by
   intro h
   obtain ⟨d, frag, hc, he, hr, -⟩ := h 0 (by decide)
   have hf : adrpFails = true := by decide
   simp only [Nat.zero_add] at hr
-  simp only [adrpFails, List.getElem?_eq_getElem (show 0 < (Emit.descriptorSeq "d" .X2).length by
-    decide), hc, he, hr] at hf
+  simp only [adrpFails,
+    List.getElem?_eq_getElem (show 0 < (Emit.descriptorSeq "d" .X2).prog.length by decide), hc,
+    he, hr] at hf
   exact Bool.false_ne_true hf
 
 end DescRoundTrip
@@ -2669,6 +2672,28 @@ def tlsRelocKinds (items : List AArch64Asm.Item) (cm : CodeModel) (iePic : Bool)
   tlsRelocKinds descItems .pie false ==
     ["R_AARCH64_TLSDESC_ADR_PAGE21", "R_AARCH64_TLSDESC_LD64_LO12", "R_AARCH64_TLSDESC_ADD_LO12",
      "R_AARCH64_TLSDESC_CALL"]
+
+/-- The relocations of `.text` (section 0) of `p` (`itemFixups`), at the final layout: kind,
+symbol and section offset. -/
+def textRelocs (p : AArch64Asm.Program) : List (String × String × Nat) :=
+  let L := Layout.finalLayout p
+  match p.sections with
+  | s :: _ => s.items.zipIdx.flatMap fun (it, ii) =>
+    (itemFixups it).map fun f => (f.kind.elfName, f.symbol, L.offset (0, ii) + f.offset)
+  | [] => []
+
+-- The marker's relocation is at the `blr` it marks, not at the instruction after it: in
+-- `descItems`' program, at the final layout, `TLSDESC_CALL` against `t` is at the `blr`'s
+-- section offset (16: after the function's `ret` and the three instructions before it), where
+-- `as` writes it.
+#guard
+  let p := prog descItems [tdataT] [tlsT]
+  let its := match p.sections with | s :: _ => s.items | [] => []
+  let blr := its.findIdx (· matches .kraken (.instr ⟨_, .BLR _⟩))
+  let blrAt := (Layout.finalLayout p).offset (0, blr)
+  blrAt == 16 && blr < its.length &&
+    (textRelocs p).filter (·.1 == "R_AARCH64_TLSDESC_CALL") ==
+      [("R_AARCH64_TLSDESC_CALL", "t", blrAt)]
 -- TLS acceptance stays disabled: the checker refuses the operators whatever `iePic` says.
 #guard !ok { tgt .pic with iePic := true } (prog ieItems [tdataT] [tlsT]) &&
   !ok (tgt .pie) (prog leItems [tdataT] [tlsT])

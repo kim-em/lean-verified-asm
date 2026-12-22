@@ -1349,7 +1349,13 @@ the rules above allow:
 | not preemptible | local-exec | descriptor | initial-exec |
 
 AArch64 has no local-dynamic sequence: under `pic` every name goes through its descriptor. The
-code is `CodeModel.tlsAddr cm pre sym dst tmp iePic`, `Emit.tlsAddrSeq` of the model:
+code is `CodeModel.tlsAddr cm pre sym dst tmp iePic`, `Emit.tlsAddrSeq` of the model. Both
+return an `Emit.Marked`: the directives (`prog`) with their TLS-descriptor call markers
+(`tlsdescCalls`, as in `Fragment.tlsdescCalls`), emitted only together, by `Marked.items` or as a
+fragment (`Marked.toFragment`; `Tls.Access.items` and `Access.fragment`). `Emit.items` takes bare
+`Code`, so no emission path drops the descriptor's `.tlsdesccall`; `prog` alone is for the
+semantics (the marker has none). `Emit.items_tlsAddrSeq` and `items_descriptorSeq` state the
+items, the marker immediately before the `blr x1`:
 
 * local-exec (`Emit.localExecSeq`): `mrs Xd, tpidr_el0; add Xd, Xd, :tprel_hi12:s, lsl #12;
   add Xd, Xd, :tprel_lo12_nc:s`, clobbering `dst`. The emitter takes an addend, which the
@@ -3751,6 +3757,9 @@ syntactic obligations (`FnPart.ok`):
   generated epilogue starts from the body row `Geometry` predicts. (Body CFI that moved the CFA,
   such as `.cfi_def_cfa_register 29` after copying `sp` to `x29` in a frame without a frame
   pointer, would be right in the body but wrong after the epilogue reloads `x29`.)
+* every TLS-descriptor call marker of a part (`Fragment.tlsdescCalls`, `(k, s)`) marks one of
+  its directives, `k` below the part's length (`FnPart.markProblem`): `Fragment.items` would
+  drop a marker past the end, and one at the end would mark no directive of the part;
 * in a leaf configuration, no call (`isCall`: `bl`, `blr` and the TLS descriptor call), so no
   `CodeModel.call` sequence either;
 * a direct call `bl` targets exactly a label (no addend, literal or `.`-relative displacement)

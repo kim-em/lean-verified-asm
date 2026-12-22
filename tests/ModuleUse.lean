@@ -785,9 +785,9 @@ example : (AArch64Asm.Tls.address .pie [{ name := "x", type := .tlsObject }] "x"
 example : (match AArch64Asm.Tls.address .pic [] "x" .X10 .X11 with
     | .ok a => a.model == .generalDynamic && a.isCall && a.result == .X10
     | .error _ => false) = true := by decide
-example : (AArch64Asm.Tls.access .pic [] "x" .X10 .X11).code[3]? =
+example : (AArch64Asm.Tls.access .pic [] "x" .X10 .X11).seq.prog[3]? =
     some (AArch64Asm.Emit.blr .X1) := rfl
-example : (AArch64Asm.Tls.access .pic [] "x" .X10 .X11).tlsdescCalls = [(3, "x")] := rfl
+example : (AArch64Asm.Tls.access .pic [] "x" .X10 .X11).seq.tlsdescCalls = [(3, "x")] := rfl
 
 /-! ### AArch64: the blocks' write matrices (step 20.22)
 

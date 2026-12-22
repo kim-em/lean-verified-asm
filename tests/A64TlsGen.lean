@@ -144,7 +144,7 @@ def functions (cm : CodeModel) (ie addends : Bool) : Except String (List Fn) := 
     if a.result != dst then throw s!"{fname}: the address is in another register than dst"
     out := out.push { name := fname, sym := s, model := a.model, dst := a.result, tmp,
                       clobbers := a.clobbers, items := ← fnItems fname a.isCall a.fragment,
-                      hi := if a.model == .localExec then (a.code[1]?).map .kraken else none }
+                      hi := if a.model == .localExec then (a.seq.prog[1]?).map .kraken else none }
   if addends && cm != .pic then
     for ((fname, k), i) in addendRows.zipIdx do
       let (dst, tmp) := regPairs.getD (i % regPairs.length) (.X0, .X1)

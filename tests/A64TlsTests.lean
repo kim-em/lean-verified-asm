@@ -31,24 +31,53 @@ namespace A64TlsTests
 #guard text (Emit.initialExecSeq "te" .X3 .X9) ==
   ["adrp x3, :gottprel:te", "ldr x3, [x3, :gottprel_lo12:te]", "mrs x9, tpidr_el0",
    "add x3, x3, x9"]
-#guard text (Emit.descriptorSeq "te" .X7) ==
+#guard text (Emit.descriptorSeq "te" .X7).prog ==
   ["adrp x0, :tlsdesc:te", "ldr x1, [x0, :tlsdesc_lo12:te]", "add x0, x0, :tlsdesc_lo12:te",
    "blr x1", "mrs x1, tpidr_el0", "add x7, x0, x1"]
+/-- Items as `as` reads them. -/
+def itemText (its : List AArch64Asm.Item) : List String :=
+  its.flatMap (VerifiedAsm.Print.item .text ·)
+
 -- The descriptor's items carry the `.tlsdesccall` marker just before the `blr`.
-#guard (Emit.tlsAddrItems .generalDynamic "te" .X7 .X9).flatMap (VerifiedAsm.Print.item .text ·) ==
+#guard itemText (Emit.tlsAddrSeq .generalDynamic "te" .X7 .X9).items ==
   ["\tadrp x0, :tlsdesc:te", "\tldr x1, [x0, :tlsdesc_lo12:te]",
    "\tadd x0, x0, :tlsdesc_lo12:te", "\t.tlsdesccall te", "\tblr x1", "\tmrs x1, tpidr_el0",
    "\tadd x7, x0, x1"]
 -- The static models' items are their code's, with no marker.
-#guard (Emit.tlsAddrItems .localExec "tv" .X3 .X9).flatMap (VerifiedAsm.Print.item .text ·) ==
+#guard itemText (Emit.tlsAddrSeq .localExec "tv" .X3 .X9).items ==
     (text (Emit.localExecSeq "tv" .X3)).map ("\t" ++ ·) &&
-  (Emit.tlsAddrItems .initialExec "te" .X3 .X9).flatMap (VerifiedAsm.Print.item .text ·) ==
+  itemText (Emit.tlsAddrSeq .initialExec "te" .X3 .X9).items ==
     (text (Emit.initialExecSeq "te" .X3 .X9)).map ("\t" ++ ·)
 -- `tlsAddrSeq` by model; `localDynamic`, which `tlsModel` never picks, is the descriptor.
-#guard text (Emit.tlsAddrSeq .localExec "tv" .X3 .X9) == text (Emit.localExecSeq "tv" .X3) &&
-  text (Emit.tlsAddrSeq .initialExec "tv" .X3 .X9) == text (Emit.initialExecSeq "tv" .X3 .X9) &&
-  text (Emit.tlsAddrSeq .generalDynamic "tv" .X3 .X9) == text (Emit.descriptorSeq "tv" .X3) &&
-  text (Emit.tlsAddrSeq .localDynamic "tv" .X3 .X9) == text (Emit.descriptorSeq "tv" .X3)
+#guard text (Emit.tlsAddrSeq .localExec "tv" .X3 .X9).prog == text (Emit.localExecSeq "tv" .X3) &&
+  text (Emit.tlsAddrSeq .initialExec "tv" .X3 .X9).prog ==
+    text (Emit.initialExecSeq "tv" .X3 .X9) &&
+  [TlsModel.generalDynamic, .localDynamic].all fun m =>
+    itemText (Emit.tlsAddrSeq m "tv" .X3 .X9).items == itemText (Emit.descriptorSeq "tv" .X3).items
+
+/-- Whether `.tlsdesccall sym` is the only marker of `its`, and is immediately followed by
+`blr x1`. -/
+def markedBlr (sym : Kraken.Label) (its : List AArch64Asm.Item) : Bool :=
+  (its.filter (· matches .tlsdescCall _)).length == 1 &&
+    (its.zip its.tail).any fun (a, b) =>
+      (match a with | .tlsdescCall s => s == sym | _ => false) &&
+        VerifiedAsm.Print.item .text b == ["\tblr x1"]
+
+-- The TLS access APIs return the code with its marker: the descriptor's items, and those of
+-- `CodeModel.tlsAddr` under `pic` (without `iePic`, preemptible or not), have `.tlsdesccall`
+-- immediately before the `blr x1`; the static models have no marker. (`Emit.items` takes bare
+-- `Code`, so `Emit.items (Emit.tlsAddrSeq ..)`, which would drop the marker, does not typecheck.)
+#guard [TlsModel.generalDynamic, .localDynamic].all fun m =>
+  markedBlr "tv" (Emit.tlsAddrSeq m "tv" .X3 .X9).items
+#guard [false, true].all fun pre =>
+  markedBlr "tv" (CodeModel.tlsAddr .pic pre "tv" .X3 .X9).items &&
+  ((CodeModel.tlsAddr .pic pre "tv" .X3 .X9 (iePic := true)).items.all
+    (!· matches .tlsdescCall _)) &&
+  [CodeModel.nonPic, .pie].all fun cm =>
+    (CodeModel.tlsAddr cm pre "tv" .X3 .X9).items.all (!· matches .tlsdescCall _)
+-- And so does a fragment of it, whatever its clobbers.
+#guard markedBlr "tv" ((CodeModel.tlsAddr .pic false "tv" .X3 .X9).toFragment
+  ({} : Clobbers)).items
 
 /-! ## The model -/
 
@@ -158,8 +187,8 @@ def regCases : List ((CodeModel × Bool) × String × TlsModel) :=
   ok (tgt .nonPic) (tprog (Emit.items (Emit.initialExecSeq "te" r (other r))))
 -- The other two do not use `tmp`.
 #guard xregs.all fun r =>
-  ok (tgt .nonPic) (tprog (Emit.tlsAddrItems .localExec "tv" r r)) &&
-  ok (tgt .pic) (tprog (Emit.tlsAddrItems .generalDynamic "tv" r r))
+  ok (tgt .nonPic) (tprog (Emit.tlsAddrSeq .localExec "tv" r r).items) &&
+  ok (tgt .pic) (tprog (Emit.tlsAddrSeq .generalDynamic "tv" r r).items)
 
 -- Two accesses in a row, each to its own name, are two sequences, and pass `check`.
 #guard match codeOf (.nonPic, false) "tv" .X2 .X3, codeOf (.nonPic, false) "te" .X4 .X2 with
@@ -212,8 +241,8 @@ def sameRegs (a b : List XReg) : Bool := a.all b.contains && b.all a.contains
 #guard regCases.all fun (t, s, _) =>
   (xregs.flatMap fun d => [(d, other d), (other d, d)]).all fun (d, tmp) =>
     match addr t s d tmp with
-    | .ok a => sameRegs a.clobbers.xregs (written a.code) && !a.clobbers.sp &&
-      a.clobbers.nzcv == a.isCall && (Frame.Writes.ofInstr <$> (a.code.filterMap fun
+    | .ok a => sameRegs a.clobbers.xregs (written a.seq.prog) && !a.clobbers.sp &&
+      a.clobbers.nzcv == a.isCall && (Frame.Writes.ofInstr <$> (a.seq.prog.filterMap fun
         | .instr i => some i
         | _ => none)).all (!·.sp) && a.result == d
     | .error _ => false
@@ -221,8 +250,8 @@ def sameRegs (a b : List XReg) : Bool := a.all b.contains && b.all a.contains
 #guard match addr (.nonPic, false) "tv" .X3 .X9, addr (.nonPic, false) "te" .X3 .X9,
     addr (.pic, false) "tv" .X3 .X9 with
   | .ok le, .ok ie, .ok gd =>
-    written le.code == [.X3] && written ie.code == [.X3, .X9] &&
-    written gd.code == [.X0, .X1, .X30, .X3] && !le.isCall && !ie.isCall && gd.isCall
+    written le.seq.prog == [.X3] && written ie.seq.prog == [.X3, .X9] &&
+    written gd.seq.prog == [.X0, .X1, .X30, .X3] && !le.isCall && !ie.isCall && gd.isCall
   | _, _, _ => false
 
 -- The descriptor's clobbers are the resolver's shared summary (`Link.LinkModel.tlsDescClobbers`,
@@ -242,7 +271,7 @@ open Link.LinkModel (tlsDescClobbers) in
 #guard [((CodeModel.nonPic, false), "tv"), ((.pie, false), "te"), ((.pic, true), "tv")].all
   fun (t, s) => (xregs.flatMap fun d => [(d, other d), (other d, d)]).all fun (d, tmp) =>
     match addr t s d tmp with
-    | .ok a => !a.isCall && a.clobbers == { xregs := written a.code }
+    | .ok a => !a.isCall && a.clobbers == { xregs := written a.seq.prog }
     | .error _ => false
 
 end A64TlsTests

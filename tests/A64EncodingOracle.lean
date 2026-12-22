@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 import AArch64Asm.Check
 import AArch64Asm.Program.AArch64
 import AArch64Asm.Decode.Normalise
+import AArch64Asm.Link.Relocs
 import Kraken.AArch64.Print
 
 /-!
@@ -902,6 +903,14 @@ structure Inst where
   text : String
   check : Except InstrCheckError (Fragment RelocKind)
 
+/-- The relocations of the items `its`, as the object writer places them: each item's
+(`itemFixups`) at its offset from the first, the sizes of the items before it
+(`Layout.itemSize`). -/
+def placedFixups (its : List AArch64Asm.Item) : List (Fixup RelocKind) :=
+  (its.foldl (init := (0, ([] : List (Fixup RelocKind)))) fun (off, acc) it =>
+    (off + Layout.itemSize false off it,
+      acc ++ (itemFixups it).map fun f => { f with offset := off + f.offset })).2
+
 def insts (m : Mode) (seed : Nat) : Array Inst :=
   (samples m seed).mapIdx fun k s =>
     let i := s.instr k
@@ -909,11 +918,12 @@ def insts (m : Mode) (seed : Nat) : Array Inst :=
     match s.tlsdescCall with
     | none => { k, cls := s.cls, instr := i, text := line, check := checkInstr allFeatures i }
     | some sym =>
-      -- One line: the marker and its `blr` are separated by `;`. The marker's relocation is at
-      -- its own offset, the `blr`'s (`Encode.tlsdescCallFixup`).
+      -- One line: the marker item and its `blr` are separated by `;`. Their relocations are
+      -- the items' (`placedFixups`), the marker's where the layout puts it: `as` writes the
+      -- `TLSDESC_CALL` at the `blr`, and `compare` checks ours there.
       { k, cls := s.cls, instr := i, text := s!".tlsdesccall {sym k}; {line}",
         check := (checkInstr allFeatures i).map fun f =>
-          { f with fixups := tlsdescCallFixup (sym k) :: f.fixups } }
+          { f with fixups := placedFixups [.tlsdescCall (sym k), .kraken (.instr i)] } }
 
 def Inst.accepted (i : Inst) : Bool := i.check matches .ok _
 

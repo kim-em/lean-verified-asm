@@ -264,7 +264,7 @@ theorem initialExec_at {sym : Kraken.Label} {dst tmp : XReg} (htd : tmp ≠ dst)
   exact h
 
 theorem descriptorOut_at {sym : Kraken.Label} {dst : XReg}
-    (hk : Frame.CodeAt p k (Emit.descriptorSeq sym dst))
+    (hk : Frame.CodeAt p k (Emit.descriptorSeq sym dst).prog)
     {desc fn : Int64} (hs : @symbol? R (.gotEntry .tlsdesc) sym = some desc) {Rest : DataMem → Prop}
     (hm : s.dmem =⋆ Eq (fn.toUInt64.At desc.toBitVec) ⋆ Rest)
     (h : Step.Run R p post
@@ -283,7 +283,7 @@ theorem descriptorOut_at {sym : Kraken.Label} {dst : XReg}
   exact h
 
 theorem descriptorBack_at {sym : Kraken.Label} {dst : XReg}
-    (hk : Frame.CodeAt p k (Emit.descriptorSeq sym dst)) {t : MachineData}
+    (hk : Frame.CodeAt p k (Emit.descriptorSeq sym dst).prog) {t : MachineData}
     (h : Step.Run R p post
       ⟨{ t with
           regs := (t.regs.setXReg .X1 t.tpidrEL0.toBitVec).setXReg dst
@@ -315,7 +315,7 @@ theorem refs_initialExecSeq (sym : Kraken.Label) (dst tmp : XReg) :
 /-- The descriptor sequence's references: its three operands' descriptor entry. The `blr x1`
 refers to nothing. -/
 theorem refs_descriptorSeq (sym : Kraken.Label) (dst : XReg) :
-    progRefs (M := machine) (Emit.descriptorSeq sym dst) =
+    progRefs (M := machine) (Emit.descriptorSeq sym dst).prog =
       [(.gotEntry .tlsdesc, sym), (.gotEntry .tlsdesc, sym), (.gotEntry .tlsdesc, sym)] := rfl
 
 end
@@ -327,7 +327,7 @@ theorem keepsSp_initialExecSeq (sym : Kraken.Label) (dst tmp : XReg) :
     keepsSpB (Emit.initialExecSeq sym dst tmp) = true := rfl
 
 theorem keepsSp_descriptorSeq (sym : Kraken.Label) (dst : XReg) :
-    keepsSpB (Emit.descriptorSeq sym dst) = true := rfl
+    keepsSpB (Emit.descriptorSeq sym dst).prog = true := rfl
 
 theorem codeAt_of_sub {c W : Code} [Layout c] [Layout W] {i : Nat} (h : Sub c W i) :
     Frame.CodeAt W i c := fun j hj => by
@@ -525,8 +525,8 @@ theorem address_static_correct (M : LinkModel) (cm : CodeModel) (syms : List Sym
       (Tls.access cm syms sym dst tmp iePic).model = .initialExec) :
     let a := Tls.access cm syms sym dst tmp iePic
     let L := staticAccess M cm syms sym dst tmp iePic
-    L.prog = a.code ∧ L.clobbers = a.clobbers ∧ L.externs = [] ∧
-      (∀ R, L.req R = AgreesOn (M := machine) R M.resolver (progRefs (M := machine) a.code)) ∧
+    L.prog = a.seq.prog ∧ L.clobbers = a.clobbers ∧ L.externs = [] ∧
+      (∀ R, L.req R = AgreesOn (M := machine) R M.resolver (progRefs (M := machine) a.seq.prog)) ∧
       L.FallsThrough ∧
       ∀ lv A th s st, L.post lv A th s st →
         StaticPost M th sym a.result 0 (addrIn L.prog lv L.prog.length) s st := by
@@ -645,8 +645,9 @@ theorem generalDynamic_runs_of (M : LinkModel) (sym : Kraken.Label) (dst : XReg)
 theorem generalDynamic_runs_ret (M : LinkModel) (sym : Kraken.Label) (dst : XReg)
     (R : SymbolResolver)
     (hreq : AgreesOn (M := machine) R M.resolver
-      (progRefs (M := machine) (Emit.descriptorSeq sym dst)))
-    (W : Code) [WellFormedLayout W] (i : Nat) (hk : Frame.CodeAt W i (Emit.descriptorSeq sym dst))
+      (progRefs (M := machine) (Emit.descriptorSeq sym dst).prog))
+    (W : Code) [WellFormedLayout W] (i : Nat)
+    (hk : Frame.CodeAt W i (Emit.descriptorSeq sym dst).prog)
     (hret : (W.toExecutable.addrOf (i + 4)).toBitVec.toNat % 4 = 0)
     (th : ThreadTls) (fn arg : Int64) (n : Nat) (R' : DataMem → Prop) (Lp : BitVec 64 → Prop)
     (s : MachineData) (hs : M.TlsDescReady th sym fn arg n R' Lp s) :
@@ -670,7 +671,7 @@ end
 /-- The descriptor sequence's return address, the address of its fifth instruction, is 4-aligned
 when the unit's instructions are. -/
 theorem descriptorSeq_ret_aligned {W : Code} [Layout W] {i : Nat} {sym : Kraken.Label} {dst : XReg}
-    (hk : Frame.CodeAt W i (Emit.descriptorSeq sym dst))
+    (hk : Frame.CodeAt W i (Emit.descriptorSeq sym dst).prog)
     (hal : ∀ j ins, W[j]? = some (.instr ins) → (W.toExecutable.addrOf j).toBitVec.toNat % 4 = 0) :
     (W.toExecutable.addrOf (i + 4)).toBitVec.toNat % 4 = 0 :=
   hal _ _ (hk 4 (by simp [Emit.descriptorSeq]))
@@ -691,8 +692,9 @@ in the thread `th'` the resolver returns in, having changed only the descriptor 
 entry state (`LinkModel.tlsDescRet_of_entry`), so the second part is never vacuous. -/
 theorem generalDynamic_runs (M : LinkModel) (sym : Kraken.Label) (dst : XReg) (R : SymbolResolver)
     (hreq : AgreesOn (M := machine) R M.resolver
-      (progRefs (M := machine) (Emit.descriptorSeq sym dst)))
-    (W : Code) [WellFormedLayout W] (i : Nat) (hk : Frame.CodeAt W i (Emit.descriptorSeq sym dst))
+      (progRefs (M := machine) (Emit.descriptorSeq sym dst).prog))
+    (W : Code) [WellFormedLayout W] (i : Nat)
+    (hk : Frame.CodeAt W i (Emit.descriptorSeq sym dst).prog)
     (hal : ∀ j ins, W[j]? = some (.instr ins) → (W.toExecutable.addrOf j).toBitVec.toNat % 4 = 0)
     (th : ThreadTls) (fn arg : Int64) (n : Nat) (R' : DataMem → Prop) (Lp : BitVec 64 → Prop)
     (s : MachineData) (hs : M.TlsDescReady th sym fn arg n R' Lp s) :
@@ -716,7 +718,7 @@ that theorem's, and its result is `dst`. -/
 theorem address_generalDynamic (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label)
     (dst tmp : XReg) (iePic : Bool)
     (h : (Tls.access cm syms sym dst tmp iePic).isCall = true) :
-    (Tls.access cm syms sym dst tmp iePic).code = Emit.descriptorSeq sym dst ∧
+    (Tls.access cm syms sym dst tmp iePic).seq = Emit.descriptorSeq sym dst ∧
       (Tls.access cm syms sym dst tmp iePic).clobbers = descClobbers dst ∧
       (Tls.access cm syms sym dst tmp iePic).result = dst := by
   simp only [Tls.Access.isCall, Tls.access, Bool.or_eq_true, beq_iff_eq] at h
@@ -747,8 +749,9 @@ with `sp` as it started. -/
 theorem generalDynamic_runs_aligned (M : LinkModel) (sym : Kraken.Label) (dst : XReg)
     (R : SymbolResolver)
     (hreq : AgreesOn (M := machine) R M.resolver
-      (progRefs (M := machine) (Emit.descriptorSeq sym dst)))
-    (W : Code) [WellFormedLayout W] (i : Nat) (hk : Frame.CodeAt W i (Emit.descriptorSeq sym dst))
+      (progRefs (M := machine) (Emit.descriptorSeq sym dst).prog))
+    (W : Code) [WellFormedLayout W] (i : Nat)
+    (hk : Frame.CodeAt W i (Emit.descriptorSeq sym dst).prog)
     (hal : ∀ j ins, W[j]? = some (.instr ins) → (W.toExecutable.addrOf j).toBitVec.toNat % 4 = 0)
     (th : ThreadTls) (fn arg : Int64) (n : Nat) (R' : DataMem → Prop) (Lp : BitVec 64 → Prop)
     (s : MachineData) (hs : M.TlsDescReady th sym fn arg n R' Lp s) :
@@ -1087,7 +1090,7 @@ theorem initialExec_linked_at {sym : Kraken.Label} {dst tmp : XReg} (htd : tmp �
   exact h
 
 theorem descriptorOut_linked_at {sym : Kraken.Label} {dst : XReg}
-    (hk : Resolved S p k (Emit.descriptorSeq sym dst)) {desc fn : Int64}
+    (hk : Resolved S p k (Emit.descriptorSeq sym dst).prog) {desc fn : Int64}
     (hpg : S .tlsdescAdrPage21 sym = some desc.toInt) (hld : S .tlsdescLd64Lo12 sym = some desc.toInt)
     (hadd : S .tlsdescAddLo12 sym = some desc.toInt) {Rest : DataMem → Prop}
     (hm : s.dmem =⋆ Eq (fn.toUInt64.At desc.toBitVec) ⋆ Rest)
@@ -1113,7 +1116,7 @@ theorem descriptorOut_linked_at {sym : Kraken.Label} {dst : XReg}
   exact h
 
 theorem descriptorBack_linked_at {sym : Kraken.Label} {dst : XReg}
-    (hk : Resolved S p k (Emit.descriptorSeq sym dst)) {t : MachineData}
+    (hk : Resolved S p k (Emit.descriptorSeq sym dst).prog) {t : MachineData}
     (h : Step.Run R p post
       ⟨{ t with
           regs := (t.regs.setXReg .X1 t.tpidrEL0.toBitVec).setXReg dst
@@ -1209,7 +1212,7 @@ word, runs as the symbolic one, and its return address is the sequence's
 start plus 16, the end of its fourth instruction; the sequence ends at its start plus 24. -/
 theorem generalDynamic_linked_runs (M : LinkModel) (L G : Kraken.Label → Option Int)
     (sym : Kraken.Label) (dst : XReg) (W : Code) [WellFormedLayout W] (h4 : A64Layout W) (i : Nat)
-    (hW : Resolved (M.symMap L G) W i (Emit.descriptorSeq sym dst)) (R : SymbolResolver)
+    (hW : Resolved (M.symMap L G) W i (Emit.descriptorSeq sym dst).prog) (R : SymbolResolver)
     (th : ThreadTls) (fn arg : Int64) (n : Nat) (R' : DataMem → Prop) (Lp : BitVec 64 → Prop)
     (s : MachineData) (hd : (M.tlsdesc sym).isSome) (hs : M.TlsDescReady th sym fn arg n R' Lp s) :
     let ret := W.toExecutable.addrOf i + 16
@@ -1252,7 +1255,7 @@ theorem address_linked_correct (M : LinkModel) (cm : CodeModel) (syms : List Sym
     (hm : (Tls.access cm syms sym dst tmp iePic).model = .localExec ∨
       (Tls.access cm syms sym dst tmp iePic).model = .initialExec)
     (L G : Kraken.Label → Option Int) (W : Code) [WellFormedLayout W] (h4 : A64Layout W) (i : Nat)
-    (hW : Resolved (M.symMap L G) W i (Tls.access cm syms sym dst tmp iePic).code)
+    (hW : Resolved (M.symMap L G) W i (Tls.access cm syms sym dst tmp iePic).seq.prog)
     (R : SymbolResolver) (lv : WellFormedLayout (staticAccess M cm syms sym dst tmp iePic).prog)
     (A : Kraken.Label → Int64)
     (th : ThreadTls) (s : MachineData)
@@ -1261,7 +1264,7 @@ theorem address_linked_correct (M : LinkModel) (cm : CodeModel) (syms : List Sym
     let a := Tls.access cm syms sym dst tmp iePic
     Step.Run R W (fun st =>
         StaticPost M th sym a.result 0
-          (W.toExecutable.addrOf i + Int64.ofNat (4 * a.code.length)) s st ∧
+          (W.toExecutable.addrOf i + Int64.ofNat (4 * a.seq.prog.length)) s st ∧
           a.clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ := by
   intro a
@@ -1427,7 +1430,8 @@ theorem initialExecSeq_tlsWord (sym : Kraken.Label) (dst tmp : XReg) :
   · exact tlsWordAt_addReg dst dst tmp
 
 theorem descriptorSeq_tlsWord (sym : Kraken.Label) (dst : XReg) :
-    ∀ j (hj : j < (Emit.descriptorSeq sym dst).length), TlsWordAt (Emit.descriptorSeq sym dst)[j] := by
+    ∀ j (hj : j < (Emit.descriptorSeq sym dst).prog.length),
+      TlsWordAt (Emit.descriptorSeq sym dst).prog[j] := by
   intro j hj
   simp only [Emit.descriptorSeq, List.length_cons, List.length_nil] at hj
   rcases (show j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 ∨ j = 5 by omega) with
@@ -1440,8 +1444,8 @@ theorem descriptorSeq_tlsWord (sym : Kraken.Label) (dst : XReg) :
   · exact tlsWordAt_addReg dst .X0 .X1
 
 theorem tlsAddrSeq_tlsWord (m : TlsModel) (sym : Kraken.Label) (dst tmp : XReg) :
-    ∀ j (hj : j < (Emit.tlsAddrSeq m sym dst tmp).length),
-      TlsWordAt (Emit.tlsAddrSeq m sym dst tmp)[j] := by
+    ∀ j (hj : j < (Emit.tlsAddrSeq m sym dst tmp).prog.length),
+      TlsWordAt (Emit.tlsAddrSeq m sym dst tmp).prog[j] := by
   cases m
   · exact localExecSeq_tlsWord sym dst 0
   · exact initialExecSeq_tlsWord sym dst tmp
@@ -1463,14 +1467,14 @@ theorem address_linked_correct_of_relocs (M : LinkModel) (cm : CodeModel) (syms 
     (L G : Kraken.Label → Option Int) (null : Kraken.Label → Bool)
     (T : Kraken.Label → Int → Int → Option Int) (W : Code) [WellFormedLayout W] (h4 : A64Layout W)
     (i : Nat)
-    (hsite : ∀ j (hj : j < (Tls.access cm syms sym dst tmp iePic).code.length) d frag,
-      (Tls.access cm syms sym dst tmp iePic).code[j] = .instr d → Encode.encode d = .ok frag →
+    (hsite : ∀ j (hj : j < (Tls.access cm syms sym dst tmp iePic).seq.prog.length) d frag,
+      (Tls.access cm syms sym dst tmp iePic).seq.prog[j] = .instr d → Encode.encode d = .ok frag →
       ∀ f ∈ frag.fixups, ∃ x,
         M.relocSym null T f.addend (pcOf W (i + j) + f.offset) f.kind f.symbol = some x ∧
         f.kind.InRange (x + f.addend) (pcOf W (i + j) + f.offset) ∧
         (x + f.addend) % f.kind.lo12Scale = 0)
-    (himage : ∀ j (hj : j < (Tls.access cm syms sym dst tmp iePic).code.length) d frag bs,
-      (Tls.access cm syms sym dst tmp iePic).code[j] = .instr d →
+    (himage : ∀ j (hj : j < (Tls.access cm syms sym dst tmp iePic).seq.prog.length) d frag bs,
+      (Tls.access cm syms sym dst tmp iePic).seq.prog[j] = .instr d →
       Encode.encode d = .ok frag → frag.resolveWith (M.symMap L G) (pcOf W (i + j)) = .ok bs →
       ∃ d', Decode.decodeBytes bs = some d' ∧ W[i + j]? = some (.instr d'))
     (R : SymbolResolver) (lv : WellFormedLayout (staticAccess M cm syms sym dst tmp iePic).prog)
@@ -1480,7 +1484,7 @@ theorem address_linked_correct_of_relocs (M : LinkModel) (cm : CodeModel) (syms 
     let a := Tls.access cm syms sym dst tmp iePic
     Step.Run R W (fun st =>
         StaticPost M th sym a.result 0
-          (W.toExecutable.addrOf i + Int64.ofNat (4 * a.code.length)) s st ∧
+          (W.toExecutable.addrOf i + Int64.ofNat (4 * a.seq.prog.length)) s st ∧
           a.clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ :=
   address_linked_correct M cm syms sym dst tmp iePic hm L G W h4 i
@@ -1492,14 +1496,14 @@ theorem address_linked_correct_of_relocs (M : LinkModel) (cm : CodeModel) (syms 
 theorem generalDynamic_linked_runs_of_relocs (M : LinkModel) (L G : Kraken.Label → Option Int)
     (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int)
     (sym : Kraken.Label) (dst : XReg) (W : Code) [WellFormedLayout W] (h4 : A64Layout W) (i : Nat)
-    (hsite : ∀ j (hj : j < (Emit.descriptorSeq sym dst).length) d frag,
-      (Emit.descriptorSeq sym dst)[j] = .instr d → Encode.encode d = .ok frag →
+    (hsite : ∀ j (hj : j < (Emit.descriptorSeq sym dst).prog.length) d frag,
+      (Emit.descriptorSeq sym dst).prog[j] = .instr d → Encode.encode d = .ok frag →
       ∀ f ∈ frag.fixups, ∃ x,
         M.relocSym null T f.addend (pcOf W (i + j) + f.offset) f.kind f.symbol = some x ∧
         f.kind.InRange (x + f.addend) (pcOf W (i + j) + f.offset) ∧
         (x + f.addend) % f.kind.lo12Scale = 0)
-    (himage : ∀ j (hj : j < (Emit.descriptorSeq sym dst).length) d frag bs,
-      (Emit.descriptorSeq sym dst)[j] = .instr d →
+    (himage : ∀ j (hj : j < (Emit.descriptorSeq sym dst).prog.length) d frag bs,
+      (Emit.descriptorSeq sym dst).prog[j] = .instr d →
       Encode.encode d = .ok frag → frag.resolveWith (M.symMap L G) (pcOf W (i + j)) = .ok bs →
       ∃ d', Decode.decodeBytes bs = some d' ∧ W[i + j]? = some (.instr d'))
     (R : SymbolResolver) (th : ThreadTls) (fn arg : Int64) (n : Nat) (R' : DataMem → Prop)
@@ -1579,7 +1583,7 @@ theorem address_linked_correct_of_image (M : LinkModel) (cm : CodeModel) (syms :
       (Tls.access cm syms sym dst tmp iePic).model = .initialExec)
     (L G : Kraken.Label → Option Int) (W : Code) [WellFormedLayout W] (h4 : A64Layout W)
     (i : Nat) (img : Int → UInt8)
-    (himg : ImageMatch (M.symMap L G) img W i (Tls.access cm syms sym dst tmp iePic).code)
+    (himg : ImageMatch (M.symMap L G) img W i (Tls.access cm syms sym dst tmp iePic).seq.prog)
     (R : SymbolResolver) (lv : WellFormedLayout (staticAccess M cm syms sym dst tmp iePic).prog)
     (A : Kraken.Label → Int64) (th : ThreadTls) (s : MachineData)
     (hs : (staticAccess M cm syms sym dst tmp iePic).pre lv A th s)
@@ -1587,7 +1591,7 @@ theorem address_linked_correct_of_image (M : LinkModel) (cm : CodeModel) (syms :
     let a := Tls.access cm syms sym dst tmp iePic
     Step.Run R W (fun st =>
         StaticPost M th sym a.result 0
-          (W.toExecutable.addrOf i + Int64.ofNat (4 * a.code.length)) s st ∧
+          (W.toExecutable.addrOf i + Int64.ofNat (4 * a.seq.prog.length)) s st ∧
           a.clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ :=
   address_linked_correct M cm syms sym dst tmp iePic hm L G W h4 i himg.resolved R lv A th s hs hg
@@ -1596,7 +1600,7 @@ theorem address_linked_correct_of_image (M : LinkModel) (cm : CodeModel) (syms :
 premise the image-byte match (`ImageMatch`) against the image's bytes `img`. -/
 theorem generalDynamic_linked_runs_of_image (M : LinkModel) (L G : Kraken.Label → Option Int)
     (sym : Kraken.Label) (dst : XReg) (W : Code) [WellFormedLayout W] (h4 : A64Layout W) (i : Nat)
-    (img : Int → UInt8) (himg : ImageMatch (M.symMap L G) img W i (Emit.descriptorSeq sym dst))
+    (img : Int → UInt8) (himg : ImageMatch (M.symMap L G) img W i (Emit.descriptorSeq sym dst).prog)
     (R : SymbolResolver) (th : ThreadTls) (fn arg : Int64) (n : Nat) (R' : DataMem → Prop)
     (Lp : BitVec 64 → Prop) (s : MachineData) (hd : (M.tlsdesc sym).isSome)
     (hs : M.TlsDescReady th sym fn arg n R' Lp s) :

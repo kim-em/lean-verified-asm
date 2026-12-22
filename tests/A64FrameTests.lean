@@ -1155,6 +1155,28 @@ def fpCopy : Frame.FnPart := .code fpCopyFrag
 -- The same body without the CFI is accepted.
 #guard !refused callerLocal [.code { fpCopyFrag with cfi := [] }]
 
+/-! ### TLS-descriptor call markers -/
+
+-- Codex's example: a marker past the end of an empty leaf part, which `Fragment.items` would
+-- drop, is refused, with the reason; so is one at the end of a part, marking no directive.
+#guard match Frame.function { leaf := true } "f" [.code { prog := [], tlsdescCalls := [(1, "t")] }]
+    with
+  | .error e => e == "Frame.function f: a TLS-descriptor call marker of t at position 1, " ++
+      "which marks no directive of the part (it has 0)"
+  | .ok _ => false
+#guard refused callerLocal [.code { prog := [nop], tlsdescCalls := [(1, "t")] }]
+/-- A dispatch part (`br x9`) to `.La`, with the markers `t`, and the part defining `.La`. -/
+def brMarked (t : List (Nat × Kraken.Label)) : List Frame.FnPart :=
+  [.dispatch { prog := [ins (.BR (xr .X9))], tlsdescCalls := t } [".La"],
+   .code { prog := [.label ".La", nop] }]
+#guard refused callerLocal (brMarked [(1, "t")]) && !refused callerLocal (brMarked [(0, "t")])
+-- A marker before one of the part's directives is emitted there.
+#guard match Frame.function callerLocal "f" [.code { prog := [nop], tlsdescCalls := [(0, "t")] }]
+    with
+  | .ok its => (its.zip its.tail).any fun (a, b) =>
+    (a matches .tlsdescCall "t") && VerifiedAsm.Print.item .text b == ["\tnop"]
+  | .error _ => false
+
 /-! ### Body writes that would break the row -/
 
 def sp64 : RegOrSp .W64 := .low .SP .W64

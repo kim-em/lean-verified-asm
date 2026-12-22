@@ -179,7 +179,7 @@ theorem quiet_ldr (dst base : XReg) (t : ConstExpr) : QuietInstr (Emit.ldr dst b
 
 /-- **The TLS sequences' instructions are quiet**, under every model. -/
 theorem quiet_tlsAddrSeq (m : TlsModel) (sym : Kraken.Label) (dst tmp : XReg) :
-    ∀ d ∈ Emit.tlsAddrSeq m sym dst tmp, QuietInstr d := by
+    ∀ d ∈ (Emit.tlsAddrSeq m sym dst tmp).prog, QuietInstr d := by
   intro d hd
   cases m <;>
     simp only [Emit.tlsAddrSeq, Emit.localExecSeq, Emit.initialExecSeq, Emit.descriptorSeq,
@@ -260,8 +260,8 @@ theorem QuietInstr.step {k : Nat} {d : Directive} (hk : W[k]? = some d) (hq : Qu
 /-- **Every step of a TLS sequence** in a unit, under any resolver: no write requirement on any
 raw path, and memory and the monitor kept. -/
 theorem tlsAddrSeq_step {m : TlsModel} {sym : Kraken.Label} {dst tmp : XReg} {i j : Nat}
-    (hk : Frame.CodeAt W i (Emit.tlsAddrSeq m sym dst tmp))
-    (hj : j < (Emit.tlsAddrSeq m sym dst tmp).length)
+    (hk : Frame.CodeAt W i (Emit.tlsAddrSeq m sym dst tmp).prog)
+    (hj : j < (Emit.tlsAddrSeq m sym dst tmp).prog.length)
     (hp : Writes.Path (EffectMachine.eff (M := machine) R W.toExecutable
       ⟨s, W.toExecutable.addrOf (i + j)⟩) ns o) :
     required ns = [] ∧ ∀ t', o = .next t' → Kept s t' :=
