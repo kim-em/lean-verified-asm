@@ -537,6 +537,10 @@ example := @AArch64Asm.Frame.step1_descK
 example := @AArch64Asm.Frame.DynScopeExample.exs_correct
 example := @AArch64Asm.Frame.DynScopeExample.exs_traps
 example := @AArch64Asm.Frame.DynScopeExample.exs_correctP
+-- A call in a dynamic body, with `x29` tracked through the parts (step 21.5b).
+example := @AArch64Asm.Frame.body_callP
+example := @AArch64Asm.Frame.EntersValidCalleePD.of_bl
+example := @AArch64Asm.Frame.step1_fpInv
 -- The contracts of a function with a dynamic frame (step 21.5b), proved.
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
     AArch64Asm.Frame.FunctionContractD c parts :=

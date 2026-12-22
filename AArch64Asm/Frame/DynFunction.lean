@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import AArch64Asm.Frame.DynSpec
+public import AArch64Asm.Frame.States
 
 /-!
 # The contracts of a function with a dynamic frame
@@ -150,16 +151,30 @@ def ReturnsOnceD (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layo
         (fun st => st.pc = W.toExecutable.addrOf (base + j + (leave c).prog.length))
         ⟨s, W.toExecutable.addrOf (base + j)⟩ tr u → ¬Returned ra E u)
 
-/-- **The activation's invariant, by phase, for a dynamic frame**: `FnSegInv`, with an epilogue
-entered from a first exit in `FrameInvD`. -/
+/-- **A state of a dynamic frame's epilogue at exit `j`, from the exit state `s`**, up to the
+return: `EpiState`, with memory as at `s` (the epilogue's instructions load), and the exit's own
+address only at `s` itself. -/
+def EpiStateD (c : CheckedFrameConfig) (W : Code) [Layout W] (start j : Nat) (ra : Int64)
+    (E : BitVec 64) (s : MachineData) (u : MachineState) : Prop :=
+  SpAligned u.data ∧ u.data.dmem = s.dmem ∧
+    ((∃ n ≤ (leave c).prog.length,
+        u.pc = W.toExecutable.addrOf (start + (enter c).prog.length + j + n) ∧
+          (n = 0 → u.data = s)) ∨
+      Returned ra E u)
+
+/-- **The activation's invariant, by phase, for a dynamic frame**: `FnSegInv`, with each
+prologue state's description (`ProStateAt`: its registers, among them `x29`, and memory) and an
+epilogue entered from a first exit in `FrameInvD` (`EpiStateD`: memory as at the exit). A
+recursive caller reads them: they say that the callee's frame code keeps the caller's frame,
+and where it has the caller's `x29`. -/
 def FnSegInvD (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout W] (start : Nat)
     (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64) (Q : MachineData → MachineData → Prop)
     (t : MachineData) (I : MachineState → Prop) (Jb : MachineData → MachineState → Prop)
     (u : MachineState) : Prop :=
-  ProState c W start u ∨
+  (ProState c W start u ∧ ProStateAt c W start e R ra t u) ∨
     (∃ s, FrameInv c.cfg e R ra t s ∧ SameArgs t s ∧ SpAligned u.data ∧ I u ∧ Jb s u) ∨
     (∃ j ∈ exits c parts, ∃ s, (∃ L Out gh, FrameInvD c.cfg e L Out R' ra gh t s) ∧ Q t s ∧
-      EpiState c W start j ra t.regs.SP.toBitVec u)
+      EpiStateD c W start j ra t.regs.SP.toBitVec s u)
 
 /-- **The trace-level contract of a function with a dynamic frame** (proved for every dynamic
 frame and body: `functionP_correct_dyn`, in `AArch64Asm.Frame.Proof.DynFunction`):

@@ -37,6 +37,7 @@ import A64AtomicWideTests
 import A64AtomicEffectsTests
 import A64FrameTests
 import A64DynamicTests
+import A64DynRecursionTests
 import A64BlockTests
 import A64BuiltinTests
 import A64JumpTests

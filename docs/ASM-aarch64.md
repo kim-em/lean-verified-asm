@@ -4131,8 +4131,10 @@ the epilogue and its `ret` (`exitAt_of`).
   the caller grants among them.
 * **The conclusion**: from `AAPCS64.Call`, the run returns to `ra` with `AAPCS64.Ret` and `Q`,
   or stops at a trap with `Tr t i`. At trace level, the guarantee stops at the first return or
-  trap, with `FnSegInvD` (`FnSegInv` with the epilogue entered from `FrameInvD`) at every state,
-  under `ReturnsOnceD` (`ReturnsOnce` with exits in `FrameInvD`; `ReturnsOnceD.of_frame`). It
+  trap, with `FnSegInvD` at every state: `FnSegInv`, with each prologue state's description
+  (`ProStateAt`, its `x29` among its registers) and the epilogue entered from `FrameInvD` with
+  memory as at the exit (`EpiStateD`; `exitAtD`, from `exitAt_of_inv`), which a recursive caller
+  reads; under `ReturnsOnceD` (`ReturnsOnce` with exits in `FrameInvD`; `ReturnsOnceD.of_frame`). It
   has no trace decomposition: its consumer, the frame states of `AArch64Asm.Frame.States`, is
   not stated for dynamic frames yet.
 
@@ -4174,9 +4176,17 @@ part, at its offset): the checks to `x16 = T`, the descent to `sp = T`, the resu
 `FrameInvD.dynAlloc_end`, the conclusion `FrameInvD.dynAlloc` draws from the whole fragment's
 run.
 
-`BodyFrame` is what the part lemmas ask of the invariant and the stop, within the reservation;
-`BodyFrame.D` and `BodyFrame.PD` meet it for the two contracts (a return of the activation has
-`sp = E`, above the reservation, so it is not a stop there, whatever the return address).
+`x29` is the frame pointer at every state of a part, again per opcode: no instruction of a
+dynamic-area part has `x29` as its destination, nor an `ldr` as its base, which a writeback
+would change (`keepsFpOp`, `interp_of_keepsFp`; `FpShape` allows one final store, and `FpInv`
+and `step1_fpInv` carry it as a step invariant). A recursive callee's `StaysOutD` needs it: a
+state of the callee's own body has the callee's `x29`, not the caller's.
+
+`BodyFrame` is what the part lemmas ask of the invariant and the stop, within the reservation,
+at states with the unwind cells and the rest `R` in memory (`FrameMem`) and `x29` the frame
+pointer; `BodyFrame.D` and `BodyFrame.PD` meet it for the two contracts (a return of the
+activation has `sp = E`, above the reservation, so it is not a stop there, whatever the return
+address).
 Each lemma runs a part from its place in the body and continues from its end, so a body composes
 by nesting them:
 * `body_seg` (a memory-keeping, label-closed, resolver-free piece of a part, with a step
@@ -4186,8 +4196,11 @@ by nesting them:
   and `body_dynAlloc_trap`, `body_alloca_trap`, `body_release_trap`, stopping at the `brk`;
 * `body_scope` (`mark i; dynAlloc; release i`, back in the scope's starting frame) and
   `body_scope_trap` (stopped at the allocation's `brk`);
-* `body_exit`: the run's end at an exit of the body.
-Calls go through `bodyInvD_of_staysOut`.
+* `body_exit`: the run's end at an exit of the body;
+* `body_callP` (`AArch64Asm.Frame.Proof.DynBodyCall`): a non-PIC `bl` with no stack arguments,
+  by `callRuleP_dyn_correct`, its states in the body's invariant (at the `bl`, the callee's valid
+  entry, `EntersValidCalleePD.of_bl`; the callee's states, out of the caller's own by `x29`),
+  then the continuation from the return in `FrameInvD`.
 
 `DynScopeExample` (`AArch64Asm.Frame.Proof.DynScopeExample`): the function `exs_fn`, frame
 `{ dynamic := true, slots := [{ size := 8 }] }`, body `mark 0; dynAlloc 16; release 0; mark 0;
@@ -4199,9 +4212,20 @@ on entry, or stops at a trap of the body; `exs_returns` (when `x0` fits the rese
 `functionP_correct_dyn`, for a return address out of the prologue and the epilogue's tail):
 `FnSegInvD` at every state, with `BodyInvPD` throughout both scopes.
 
-Not yet: a recursive call's run at trace level. The contracts allow it (the own states are the
-body-row code's, and `BodyFrame.PD` tells the body's states from the return by `sp`), but no
-example discharges a call's `CalleeContractD` from the function's own contract.
+**A recursive function with a live block** (`tests/A64DynRecursionTests.lean`): `rd_fn`, frame
+`exsCfg`, body `mark 0; dynAlloc 16; cbz x0, .Lrel; sub x0, x0, #1; bl rd_fn; .Lrel: release 0`,
+linked at `0x4000`. `rd_correct` proves `RdContract n` at every depth `n` by induction, through
+`functionP_correct_dyn`: from `AAPCS64.Call` with `x0 = n`, a reservation `e ≥ 48 n + 16` and a
+return address out of the frame code (the prologue, and the epilogue past its first
+instruction), every run returns with `AAPCS64.Ret`, never trapping, with `FnSegInvD` and
+`ActInvD` at every state. The body at depth `n + 1` runs `body_mark`, `body_dynAlloc`, the guard,
+`body_callP`, `body_release` and `body_exit`; the callee's `CalleeAtD` is the contract at depth
+`n` (`rd_calleeAt`), entered at `C = E − 48` with the caller's block live above it. It stays out
+of the caller's body-row code by `x29` (`ActInvD`: a state with `x29` above the activation's own
+frame pointer, at the body-row code, is its return; the callee's prologue has the caller's
+`x29` only at indices 0 and 1, and its epilogue reloads it at the `ldp`, neither body-row code),
+and it is not the caller's stop: its `sp` is above its entry's only in the frame code, and it
+never traps.
 
 Not yet: the protector's dynamic form (`function_correct_dyn_sp`, with step 21.7's).
 

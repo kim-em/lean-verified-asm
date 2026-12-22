@@ -203,7 +203,7 @@ stops at its allocation's `brk` when `x0` is above `sp`. -/
 theorem exs_body {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
     {Rs : SymbolResolver} {e : Nat} {R : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     {I stop : MachineState → Prop}
-    (hB : BodyFrame exsCfg exsParts before fl after Rs e ra t I stop)
+    (hB : BodyFrame exsCfg exsParts before fl after Rs e R ra t I stop)
     (hlink : LinkedAs (fnProg exsCfg "exs_fn" exsParts) fl) (he : 16 ≤ e)
     (hx : t.regs.X0.toBitVec.toNat + 16 ≤ e ∨
       ((geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec).toNat < t.regs.X0.toBitVec.toNat)
@@ -281,7 +281,8 @@ theorem exs_body {before fl after : Code} [WellFormedLayout (before ++ (fl ++ af
       exsMark.prog.length + exsA2.prog.length + exsR2.prog.length = before.length +
         (enter exsCfg).prog.length + 63 by rw [hl1, hlm, hla2, hlr2]]
     have h63 : 63 ∈ exits exsCfg exsParts := by rw [exs_exits]; simp
-    refine body_exit hB exs_dynamic hlink h63 hF6.unwindCells hF6.sp_aligned hF6.inReserve
+    refine body_exit hB exs_dynamic hlink h63 hF6.frameMem hF6.x29_dynFp hF6.sp_aligned
+      hF6.inReserve
       (Or.inl ⟨⟨⟨63, h63, rfl⟩, hF6.x29_dynFp⟩, ⟨_, _, _, hF6⟩, ⟨?_, hfit⟩, hF6.sp_aligned⟩)
     show u6.regs.getXReg .X0 = t.regs.X0
     rw [hr6 .X0 (by decide) (by decide) (by decide), hr3 .X0 (by decide) (by decide) (by decide)]

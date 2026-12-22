@@ -59,7 +59,7 @@ namespace AArch64Asm.Frame
 def keepsMemOp {w : RegWidth} : Operation w → Bool
   | .ADD_e .. | .SUB_e .. | .SUBS_e .. | .AND_i .. | .UBFM .. | .MOVZ .. | .MOVK .. => true
   | .B_cond .. | .CBZ .. | .CBNZ .. | .BRK .. => true
-  | .LDR _ (.addr _) | .LDUR .. => true
+  | .LDR _ (.addr _) | .LDUR .. | .LDP .. => true
   | _ => false
 
 /-- A directive that keeps memory: a label, or an instruction whose operation is `keepsMemOp`. -/
@@ -142,6 +142,8 @@ theorem interp_of_keepsMem [Kraken.Labels] [SymbolResolver] {d : Directive}
       | addr a => exact interpLoad_mem fun _ s' hs => hn _ hs
       | lit l => simp at hd
     case LDUR => exact unscaledLoad_mem fun _ => hn _ rfl
+    case LDP =>
+      exact checkSPAlignment (load_self fun _ => load_self fun _ => hn _ (eval_dmem _ s q))
     case BRK => exact reject (by simp [IsReject])
     all_goals first
       | exact hn _ rfl
@@ -463,5 +465,297 @@ theorem not_alignedStep_trap {p : Code} [l : WellFormedLayout p] {j : Nat}
   rw [← step1_withResolver_resolver] at h
   exact AArch64Asm.Step.brk_stuck _ (imm := Builtin.trapImm) hd u P h
 
+/-! ## The epilogue keeps memory -/
+
+theorem reloadsProg_keepsMem (depth : Nat) :
+    ∀ (regs : List (XReg × Nat × List CfiDirective)), (reloadsProg depth regs).prog.all keepsMemB
+  | [] => rfl
+  | [y] => by simp [reloadsProg_one]; rfl
+  | y :: z :: rest => by
+    rw [reloadsProg_cons₂, List.all_append, reloadsProg_keepsMem depth rest]
+    rfl
+
+/-- **A dynamic frame's epilogue keeps memory**: `add sp, x29, #0`, the reloads and the pop are
+an addition and loads. -/
+theorem leave_keepsMem_dyn {c : CheckedFrameConfig} (hd : c.cfg.dynamic = true) :
+    (leave c).prog.all keepsMemB = true := by
+  have hsh := c.cfg.dynamic_shape hd (c.cfg.valid_layoutValid c.valid)
+  have hprog : (leave c).prog = stepProg defaultProbeLabel .fromFp ++
+      ((geometry c.cfg).reloadProg.prog ++ popProg c.cfg.P) := by
+    show (geometry c.cfg).leaveProg = _
+    rw [Geometry.leaveProg_eq_snoc _ (by rw [geometry_epilogue, c.cfg.epilogue_dyn hd hsh])]
+    rfl
+  rw [hprog, List.all_append, List.all_append, Geometry.reloadProg, reloadsProg_keepsMem]
+  rfl
+
+/-- **A raw run of code that falls through and keeps memory**: `Reach.falls`, with the memory as
+at the start. -/
+theorem Reach.falls_keepsMem {W : Code} [WellFormedLayout W] (R : SymbolResolver) {p : Code}
+    (hp : p.all fallsB = true) (hm : p.all keepsMemB = true) {i : Nat}
+    (hW : ∀ k < p.length, W[i + k]? = p[k]?) {stop : MachineState → Prop}
+    (hstop : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + p.length) → stop st)
+    {x : MachineState} (hx : x.pc = W.toExecutable.addrOf i) {tr u}
+    (h : VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable R) stop x tr u) :
+    u.data.dmem = x.data.dmem := by
+  induction h with
+  | refl => rfl
+  | @step tr st st' ls hr hns hres ih =>
+    obtain ⟨hle, hpc⟩ := Reach.falls R hp hW hstop hx hr
+    have hlt : tr.length < p.length := by
+      rcases Nat.lt_or_eq_of_le hle with h | h
+      · exact h
+      · exact absurd (hstop st (h ▸ hpc)) hns
+    obtain ⟨d, hd⟩ : ∃ d, p[tr.length]? = some d := ⟨_, List.getElem?_eq_getElem hlt⟩
+    have hf : fallsB d = true := List.all_eq_true.mp hp d (List.mem_of_getElem? hd)
+    have hk : keepsMemB d = true := List.all_eq_true.mp hm d (List.mem_of_getElem? hd)
+    have hWd : W[i + tr.length]? = some d := (hW _ hlt).trans hd
+    have hst : st = ⟨st.data, W.toExecutable.addrOf (i + tr.length)⟩ := by rw [← hpc]
+    rw [hst] at hres
+    have he := effOf_at_withResolver R hWd (size_pos_of_fallsB hWd hf) st.data
+    change ResolvesTo (effOf _ _) ls _ at hres
+    rw [he] at hres
+    have := @Nexts.interp_of_keepsMem (fun u => u.data.dmem = st.data.dmem)
+      W.toExecutable.labels R d hk st.data _ _ _ (fun _ h => Nexts.done h)
+      (fun _ _ h => Nexts.done h) ls st' hres
+    exact this.trans ih
+
+/-! ## Instructions that keep `x29` -/
+
+/-- The register is `x29`. -/
+def RegOrSp.isFp {w : RegWidth} : RegOrSp w → Bool
+  | .low (.reg .X29) _ => true
+  | _ => false
+
+/-- The register is `x29`. -/
+def RegOrZr.isFp {w : RegWidth} : RegOrZr w → Bool
+  | .low (.reg .X29) _ => true
+  | _ => false
+
+/-- **The operations of the dynamic-area parts that leave `x29` alone**: `keepsMemOp`'s, but the
+pair load, with a destination other than `x29` (and a load's base other than `x29`, against a
+writeback). -/
+def keepsFpOp {w : RegWidth} : Operation w → Bool
+  | .ADD_e d _ _ | .SUB_e d _ _ | .AND_i d _ _ => !RegOrSp.isFp d
+  | .SUBS_e d _ _ | .UBFM d _ _ _ | .MOVZ d _ _ | .MOVK d _ _ => !RegOrZr.isFp d
+  | .B_cond .. | .CBZ .. | .CBNZ .. | .BRK .. => true
+  | .LDR d (.addr m) => !RegOrZr.isFp d && !RegOrSp.isFp m.base
+  | .LDUR d _ => !RegOrZr.isFp d
+  | _ => false
+
+/-- A directive that keeps `x29`: a label, or an instruction whose operation is `keepsFpOp`. -/
+def keepsFpB : Directive → Bool
+  | .instr i => keepsFpOp i.operation
+  | .label _ => true
+  | _ => false
+
+/-- A write to a register other than `x29` keeps `x29`. -/
+theorem X29_setRegOrSp {w : RegWidth} (rs : Reg64s) (r : RegOrSp w)
+    (h : RegOrSp.isFp r = false) (v : w.type) : (rs.setRegOrSp r v).X29 = rs.X29 := by
+  rcases r with ⟨r | _, _⟩
+  · rw [setRegOrSp_low_reg]
+    show (rs.setXReg r _).getXReg .X29 = rs.getXReg .X29
+    exact getXReg_setXReg_ne rs _ fun he => by subst he; simp [RegOrSp.isFp] at h
+  · cases w <;> rfl
+
+/-- A write to a register other than `x29` keeps `x29`. -/
+theorem X29_setRegOrZr {w : RegWidth} (rs : Reg64s) (r : RegOrZr w)
+    (h : RegOrZr.isFp r = false) (v : w.type) : (rs.setRegOrZr r v).X29 = rs.X29 := by
+  rcases r with ⟨r | _, _⟩
+  · rw [setRegOrZr_low_reg]
+    show (rs.setXReg r _).getXReg .X29 = rs.getXReg .X29
+    exact getXReg_setXReg_ne rs _ fun he => by subst he; simp [RegOrZr.isFp] at h
+  · cases w <;> rfl
+
+/-- An address whose base is not `x29` keeps `x29` (a writeback changes the base only). -/
+theorem eval_X29 [Kraken.Labels] [SymbolResolver] (mem : AddrExpr)
+    (h : RegOrSp.isFp mem.base = false) (s : MachineData) (q : Std.Rco Int64) :
+    (mem.eval s q).2.regs.X29 = s.regs.X29 := by
+  rcases mem with ⟨b, ⟨⟨_, _ | _⟩⟩ | _⟩ <;> simp [AddrExpr.eval] <;> exact X29_setRegOrSp _ _ h _
+
+namespace Nexts
+variable {P : MachineState → Prop}
+
+/-- A load whose base is not `x29` keeps `x29` (a writeback changes the base only). -/
+theorem interpLoad_fp [Kraken.Labels] [SymbolResolver] {w : MemWidth} {mem : AddrExpr}
+    (hb : RegOrSp.isFp mem.base = false) {s : MachineData} {q : Std.Rco Int64}
+    {ret : w.type → MachineData → Effects}
+    (h : ∀ v s', s'.regs.X29 = s.regs.X29 → Nexts P (ret v s')) :
+    Nexts P (mem.interpLoad s q ret) := by
+  unfold AddrExpr.interpLoad
+  refine checkSPAlignment ?_
+  have he := eval_X29 mem hb s q
+  generalize mem.eval s q = e at he
+  obtain ⟨addr, s'⟩ := e
+  exact load_self fun v => h v s' he
+
+/-- **A directive that keeps `x29`** continues, through `next` or a branch, only to states with
+the `x29` it started with. -/
+theorem interp_of_keepsFp [Kraken.Labels] [SymbolResolver] {d : Directive}
+    (hd : keepsFpB d = true) {s : MachineData} {q : Std.Rco Int64}
+    {next : MachineData → Effects} {jmp : Int64 → MachineData → Effects}
+    (hn : ∀ s', s'.regs.X29 = s.regs.X29 → Nexts P (next s'))
+    (hj : ∀ a s', s'.regs.X29 = s.regs.X29 → Nexts P (jmp a s')) :
+    Nexts P (Directive.interp d s q next jmp) := by
+  cases d with
+  | instr i =>
+    obtain ⟨w, op⟩ := i
+    simp only [Directive.interp, Instr.interp]
+    refine Nexts.exec ?_
+    cases op <;> simp only [keepsFpB, keepsFpOp, Bool.false_eq_true] at hd <;>
+      simp only [Operation.interp, MachineData.setRegOrSp, MachineData.setRegOrZr]
+    case LDR =>
+      rename_i src _
+      cases src with
+      | addr a =>
+        simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at hd
+        exact interpLoad_fp hd.2 fun _ s' hs => hn _ ((X29_setRegOrZr _ _ hd.1 _).trans hs)
+      | lit l => simp at hd
+    case LDUR =>
+      simp only [Bool.not_eq_eq_eq_not, Bool.not_true] at hd
+      exact unscaledLoad_mem fun _ => hn _ (X29_setRegOrZr _ _ hd _)
+    case BRK => exact reject (by simp [IsReject])
+    all_goals try simp only [Bool.not_eq_eq_eq_not, Bool.not_true] at hd
+    all_goals first
+      | exact hn _ (X29_setRegOrSp _ _ hd _)
+      | exact hn _ (X29_setRegOrZr _ _ hd _)
+      | exact hn _ rfl
+      | (split <;> first | exact hj _ _ rfl | exact hn _ rfl)
+  | label => exact hn _ rfl
+  | _ => simp [keepsFpB] at hd
+
+end Nexts
+
+/-- **The `x29` shape of a part**: each of its directives keeps `x29` (`keepsFpB`), but the last,
+which may be a store (a mark's). -/
+def FpShape (p : Code) : Prop :=
+  ∀ j d, p[j]? = some d → keepsFpB d = true ∨ (j + 1 = p.length ∧ IsStore d)
+
+theorem FpShape.of_all {p : Code} (h : p.all keepsFpB = true) : FpShape p :=
+  fun _ _ hd => .inl (List.all_eq_true.mp h _ (List.mem_of_getElem? hd))
+
+/-- A store after code that keeps `x29`. -/
+theorem FpShape.snoc_store {p : Code} {d : Directive} (h : p.all keepsFpB = true)
+    (hd : IsStore d) : FpShape (p ++ [d]) := by
+  intro j d' hj
+  by_cases hlt : j < p.length
+  · rw [List.getElem?_append_left hlt] at hj
+    exact .inl (List.all_eq_true.mp h _ (List.mem_of_getElem? hj))
+  · rw [List.getElem?_append_right (by omega)] at hj
+    have hj' : j - p.length = 0 := by
+      rcases Nat.lt_or_ge (j - p.length) 1 with h1 | h1
+      · omega
+      · simp [List.getElem?_eq_none (show [d].length ≤ j - p.length by simpa using h1)] at hj
+    rw [hj'] at hj
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at hj
+    subst hj
+    exact .inr ⟨by simp; omega, hd⟩
+
+/-- **A step of a part with its `x29` shape**: every next state has the `x29` the step started
+with, or is at the part's end. -/
+theorem nexts_fpShape {p : Code} [l : WellFormedLayout p] (R : SymbolResolver)
+    (hp : FpShape p) (st : MachineState) :
+    Nexts (fun st' => st'.data.regs.X29 = st.data.regs.X29 ∨
+        st'.pc = p.toExecutable.addrOf p.length)
+      (effOf (Executable.withResolver p.toExecutable R) st) := by
+  rcases effOf_cases (p := p) R st with h | ⟨j, d, hd, hpos, hpc⟩
+  · rw [h]; exact Nexts.done (.inl rfl)
+  · obtain ⟨s, pc⟩ := st
+    dsimp only at hpc
+    subst hpc
+    rw [effOf_at_withResolver R hd hpos s]
+    rcases hp j d hd with hk | ⟨hj, hs⟩
+    · exact @Nexts.interp_of_keepsFp _ p.toExecutable.labels R d hk _ _ _ _
+        (fun _ h => Nexts.done (.inl h)) (fun _ _ h => Nexts.done (.inl h))
+    · exact @Nexts.interp_of_store _ p.toExecutable.labels R d hs _ _ _ _
+        fun _ => Nexts.done (.inr (by rw [hj]))
+
+/-- **The part's `x29` invariant**: `x29` as at the part's start, or the part's end. -/
+abbrev FpInv (p : Code) [Layout p] (v : UInt64) (st : MachineState) : Prop :=
+  st.data.regs.X29 = v ∨ st.pc = p.toExecutable.addrOf p.length
+
+/-- **`FpInv` is kept by every step** of the part's own executable. -/
+theorem step1_fpInv {p : Code} [l : WellFormedLayout p] (R : SymbolResolver)
+    (hp : FpShape p) {v : UInt64} {st : MachineState} (hJ : FpInv p v st)
+    {P : MachineState → Prop} (h : step1 (Executable.withResolver p.toExecutable R) st P) :
+    step1 (Executable.withResolver p.toExecutable R) st (FpInv p v) := by
+  change (effOf _ st).All _ at h ⊢
+  rcases hJ with hJ | hJ
+  · rw [all_iff_resolvesTo] at h ⊢
+    intro ls o hr
+    obtain ⟨st', rfl, -⟩ := h ls o hr
+    refine ⟨st', rfl, ?_⟩
+    rcases nexts_fpShape R hp st ls st' hr with h' | h'
+    · exact .inl (h'.trans hJ)
+    · exact .inr h'
+  · have hin : effOf (Executable.withResolver p.toExecutable R) st = .done st :=
+      effOf_inert R st (zeroSizePrefix_nil_of_not_containsAddr
+        (by rw [hJ]; exact not_containsAddr_end p))
+    rw [hin] at h ⊢
+    exact .inr hJ
+
+/-! ## The `x29` shapes of the dynamic parts -/
+
+/-- A move into a register other than `x29` keeps `x29`. -/
+theorem keepsFp_movInto {r : XReg} (h : r ≠ .X29) (n : Nat) :
+    (movInto r n).all keepsFpB = true := by
+  have hr : RegOrZr.isFp (xz r) = false := by
+    cases r <;> first | rfl | exact absurd rfl h
+  unfold movInto
+  split
+  · rfl
+  · simp only [List.all_cons, List.all_map, Bool.and_eq_true]
+    exact ⟨by simp [keepsFpB, keepsFpOp, Emit.ins, hr],
+      List.all_eq_true.mpr fun _ _ => by simp [keepsFpB, keepsFpOp, Emit.ins, hr]⟩
+
+/-- **An allocation's checks keep `x29`.** -/
+theorem dynCheck_fpShape (size : DynSize) (k O : Nat) (lbl : String) :
+    FpShape (dynCheck size k O lbl) := by
+  refine FpShape.of_all ?_
+  have hp : size.prep.all keepsFpB = true := by
+    cases size
+    · rfl
+    · exact keepsFp_movInto (by decide) _
+  have hs : (subsOut O).all keepsFpB = true := by
+    unfold subsOut; split
+    · rfl
+    · simp only [List.all_append, keepsFp_movInto (show XReg.X17 ≠ .X29 by decide),
+        Bool.true_and]; rfl
+  simp only [dynCheck, List.all_append, hp, hs, Bool.true_and, Bool.and_true]
+  rfl
+
+/-- **An allocation's descent keeps `x29`.** -/
+theorem dynDescent_fpShape (lbl : String) : FpShape (dynDescent lbl) := FpShape.of_all rfl
+
+/-- **An allocation's result keeps `x29`**, its destination being another register. -/
+theorem dynResult_fpShape (O : Nat) {dst : XReg} (h : dst ≠ .X29) :
+    FpShape (dynResult O dst) := by
+  refine FpShape.of_all ?_
+  have hr : RegOrSp.isFp (xs dst) = false := by
+    cases dst <;> first | rfl | exact absurd rfl h
+  unfold dynResult; split
+  · simp [keepsFpB, keepsFpOp, addImm, Emit.ins, hr]
+  · simp only [List.all_append, keepsFp_movInto h, Bool.true_and]
+    simp [keepsFpB, keepsFpOp, Emit.ins, hr]
+
+/-- Loading a mark keeps `x29`. -/
+theorem loadMark_keepsFp (m : Nat) : (loadMark m).all keepsFpB = true := by
+  unfold loadMark; split
+  · rfl
+  · simp only [fpBelowX17, List.all_append, keepsFp_movInto (show XReg.X17 ≠ .X29 by decide),
+      Bool.true_and]; rfl
+
+/-- **A release keeps `x29`.** -/
+theorem releaseProg_fpShape (m : Nat) (lbl : String) : FpShape (releaseProg m lbl) := by
+  refine FpShape.of_all ?_
+  simp only [releaseProg, List.all_append, loadMark_keepsFp, Bool.true_and]; rfl
+
+/-- **A mark keeps `x29`**, its last instruction a store. -/
+theorem markProg_fpShape (m : Nat) : FpShape (markProg m) := by
+  unfold markProg storeMark; split
+  · exact FpShape.snoc_store (p := [addImm (xs .X16) spReg 0]) rfl (.inr ⟨_, _, rfl⟩)
+  · rw [← List.cons_append]
+    refine FpShape.snoc_store ?_ (.inl ⟨_, _, rfl⟩)
+    simp only [fpBelowX17, List.all_cons, List.all_append,
+      keepsFp_movInto (show XReg.X17 ≠ .X29 by decide)]; rfl
 
 end AArch64Asm.Frame

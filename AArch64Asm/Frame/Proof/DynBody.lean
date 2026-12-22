@@ -237,6 +237,24 @@ theorem UnwindCells.of_dmem {cfg : FrameConfig} {ra : Int64} {t s u : MachineDat
   rw [← he]
   exact h
 
+/-- **The memory a body's state keeps**, for a function entered in `t` with the rest `R`: the
+unwind cells, and `R` beside the rest. Every state of a part has it, its memory being the part's
+start's (`FrameInvD.frameMem`). -/
+def FrameMem (cfg : FrameConfig) (R : Mem 64 → Prop) (ra : Int64) (t d : MachineData) : Prop :=
+  UnwindCells cfg ra t d ∧ (d.dmem =⋆ (fun _ => True) ⋆ R)
+
+/-- `FrameMem` is in memory: it holds in every state with the same memory. -/
+theorem FrameMem.of_dmem {cfg : FrameConfig} {R : Mem 64 → Prop} {ra : Int64} {t s u : MachineData}
+    (h : FrameMem cfg R ra t s) (he : s.dmem = u.dmem) : FrameMem cfg R ra t u :=
+  ⟨h.1.of_dmem he, he ▸ h.2⟩
+
+/-- `FrameMem` holds in every state of `FrameInvD`. -/
+theorem FrameInvD.frameMem {cfg : FrameConfig} {e : Nat} {L Out R : Mem 64 → Prop} {ra : Int64}
+    {gh : DynGhost} {t s : MachineData} (h : FrameInvD cfg e L Out R ra gh t s) :
+    FrameMem cfg R ra t s :=
+  ⟨h.unwindCells, Std.ExtHashMap.sep_mono (fun _ _ => trivial) (fun _ h => h)
+    h.2.2.2.2.2.2.2.2.2⟩
+
 /-- **`BodyInvD` from the unwind cells**, at a state of a dynamic frame within the reservation
 where no call and no `br` is: with `x29 = F` (`BodyInvD`'s premise), the frame pointer's unwind
 register is right (`dyn_fpToCfa`), and a dynamic frame has a record. -/
@@ -268,15 +286,18 @@ theorem bodyInvPD_of_cells {c : CheckedFrameConfig} (hdyn : c.cfg.dynamic = true
 /-! ## A part of the body -/
 
 /-- **What the part lemmas ask of the body's invariant `I` and stop**: `I` at every state with the
-unwind cells, aligned, within the reservation `e` (`InReserve`), where no call and no `br` is
-(`BodyInvD`, `BodyInvPD`: `bodyInvD_of_cells`); and a stop within the reservation is at an exit
-or a trap of the body. (A return of the activation, `FunctionContractPD`'s third stop, has `sp`
-at the entry's `E`, above the reservation: `BodyFrame.PD`. So a part lemma rules it out by `sp`,
-wherever the return address is.) -/
+unwind cells and the rest `R` in memory (`FrameMem`), `x29` the frame pointer, aligned, within
+the reservation `e` (`InReserve`), where no call and no `br` is (`BodyInvD`, `BodyInvPD`:
+`bodyInvD_of_cells`); and a stop within the reservation is at an exit or a trap of the body. (A
+return of the activation, `FunctionContractPD`'s third stop, has `sp` at the entry's `E`, above
+the reservation: `BodyFrame.PD`. So a part lemma rules it out by `sp`, wherever the return
+address is.) The part lemmas know `x29` at every state from the parts' `x29` shape (`FpShape`):
+no instruction of a dynamic-area part writes it. -/
 structure BodyFrame (c : CheckedFrameConfig) (parts : List FnPart) (before fl after : Code)
-    [Layout (before ++ (fl ++ after))] (Rs : SymbolResolver) (e : Nat) (ra : Int64)
-    (t : MachineData) (I stop : MachineState → Prop) : Prop where
-  inv : ∀ u : MachineState, UnwindCells c.cfg ra t u.data → SpAligned u.data →
+    [Layout (before ++ (fl ++ after))] (Rs : SymbolResolver) (e : Nat) (R : Mem 64 → Prop)
+    (ra : Int64) (t : MachineData) (I stop : MachineState → Prop) : Prop where
+  inv : ∀ u : MachineState, FrameMem c.cfg R ra t u.data →
+    u.data.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec → SpAligned u.data →
     InReserve c.cfg e t u.data →
     ¬CallAt (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) u →
     ¬BrAt (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) u → I u
@@ -288,8 +309,8 @@ structure BodyFrame (c : CheckedFrameConfig) (parts : List FnPart) (before fl af
 section Part
 
 variable {c : CheckedFrameConfig} {parts : List FnPart} {before fl after : Code}
-  [lW : WellFormedLayout (before ++ (fl ++ after))] {Rs : SymbolResolver} {e : Nat} {ra : Int64}
-  {t : MachineData} {I stop : MachineState → Prop}
+  [lW : WellFormedLayout (before ++ (fl ++ after))] {Rs : SymbolResolver} {e : Nat}
+  {R : Mem 64 → Prop} {ra : Int64} {t : MachineData} {I stop : MachineState → Prop}
 
 /-- **A piece of a part of the body, with `I` at each of its states** (step 21.5b's part lemma).
 A piece `p` of a part `pt` of the body (`parts = pre ++ pt :: post`, `partCode c pt = a ++ (p ++
@@ -300,13 +321,14 @@ keeps `sp` within the reservation (`InReserve`) at its instructions, is a run of
 unit at the piece's place `|enter| + |bodyProg pre| + |a|` in the body, with `I` at every state
 and no stop (`BodyFrame`), given the unwind cells at `s`, and the continuation from its end
 (`hk`, with the memory as at `s` unless at the piece's end). -/
-theorem body_seg (hB : BodyFrame c parts before fl after Rs e ra t I stop) {name : String}
+theorem body_seg (hB : BodyFrame c parts before fl after Rs e R ra t I stop) {name : String}
     (hlink : LinkedAs (fnProg c name parts) fl) {pre post : List FnPart} {pt : FnPart}
     (hparts : parts = pre ++ pt :: post) (hne : pt ≠ .earlyReturn)
     (hp : MemShape (partCode c pt)) {a p b : Code} (hab : partCode c pt = a ++ (p ++ b))
-    (hpm : MemShape p) (hcl : alignedMachine.Closed p) (hfree : resolverFreeB p = true)
-    {Q : MachineState → Prop} {s : MachineData} (hcells : UnwindCells c.cfg ra t s)
-    {P : Nat → MachineData → Prop}
+    (hpm : MemShape p) (hfp : FpShape p) (hcl : alignedMachine.Closed p)
+    (hfree : resolverFreeB p = true) {Q : MachineState → Prop} {s : MachineData}
+    (hcells : FrameMem c.cfg R ra t s)
+    (hx29 : s.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec) {P : Nat → MachineData → Prop}
     (h : ∀ [lp : WellFormedLayout p], ∃ J : MachineState → Prop,
       Eventually (alignedStep p.toExecutable)
         (fun st => ∃ j ≤ p.length, st.pc = p.toExecutable.addrOf j ∧ P j st.data)
@@ -369,8 +391,13 @@ theorem body_seg (hB : BodyFrame c parts before fl after Rs e ra t I stop) {name
         (before ++ (enter c (probeLabel name)).prog).length + y by simp [hlenE],
       List.getElem?_append_right (by simp), Nat.add_sub_cancel_left]
   obtain ⟨J, hrun, hJ0, hJ, hJR⟩ := @h lp
-  refine always_of_part_inv hsub hcl hfree Rs hpm hrun hJ0 hJ ?_ ?_
-  · intro j d u hd hpos hmem hJu ⟨P', hstep⟩
+  refine always_of_part_inv (J := fun st => J st ∧ FpInv p s.regs.X29 st) hsub hcl hfree Rs hpm
+    hrun ⟨hJ0, .inl rfl⟩ (fun j d u hd hpos hm ha hJu P' hs => step1_and (hJ j d u hd hpos hm ha
+      hJu.1 P' hs) (step1_fpInv _ hfp hJu.2 hs)) ?_ ?_
+  · intro j d u hd hpos hmem ⟨hJu, hFu⟩ ⟨P', hstep⟩
+    have hxu : u.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec := by
+      rw [show u.regs.X29 = s.regs.X29 from hFu.resolve_right (addrOf_ne_end hd hpos)]
+      exact hx29
     have hjlt : j < p.length := (List.getElem?_eq_some_iff.mp hd).1
     have hWd := (hsub.get j hjlt).trans hd
     have hpd : (partCode c pt)[a.length + j]? = some d := by
@@ -381,7 +408,7 @@ theorem body_seg (hB : BodyFrame c parts before fl after Rs e ra t I stop) {name
     · simp [Kraken.Layout.size, hd] at hpos
     have hposW := size_pos_of_instr hWd
     have hr := hJR j _ u hd hpos hJu
-    refine ⟨BodyFrame.inv hB ⟨u, _⟩ (hcells.of_dmem hmem.symm) hstep.1 hr
+    refine ⟨BodyFrame.inv hB ⟨u, _⟩ (hcells.of_dmem hmem.symm) hxu hstep.1 hr
       (not_callAt_of_instr hWd hcall u) (not_brAt_of_instr hWd hbr u), fun hs => ?_⟩
     obtain ⟨x, hx | hx, hpc⟩ := hB.stop _ hr hs
     · rcases hexits x hx with ⟨-, h2, h3⟩ | h2
@@ -409,13 +436,15 @@ theorem body_seg (hB : BodyFrame c parts before fl after Rs e ra t I stop) {name
 /-- **A part of the body that keeps `sp`, with `I` at each of its states**: `body_seg` for the
 whole part, with `sp` as at its start (`SpInv`, its `sp` shape `SpShape`), from a start within
 the reservation. -/
-theorem body_part (hB : BodyFrame c parts before fl after Rs e ra t I stop) {name : String}
+theorem body_part (hB : BodyFrame c parts before fl after Rs e R ra t I stop) {name : String}
     (hlink : LinkedAs (fnProg c name parts) fl) {pre post : List FnPart} {pt : FnPart}
     (hparts : parts = pre ++ pt :: post) (hne : pt ≠ .earlyReturn)
-    (hp : MemShape (partCode c pt)) (hsp : SpShape (partCode c pt))
-    (hcl : alignedMachine.Closed (partCode c pt))
+    (hp : MemShape (partCode c pt)) (hfp : FpShape (partCode c pt))
+    (hsp : SpShape (partCode c pt)) (hcl : alignedMachine.Closed (partCode c pt))
     (hfree : resolverFreeB (partCode c pt) = true) {Q : MachineState → Prop} {s : MachineData}
-    (hcells : UnwindCells c.cfg ra t s) (hr : InReserve c.cfg e t s) {P : Nat → MachineData → Prop}
+    (hcells : FrameMem c.cfg R ra t s)
+    (hx29 : s.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec) (hr : InReserve c.cfg e t s)
+    {P : Nat → MachineData → Prop}
     (h : ∀ [WellFormedLayout (partCode c pt)],
       Eventually (alignedStep (partCode c pt).toExecutable)
         (fun st => ∃ j ≤ (partCode c pt).length,
@@ -434,7 +463,7 @@ theorem body_part (hB : BodyFrame c parts before fl after Rs e ra t I stop) {nam
         (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) stop) Q
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length + (bodyProg c pre).length)⟩ :=
-  body_seg hB hlink hparts hne hp (a := []) (b := []) (by simp) hp hcl hfree hcells
+  body_seg hB hlink hparts hne hp (a := []) (b := []) (by simp) hp hfp hcl hfree hcells hx29
     (fun {_} => ⟨SpInv (partCode c pt) s.regs.SP, h, .inl rfl,
       fun _ _ _ hd hpos _ _ hJ _ hs => step1_spInv hsp hd hpos hJ hs,
       fun _ _ u hd hpos hJ => by
@@ -482,15 +511,17 @@ theorem FrameInvD.x29_dynFp {c : CheckedFrameConfig} {e : Nat} {L Out R : Mem 64
 section Ends
 
 variable {c : CheckedFrameConfig} {parts : List FnPart} {before fl after : Code}
-  [lW : WellFormedLayout (before ++ (fl ++ after))] {Rs : SymbolResolver} {e : Nat} {ra : Int64}
-  {t : MachineData} {I stop : MachineState → Prop}
+  [lW : WellFormedLayout (before ++ (fl ++ after))] {Rs : SymbolResolver} {e : Nat}
+  {R : Mem 64 → Prop} {ra : Int64} {t : MachineData} {I stop : MachineState → Prop}
 
 /-- **The body's run at an exit**: it stops there (in a dynamic frame, with `I`, from the unwind
 cells, within the reservation). -/
-theorem body_exit (hB : BodyFrame c parts before fl after Rs e ra t I stop)
+theorem body_exit (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
     (hd : c.cfg.dynamic = true) {name : String} (hlink : LinkedAs (fnProg c name parts) fl)
     {x : Nat} (hx : x ∈ exits c parts) {Q : MachineState → Prop} {s : MachineData}
-    (hcells : UnwindCells c.cfg ra t s) (ha : SpAligned s) (hr : InReserve c.cfg e t s)
+    (hcells : FrameMem c.cfg R ra t s)
+    (hx29 : s.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec) (ha : SpAligned s)
+    (hr : InReserve c.cfg e t s)
     (hQ : Q ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
       (before.length + (enter c).prog.length + x)⟩) :
     Always I (gstepUntil alignedMachine SpAligned
@@ -498,15 +529,16 @@ theorem body_exit (hB : BodyFrame c parts before fl after Rs e ra t I stop)
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length + x)⟩ := by
   obtain ⟨i, hi, hc, hb⟩ := exit_instr (before := before) (after := after) hd hlink hx
-  exact .done _ ⟨hB.inv _ hcells ha hr (not_callAt_of_instr hi hc s) (not_brAt_of_instr hi hb s),
-    hQ⟩
+  exact .done _ ⟨hB.inv _ hcells hx29 ha hr (not_callAt_of_instr hi hc s)
+    (not_brAt_of_instr hi hb s), hQ⟩
 
 /-- **The body's run at a trap**: it stops there, with `I` from the unwind cells, within the
 reservation. -/
-theorem body_trapped (hB : BodyFrame c parts before fl after Rs e ra t I stop) {name : String}
+theorem body_trapped (hB : BodyFrame c parts before fl after Rs e R ra t I stop) {name : String}
     (hlink : LinkedAs (fnProg c name parts) fl) {x : Nat} (hx : DynTrapAt c parts x)
-    {Q : MachineState → Prop} {s : MachineData} (hcells : UnwindCells c.cfg ra t s)
-    (ha : SpAligned s) (hr : InReserve c.cfg e t s)
+    {Q : MachineState → Prop} {s : MachineData} (hcells : FrameMem c.cfg R ra t s)
+    (hx29 : s.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec) (ha : SpAligned s)
+    (hr : InReserve c.cfg e t s)
     (hQ : Q ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
       (before.length + (enter c).prog.length + x)⟩) :
     Always I (gstepUntil alignedMachine SpAligned
@@ -514,7 +546,7 @@ theorem body_trapped (hB : BodyFrame c parts before fl after Rs e ra t I stop) {
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length + x)⟩ := by
   have hi := DynTrapAt.brk_at (before := before) (after := after) hlink hx
-  exact .done _ ⟨hB.inv _ hcells ha hr (not_callAt_of_instr hi rfl s)
+  exact .done _ ⟨hB.inv _ hcells hx29 ha hr (not_callAt_of_instr hi rfl s)
     (not_brAt_of_instr hi rfl s), hQ⟩
 
 end Ends
@@ -524,22 +556,22 @@ end Ends
 section Parts
 
 variable {c : CheckedFrameConfig} {parts : List FnPart} {before fl after : Code}
-  [lW : WellFormedLayout (before ++ (fl ++ after))] {Rs : SymbolResolver} {e : Nat} {ra : Int64}
-  {t : MachineData} {I stop Q : MachineState → Prop} {name : String}
-  {pre post : List FnPart}
+  [lW : WellFormedLayout (before ++ (fl ++ after))] {Rs : SymbolResolver} {e : Nat}
+  {R : Mem 64 → Prop} {ra : Int64} {t : MachineData} {I stop Q : MachineState → Prop}
+  {name : String} {pre post : List FnPart}
 
 /-- **A part with a `FragmentSpec`** (a code part that keeps memory and `sp`, a mark or a
 release): `body_part` to the part's end. -/
-theorem body_fragment (hB : BodyFrame c parts before fl after Rs e ra t I stop)
+theorem body_fragment (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
     (hlink : LinkedAs (fnProg c name parts) fl) {pt : FnPart}
     (hparts : parts = pre ++ pt :: post) (hne : pt ≠ .earlyReturn)
-    (hp : MemShape (partCode c pt)) (hsp : SpShape (partCode c pt))
-    (hcl : alignedMachine.Closed (partCode c pt))
+    (hp : MemShape (partCode c pt)) (hfp : FpShape (partCode c pt))
+    (hsp : SpShape (partCode c pt)) (hcl : alignedMachine.Closed (partCode c pt))
     (hfree : resolverFreeB (partCode c pt) = true) {A : MachineData → Prop}
     {B : MachineData → MachineData → Prop}
     (h : ∀ [WellFormedLayout (partCode c pt)], Kraken.FragmentSpec alignedStep (partCode c pt) A B)
-    {s : MachineData} (hs : A s) (hcells : UnwindCells c.cfg ra t s)
-    (hr : InReserve c.cfg e t s)
+    {s : MachineData} (hs : A s) (hcells : FrameMem c.cfg R ra t s)
+    (hx29 : s.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec) (hr : InReserve c.cfg e t s)
     (hk : ∀ u, B s u →
       Always I (gstepUntil alignedMachine SpAligned
           (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) stop) Q
@@ -549,7 +581,7 @@ theorem body_fragment (hB : BodyFrame c parts before fl after Rs e ra t I stop)
         (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) stop) Q
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length + (bodyProg c pre).length)⟩ :=
-  body_part hB hlink hparts hne hp hsp hcl hfree hcells hr
+  body_part hB hlink hparts hne hp hfp hsp hcl hfree hcells hx29 hr
     (P := fun j u => j = (partCode c pt).length ∧ B s u)
     (fun {l} => by
       have := h s hs
@@ -560,11 +592,11 @@ theorem body_fragment (hB : BodyFrame c parts before fl after Rs e ra t I stop)
 
 /-- **A part run to a `brk` of its code** (an allocation's or a release's failed check): the run
 stops there, a trap of the body (`ht`), with the memory and `sp` as at the start. -/
-theorem body_trapRun (hB : BodyFrame c parts before fl after Rs e ra t I stop)
+theorem body_trapRun (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
     (hlink : LinkedAs (fnProg c name parts) fl) {pt : FnPart}
     (hparts : parts = pre ++ pt :: post) (hne : pt ≠ .earlyReturn)
-    (hp : MemShape (partCode c pt)) (hsp : SpShape (partCode c pt))
-    (hcl : alignedMachine.Closed (partCode c pt))
+    (hp : MemShape (partCode c pt)) (hfp : FpShape (partCode c pt))
+    (hsp : SpShape (partCode c pt)) (hcl : alignedMachine.Closed (partCode c pt))
     (hfree : resolverFreeB (partCode c pt) = true) {jt : Nat}
     (hjt : (partCode c pt)[jt]? = some trapInstr)
     (ht : DynTrapAt c parts ((bodyProg c pre).length + jt)) {B : MachineData → Prop}
@@ -573,8 +605,9 @@ theorem body_trapRun (hB : BodyFrame c parts before fl after Rs e ra t I stop)
       Eventually (alignedStep (partCode c pt).toExecutable)
         (fun st => st.pc = (partCode c pt).toExecutable.addrOf jt ∧ B st.data)
         ⟨s, (partCode c pt).toExecutable.addrOf 0⟩)
-    (hcells : UnwindCells c.cfg ra t s) (hr : InReserve c.cfg e t s)
-    (hBsp : ∀ u, B u → u.regs.SP = s.regs.SP)
+    (hcells : FrameMem c.cfg R ra t s)
+    (hx29 : s.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec) (hr : InReserve c.cfg e t s)
+    (hBsp : ∀ u, B u → u.regs.SP = s.regs.SP) (hBfp : ∀ u, B u → u.regs.X29 = s.regs.X29)
     (hQ : ∀ u, B u → u.dmem = s.dmem → SpAligned u ∧
       Q ⟨u, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length + (bodyProg c pre).length + jt)⟩) :
@@ -584,7 +617,7 @@ theorem body_trapRun (hB : BodyFrame c parts before fl after Rs e ra t I stop)
         (before.length + (enter c).prog.length + (bodyProg c pre).length)⟩ := by
   have hjlt : jt < (partCode c pt).length := (List.getElem?_eq_some_iff.mp hjt).1
   have hWt := DynTrapAt.brk_at (before := before) (after := after) hlink ht
-  refine body_seg hB hlink hparts hne hp (a := []) (b := []) (by simp) hp hcl hfree hcells
+  refine body_seg hB hlink hparts hne hp (a := []) (b := []) (by simp) hp hfp hcl hfree hcells hx29
     (P := fun j u => j = jt ∧ B u)
     (fun {_} => ⟨SpInv (partCode c pt) s.regs.SP, eventually_weaken _ _ _ _ (fun st hst =>
       ⟨jt, Nat.le_of_lt hjlt, hst.1, rfl, hst.2⟩) h,
@@ -603,7 +636,8 @@ theorem body_trapRun (hB : BodyFrame c parts before fl after Rs e ra t I stop)
   have hv := hBsp u hu
   rw [Nat.add_assoc (before.length + _)] at hq ⊢
   have hr' : InReserve c.cfg e t u := by unfold InReserve; rw [hv]; exact hr
-  exact body_trapped hB hlink ht (hcells.of_dmem hm'.symm) ha hr' hq
+  exact body_trapped hB hlink ht (hcells.of_dmem hm'.symm) (by rw [hBfp u hu]; exact hx29) ha
+    hr' hq
 
 end Parts
 
@@ -692,7 +726,7 @@ variable {c : CheckedFrameConfig} {parts : List FnPart} {before fl after : Code}
 not trap: its checks (keeping `sp` at `C`), its descent (from `C` down to `T`, with `T ≤ sp ≤ C`
 at each step: `DescK`) and its result (keeping `sp` at `T`), each by `body_seg`, so every state
 is within the reservation. For `body_dynAlloc` and `body_alloca`. -/
-theorem body_allocRun (hB : BodyFrame c parts before fl after Rs e ra t I stop)
+theorem body_allocRun (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
     (hlink : LinkedAs (fnProg c name parts) fl) {pt : FnPart}
     (hparts : parts = pre ++ pt :: post) (hne : pt ≠ .earlyReturn) {size : DynSize}
     {dst : XReg} {lbl : String} {la : Nat} {f : Fragment}
@@ -731,11 +765,15 @@ theorem body_allocRun (hB : BodyFrame c parts before fl after Rs e ra t I stop)
   have hT16 : T.toNat % 16 = 0 := dynTarget_aligned C N (Nat.le_max_left 4 la) hkk hO16
   have hTC : T.toNat ≤ C.toNat := by omega
   have hread := hF.probes_readable hTC h3 hT16
-  have hcells := hF.unwindCells
+  have hcells := hF.frameMem
+  have hx29 := hF.x29_dynFp
+  have hdst : dst ≠ .X29 := fun h => (dynAlloc_ok hf).2.2.2.2.2.2.2.2.2 _
+    (mem_keeps (n := "x29") (by simp [FnPart.rowRegs])
+      (x29_not_mayWrite (c := c) (dynAlloc_ok hf).2.2.1)) h.symm
   -- the checks
   refine body_seg hB hlink hparts hne hp (a := [])
     (b := dynDescent lbl ++ dynResult c.cfg.outPad dst) (by rw [hpt, hprog]; simp [dynAllocProg])
-    (.of_all hk1m) (dynCheck_closed _ _ _ _) hf1 hcells
+    (.of_all hk1m) (dynCheck_fpShape _ _ _ _) (dynCheck_closed _ _ _ _) hf1 hcells hx29
     (P := fun j u => j = (dynCheck size (max 4 la) c.cfg.outPad lbl).length ∧
       OnlyChanges dynCheckClobbers s u ∧ (u.regs.getXReg .X16).toBitVec = T)
     (fun {_} => ⟨SpInv _ s.regs.SP, ?_, .inl rfl,
@@ -758,10 +796,12 @@ theorem body_allocRun (hB : BodyFrame c parts before fl after Rs e ra t I stop)
   rintro j u1 - ⟨rfl, hk1, hx1⟩ -
   have hsp1 : u1.regs.SP.toBitVec = C := by rw [hk1.sp_eq rfl, hsp]
   have ha1 : SpAligned u1 := hk1.spAligned rfl ha
+  have hfp1 : u1.regs.X29 = s.regs.X29 := hk1.xreg_eq (r := .X29) (by simp [dynCheckClobbers])
   -- the descent
   refine body_seg hB hlink hparts hne hp (a := dynCheck size (max 4 la) c.cfg.outPad lbl)
     (b := dynResult c.cfg.outPad dst) (by rw [hpt, hprog]; simp [dynAllocProg])
-    (.of_all hk2m) (dynDescent_closed lbl) hf2 (hcells.of_dmem hk1.dmem_eq.symm)
+    (.of_all hk2m) (dynDescent_fpShape lbl) (dynDescent_closed lbl) hf2
+    (hcells.of_dmem hk1.dmem_eq.symm) (by rw [hfp1]; exact hx29)
     (P := fun j u => j = (dynDescent lbl).length ∧ OnlyChanges dynDescentClobbers u1 u ∧
       SpAligned u ∧ u.regs.SP.toBitVec = T)
     (fun {_} => ⟨AtIdx (dynDescent lbl) (DescK C.toNat T.toNat), ?_,
@@ -785,14 +825,17 @@ theorem body_allocRun (hB : BodyFrame c parts before fl after Rs e ra t I stop)
     rw [alignedStep_withResolver_resolver] at this
     exact this
   rintro j u2 - ⟨rfl, hk2, ha2, hsp2⟩ -
+  have hfp2 : u2.regs.X29 = s.regs.X29 :=
+    (hk2.xreg_eq (r := .X29) (by simp [dynDescentClobbers])).trans hfp1
   rw [show ∀ x, x + (dynCheck size (max 4 la) c.cfg.outPad lbl).length + (dynDescent lbl).length
     = x + (dynCheck size (max 4 la) c.cfg.outPad lbl ++ dynDescent lbl).length from fun x => by
       simp [Nat.add_assoc]]
   -- the result
   refine body_seg hB hlink hparts hne hp
     (a := dynCheck size (max 4 la) c.cfg.outPad lbl ++ dynDescent lbl) (b := [])
-    (by rw [hpt, hprog]; simp [dynAllocProg]) (.of_all hk3m) (dynResult_closed _ _) hf3
-    (hcells.of_dmem (hk1.dmem_eq.symm.trans hk2.dmem_eq.symm))
+    (by rw [hpt, hprog]; simp [dynAllocProg]) (.of_all hk3m) (dynResult_fpShape _ hdst)
+    (dynResult_closed _ _) hf3 (hcells.of_dmem (hk1.dmem_eq.symm.trans hk2.dmem_eq.symm))
+    (by rw [hfp2]; exact hx29)
     (P := fun j u => j = (dynResult c.cfg.outPad dst).length ∧
       OnlyChanges { xregs := [dst] } u2 u ∧ SpAligned u ∧
       (u.regs.getXReg dst).toBitVec = u2.regs.SP.toBitVec + .ofNat 64 c.cfg.outPad)
@@ -829,7 +872,7 @@ theorem body_allocRun (hB : BodyFrame c parts before fl after Rs e ra t I stop)
 
 /-- **An allocation's code in the body that traps** (`dynAlloc_trap`): its checks keep `sp`
 and stop at their `brk`. For `body_dynAlloc_trap` and `body_alloca_trap`. -/
-theorem body_allocTrap (hB : BodyFrame c parts before fl after Rs e ra t I stop)
+theorem body_allocTrap (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
     (hlink : LinkedAs (fnProg c name parts) fl) {pt : FnPart}
     (hparts : parts = pre ++ pt :: post) (hne : pt ≠ .earlyReturn) {size : DynSize}
     {dst : XReg} {lbl : String} {la : Nat} {f : Fragment}
@@ -850,10 +893,11 @@ theorem body_allocTrap (hB : BodyFrame c parts before fl after Rs e ra t I stop)
   have hp : MemShape (partCode c pt) := hpt ▸ (dynAlloc_part hf).1
   have ha := hF.sp_aligned
   have hrs := hF.inReserve
-  have hcells := hF.unwindCells
+  have hcells := hF.frameMem
   refine body_seg hB hlink hparts hne hp (a := [])
     (b := dynDescent lbl ++ dynResult c.cfg.outPad dst) (by rw [hpt, hprog]; simp [dynAllocProg])
-    (.of_all hk1m) (dynCheck_closed _ _ _ _) hf1 hcells
+    (.of_all hk1m) (dynCheck_fpShape _ _ _ _) (dynCheck_closed _ _ _ _) hf1 hcells
+    hF.x29_dynFp
     (P := fun j u => j = dynTrapIdx size c.cfg.outPad ∧ OnlyChanges dynCheckClobbers s u)
     (fun {_} => ⟨SpInv _ s.regs.SP, ?_, .inl rfl,
       fun _ _ _ hd hpos _ _ hJ _ hs => step1_spInv (dynCheck_spShape _ _ _ _) hd hpos hJ hs,
@@ -879,13 +923,14 @@ theorem body_allocTrap (hB : BodyFrame c parts before fl after Rs e ra t I stop)
   have hq := hQ u hk'
   rw [Nat.add_assoc (before.length + _)] at hq
   have := body_trapped (Q := Q) hB hlink ht (hcells.of_dmem hk'.dmem_eq.symm)
-    (hk'.spAligned rfl ha) hr' hq
+    (by rw [show u.regs.X29 = s.regs.X29 from hk'.xreg_eq (r := .X29)
+      (by simp [dynCheckClobbers])]; exact hF.x29_dynFp) (hk'.spAligned rfl ha) hr' hq
   rw [← Nat.add_assoc] at this
   exact this
 
 /-- **An allocation in the body** (`FrameInvD.dynAlloc`, piece by piece: `body_allocRun`, with
 `I` at each state of its checks, its descent loop and its result), when it does not trap. -/
-theorem body_dynAlloc (hB : BodyFrame c parts before fl after Rs e ra t I stop)
+theorem body_dynAlloc (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
     (hlink : LinkedAs (fnProg c name parts) fl) {size : DynSize} {dst : XReg} {lbl : String}
     {la : Nat} {f : Fragment} (hparts : parts = pre ++ .dynAlloc size dst lbl la f :: post)
     (hf : AArch64Asm.Frame.dynAlloc c.cfg size dst lbl la = .ok f) {s : MachineData}
@@ -911,7 +956,7 @@ theorem body_dynAlloc (hB : BodyFrame c parts before fl after Rs e ra t I stop)
 
 /-- **An allocation in the body that traps** (`dynAlloc_trap`: its size or block would wrap):
 the run stops at its `brk`, a trap of the body, with `I` at each state before. -/
-theorem body_dynAlloc_trap (hB : BodyFrame c parts before fl after Rs e ra t I stop)
+theorem body_dynAlloc_trap (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
     (hlink : LinkedAs (fnProg c name parts) fl) {size : DynSize} {dst : XReg} {lbl : String}
     {la : Nat} {f : Fragment} (hparts : parts = pre ++ .dynAlloc size dst lbl la f :: post)
     (hf : AArch64Asm.Frame.dynAlloc c.cfg size dst lbl la = .ok f) {s : MachineData}
@@ -929,7 +974,7 @@ theorem body_dynAlloc_trap (hB : BodyFrame c parts before fl after Rs e ra t I s
     (by rw [hparts]; exact DynTrapAt.of_dynAlloc hf) hF hfail hQ
 
 /-- **An `alloca` in the body**: `body_allocRun`. -/
-theorem body_alloca (hB : BodyFrame c parts before fl after Rs e ra t I stop)
+theorem body_alloca (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
     (hlink : LinkedAs (fnProg c name parts) fl) {size : DynSize} {dst : XReg} {lbl : String}
     {la : Nat} {f : Fragment} (hparts : parts = pre ++ .alloca size dst lbl la f :: post)
     (hf : AArch64Asm.Frame.alloca c.cfg size dst lbl la = .ok f) {s : MachineData}
@@ -954,7 +999,7 @@ theorem body_alloca (hB : BodyFrame c parts before fl after Rs e ra t I stop)
   body_allocRun hB hlink hparts (fun h => by cases h) (alloca_ok hf).2 rfl N
 
 /-- **An `alloca` in the body that traps**: `body_allocTrap`. -/
-theorem body_alloca_trap (hB : BodyFrame c parts before fl after Rs e ra t I stop)
+theorem body_alloca_trap (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
     (hlink : LinkedAs (fnProg c name parts) fl) {size : DynSize} {dst : XReg} {lbl : String}
     {la : Nat} {f : Fragment} (hparts : parts = pre ++ .alloca size dst lbl la f :: post)
     (hf : AArch64Asm.Frame.alloca c.cfg size dst lbl la = .ok f) {s : MachineData}
@@ -972,7 +1017,7 @@ theorem body_alloca_trap (hB : BodyFrame c parts before fl after Rs e ra t I sto
     (by rw [hparts]; exact DynTrapAt.of_alloca hf) hF hfail hQ
 
 /-- **A mark in the body** (`FrameInvD.mark`; a mark keeps `sp`). -/
-theorem body_mark (hB : BodyFrame c parts before fl after Rs e ra t I stop)
+theorem body_mark (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
     (hlink : LinkedAs (fnProg c name parts) fl) {i : Nat} {f : Fragment}
     (hparts : parts = pre ++ .mark i f :: post) (hf : AArch64Asm.Frame.mark c.cfg i = .ok f)
     {s : MachineData}
@@ -990,14 +1035,16 @@ theorem body_mark (hB : BodyFrame c parts before fl after Rs e ra t I stop)
         (before.length + (enter c).prog.length + (bodyProg c pre).length)⟩ := by
   obtain ⟨hp, hcl, hfree⟩ := mark_part hf
   have hsp : SpShape f.prog := by rw [(mark_ok hf).1]; exact markProg_spShape _
+  have hfp : FpShape f.prog := by rw [(mark_ok hf).1]; exact markProg_fpShape _
   have hspec := fun [_l : WellFormedLayout f.prog] =>
     FrameInvD.mark (e := e) (L := L) (Out := Out) (R := R) (ra := ra) (gh := gh) (t := t) hf
-  exact body_fragment hB hlink hparts (fun h => by cases h) hp hsp hcl hfree
-    (fun {l} => @hspec l) hF hF.unwindCells hF.inReserve fun u ⟨hu1, hu2, hu3⟩ => hk u hu1 hu2 hu3
+  exact body_fragment hB hlink hparts (fun h => by cases h) hp hfp hsp hcl hfree
+    (fun {l} => @hspec l) hF hF.frameMem hF.x29_dynFp hF.inReserve
+    fun u ⟨hu1, hu2, hu3⟩ => hk u hu1 hu2 hu3
 
 /-- **A release in the body** (`FrameInvD.release`): to a live mark, it does not trap. Its
 states keep `sp` but for its end, after `mov sp, x16`. -/
-theorem body_release (hB : BodyFrame c parts before fl after Rs e ra t I stop)
+theorem body_release (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
     (hlink : LinkedAs (fnProg c name parts) fl) {i k : Nat} {lbl : String} {f : Fragment}
     (hparts : parts = pre ++ .release i lbl f :: post)
     (hf : AArch64Asm.Frame.release c.cfg i lbl = .ok f) {v : UInt64}
@@ -1017,20 +1064,22 @@ theorem body_release (hB : BodyFrame c parts before fl after Rs e ra t I stop)
         (before.length + (enter c).prog.length + (bodyProg c pre).length)⟩ := by
   obtain ⟨hp, hcl, hfree⟩ := release_part hf
   have hsp : SpShape f.prog := by rw [(release_ok hf).1]; exact releaseProg_spShape _ _
+  have hfp : FpShape f.prog := by rw [(release_ok hf).1]; exact releaseProg_fpShape _ _
   have hspec := fun [_l : WellFormedLayout f.prog] =>
     FrameInvD.release (e := e) (L := L) (Out := Out) (R := R) (ra := ra) (gh := gh) (t := t) hf hv
-  exact body_fragment hB hlink hparts (fun h => by cases h) hp hsp hcl hfree
-    (fun {l} => @hspec l) hF hF.unwindCells hF.inReserve fun u ⟨hu1, hu2, hu3⟩ => hk u hu1 hu2 hu3
+  exact body_fragment hB hlink hparts (fun h => by cases h) hp hfp hsp hcl hfree
+    (fun {l} => @hspec l) hF hF.frameMem hF.x29_dynFp hF.inReserve
+    fun u ⟨hu1, hu2, hu3⟩ => hk u hu1 hu2 hu3
 
 /-- **A release in the body that traps** (`release_trap`: the value in the mark's slot is below
 `sp`, so it is no live mark): the run stops at its `brk`, a trap of the body, with `sp` as at
 the start. -/
-theorem body_release_trap (hB : BodyFrame c parts before fl after Rs e ra t I stop)
+theorem body_release_trap (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
     (hlink : LinkedAs (fnProg c name parts) fl) {i : Nat} {lbl : String} {f : Fragment}
     (hparts : parts = pre ++ .release i lbl f :: post)
     (hf : AArch64Asm.Frame.release c.cfg i lbl = .ok f) {s : MachineData} {A : BitVec 64}
-    {v : UInt64} {F : Mem 64 → Prop} (ha : SpAligned s) (hcells : UnwindCells c.cfg ra t s)
-    (hr : InReserve c.cfg e t s)
+    {v : UInt64} {F : Mem 64 → Prop} (ha : SpAligned s) (hcells : FrameMem c.cfg R ra t s)
+    (hx29 : s.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec) (hr : InReserve c.cfg e t s)
     (hA : (s.regs.getXReg .X29).toBitVec - .ofNat 64 ((geometry c.cfg).markFromFp i) = A)
     (hm : s.dmem =⋆ Cell v A ⋆ F) (hlt : v.toBitVec.toNat < s.regs.SP.toBitVec.toNat)
     (hQ : ∀ u, OnlyChanges { xregs := [.X16, .X17], nzcv := true } s u →
@@ -1043,14 +1092,16 @@ theorem body_release_trap (hB : BodyFrame c parts before fl after Rs e ra t I st
         (before.length + (enter c).prog.length + (bodyProg c pre).length)⟩ := by
   obtain ⟨hp, hcl, hfree⟩ := release_part hf
   have hsp : SpShape f.prog := by rw [(release_ok hf).1]; exact releaseProg_spShape _ _
+  have hfp : FpShape f.prog := by rw [(release_ok hf).1]; exact releaseProg_fpShape _ _
   have hc : CodeAt f.prog 0 (releaseProg ((geometry c.cfg).markFromFp i) lbl) :=
     (release_ok hf).1 ▸ CodeAt.refl _
-  refine body_trapRun hB hlink hparts (fun h => by cases h) hp hsp hcl hfree
+  refine body_trapRun hB hlink hparts (fun h => by cases h) hp hfp hsp hcl hfree
     (B := OnlyChanges { xregs := [.X16, .X17], nzcv := true } s)
     (jt := relTrapIdx ((geometry c.cfg).markFromFp i))
     (by have := relTrap_brk hc; rwa [Nat.zero_add] at this)
-    (by rw [hparts]; exact DynTrapAt.of_release hf) (fun {l} => ?_) hcells hr
-    (fun _ hu => hu.sp_eq rfl) fun u hu _ => ⟨hu.spAligned rfl ha, hQ u hu⟩
+    (by rw [hparts]; exact DynTrapAt.of_release hf) (fun {l} => ?_) hcells hx29 hr
+    (fun _ hu => hu.sp_eq rfl) (fun _ hu => hu.xreg_eq (r := .X29) (by simp))
+    fun u hu _ => ⟨hu.spAligned rfl ha, hQ u hu⟩
   letI : WellFormedLayout f.prog := l
   have := release_trap (R := Executable.resolver f.prog.toExecutable) hc ha hA hm hlt
   unfold ARun at this
@@ -1069,9 +1120,10 @@ variable {c : CheckedFrameConfig} {parts : List FnPart} {before fl after : Code}
 
 /-- **`FunctionContractD`'s body invariant and stop** meet `BodyFrame`: `BodyInvD` from the unwind
 cells and the reservation (`bodyInvD_of_cells`), and a stop is an exit or a trap. -/
-theorem BodyFrame.D (hd : c.cfg.dynamic = true) {e : Nat} {InBody ValidEntry : Int64 → Prop}
+theorem BodyFrame.D (hd : c.cfg.dynamic = true) {e : Nat} {R : Mem 64 → Prop}
+    {InBody ValidEntry : Int64 → Prop}
     {OwnF : MachineData → Int64 → MachineState → Prop} {Targets : Int64 → Int64 → Prop} :
-    BodyFrame c parts before fl after Rs e ra t
+    BodyFrame c parts before fl after Rs e R ra t
       (BodyInvD c.cfg e ra t (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
         InBody OwnF ValidEntry Targets)
       (fun st => atExitD c.cfg t (fun pc => ∃ j ∈ exits c parts,
@@ -1079,7 +1131,7 @@ theorem BodyFrame.D (hd : c.cfg.dynamic = true) {e : Nat} {InBody ValidEntry : I
             (before.length + (enter c).prog.length + j)) st ∨
         ∃ i, DynTrapAt c parts i ∧ st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
           (before.length + (enter c).prog.length + i)) where
-  inv _ hu _ hr hc hb := bodyInvD_of_cells hd hu hr hc hb
+  inv _ hu _ _ hr hc hb := bodyInvD_of_cells hd hu.1 hr hc hb
   stop _ _ h := by
     rcases h with ⟨⟨j, hj, hpc⟩, -⟩ | ⟨i, hi, hpc⟩
     · exact ⟨j, .inl hj, hpc⟩
@@ -1089,10 +1141,11 @@ theorem BodyFrame.D (hd : c.cfg.dynamic = true) {e : Nat} {InBody ValidEntry : I
 activation has `sp` at the entry's `E`, above the body's `B` (`bodySp_lt`), so it is not within
 the reservation, whatever the return address (a recursive call's return into the body
 included). -/
-theorem BodyFrame.PD (hd : c.cfg.dynamic = true) {e : Nat} {InBody ValidEntry : Int64 → Prop}
+theorem BodyFrame.PD (hd : c.cfg.dynamic = true) {e : Nat} {R : Mem 64 → Prop}
+    {InBody ValidEntry : Int64 → Prop}
     {OwnF : MachineData → Int64 → MachineState → Prop} {Targets : Int64 → Int64 → Prop}
     (hN : 0 < (geometry c.cfg).N) (hroom : (geometry c.cfg).N ≤ t.regs.SP.toBitVec.toNat) :
-    BodyFrame c parts before fl after Rs e ra t
+    BodyFrame c parts before fl after Rs e R ra t
       (BodyInvPD c.cfg e ra t (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
         InBody OwnF ValidEntry Targets)
       (fun st => atExitD c.cfg t (fun pc => ∃ j ∈ exits c parts,
@@ -1101,7 +1154,7 @@ theorem BodyFrame.PD (hd : c.cfg.dynamic = true) {e : Nat} {InBody ValidEntry : 
         Returned ra t.regs.SP.toBitVec st ∨
         ∃ i, DynTrapAt c parts i ∧ st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
           (before.length + (enter c).prog.length + i)) where
-  inv _ hu _ hr hc hb := bodyInvPD_of_cells hd hu hr hc hb
+  inv _ hu _ _ hr hc hb := bodyInvPD_of_cells hd hu.1 hr hc hb
   stop _ hr h := by
     rcases h with ⟨⟨j, hj, hpc⟩, -⟩ | ⟨-, hsp⟩ | ⟨i, hi, hpc⟩
     · exact ⟨j, .inl hj, hpc⟩
@@ -1132,7 +1185,7 @@ locals and `sp` at `C`, when the allocation does not trap and stays within the r
 run reaches the scope's end in `FrameInvD` with the same locals and ghost, `sp` back at `C` and
 the outgoing area at `C` owned, and every register but `x16`, `x17` and the allocation's `dst`
 as at the start. -/
-theorem body_scope (hB : BodyFrame c parts before fl after Rs e ra t I stop)
+theorem body_scope (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
     (hlink : LinkedAs (fnProg c name parts) fl) {i : Nat} {size : DynSize} {dst : XReg}
     {al rl : String} {la : Nat} {fm fa fr : Fragment}
     (hparts : parts = pre ++ .mark i fm :: .dynAlloc size dst al la fa :: .release i rl fr :: post)
@@ -1209,7 +1262,7 @@ theorem body_scope (hB : BodyFrame c parts before fl after Rs e ra t I stop)
 /-- **A scope whose allocation traps**: `mark i`, then an allocation whose size or block would
 wrap (`dynAlloc_trap`) from `sp = C`; the run stops at the allocation's `brk`, a trap of the
 body, with every register but `x16` and `x17`, and `sp`, as at the scope's start. -/
-theorem body_scope_trap (hB : BodyFrame c parts before fl after Rs e ra t I stop)
+theorem body_scope_trap (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
     (hlink : LinkedAs (fnProg c name parts) fl) {i : Nat} {size : DynSize} {dst : XReg}
     {al : String} {la : Nat} {fm fa : Fragment}
     (hparts : parts = pre ++ .mark i fm :: .dynAlloc size dst al la fa :: post)
