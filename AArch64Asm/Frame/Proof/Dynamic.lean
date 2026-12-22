@@ -40,18 +40,16 @@ x86-64's `X86Asm.Frame.Dynamic` on AArch64. Every run is an aligned run (`aligne
 * Marks: `mark_run` (the mark's cell holds `sp`), `release_run` (with the mark `v ≥ sp`,
   `sp := v`; else to the trap), **`release_trap`** (every mark value numerically below `sp`,
   aligned or not, traps with `sp` unchanged: a release never moves `sp` down; only those
-  marks trap, LIFO liveness being a contract matter for step 21.5a), `mark_ok` and
-  `release_ok` (what the builders build). **`mark_dynAlloc_release`**: a mark, an allocation
-  and the release leave `sp` as it was and memory as it was but for the mark's cell
-  (`storeInt` of the old `sp` there), `dst` holding the block.
-* **`FrameInvD`**, the frame invariant with a dynamic area (`sp` anywhere aligned in the
-  callees' reservation below `B`), `FrameInvS.toD` (the body starts with an empty dynamic area)
-  and **`FrameInvD.dynAllocProg`** (the allocation keeps it, `sp` at the target, provided the
-  target stays in the reservation).
+  marks trap, LIFO liveness being a contract matter: `FrameInvD`'s live marks), `mark_ok`
+  and `release_ok` (what the builders build, with the slot's checks: `checkMarkSlot_ok`).
+  **`mark_dynAlloc_release`**: a mark, an allocation and the release leave `sp` as it was and
+  memory as it was but for the mark's cell (`storeInt` of the old `sp` there), `dst` holding the
+  block.
+* The builders: `dynAlloc_ok` (with `dst` none of the registers the body keeps) and `alloca_ok`.
 
-The relation between a mark slot's `x29` offset (`Geometry.markFromFp`) and its address in the
-body area, the ownership split of the live blocks, and the bodies and calls with a dynamic area
-are step 21.5a's.
+The frame invariant of a body with a dynamic area, `FrameInvD` (`AArch64Asm.Frame.DynSpec`), and
+the parts' and calls' theorems over it are step 21.5a's (`AArch64Asm.Frame.Proof.DynFrame`,
+`AArch64Asm.Frame.Proof.DynCall`).
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -1142,7 +1140,7 @@ value `v` numerically below `sp`, aligned or not, it runs to its `brk` (`relTrap
 `sp`, memory and every register but `x16` and `x17` unchanged, so a release never moves `sp`
 down. Only such marks trap: a stale mark at or above `sp` (say an inner mark whose block was
 empty, after an outer release) is accepted, and keeping marks LIFO-live is a contract matter,
-deferred to step 21.5a. -/
+`FrameInvD`'s (step 21.5a). -/
 theorem release_trap {m : Nat} {lbl : String} {A : BitVec 64} {v : UInt64} {F : Mem 64 → Prop}
     (hc : CodeAt p k (releaseProg m lbl)) (ha : SpAligned s)
     (hA : (s.regs.getXReg .X29).toBitVec - .ofNat 64 m = A) (hm : s.dmem =⋆ Cell v A ⋆ F)
@@ -1246,92 +1244,10 @@ theorem mark_dynAlloc_release (m : Nat) (size : DynSize) (kk O : Nat) (lbl lbl' 
   · show (Cell s.regs.SP A ⋆ (Reserve d C ⋆ F)) s4.dmem
     rw [hk4.dmem_eq, hdm3]; exact hm1
 
-/-! ## The frame invariant with a dynamic area -/
-
-/-- **The frame invariant of a dynamic frame** (step 21.4's form): `FrameInvS` except for `sp`,
-which is anywhere, 16-byte aligned, in the callees' reservation below the body's `sp`
-`B = bodySp E` (the dynamic area is `[sp, B)`, the reservation's top). Step 21.5a refines it
-with the ownership split of the live blocks, the active outgoing area and the mark slots. -/
-def FrameInvD (cfg : FrameConfig) (e : Nat) (S R : Mem 64 → Prop) (ra : Int64)
-    (t s : MachineData) : Prop :=
-  let g := geometry cfg
-  let E := t.regs.SP.toBitVec
-  SpAligned t ∧
-  g.N + cfg.realignMax + e ≤ E.toNat ∧
-  e ≤ (g.bodySp E).toNat ∧
-  SpAligned s ∧
-  (g.bodySp E).toNat - e ≤ s.regs.SP.toBitVec.toNat ∧
-  s.regs.SP.toBitVec.toNat ≤ (g.bodySp E).toNat ∧
-  (∀ f, g.fpToCfa = some f → s.regs.X29.toBitVec = below E f) ∧
-  (g.record = false → s.regs.X30.toBitVec = ra.toBitVec ∧ s.regs.X29 = t.regs.X29) ∧
-  (∀ r : CalleeSaved, r ∉ g.saved → s.regs.getXReg r.xreg = t.regs.getXReg r.xreg) ∧
-  (s.dmem =⋆ FrameParts cfg ra t ⋆ g.BodyArea E S ⋆ Reserve e (g.bodySp E) ⋆ R)
-
-/-- **At the start of the body the dynamic area is empty**: `FrameInvS` (`sp = B`) is
-`FrameInvD`, given an aligned `sp` and the reservation below `B`. -/
-theorem FrameInvS.toD {cfg : FrameConfig} {e : Nat} {S R : Mem 64 → Prop} {ra : Int64}
-    {t s : MachineData} (h : FrameInvS cfg e S R ra t s) (hs : SpAligned s)
-    (he : e ≤ ((geometry cfg).bodySp t.regs.SP.toBitVec).toNat) :
-    FrameInvD cfg e S R ra t s := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  exact ⟨h1, h2, he, hs, by rw [h3]; omega, by rw [h3]; omega, h4, h5, h6, h7⟩
+/-! ## The builders -/
 
 theorem CalleeSaved.xreg_ne_x16 (r : CalleeSaved) : r.xreg ≠ .X16 := by cases r <;> decide
 theorem CalleeSaved.xreg_ne_x17 (r : CalleeSaved) : r.xreg ≠ .X17 := by cases r <;> decide
-
-/-- **`FrameInvD` survives what keeps every register but `x16` and `x17`, and memory**, with `sp`
-moved within the reservation and aligned. -/
-theorem FrameInvD.of_kept {cfg : FrameConfig} {e : Nat} {S R : Mem 64 → Prop} {ra : Int64}
-    {t s s' : MachineData} {c : Clobbers} (h : FrameInvD cfg e S R ra t s) (hk : OnlyChanges c s s')
-    (hc : ∀ r ∈ c.xregs, r = .X16 ∨ r = .X17) (ha : SpAligned s')
-    (hlo : ((geometry cfg).bodySp t.regs.SP.toBitVec).toNat - e ≤ s'.regs.SP.toBitVec.toNat)
-    (hhi : s'.regs.SP.toBitVec.toNat ≤ ((geometry cfg).bodySp t.regs.SP.toBitVec).toNat) :
-    FrameInvD cfg e S R ra t s' := by
-  obtain ⟨h1, h2, h3, -, -, -, h7, h8, h9, h10⟩ := h
-  have hx : ∀ r, r ≠ .X16 → r ≠ .X17 → s'.regs.getXReg r = s.regs.getXReg r :=
-    fun r h16 h17 => hk.xreg_eq fun hm => by rcases hc r hm with rfl | rfl <;> contradiction
-  have h29 : s'.regs.X29 = s.regs.X29 := hx .X29 (by decide) (by decide)
-  have h30 : s'.regs.X30 = s.regs.X30 := hx .X30 (by decide) (by decide)
-  refine ⟨h1, h2, h3, ha, hlo, hhi, fun f hf => by rw [h29]; exact h7 f hf,
-    fun hr => by rw [h29, h30]; exact h8 hr, fun r hr => ?_, by rw [hk.dmem_eq]; exact h10⟩
-  rw [hx _ r.xreg_ne_x16 r.xreg_ne_x17]
-  exact h9 r hr
-
-/-- **`dynAlloc` in a dynamic frame** (`FrameInvD.dynAllocProg`): from `FrameInvD` with
-`sp = C`, size `N` (`N ≤ C`, `O ≤ D`), the allocation sequence keeps `FrameInvD` (the same body
-contents `S` and rest `R`; `x29`, `x30` and the callee-saved registers unchanged), with `sp` at
-the target, provided the target is still in the callees' reservation. -/
-theorem FrameInvD.dynAllocProg (cfg : FrameConfig) (e : Nat) (S R : Mem 64 → Prop) (ra : Int64)
-    (t : MachineData) (size : DynSize) (kk O : Nat) (lbl : String)
-    [WellFormedLayout (dynAllocProg size kk O lbl)] (C N : BitVec 64) (hkk4 : 4 ≤ kk)
-    (hkk : kk < 64) (hO16 : O % 16 = 0) (hN : N.toNat ≤ C.toNat)
-    (hA : O ≤ (dynBlock C N kk).toNat)
-    (hTd : ((geometry cfg).bodySp t.regs.SP.toBitVec).toNat - e ≤ (dynTarget C N kk O).toNat) :
-    Kraken.FragmentSpec alignedStep (AArch64Asm.Frame.dynAllocProg size kk O lbl)
-      (fun s => FrameInvD cfg e S R ra t s ∧ s.regs.SP.toBitVec = C ∧ size.value s.regs = N)
-      (fun s s' => FrameInvD cfg e S R ra t s' ∧ s'.regs.SP.toBitVec = dynTarget C N kk O ∧
-        OnlyChanges dynAllocClobbers s s') := by
-  refine fragmentSpec_of_run fun s ⟨hD, hC, hNv⟩ => ?_
-  have hD' := hD
-  obtain ⟨-, -, he, ha, hlo, hhi, -, -, -, hm⟩ := hD'
-  generalize hB : (geometry cfg).bodySp t.regs.SP.toBitVec = B at *
-  have hT := dynTarget_toNat C N kk O hA
-  have hBl := dynBlock_le C N kk hN
-  have hT16 := dynTarget_aligned C N hkk4 hkk hO16
-  have hC16 : C.toNat % 16 = 0 := by rw [← hC]; exact ha
-  rw [hC] at hlo hhi
-  have hm' : s.dmem =⋆ Reserve e B ⋆ (FrameParts cfg ra t ⋆
-      (geometry cfg).BodyArea t.regs.SP.toBitVec S ⋆ R) := by
-    rw [← hB]; rw [← hB] at hm; ecancel
-  subst hC hNv
-  refine dynAllocProg_run hkk4 hkk hO16 (CodeAt.refl _) ha hN hA
-    (readable_probes hm' (by rw [reserve_lo he]; omega) (by omega)
-      (by rw [reserve_lo he]; omega) (by rw [reserve_lo he]; have := B.isLt; omega) (by omega))
-    fun s' hk ha' hsp => .done _ ⟨by simp, ?_, hsp, hk⟩
-  refine hD.of_kept hk (fun r hr => by simpa [dynAllocClobbers] using hr) ha' ?_ ?_ <;>
-    rw [hsp, hB] <;> omega
-
-/-! ## The builders -/
 
 theorem keepsSpB_movInto (r : XReg) (n : Nat) : keepsSpB (movInto r n) = true := by
   simp [movInto, keepsSpB, Adjust.movParts, Directive.keepsSp, Operation.writesSp, Emit.ins]
@@ -1354,12 +1270,14 @@ theorem dynCheck_noSp (size : DynSize) (kk O : Nat) (lbl : String) :
   simp [hp, ho, Directive.keepsSp, Operation.writesSp, Emit.ins, trapInstr, RegOrSp.isSp, xs]
 
 /-- **What `Frame.dynAlloc` builds**: the allocation sequence at alignment `2^(max 4 la)` with
-the padded outgoing area, then the result; its clobbers `dynClobbers dst`; and what it checked. -/
+the padded outgoing area, then the result; its clobbers `dynClobbers dst`; and what it checked,
+`dst` none of the registers the body keeps (`FnPart.keeps`) among them. -/
 theorem dynAlloc_ok {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : String}
     {la : Nat} {f : Fragment} (h : dynAlloc cfg size dst lbl la = .ok f) :
     f.prog = dynAllocProg size (max 4 la) cfg.outPad lbl ++ dynResult cfg.outPad dst ∧
       f.clobbers = dynClobbers dst ∧ cfg.dynamic = true ∧ size.ok ∧ la ≤ maxDynLog2Align ∧
-      dst ≠ .X16 ∧ dst ≠ .X17 ∧ dst ≠ .X18 := by
+      dst ≠ .X16 ∧ dst ≠ .X17 ∧ dst ≠ .X18 ∧ cfg.layoutValid = true ∧
+      ∀ x ∈ FnPart.keeps (geometry cfg), x.1 ≠ dst := by
   unfold dynAlloc checkDynamic at h
   cases hdyn : cfg.dynamic <;>
     simp only [hdyn, bind, Except.bind, throw, throwThe, MonadExceptOf.throw,
@@ -1371,6 +1289,11 @@ theorem dynAlloc_ok {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : Str
   | some x => obtain ⟨_, _⟩ := x; simp only [hk, reduceCtorEq] at h
   | none =>
     simp only [hk] at h
+    have hkeep : ∀ x ∈ FnPart.keeps (geometry cfg), x.1 ≠ dst := fun x hx he => by
+      have := List.find?_eq_none.mp hk x hx
+      rw [he] at this
+      cases dst <;> exact absurd this (by decide)
+    have hlv : cfg.layoutValid = true := by simp [FrameConfig.layoutValid, hcl]
     simp only [Bool.or_eq_false_iff] at h16
     obtain ⟨⟨h16, h17⟩, h18⟩ := h16
     have hne : ∀ r : XReg, (dst == r) = false → dst ≠ r := fun r hb he => by
@@ -1382,13 +1305,14 @@ theorem dynAlloc_ok {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : Str
           dynResult (geometry cfg).outPad dst, clobbers := dynClobbers dst } →
         f.prog = dynAllocProg size (max 4 la) cfg.outPad lbl ++ dynResult cfg.outPad dst ∧
           f.clobbers = dynClobbers dst ∧ true = true ∧ size.ok ∧ la ≤ maxDynLog2Align ∧
-          dst ≠ .X16 ∧ dst ≠ .X17 ∧ dst ≠ .X18 := by
+          dst ≠ .X16 ∧ dst ≠ .X17 ∧ dst ≠ .X18 ∧ cfg.layoutValid = true ∧
+          ∀ x ∈ FnPart.keeps (geometry cfg), x.1 ≠ dst := by
       intro f' hsz hf hf'
       by_cases hla : la > maxDynLog2Align
       · simp only [hla, ↓reduceIte, reduceCtorEq] at hf
       · simp only [hla, ↓reduceIte, Except.ok.injEq] at hf
         subst hf hf'
-        exact ⟨rfl, rfl, rfl, hsz, by omega, hne _ h16, hne _ h17, hne _ h18⟩
+        exact ⟨rfl, rfl, rfl, hsz, by omega, hne _ h16, hne _ h17, hne _ h18, hlv, hkeep⟩
     cases size with
     | reg r =>
       cases hr : (r == .X16 || r == .X17) <;> simp only [hr, ↓reduceIte, reduceCtorEq] at h
@@ -1445,19 +1369,59 @@ theorem dynAlloc_spec {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : S
   · show (s2.regs.getXReg dst).toBitVec = _
     rw [hd2, hsp1, dynTarget, BitVec.sub_add_cancel]
 
+/-- **What `checkMarkSlot` checked**: a dynamic frame with a valid layout and no `alloca`, and
+slot `i` one of its slots, of at least 8 bytes, not an outgoing-argument slot. -/
+theorem checkMarkSlot_ok {cfg : FrameConfig} {i : Nat} {u : Unit}
+    (h : checkMarkSlot cfg i = .ok u) :
+    cfg.dynamic = true ∧ cfg.layoutValid = true ∧ cfg.alloca = false ∧ i < cfg.slots.length ∧
+      8 ≤ (VerifiedAsm.Frame.slotAt cfg.slots i).size ∧
+      (VerifiedAsm.Frame.slotAt cfg.slots i).purpose ≠
+        VerifiedAsm.Frame.SlotPurpose.outgoingArgs := by
+  unfold checkMarkSlot checkDynamic at h
+  cases hdyn : cfg.dynamic <;>
+    simp only [hdyn, bind, Except.bind, throw, throwThe, MonadExceptOf.throw,
+      pure, Except.pure, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at h
+  cases hcl : cfg.checkLayout <;> simp only [hcl, reduceCtorEq] at h
+  have hlv : cfg.layoutValid = true := by simp [FrameConfig.layoutValid, hcl]
+  cases hal : cfg.alloca <;> simp only [hal, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at h
+  by_cases hi : i < cfg.slots.length <;>
+    simp [hi] at h
+  by_cases h8 : 8 ≤ (VerifiedAsm.Frame.slotAt cfg.slots i).size <;>
+    simp [h8] at h
+  by_cases h3 : 3 ≤ (VerifiedAsm.Frame.slotAt cfg.slots i).log2Align <;>
+    simp [h3] at h
+  refine ⟨rfl, hlv, rfl, hi, h8, fun hp => ?_⟩
+  simp [hp] at h
+
+/-- **What `Frame.mark` builds**: the mark program for slot `i`'s offset below `x29`, its
+clobbers, and the slot's checks (`checkMarkSlot_ok`). -/
 theorem mark_ok {cfg : FrameConfig} {i : Nat} {f : Fragment} (h : mark cfg i = .ok f) :
-    f.prog = markProg ((geometry cfg).markFromFp i) ∧ f.clobbers = markClobbers := by
+    f.prog = markProg ((geometry cfg).markFromFp i) ∧ f.clobbers = markClobbers ∧
+      checkMarkSlot cfg i = .ok () := by
   unfold mark at h
   cases hc : checkMarkSlot cfg i <;>
     simp only [hc, bind, Except.bind, pure, Except.pure, reduceCtorEq, Except.ok.injEq] at h
-  subst h; exact ⟨rfl, rfl⟩
+  subst h; exact ⟨rfl, rfl, rfl⟩
 
+/-- **What `Frame.release` builds**: the release program for slot `i`'s offset below `x29`, its
+clobbers, and the slot's checks (`checkMarkSlot_ok`). -/
 theorem release_ok {cfg : FrameConfig} {i : Nat} {lbl : String} {f : Fragment}
     (h : release cfg i lbl = .ok f) :
-    f.prog = releaseProg ((geometry cfg).markFromFp i) lbl ∧ f.clobbers = releaseClobbers := by
+    f.prog = releaseProg ((geometry cfg).markFromFp i) lbl ∧ f.clobbers = releaseClobbers ∧
+      checkMarkSlot cfg i = .ok () := by
   unfold release at h
   cases hc : checkMarkSlot cfg i <;>
     simp only [hc, bind, Except.bind, pure, Except.pure, reduceCtorEq, Except.ok.injEq] at h
-  subst h; exact ⟨rfl, rfl⟩
+  subst h; exact ⟨rfl, rfl, rfl⟩
+
+/-- **What `Frame.alloca` builds**: `Frame.dynAlloc`'s fragment, in a frame with `alloca`. -/
+theorem alloca_ok {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : String}
+    {la : Nat} {f : Fragment} (h : alloca cfg size dst lbl la = .ok f) :
+    cfg.alloca = true ∧ dynAlloc cfg size dst lbl la = .ok f := by
+  unfold alloca at h
+  cases hal : cfg.alloca
+  · simp [hal, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+  · simp only [hal, ↓reduceIte] at h
+    exact ⟨rfl, h⟩
 
 end AArch64Asm.Frame

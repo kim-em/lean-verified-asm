@@ -119,10 +119,9 @@ theorem recParts_function : ∃ items, Frame.function recCfg.cfg recName recPart
   have h0 := recParts_problem recPart₀ (by simp [recParts])
   have h1 := recParts_problem recPart₁ (by simp [recParts])
   have h2 := recParts_problem recPart₂ (by simp [recParts])
-  simp only [FnPart.Ctx.of] at h0 h1 h2
   obtain ⟨c, hc⟩ : ∃ c, recCfg.cfg.checked = .ok c := ⟨_, rfl⟩
   simp only [Frame.function, hc]
-  generalize FnPart.bodyLabels recParts = D at h0 h1 h2 ⊢
+  generalize FnPart.Ctx.of recCfg.cfg recName recParts = cx at h0 h1 h2 ⊢
   simp only [recParts, List.forIn_cons, List.forIn_nil, h0, h1, h2]
   exact ⟨_, rfl⟩
 

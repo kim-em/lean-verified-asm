@@ -119,8 +119,8 @@ theorem exitsFrom_mem (c : CheckedFrameConfig) (parts : List FnPart) : ∀ {k j 
       · exact .inl (by simp [h, Nat.add_assoc])
       · exact .inr ⟨f ++ pre, post, by simp [he], by simp [hj, Nat.add_assoc]⟩
     cases p with
-    | code f => exact step f.prog rfl h
-    | dispatch f _ => exact step f.prog rfl h
+    | code f | dispatch f _ | dynAlloc _ _ _ _ f | alloca _ _ _ _ f | mark _ f | release _ _ f =>
+      exact step f.prog rfl h
     | earlyReturn =>
       simp only [exitsFrom, List.mem_cons] at h
       rcases h with rfl | h

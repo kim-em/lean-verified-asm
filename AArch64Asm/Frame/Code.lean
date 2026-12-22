@@ -15,7 +15,8 @@ public import Std.Data.HashSet
 # AArch64 prologue, epilogue and CFI
 
 The code `Frame.enter` and `Frame.leave` emit for a checked `FrameConfig`, with its CFI, and
-`Frame.function`, which wraps a body in them. Every emitter reads only the frame's `Geometry`
+the checks of a body's directives; `Frame.function` (`AArch64Asm.Frame.Function`) wraps a body
+in them. Every emitter reads only the frame's `Geometry`
 (`AArch64Asm.Frame.Layout`): the steps that move `sp` or set `x29` (`Geometry.prologue`,
 `Geometry.epilogue`) with their operands, the CFA after each (`cfaAt`, `cfaLeaveAt`), the
 record's place (`recordFromE`), the saved registers' slots (`saveSlots`, at `storeDepth`) and the
@@ -66,8 +67,9 @@ frame pointer is forced, so the CFA is on `x29`) the pages are a loop. The loop'
 label (`Frame.enter`'s `lbl`; `Frame.function` uses `probeLabel name`), so the code does not
 depend on instruction sizes.
 
-**`Frame.function`.** A body is a list of `FnPart`s: code fragments, and `earlyReturn`s, which
-`Frame.function` replaces by `epilogue c (last := false)`. `FnPart.ok` is the body's
+**`Frame.function`.** A body is a list of `FnPart`s: code fragments, `earlyReturn`s, which
+`Frame.function` replaces by `epilogue c (last := false)`, and the dynamic area's parts
+(`AArch64Asm.Frame.Function`), the only ones that may write `sp`. `FnPart.ok` is the body's
 control-flow obligation, which `Frame.function` checks: every direct branch (`b`, `b.cond`,
 `cbz`/`cbnz`, `tbz`/`tbnz`) targets exactly a `.L` local label defined in the body (not a
 label with an addend, not a literal or `.`-relative displacement, and no other kind of name,
@@ -873,37 +875,12 @@ def ofInstr : Instr → Writes
 
 end Writes
 
-/-! ## Functions -/
+/-! ## The body's checks
 
-/-- A part of a function body: code, or an early return (`Frame.function` puts the epilogue
-there). Besides what `FnPart.ok` checks, the body must not overwrite the frame record or the
-saved registers' slots (`Geometry.recordFromE`, `saveSlots`), which the row says hold the
-caller's values and the epilogue reloads; and every call must enter a valid callee, at a
-function's entry: for a direct `bl` to a name defined outside the function, and for every `blr`
-and TLS descriptor call (`BLR_tlsdesc`), whose target is a register. These are semantic
-obligations of the body, stated in milestone 17, step 17.5's contracts. (`FnPart.ok` refuses a
-`bl` to a label of this function other than its entry, and one whose target is not exactly a
-label.) -/
-inductive FnPart where
-  | code (f : Fragment)
-  | earlyReturn
-  /-- A code part whose register branches `br` reach the labels `targets`, each a `.L` label
-  defined in the body (a jump table's dispatch, `Jump.tablePart`); its other directives are
-  checked as a code part's. -/
-  | dispatch (f : Fragment) (targets : List Kraken.Label)
+What `Frame.function` (`AArch64Asm.Frame.Function`) checks of each directive of a body's code
+parts. -/
 
 namespace FnPart
-
-/-- The labels a part defines. -/
-def labels : FnPart → List Kraken.Label
-  | .code f | .dispatch f _ => f.prog.filterMap fun | .label l => some l | _ => none
-  | .earlyReturn => []
-
-/-- The labels the body's `br`s may reach: the declared targets of its `dispatch` parts. -/
-def brTargets : List FnPart → List Kraken.Label
-  | [] => []
-  | .dispatch _ ts :: ps => ts ++ brTargets ps
-  | _ :: ps => brTargets ps
 
 /-- The direct branch target of an instruction (`b`, `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`),
 if it is one. -/
@@ -943,12 +920,18 @@ def keeps (g : Geometry) : List (XReg × String) :=
   rowRegs.filter fun (r, _) => !may.contains r
 
 /-- What the checks of a body read: the configuration's `leaf`, the registers the body must
-leave as they are (`keeps`), the function's entry symbol, and the labels the body defines. -/
+leave as they are (`keeps`), the function's entry symbol, the labels the body defines that its
+branches may target (`defs`: the code parts'), the configuration itself (a dynamic-area part's
+fragment must be the one its builder makes for it), and the labels the dynamic-area parts
+define (`dynDefs`, with repetitions: each must be defined once, and none may be a branch
+target). -/
 structure Ctx where
   leaf : Bool
   keep : List (XReg × String)
   entry : Kraken.Label
   defs : Std.HashSet Kraken.Label
+  cfg : FrameConfig
+  dynDefs : List Kraken.Label
 
 /-- Why a direct call `bl t` breaks the body's obligations: its target must be exactly a label
 (no addend, literal or `.`-relative displacement), and not one this function defines, except
@@ -1006,73 +989,7 @@ def directiveProblem (cx : Ctx) (br : Bool := false) : Kraken.AArch64.Directive 
       | some _ =>
         some s!"a branch whose target is not exactly a label of the body: {Print.directive d}"
 
-/-- The first problem of a part, if any: a directive's (`directiveProblem`), or CFI. A code part
-carries no CFI directive: the frame code's rows are the whole function's, so the row at every
-`earlyReturn` and at the final epilogue is the body's row `Geometry` predicts, which the
-generated epilogue starts from. (Body CFI that changed the row, such as
-`.cfi_def_cfa_register 29` after copying `sp` to `x29` in a frame without a frame pointer, would
-leave the epilogue's rules wrong: its reload of `x29` would then move the CFA.) -/
-def problem? (cx : Ctx) : FnPart → Option String
-  | .code f => match f.prog.findSome? (directiveProblem cx), f.cfi with
-    | some e, _ => some e
-    | none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
-    | none, [] => none
-  | .earlyReturn => none
-  | .dispatch f ts =>
-    if ts.isEmpty then some "a dispatch part with no targets"
-    else match ts.findSome? (targetProblem cx "a dispatch target"),
-        f.prog.findSome? (directiveProblem cx (br := true)), f.cfi with
-    | some e, _, _ | none, some e, _ => some e
-    | none, none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
-    | none, none, [] => none
-
-/-- The labels a body defines. -/
-def bodyLabels (parts : List FnPart) : Std.HashSet Kraken.Label :=
-  parts.foldl (fun s p => p.labels.foldl (·.insert ·) s) {}
-
-/-- The context of a body `parts` of the function `entry` in a frame `cfg`. -/
-def Ctx.of (cfg : FrameConfig) (entry : Kraken.Label) (parts : List FnPart) : Ctx :=
-  { leaf := cfg.leaf, keep := keeps (geometry cfg), entry, defs := bodyLabels parts }
-
-/-- **The body's syntactic obligations** (section 2 of the milestone-17 plan, and the unwind
-row) of the function `entry`: no part of `parts` has a problem (`problem?`) in the context
-`Ctx.of cfg entry parts` (the labels of all of `parts` as the branch targets, `keeps (geometry
-cfg)` as the registers to keep). -/
-def ok (cfg : FrameConfig) (entry : Kraken.Label) (parts : List FnPart) : Bool :=
-  let cx := Ctx.of cfg entry parts
-  parts.all fun p => (p.problem? cx).isNone
-
 end FnPart
-
-/-- A whole function as program items: `name:`, `.cfi_startproc`, the prologue, the body (each
-`earlyReturn` replaced by `epilogue c (last := false)`), the final epilogue and `ret`,
-`.cfi_endproc`. With a stack protector, the prologue is followed by the canary store and each
-epilogue is preceded by the canary check with its failure call (`Geometry.canaryStore`,
-`Geometry.exitFrag`), the `k`-th skipping to `okLabel name k`. The configuration must pass
-`FrameConfig.check`, and the body its control-flow obligations (`FnPart.ok`). -/
-def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
-    Except String (List Item) := do
-  let _ ← cfg.checked
-  -- One geometry, and one early epilogue, for the whole function; the parts are flattened
-  -- into items in one pass.
-  let g := geometry cfg
-  let cx : FnPart.Ctx :=
-    { leaf := cfg.leaf, keep := FnPart.keeps g, entry := name, defs := FnPart.bodyLabels parts }
-  for p in parts do
-    if let some e := p.problem? cx then throw s!"Frame.function {name}: {e}"
-  if isProbeName name then
-    throw s!"Frame.function {name}: the prefix {probePrefix} is reserved for the prologue's \
-      probe loop"
-  if isOkName name then
-    throw s!"Frame.function {name}: the prefix {okPrefix} is reserved for the stack \
-      protector's checks"
-  let (body, n) := parts.foldl (init := ((#[] : Array Item), 0)) fun (acc, n) p => match p with
-    | .code f | .dispatch f _ => (f.items.foldl Array.push acc, n)
-    | .earlyReturn =>
-      ((g.exitFrag (okLabel name n) (last := false)).items.foldl Array.push acc, n + 1)
-  return [Item.kraken (A := aarch64) (.label name), .cfi .startproc] ++
-    (g.enter (probeLabel name)).items ++ g.canaryStore.items ++
-    body.toList ++ (g.exitFrag (okLabel name n)).items ++ [.cfi .endproc]
 
 end Frame
 

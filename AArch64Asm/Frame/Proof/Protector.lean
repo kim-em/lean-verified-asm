@@ -104,14 +104,18 @@ def earlyCount (parts : List FnPart) : Nat := parts.countP (· matches .earlyRet
 a protected exit (`protExit`, skipping to `okLabel name n`) for the `n`-th `earlyReturn`. -/
 def bodyProgSP (c : CheckedFrameConfig) (name : String) : Nat → List FnPart → Code
   | _, [] => []
-  | n, .code f :: ps | n, .dispatch f _ :: ps => f.prog ++ bodyProgSP c name n ps
+  | n, .code f :: ps | n, .dispatch f _ :: ps | n, .dynAlloc _ _ _ _ f :: ps
+  | n, .alloca _ _ _ _ f :: ps | n, .mark _ f :: ps | n, .release _ _ f :: ps =>
+    f.prog ++ bodyProgSP c name n ps
   | n, .earlyReturn :: ps => protExit c (okLabel name n) ++ bodyProgSP c name (n + 1) ps
 
 /-- The indices in `bodyProgSP c name n parts`, from `k`, where a protected exit starts: each
 `earlyReturn`'s, then the final one's, at the end. -/
 def exitsFromSP (c : CheckedFrameConfig) (name : String) : Nat → Nat → List FnPart → List Nat
   | _, k, [] => [k]
-  | n, k, .code f :: ps | n, k, .dispatch f _ :: ps => exitsFromSP c name n (k + f.prog.length) ps
+  | n, k, .code f :: ps | n, k, .dispatch f _ :: ps | n, k, .dynAlloc _ _ _ _ f :: ps
+  | n, k, .alloca _ _ _ _ f :: ps | n, k, .mark _ f :: ps | n, k, .release _ _ f :: ps =>
+    exitsFromSP c name n (k + f.prog.length) ps
   | n, k, .earlyReturn :: ps =>
     k :: exitsFromSP c name (n + 1) (k + (protExit c (okLabel name n)).length) ps
 
@@ -131,7 +135,9 @@ part's, and for the `n`-th `earlyReturn` the early protected exit
 `Geometry.exitFrag (okLabel name n) (last := false)`. -/
 def bodyFragsSP (c : CheckedFrameConfig) (name : String) : Nat → List FnPart → List Fragment
   | _, [] => []
-  | n, .code f :: ps | n, .dispatch f _ :: ps => f :: bodyFragsSP c name n ps
+  | n, .code f :: ps | n, .dispatch f _ :: ps | n, .dynAlloc _ _ _ _ f :: ps
+  | n, .alloca _ _ _ _ f :: ps | n, .mark _ f :: ps | n, .release _ _ f :: ps =>
+    f :: bodyFragsSP c name n ps
   | n, .earlyReturn :: ps =>
     (geometry c.cfg).exitFrag (okLabel name n) false :: bodyFragsSP c name (n + 1) ps
 
@@ -161,7 +167,8 @@ theorem exitFrag_prog (c : CheckedFrameConfig) (ok : Kraken.Label) (last : Bool)
 theorem bodyFragsSP_prog (c : CheckedFrameConfig) (name : String) :
     ∀ n parts, (bodyFragsSP c name n parts).flatMap (·.prog) = bodyProgSP c name n parts
   | _, [] => rfl
-  | n, .code f :: ps | n, .dispatch f _ :: ps => by
+  | n, .code f :: ps | n, .dispatch f _ :: ps | n, .dynAlloc _ _ _ _ f :: ps
+  | n, .alloca _ _ _ _ f :: ps | n, .mark _ f :: ps | n, .release _ _ f :: ps => by
     simp only [bodyFragsSP, List.flatMap_cons, bodyFragsSP_prog c name n ps, bodyProgSP]
   | n, .earlyReturn :: ps => by
     simp only [bodyFragsSP, List.flatMap_cons, bodyFragsSP_prog c name (n + 1) ps, bodyProgSP,
@@ -719,8 +726,8 @@ theorem exitsFromSP_mem (c : CheckedFrameConfig) (name : String) (parts : List F
       · exact .inl (by simp [h, Nat.add_assoc])
       · exact .inr ⟨f ++ pre, post, ok, by simp [he], by simp [hj, Nat.add_assoc]⟩
     cases p with
-    | code f => exact step f.prog n rfl h
-    | dispatch f _ => exact step f.prog n rfl h
+    | code f | dispatch f _ | dynAlloc _ _ _ _ f | alloca _ _ _ _ f | mark _ f | release _ _ f =>
+      exact step f.prog n rfl h
     | earlyReturn =>
       simp only [exitsFromSP, List.mem_cons] at h
       rcases h with rfl | h

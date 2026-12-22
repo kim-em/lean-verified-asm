@@ -6,7 +6,7 @@ module
 
 public import Kraken.AArch64.AAPCS64
 public import Kraken.AArch64.Sep
-public import AArch64Asm.Frame.Code
+public import AArch64Asm.Frame.Function
 public import AArch64Asm.Call.Varargs
 public import AArch64Asm.Link.Lowering
 public import AArch64Asm.Guarded
@@ -562,18 +562,22 @@ theorem LeaveContract.preservesMem {c : CheckedFrameConfig} (h : LeaveContract c
 
 /-! ## The whole function -/
 
-/-- A function body as code: each `code` part's directives, and for each `earlyReturn` the
-early epilogue `Frame.function` puts there (`epilogue c (last := false)`, with its `ret`). -/
+/-- A function body as code: each other part's fragment's directives (`code`, `dispatch` and
+the dynamic-area parts), and for each `earlyReturn` the early epilogue `Frame.function` puts
+there (`epilogue c (last := false)`, with its `ret`). -/
 def bodyProg (c : CheckedFrameConfig) : List FnPart → Code
   | [] => []
-  | .code f :: ps | .dispatch f _ :: ps => f.prog ++ bodyProg c ps
+  | .code f :: ps | .dispatch f _ :: ps | .dynAlloc _ _ _ _ f :: ps
+  | .alloca _ _ _ _ f :: ps | .mark _ f :: ps | .release _ _ f :: ps => f.prog ++ bodyProg c ps
   | .earlyReturn :: ps => (epilogue c (last := false)).prog ++ bodyProg c ps
 
 /-- The indices in `bodyProg c parts`, from `k`, where an epilogue starts: each
 `earlyReturn`'s, then the final one's, at the end. -/
 def exitsFrom (c : CheckedFrameConfig) : Nat → List FnPart → List Nat
   | k, [] => [k]
-  | k, .code f :: ps | k, .dispatch f _ :: ps => exitsFrom c (k + f.prog.length) ps
+  | k, .code f :: ps | k, .dispatch f _ :: ps | k, .dynAlloc _ _ _ _ f :: ps
+  | k, .alloca _ _ _ _ f :: ps | k, .mark _ f :: ps | k, .release _ _ f :: ps =>
+    exitsFrom c (k + f.prog.length) ps
   | k, .earlyReturn :: ps => k :: exitsFrom c (k + (epilogue c (last := false)).prog.length) ps
 
 /-- The indices in `bodyProg c parts` where an epilogue starts. -/
@@ -590,7 +594,8 @@ label at the end of one part has the address of the next part's first instructio
 any directive of a part would let an adjacent part's `br` use its targets. -/
 def dispatchBrsFrom (c : CheckedFrameConfig) : Nat → List FnPart → List (Nat × List Kraken.Label)
   | _, [] => []
-  | k, .code f :: ps => dispatchBrsFrom c (k + f.prog.length) ps
+  | k, .code f :: ps | k, .dynAlloc _ _ _ _ f :: ps | k, .alloca _ _ _ _ f :: ps
+  | k, .mark _ f :: ps | k, .release _ _ f :: ps => dispatchBrsFrom c (k + f.prog.length) ps
   | k, .dispatch f ts :: ps =>
     (f.prog.zipIdx.filterMap fun (d, j) => if isBrDir d then some (k + j, ts) else none) ++
       dispatchBrsFrom c (k + f.prog.length) ps
@@ -610,7 +615,8 @@ def fnProg (c : CheckedFrameConfig) (name : String) (parts : List FnPart) : Code
 /-- A body part's fragment, with its CFI (a part `Frame.function` accepts has none), and for an
 `earlyReturn` the early epilogue `early`. -/
 def FnPart.frag (early : Fragment) : FnPart → Fragment
-  | .code f | .dispatch f _ => f
+  | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
+  | .release _ _ f => f
   | .earlyReturn => early
 
 /-- A function body's fragments, with their CFI: each part's (`FnPart.frag`), the early
@@ -633,7 +639,8 @@ def fnFrag (c : CheckedFrameConfig) (parts : List FnPart)
 theorem bodyFrags_prog (c : CheckedFrameConfig) :
     ∀ parts, (bodyFrags c parts).flatMap (·.prog) = bodyProg c parts
   | [] => rfl
-  | .code f :: ps | .dispatch f _ :: ps | .earlyReturn :: ps => by
+  | .code f :: ps | .dispatch f _ :: ps | .earlyReturn :: ps | .dynAlloc _ _ _ _ f :: ps
+  | .alloca _ _ _ _ f :: ps | .mark _ f :: ps | .release _ _ f :: ps => by
     have ih := bodyFrags_prog c ps
     simp only [bodyFrags, List.map_cons, List.flatMap_cons] at ih ⊢
     rw [ih]; rfl

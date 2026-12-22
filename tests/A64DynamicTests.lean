@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import AArch64Asm.Frame.Dynamic
+import AArch64Asm.Frame.Function
 import AArch64Asm.Interface
 import A64AgreeParts
 
@@ -25,6 +25,12 @@ the code down and run it.
   `dynProbeAddrs`, writes nothing and changes nothing outside its clobbers; when `C − N` or the
   descent would wrap it reaches its `brk` with `sp` unchanged; a mark, an allocation and the
   release leave `sp` where it was; a release of a mark below `sp` reaches its `brk`.
+* The dynamic-area parts of a function body (step 21.5a): `Frame.function` accepts the
+  builders' fragments (`FnPart.dynAllocOf`, `allocaOf`, `markOf`, `releaseOf`) and refuses a
+  part whose code, clobbers, CFI or labels are not the builder's, or that a code part branches
+  into; a dynamic frame's epilogue starts `mov sp, x29`; the function passes `AArch64Asm.check`
+  under every code model; and a run of the prologue, a body that marks, allocates twice and
+  releases once, and the epilogue returns with `sp`, `x29` and `x30` the caller's.
 -/
 
 open Kraken.AArch64 VerifiedAsm AArch64Asm AArch64Asm.Frame
@@ -306,5 +312,108 @@ def releaseFrom (cfg : FrameConfig) (i C v : Nat) (stop : Nat → Nat) :
   match releaseFrom cfg 0 C0 v fun _ => idx with
   | .ok (s', _, ws) => s'.regs.SP.toNat == C0 && ws.isEmpty
   | .error _ => false
+
+/-! ## The dynamic-area parts in a function body (step 21.5a) -/
+
+/-- `FnPart.code` of one instruction. -/
+def ins {w} (op : Operation w) : FnPart := .code { prog := [Emit.ins op] }
+
+/-- A body: mark slot 0, allocate `x0` bytes into `x1`, store `x0` at the block, release the
+mark, then an allocation that is never released (the epilogue frees it). -/
+def body (cfg : FrameConfig) : Except String (List FnPart) := do
+  return [← FnPart.markOf cfg 0, ← FnPart.dynAllocOf cfg (.reg .X0) .X1 ".La",
+    ins (.STR (.low (.reg .X0) .W64)
+      { base := .low (.reg .X1) .W64, off := .imm { imm := .int64 0, index := none } }),
+    ← FnPart.releaseOf cfg 0 ".Lr",
+    ← FnPart.dynAllocOf cfg (.imm 5000) .X2 ".Lb"]
+
+def accepted (cfg : FrameConfig) (parts : Except String (List FnPart)) : Bool :=
+  match parts with
+  | .ok ps => ((Frame.function cfg "f" ps) matches .ok _)
+  | .error _ => false
+
+def refusedFn (cfg : FrameConfig) (parts : Except String (List FnPart)) : Bool :=
+  match parts with
+  | .ok ps => ((Frame.function cfg "f" ps) matches .error _)
+  | .error _ => false
+
+#guard accepted dyn (body dyn) && accepted dynBig (body dynBig)
+#guard accepted { dyn with alloca := true } do
+  return [← FnPart.allocaOf { dyn with alloca := true } (.reg .X0) .X1 ".La"]
+-- A dynamic part in a frame without a dynamic area; the fragment of another frame (a different
+-- outgoing area), or of another label prefix; an `alloca` part without `FrameConfig.alloca`.
+#guard refusedFn { slots := dyn.slots.filter (·.purpose != .outgoingArgs) } (body dyn)
+#guard refusedFn dyn (body dynBig)
+#guard refusedFn dyn do
+  let a ← dynAlloc dyn (.reg .X0) .X1 ".La"
+  return [.dynAlloc (.reg .X0) .X1 ".Lother" 4 a]
+#guard refusedFn dyn do
+  let a ← dynAlloc { dyn with alloca := true } (.reg .X0) .X1 ".La"
+  return [.alloca (.reg .X0) .X1 ".La" 4 a]
+-- Other clobbers; a CFI directive; a mark of another slot.
+#guard refusedFn dyn do
+  let a ← dynAlloc dyn (.reg .X0) .X1 ".La"
+  return [.dynAlloc (.reg .X0) .X1 ".La" 4 { a with clobbers := { a.clobbers with xregs := [] } }]
+#guard refusedFn dyn do
+  let m ← mark dyn 0
+  return [.mark 0 { m with cfi := [(0, .rememberState)] }]
+#guard refusedFn { dyn with slots := dyn.slots ++ [{ size := 8 }] } do
+  let m ← mark { dyn with slots := dyn.slots ++ [{ size := 8 }] } 2
+  return [.mark 0 m]
+-- Label prefixes: not a `.L` label; the prologue's and the stack protector's reserved ones.
+#guard ["La", ".Lprobe_x", ".Lssp_ok_x"].all fun l => refusedFn dyn do
+  return [← FnPart.dynAllocOf dyn (.reg .X0) .X1 l]
+#guard refusedFn dyn do return [← FnPart.releaseOf dyn 0 "r"]
+-- A label defined twice by dynamic parts, or also by a code part; a code part's branch into a
+-- dynamic part.
+#guard refusedFn dyn do
+  let a ← FnPart.dynAllocOf dyn (.reg .X0) .X1 ".La"
+  return [a, a]
+#guard refusedFn dyn do
+  return [← FnPart.dynAllocOf dyn (.reg .X0) .X1 ".La", .code { prog := [.label ".La_ok"] }]
+#guard refusedFn dyn do
+  return [← FnPart.dynAllocOf dyn (.reg .X0) .X1 ".La", ins (.B (.label ".La_ok"))]
+-- A code part still may not write `sp`.
+#guard refusedFn dyn do
+  return [ins (.ADD_e (.low .SP .W64) (.low (.reg .X29) .W64)
+    (.imm { imm := .int64 0, shift := .S0 }))]
+
+-- The epilogue of a dynamic frame leaves from `x29` (whatever `sp` the body left), then pops the
+-- record.
+#guard match FrameConfig.checked dyn with
+  | .ok c => ((epilogue c).prog.take 1).map Kraken.AArch64.Print.directive == ["add sp, x29, #0"]
+  | .error _ => false
+
+/-- The function `f` with the body of `cfg`, as a program. -/
+def fnProgram (cfg : FrameConfig) : Except String AArch64Asm.Program := do
+  let items ← Frame.function cfg "f" (← body cfg)
+  return { sections := [{ name := .text, items := items ++ [Item.label ".Lf_end"] }],
+           symbols := [fSym] }
+
+#guard [dyn, dynBig].all fun cfg => checks (fnProgram cfg)
+
+/-- A run of `f`'s code (the prologue, the body and the epilogue, up to its `ret`) from
+`sp = C` and `x0 = N`: it reaches the `ret` with `sp = C`, and `x29` and `x30` the caller's. -/
+def fnRuns (cfg : FrameConfig) (C N : Nat) : Bool :=
+  match body cfg with
+  | .error _ => false
+  | .ok ps =>
+    let g := geometry cfg
+    let early := g.exitFrag (okLabel "f" 0) (last := false)
+    let frag : FnPart → Fragment
+      | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
+      | .release _ _ f => f
+      | .earlyReturn => early
+    let p := (g.enter (probeLabel "f")).prog ++ (ps.flatMap fun q => (frag q).prog) ++
+      (g.exitFrag (okLabel "f" 0)).prog
+    let s := init C N (C - N - 5000 - 2 * g.outPad - g.N - 64)
+    p.getLast? == some (Emit.ins (.RET (.low (.reg .X30) .W64))) &&
+    match runTo p s (p.length - 1) with
+    | .ok (s', _, _) =>
+      s'.regs.SP.toNat == C && s'.regs.getXReg .X29 == s.regs.getXReg .X29 &&
+      s'.regs.getXReg .X30 == s.regs.getXReg .X30
+    | .error _ => false
+
+#guard [0, 1, 4096, 9000].all fun N => fnRuns dyn C0 N && fnRuns dynBig C0 N
 
 end A64DynamicTests

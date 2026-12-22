@@ -4,6 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Call.Varargs
 import AArch64Asm.Interface
+import AArch64Asm.Frame.Function
 
 /-!
 # AArch64 calls and varargs harness: generator

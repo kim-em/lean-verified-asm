@@ -13,9 +13,10 @@ public import AArch64Asm.Builtin
 The blocks of a frame's dynamic area (milestone 21, step 21.4), x86-64's `X86Asm.Frame.Code`
 dynamic-area section on AArch64: `Frame.dynAlloc` (and `Frame.alloca`) allocates a block below
 the current `sp`, `Frame.mark` saves `sp` in a slot and `Frame.release` restores it. Their
-contracts are in `AArch64Asm.Frame.Proof.Dynamic`. The body parts that carry them, and the frame
-invariant with the live blocks, are step 21.5a's; `FrameConfig.check` refuses a dynamic area
-until then, so these builders take a `FrameConfig` and check what they need of it themselves.
+contracts are in `AArch64Asm.Frame.Proof.Dynamic`. The body parts that carry them are
+`FnPart.dynAlloc`, `alloca`, `mark` and `release` (`AArch64Asm.Frame.Function`, step 21.5a), and
+the frame invariant with the live blocks is `FrameInvD` (`AArch64Asm.Frame.DynSpec`). These
+builders take a `FrameConfig` and check what they need of it themselves.
 
 **The allocation** of `N` bytes (`size`: a register, or a constant below `2^31`) at the current
 `sp = C`, aligned to `2^k` (`4 ≤ k ≤ 12`), with the padded outgoing area `O` (`outPad`) below it,
@@ -78,7 +79,7 @@ slot, of a dynamic frame without `alloca`; it is addressed from `x29`, `m` bytes
 so a release never moves `sp` down (decision 45, Q8 a): only a mark numerically below the
 current `sp` traps. A stale mark at or above `sp` is accepted (an inner mark whose block was
 empty holds the same address as the outer one), so keeping marks LIFO-live is a contract
-matter, deferred to step 21.5a. The check is
+matter (`FrameInvD`'s live marks, step 21.5a). The check is
 `cmp sp, x16`, the operand order that encodes (`as` 2.46 refuses `cmp x16, sp`).
 -/
 
@@ -240,8 +241,8 @@ def relTrapIdx (m : Nat) : Nat := (loadMark m).length + 2
 bytes below the record, which `x29` points at (`twoStep`, `dynamic_shape`). -/
 def Geometry.markFromFp (g : Geometry) (i : Nat) : Nat := g.A_b - g.slotOff i
 
-/-- What every dynamic-area builder needs of the frame: a dynamic area, and a valid layout (the
-rest of `FrameConfig.check` is the refusal of the dynamic area itself, lifted in step 21.5a). -/
+/-- What every dynamic-area builder needs of the frame: a dynamic area, and a valid layout
+(`FrameConfig.check` adds only the refusal of a dynamic area with a stack protector). -/
 def checkDynamic (cfg : FrameConfig) (what : String) : Except String Unit := do
   unless cfg.dynamic do throw s!"{what}: the frame has no dynamic area"
   match cfg.checkLayout with
