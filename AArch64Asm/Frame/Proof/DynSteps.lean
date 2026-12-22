@@ -391,8 +391,7 @@ theorem fpBelowX17_keepsSp (m : Nat) : keepsSpB (fpBelowX17 m) = true :=
     simp [keepsSpB, Directive.keepsSp, Operation.writesSp, ins, RegOrSp.isSp, xs])
 
 /-- **A mark keeps `sp`.** -/
-theorem markProg_spShape (m : Nat) : SpShape (markProg m) := by
-  refine SpShape.of_all ?_
+theorem markProg_keepsSp (m : Nat) : keepsSpB (markProg m) = true := by
   unfold markProg storeMark
   split
   · simp [keepsSpB, Directive.keepsSp, Operation.writesSp, ins, addImm, RegOrSp.isSp, xs]
@@ -400,6 +399,8 @@ theorem markProg_spShape (m : Nat) : SpShape (markProg m) := by
     simp only [keepsSpB, List.all_cons, List.all_append, List.all_nil] at h ⊢
     simp [h, Directive.keepsSp, Operation.writesSp, ins, addImm, RegOrSp.isSp, xs, x17Addr,
       AddrExpr.writesSp]
+
+theorem markProg_spShape (m : Nat) : SpShape (markProg m) := SpShape.of_all (markProg_keepsSp m)
 
 /-- **A release keeps `sp`** until its last instruction, `mov sp, x16`. -/
 theorem releaseProg_spShape (m : Nat) (lbl : String) : SpShape (releaseProg m lbl) := by
@@ -421,12 +422,14 @@ theorem dynCheck_spShape (size : DynSize) (kk O : Nat) (lbl : String) :
   SpShape.of_all (dynCheck_noSp size kk O lbl)
 
 /-- **An allocation's result keeps `sp`.** -/
-theorem dynResult_spShape (O : Nat) (dst : XReg) : SpShape (dynResult O dst) := by
-  refine SpShape.of_all ?_
+theorem dynResult_keepsSp (O : Nat) (dst : XReg) : keepsSpB (dynResult O dst) = true := by
   unfold dynResult; split
   · simp [keepsSpB, Directive.keepsSp, Operation.writesSp, ins, addImm, RegOrSp.isSp, xs]
   · exact keepsSpB_append (keepsSpB_movInto _ _)
       (by simp [keepsSpB, Directive.keepsSp, Operation.writesSp, ins, RegOrSp.isSp, xs])
+
+theorem dynResult_spShape (O : Nat) (dst : XReg) : SpShape (dynResult O dst) :=
+  SpShape.of_all (dynResult_keepsSp O dst)
 
 theorem dynCheck_closed (size : DynSize) (kk O : Nat) (lbl : String) :
     LabelClosed (dynCheck size kk O lbl) := by

@@ -57,6 +57,8 @@ public import AArch64Asm.Frame.Proof.Touch
 public import AArch64Asm.Frame.Proof.DynTouches
 public import AArch64Asm.Frame.Proof.Spacing
 public import AArch64Asm.Frame.Proof.EnterTouches
+public import AArch64Asm.Frame.Proof.GuardStep
+public import AArch64Asm.Frame.Proof.DynGuard
 public import AArch64Asm.Block.Code
 public import AArch64Asm.Builtin
 public import AArch64Asm.Builtin.Spec

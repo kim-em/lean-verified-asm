@@ -563,6 +563,18 @@ example := @AArch64Asm.Frame.dynAlloc_attempts
 example := @AArch64Asm.Frame.enter_states_free
 example := @AArch64Asm.Frame.enter_attempts
 example := @AArch64Asm.Frame.guard_trace
+-- The caller's guard at every call of a checked dynamic body (step 21.6).
+example := @AArch64Asm.Frame.body_callerGuard
+example := @AArch64Asm.Frame.fn_callerGuard
+example := @AArch64Asm.Frame.guard_body
+example := @AArch64Asm.Frame.BodyFrame.PDG
+example := @AArch64Asm.Frame.CallStep.of_bl
+example := @AArch64Asm.Frame.PartSteps.of_keepsSp
+example := @AArch64Asm.Frame.releaseProg_steps
+example := @AArch64Asm.Frame.descent_spOrProbe
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (name : String)
+    (parts : List AArch64Asm.Frame.FnPart) : Decidable (AArch64Asm.Frame.BodyRows c name parts) :=
+  inferInstance
 -- The contracts of a function with a dynamic frame (step 21.5b), proved.
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
     AArch64Asm.Frame.FunctionContractD c parts :=

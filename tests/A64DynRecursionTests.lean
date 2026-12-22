@@ -2,9 +2,8 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import AArch64Asm.Frame.Proof.DynBodyCall
+import AArch64Asm.Frame.Proof.DynGuard
 import AArch64Asm.Frame.Proof.DynScopeExample
-import AArch64Asm.Frame.Proof.EnterTouches
 
 /-!
 # A recursive function with a live dynamic block across its call (milestone 21, step 21.5b)
@@ -55,9 +54,12 @@ callee never reaches a trap.
 
 **The caller's guard at the call** (milestone 21, step 21.6; `rd_callerGuard`,
 `rd_callerGuard_entry`): at every call state of the activation reached from the function's entry,
-`sp` is less than 1 KiB below the lowest address touched since the entry, at every depth: the
-prologue's `callerGuard_static`, then `guard_trace` along the body, with each own step checked by
-index (`rd_own_step`) and each recursive call bridged by the callee's guarantee.
+`sp` is less than 1 KiB below the lowest address touched since the entry, at every depth, as an
+instance of the generic `body_callerGuard` and `fn_callerGuard`. The body's invariant (`rdBI`)
+carries the guard's step shapes (`GuardInv`): from `BodyFrame` at the parts' own states (the
+descent's probes, the release's raising move), from the `cbz`'s and the `sub`'s steps
+(`rd_cbz_spStep`, `rd_sub_spStep`), and at the `bl` from its valid entry (`CallStep.of_bl`).
+The own positions are body-row code by a decided static fact (`rd_rows`: `BodyRows`).
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -252,6 +254,14 @@ theorem rd_notIn {k : Nat} (hk : k ∈ [0, 1, 41, 42]) : ¬rdIn (addr k) := by
   rintro ⟨j, hj, h⟩
   exact rd_notIn_of k hk j hj h
 
+/-- **The body's own positions are its body-row code** (`BodyRows`, a static fact about the
+emitted CFI rows, decided). -/
+theorem rd_rows : BodyRows exsCfg rdName rdParts := by decide +kernel
+
+/-- An own position (`BodyPos`) is body-row code. -/
+theorem rd_pos {pc : Int64} (h : BodyPos exsCfg rdParts rdW 0 pc) : rdIn pc :=
+  rd_rows.bodyCode (before := []) (after := []) (rd_linked rdOff) h
+
 /-- **The frame code**: the prologue (indices 0–3) and the epilogue past its first instruction
 (41, 42). The activation's `sp` is above its body's only there, and at its return. -/
 def FrameCode (pc : Int64) : Prop := ∃ n < 43, (n < 4 ∨ 41 ≤ n) ∧ pc = addr n
@@ -331,14 +341,22 @@ def RdContract (n : Nat) : Prop :=
         AAPCS64.Ret (stackNeed exsCfg.cfg e t) Rt ra t st.data)
       ⟨t, addr 0⟩
 
-/-- **The body premise at depth `n`** (`FunctionContractPD`'s), under `RdContract`'s premises. -/
+/-- The body's invariant, from the body start `s`: aligned, `BodyInvPD` with the guard's step
+shapes (`GuardInv`), and `Jb`. -/
+abbrev rdBI (e : Nat) (Rt : Mem 64 → Prop) (ra : Int64) (t s : MachineData) (u : MachineState) :
+    Prop :=
+  SpAligned u.data ∧ (rdI M e ra t u ∧
+    GuardInv (rdX M) rdIn (dynFp exsCfg.cfg t.regs.SP.toBitVec) (rdBodyStop ra t) u) ∧
+      rdJb Rt t s u
+
+/-- **The body premise at depth `n`** (`FunctionContractPD`'s, with the guard's step shapes),
+under `RdContract`'s premises. -/
 def RdBodyOK (n : Nat) : Prop :=
   ∀ e, 48 * n + 16 ≤ e → ∀ (Rt : Mem 64 → Prop) (ra : Int64) (t : MachineData),
     t.regs.X0 = n.toUInt64 → 32 + e ≤ t.regs.SP.toBitVec.toNat →
     AAPCS64.Call (stackNeed exsCfg.cfg e t) Rt ra t → ¬FrameCode ra →
     ∀ s, FrameInv exsCfg.cfg e Rt ra t s → SameArgs t s → EnterKeeps t s →
-      Guarantee machine (rdX M) (rdBodyStop ra t)
-        (fun u => SpAligned u.data ∧ rdI M e ra t u ∧ rdJb Rt t s u)
+      Guarantee machine (rdX M) (rdBodyStop ra t) (rdBI M e Rt ra t s)
         (fun st => (rdAtExit t st ∧ (∃ L Out gh, FrameInvD exsCfg.cfg e L Out Rt ra gh t st.data) ∧
             True) ∨
           ∃ i, DynTrapAt exsCfg rdParts i ∧
@@ -447,7 +465,10 @@ theorem rd_of_body (M : LinkModel) (n : Nat) (hbody : RdBodyOK M n) : RdContract
       rw [addrW, List.length_nil, Nat.zero_add]
       exact rd_valid j hj hj0)
     (by decide) (fun _ _ _ _ h => h) hroom' hro
-    (fun s hs ha hk => by rw [rdW_exe]; exact hbody e he Rt ra t hx0 hroom hcall hra s hs ha hk)
+    (fun s hs ha hk => by
+      rw [rdW_exe]
+      exact (hbody e he Rt ra t hx0 hroom hcall hra s hs ha hk).weaken
+        (fun _ h => ⟨h.1, h.2.1.1, h.2.2⟩) fun _ _ h => h)
     hcall
   dsimp only at h
   rw [rdW_exe] at h
@@ -635,6 +656,39 @@ theorem rd_sub (Rs : SymbolResolver) (s : MachineData) {n : Nat}
   rw [hv] at this
   exact this
 
+/-- **The `cbz`'s step shape**: it keeps `sp` and `x29`, to the body's own positions 27
+(`addr 31`) and 30 (`.Lrel`, `addr 34`). -/
+theorem rd_cbz_spStep (Rs : SymbolResolver) (u : MachineData) {F : BitVec 64}
+    (hF : u.regs.X29.toBitVec = F) :
+    SpStep (Executable.withResolver rdW.toExecutable Rs) (BodyPos exsCfg rdParts rdW 0) F
+      ⟨u, rdW.toExecutable.addrOf 30⟩ := by
+  have hpos : ∀ x, x ≤ 36 → OwnAt (BodyPos exsCfg rdParts rdW 0) F ⟨u, addr (4 + x)⟩ :=
+    fun x hx => ⟨⟨x, by
+      simp only [ownPosFrom, partPos, rdParts, List.mem_append, List.mem_range'_1,
+        List.mem_singleton]
+      decide +revert, by rw [addrW]; rfl⟩, hF⟩
+  rw [rdW_exe]
+  refine SpStep.of_step1 ?_
+  by_cases h0 : u.regs.X0 = 0
+  · exact step1_imp (rd_cbz_taken Rs u h0) fun _ he => he ▸ ⟨hpos 30 (by decide),
+      Nat.le_refl _⟩
+  · exact step1_imp (rd_cbz_not Rs u h0) fun _ he => he ▸ ⟨hpos 27 (by decide),
+      Nat.le_refl _⟩
+
+/-- **The `sub`'s step shape**: it keeps `sp` and `x29`, to the `bl` (`addr 32`). -/
+theorem rd_sub_spStep (Rs : SymbolResolver) (s : MachineData) {n : Nat}
+    (h : s.regs.X0 = (n + 1).toUInt64) {F : BitVec 64} (hF : s.regs.X29.toBitVec = F) :
+    SpStep (Executable.withResolver (rdUnit rdOff).toExecutable Rs) rdIn F ⟨s, addr 31⟩ :=
+  SpStep.of_step1 (step1_imp (rd_sub Rs s h) fun _ he => by
+    subst he
+    refine ⟨⟨rdIn_iff.mpr ⟨32, by decide, rfl⟩, ?_⟩, ?_⟩
+    · show ((s.regs.setXReg .X0 _).getXReg .X29).toBitVec = F
+      rw [getXReg_setXReg_ne _ _ (by decide)]
+      exact hF
+    · show s.regs.SP.toBitVec.toNat ≤ (s.regs.setXReg .X0 _).SP.toBitVec.toNat
+      rw [SP_setXReg']
+      exact Nat.le_refl _)
+
 /-- The call site's link: the `CALL26` at `0x406C` against `rd_fn`, with `ld`'s target the
 entry `0x4000` (no veneer), for every model. -/
 abbrev rdNull : Kraken.Label → Bool := fun _ => false
@@ -660,11 +714,6 @@ theorem FrameInvD.setX0 {cfg : FrameConfig} {e : Nat} {L Out R : Mem 64 → Prop
 
 /-! ## The body's frame -/
 
-/-- The body's invariant, from the body start `s`: aligned, `BodyInvPD` and `Jb`. -/
-abbrev rdBI (M : LinkModel) (e : Nat) (Rt : Mem 64 → Prop) (ra : Int64) (t s : MachineData)
-    (u : MachineState) : Prop :=
-  SpAligned u.data ∧ rdI M e ra t u ∧ rdJb Rt t s u
-
 theorem rd_bodySp_lt {t : MachineData} (h : 32 ≤ t.regs.SP.toBitVec.toNat) :
     ((geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec).toNat < t.regs.SP.toBitVec.toNat :=
   bodySp_lt (by decide) (by simp only [geometry_N]; exact h)
@@ -677,14 +726,20 @@ theorem rd_frame (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64} {
     (s : MachineData) (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat) :
     BodyFrame exsCfg rdParts [] (rdFl rdOff) [] M.resolver e Rt ra t (rdBI M e Rt ra t s)
       (rdBodyStop ra t) where
-  inv u hu hx29 ha hr hc hb := by
+  inv u hu hx29 ha hr hc hb hsp := by
     have hB := rd_bodySp_lt (t := t) (by omega)
-    refine ⟨ha, bodyInvPD_of_cells exs_dynamic hu.1 hr ?_ ?_, hu.2, .inl (by have := hr.2; omega),
-      fun hlt => absurd (hx29 ▸ hlt) (Nat.lt_irrefl _)⟩
-    · show ¬CallAt (Executable.withResolver (rdUnit rdOff).toExecutable M.resolver) u
+    have hc' : ¬CallAt (rdX M) u := by
+      show ¬CallAt (Executable.withResolver (rdUnit rdOff).toExecutable M.resolver) u
       rw [← rdW_exe]; exact hc
+    refine ⟨ha, ⟨bodyInvPD_of_cells exs_dynamic hu.1 hr hc' ?_,
+      GuardInv.of_spStep hc' fun hns => ?_⟩, hu.2, .inl (by have := hr.2; omega),
+      fun hlt => absurd (hx29 ▸ hlt) (Nat.lt_irrefl _)⟩
     · show ¬BrAt (Executable.withResolver (rdUnit rdOff).toExecutable M.resolver) u
       rw [← rdW_exe]; exact hb
+    · have h := (hsp hns).mono fun _ => rd_pos
+      rw [rdW_exe] at h
+      exact h
+  exit u x hx hpc h29 := .inl ⟨⟨x, hx, by rw [hpc, addrW]⟩, h29⟩
   stop u hr h := by
     rcases h with ⟨⟨j, hj, hpc⟩, -⟩ | ⟨-, hsp⟩ | ⟨i, hi, hpc⟩
     · exact ⟨j, .inl hj, by rw [hpc, addrW]⟩
@@ -788,7 +843,8 @@ theorem rd_pre (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64} {t 
       rfl
     have hi : rdW[30]? = some (.instr ⟨.W64, .CBZ (.low (.reg .X0) .W64) (.label ".Lrel")⟩) := rfl
     refine .done _ ⟨hB.inv _ hF2.frameMem hF2.x29_dynFp hF2.sp_aligned hF2.inReserve
-      (not_callAt_of_instr hi rfl s2) (not_brAt_of_instr hi rfl s2), by rw [addrW], _, _,
+      (not_callAt_of_instr hi rfl s2) (not_brAt_of_instr hi rfl s2)
+      (fun _ => rd_cbz_spStep M.resolver s2 hF2.x29_dynFp), by rw [addrW], _, _,
       by rw [hT]; exact hF2, by simp [DynGhost.mark], ?_, ?_⟩
     · rw [hT, dynTarget_toNat _ _ _ _ (by rw [hpad]; exact Nat.zero_le _),
         dynBlock_toNat _ _ (by decide), hpad, BitVec.toNat_sub]
@@ -885,18 +941,30 @@ theorem rd_bodySp_toNat {t : MachineData} (h : 32 ≤ t.regs.SP.toBitVec.toNat) 
     ((geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec).toNat = t.regs.SP.toBitVec.toNat - 32 :=
   (dyn_geometry exs_dynamic h).1
 
-/-- The body's invariant at a state in `FrameInvD` with no call and no `br`. -/
+/-- The body's invariant at a state in `FrameInvD` with no call and no `br`, from its step
+shape. -/
 theorem rd_BI_of (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
     {u : MachineState} {L Out : Mem 64 → Prop} {gh : DynGhost}
     (hF : FrameInvD exsCfg.cfg e L Out Rt ra gh t u.data)
     (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat) (hc : ¬CallAt (rdX M) u)
-    (hb : ¬BrAt (rdX M) u) : rdBI M e Rt ra t s u := by
+    (hb : ¬BrAt (rdX M) u)
+    (hsp : SpStep (rdX M) rdIn (dynFp exsCfg.cfg t.regs.SP.toBitVec) u) :
+    rdBI M e Rt ra t s u := by
   have hB := rd_bodySp_lt (t := t) (by omega)
   have := hF.inReserve.2
-  refine ⟨hF.sp_aligned, bodyInvPD_of_cells exs_dynamic hF.unwindCells hF.inReserve hc hb,
-    hF.frameMem.2, .inl (by omega), fun hlt => ?_⟩
+  refine ⟨hF.sp_aligned, ⟨bodyInvPD_of_cells exs_dynamic hF.unwindCells hF.inReserve hc hb,
+    GuardInv.of_spStep hc fun _ => hsp⟩, hF.frameMem.2, .inl (by omega), fun hlt => ?_⟩
   rw [hF.x29_dynFp] at hlt
   exact absurd hlt (Nat.lt_irrefl _)
+
+/-- The state at the `bl` is a call state. -/
+theorem rd_callAt32 (M : LinkModel) (u : MachineData) : CallAt (rdX M) ⟨u, addr 32⟩ := by
+  have hd : (rdUnit rdOff)[32]? = some (.instr ⟨.W64, .BL (.int64 rdOff)⟩) := rfl
+  obtain ⟨pre, he, -⟩ := Kraken.Program.directivesAtAddress_addrOf (rdUnit rdOff) hd
+    (size_pos_of_instr hd)
+  refine ⟨{ directive := .instr ⟨.W64, .BL (.int64 rdOff)⟩, size := rdLayout.size 32 }, ?_, rfl⟩
+  rw [Executable.directivesAtAddress_withResolver, he]
+  simp
 
 /-- **The body at depth `n + 1`**, from the contract at depth `n`: to the guard, where `cbz` falls
 through and `sub` makes `x0 = n`; then the call rule at the `bl` (`body_callP`), whose callee is
@@ -968,8 +1036,12 @@ theorem rd_bodyStep (M : LinkModel) (hval : M.addrValue rdNull rdName = some (ad
     refine (rd_callee M hIH he hroom hra (s0 := s) hCsp hC hx0₁ hx29 (fun u h => rd_cells h) hc
       hargs).weaken (fun _ h => ⟨h.1.1.1, h.1.2.1, h.1.2.2⟩) fun _ _ h => ⟨h.1, h.2.1, h.2.2.1.2.1⟩
   -- The body's invariant at the `bl`.
-  have hI32 : rdI M e ra t ⟨md', addr 32⟩ := by
-    intro _ hfp
+  have hI32 : rdI M e ra t ⟨md', addr 32⟩ ∧ GuardInv (rdX M) rdIn
+      (dynFp exsCfg.cfg t.regs.SP.toBitVec) (rdBodyStop ra t) ⟨md', addr 32⟩ := by
+    refine ⟨fun _ hfp => ?_, GuardInv.of_callStep (rd_callAt32 M md')
+      (CallStep.of_bl M.resolver (W := rdUnit rdOff) (k := 32) rfl hEV ?_ hx29)⟩
+    rotate_left
+    · exact rdIn_iff.mpr ⟨34, by decide, by decide +kernel⟩
     refine ⟨⟨hF₁.unwindCells, fun hr => ?_, fun f hf => ?_⟩, hF₁.inReserve, fun _ => hEV,
       fun h => absurd h (not_brAt_of_instr (W := rdUnit rdOff) (k := 32) rfl rfl md')⟩
     · rw [geometry_record, exsCfg.cfg.dynamic_record exs_dynamic] at hr; cases hr
@@ -985,16 +1057,17 @@ theorem rd_bodyStep (M : LinkModel) (hval : M.addrValue rdNull rdName = some (ad
     (e := e) (L := L) (L' := L) (R := Rt) (R' := Rt) (ra := ra) (gh := gh) (bs' := gh.blocks)
     (t := t) (s := md') (Stop := rdBodyStop ra t) (Own := fun u => rdIn u.pc)
     (K := fun u => rdJb Rt t s u) (Mres := fun _ _ => True) (InBody := rdIn)
-    (ValidEntry := (· = addr 0)) (OwnF := fun _ _ st => rdIn st.pc) (Targets := rdTargets)
-    (Jk := fun _ u => SpAligned u.data ∧ rdBI M e Rt ra t s u)
+    (I := fun u => rdI M e ra t u ∧ GuardInv (rdX M) rdIn (dynFp exsCfg.cfg t.regs.SP.toBitVec)
+      (rdBodyStop ra t) u) (Jk := fun _ u => SpAligned u.data ∧ rdBI M e Rt ra t s u)
     (Qk := fun _ st => RdPost e Rt ra t st)
   dsimp only at hcp
   rw [show (callUnit rdBefore .nonPic false rdName ".Lskip" rdOff rdRest).toExecutable.addrOf
       rdBefore.length + callBytes .nonPic false = addr 34 by decide +kernel,
     show (callUnit rdBefore .nonPic false rdName ".Lskip" rdOff rdRest).toExecutable.addrOf
       rdBefore.length = addr 32 from rfl, hBC] at hcp
-  have hcall := hcp hF₁ rfl rd_a64 rfl hval (by decide +kernel) (by decide +kernel) (rd_site M)
-    rd_off (fun _ h => h) hI32 hK32
+  have hcall := hcp
+    (fun u h => ⟨BodyInvPD.of_not_own h, GuardInv.of_not_own fun ho => h ho.1 ho.2⟩) hF₁ rfl rd_a64
+    rfl hval (by decide +kernel) (by decide +kernel) (rd_site M) rd_off (fun _ h => h) hI32 hK32
     (rd_notStop_guard hFm (.inr (.inr rfl)) md' (SP_setXReg' _ _ _))
     (fun en hc => rd_calleeAt M hIH he hroom hra (s0 := s) hCsp hC hx0₁ hx29
       (fun u h => rd_cells h) hc)
@@ -1018,6 +1091,7 @@ theorem rd_bodyStep (M : LinkModel) (hval : M.addrValue rdNull rdName = some (ad
     · exact hI
     · exact rd_BI_of M hF hroom (not_callAt_of_instr (W := rdUnit rdOff) (k := 31) rfl rfl md)
         (not_brAt_of_instr (W := rdUnit rdOff) (k := 31) rfl rfl md)
+        (rd_sub_spStep M.resolver md hsx hF.x29_dynFp)
   · exact h
   · exact h.2
 
@@ -1040,305 +1114,7 @@ theorem rd_correct (M : LinkModel) (hval : M.addrValue rdNull rdName = some (add
 
 section Guard
 
-open VerifiedAsm.Writes (Path touched Node)
-
-/-- A store continues only to states with the registers it started with. -/
-theorem nexts_store_regs {P : MachineState → Prop} {s : MachineData} {a : BitVec 64}
-    {w : MemWidth} {v : w.type} {ret : MachineData → Effects}
-    (h : ∀ s', s'.regs = s.regs → Nexts P (ret s')) : Nexts P (s.store a v ret) := by
-  unfold MachineData.store
-  refine Nexts.access (fun _ _ h => Nexts.write h) ?_
-  split
-  · exact h _ rfl
-  · split
-    · exact h _ rfl
-    · exact Nexts.deviceView fun _ => Nexts.reject (by simp [IsReject])
-
 variable (M : LinkModel)
-
-/-- `stur r, [m]` continues only to the next instruction, with the registers it started with. -/
-theorem rd_stur_nexts {k : Nat} {r : RegOrZr .W64} {m : UnscaledAddrExpr}
-    (hk : (rdUnit rdOff)[k]? = some (.instr ⟨.W64, .STUR r m⟩)) (u : MachineData) :
-    Nexts (fun st' => st'.pc = addr (k + 1) ∧ st'.data.regs = u.regs)
-      (effOf (rdX M) ⟨u, addr k⟩) := by
-  rw [effOf_at_withResolver M.resolver hk (size_pos_of_instr hk) u]
-  simp only [Directive.interp, Instr.interp]
-  refine Nexts.exec ?_
-  simp only [Operation.interp]
-  exact Nexts.unscaledCheckSPAlignment (nexts_store_regs fun s' hs => Nexts.done ⟨rfl, hs⟩)
-
-/-- `ldur d, [m]` continues only to the next instruction, with only `d` written. -/
-theorem rd_ldur_nexts {k : Nat} {d : RegOrZr .W64} {m : UnscaledAddrExpr}
-    (hk : (rdUnit rdOff)[k]? = some (.instr ⟨.W64, .LDUR d m⟩)) (u : MachineData) :
-    Nexts (fun st' => st'.pc = addr (k + 1) ∧ ∃ v, st'.data.regs = u.regs.setRegOrZr d v)
-      (effOf (rdX M) ⟨u, addr k⟩) := by
-  rw [effOf_at_withResolver M.resolver hk (size_pos_of_instr hk) u]
-  simp only [Directive.interp, Instr.interp]
-  refine Nexts.exec ?_
-  simp only [Operation.interp]
-  refine @Nexts.unscaledLoad_mem _ (rdUnit rdOff).toExecutable.labels M.resolver _ _ _ _ _
-    fun v => ?_
-  simp only [MachineData.setRegOrZr]
-  exact Nexts.done ⟨rfl, _, rfl⟩
-
-/-- `brk` never continues. -/
-theorem rd_brk_nexts {k i : Nat} (hk : (rdUnit rdOff)[k]? = some (.instr ⟨.W64, .BRK i⟩))
-    (u : MachineData) : Nexts (fun _ => False) (effOf (rdX M) ⟨u, addr k⟩) := by
-  rw [effOf_at_withResolver M.resolver hk (size_pos_of_instr hk) u]
-  simp only [Directive.interp, Instr.interp]
-  refine Nexts.exec ?_
-  simp only [Operation.interp]
-  exact Nexts.reject (by simp [IsReject])
-
-/-- The `bl` at index 32: to the entry, with `x30` the return address `addr 33`. -/
-theorem rd_bl_step (u : MachineData) :
-    step1 (rdX M) ⟨u, addr 32⟩
-      (· = ⟨{ u with regs := u.regs.setXReg .X30 (addr 33).toBitVec }, addr 32 + rdOff⟩) := by
-  rw [Step.step1_at M.resolver
-    (show (rdUnit rdOff)[32]? = some (.instr ⟨.W64, .BL (.int64 rdOff)⟩) from rfl)]
-  simp only [Directive.interp, Instr.interp, Operation.interp, MachineData.setRegOrZr,
-    RegOrZr.X30, setRegOrZr_low_reg, Kraken.Effects.All, ConstExpr.evalBranchTarget, Step.range,
-    ofInt_int64_toInt]
-  simp only [BitVec.setWidth_eq]
-
-/-- `b.cc lbl`: to the label's index, or on. -/
-theorem rd_bcond {cc : CondCode} {lbl : Kraken.Label} {j k : Nat}
-    (hj : (rdUnit rdOff)[j]? = some (.label lbl))
-    (hk : (rdUnit rdOff)[k]? = some (Emit.ins (.B_cond cc (.label lbl)))) (s : MachineData) :
-    StepToAt M.resolver (rdUnit rdOff) k j s s ∨ StepTo M.resolver (rdUnit rdOff) k s s := by
-  cases hc : cc.interp s.status
-  · exact .inr (step_at hk fun _ _ _ => by rw [Interp.b_cond, hc]; rfl)
-  · refine .inl ?_
-    show step1 _ _ _
-    rw [Step.step1_at M.resolver hk, Interp.b_cond, hc, label_target hj]
-    rfl
-
-
-/-- `subs x16, sp, x17, uxtx`. -/
-theorem rd_subsSp (s : MachineData) :
-    StepTo M.resolver (rdUnit rdOff) 7 s { s with
-      regs := s.regs.setXReg .X16 (s.regs.SP.toBitVec - (s.regs.getXReg .X17).toBitVec),
-      status := StatusFlags.subs (s.regs.SP.toBitVec - (s.regs.getXReg .X17).toBitVec)
-        s.regs.SP.toBitVec (s.regs.getXReg .X17).toBitVec } :=
-  step_at (show (rdUnit rdOff)[7]? = some (Emit.ins (.SUBS_e (xz .X16) spReg (extX .X17)))
-    from rfl) fun _ _ _ => subsSpX_interp ..
-
-/-- `subs x16, x16, #0`. -/
-theorem rd_subsImm (s : MachineData) :
-    StepTo M.resolver (rdUnit rdOff) 10 s { s with
-      regs := s.regs.setXReg .X16 ((s.regs.getXReg .X16).toBitVec - .ofNat 64 0),
-      status := StatusFlags.subs ((s.regs.getXReg .X16).toBitVec - .ofNat 64 0)
-        (s.regs.getXReg .X16).toBitVec (.ofNat 64 0) } := by
-  refine step_at (show (rdUnit rdOff)[10]? = some (Emit.ins (.SUBS_e (xz .X16) (xs .X16)
-    (imm12 0))) from rfl) fun _ _ _ => ?_
-  have hv := immValue_imm12 (show 0 < 2 ^ 12 by decide) false
-  simp only [Bool.false_eq_true, ↓reduceIte] at hv
-  rw [imm12, Interp.subs_imm]
-  simp only [Bool.false_eq_true, ↓reduceIte, hv]
-  simp [xz, xs]
-
-/-- `cmp sp, x16` (`subs xzr, sp, x16, uxtx`). -/
-theorem rd_cmp (s : MachineData) :
-    StepTo M.resolver (rdUnit rdOff) 35 s { s with
-      status := StatusFlags.subs (s.regs.SP.toBitVec - (s.regs.getXReg .X16).toBitVec)
-        s.regs.SP.toBitVec (s.regs.getXReg .X16).toBitVec } := by
-  refine step_at (show (rdUnit rdOff)[35]? = some (Emit.ins (.SUBS_e (.low .XZR .W64) spReg
-    (extX .X16))) from rfl) fun _ _ _ => ?_
-  rw [extX, Interp.cmp_ext]
-  simp only [apply_extend_uxtx, getRegOrZr64_xz]
-  simp [spReg]
-
-/-- The body's own instruction indices (a label's address is its next instruction's). -/
-abbrev rdOwnL : List Nat := [4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 16, 17, 18, 20, 21, 22, 23, 25,
-  26, 27, 29, 30, 31, 32, 34, 35, 36, 37, 39, 40]
-
-/-- **The guard's invariant at the body's own states**: `x29` the activation's frame pointer `F`,
-at one of the body's own instructions, and the guard of the lowest touch from `lo` at `sp`, but
-at the two probes after a descent's `sub` (21 and 27, which touch the new `sp`) and at the exit
-(40, after the release's move, which raises `sp`, and the body's stop). -/
-def RdOwn (F : BitVec 64) (lo : Nat) (log : List Nat) (st : MachineState) : Prop :=
-  st.data.regs.X29.toBitVec = F ∧ ∃ j ∈ rdOwnL, st.pc = addr j ∧
-    (j = 21 ∨ j = 27 ∨ j = 40 ∨ CallerGuard (lowest lo log) (spN st.data))
-
-theorem x29_setXReg (rs : Reg64s) {r : XReg} (h : r ≠ .X29) (v : BitVec 64) :
-    (rs.setXReg r v).X29 = rs.X29 :=
-  getXReg_setXReg_ne rs v (Ne.symm h)
-
-/-- **Each own step keeps the guard's invariant** (but the call, `bl` at 32, and the exit). -/
-theorem rd_own_step {F : BitVec 64} {lo : Nat} {log : List Nat} {j : Nat} (hj : j ∈ rdOwnL)
-    (h40 : j ≠ 40) (h32 : j ≠ 32) {u : MachineData} (hfp : u.regs.X29.toBitVec = F)
-    (hg : j = 21 ∨ j = 27 ∨ CallerGuard (lowest lo log) (spN u)) {ns : List Node}
-    {st' : MachineState} (hp : Path (effA (rdX M) ⟨u, addr j⟩) ns (.next st')) :
-    RdOwn F lo (log ++ touched ns) st' := by
-  -- a step to an exact state
-  have own : ∀ {j' : Nat} {u' : MachineData},
-      StepToAt M.resolver (rdUnit rdOff) j j' u u' → j' ∈ rdOwnL → u'.regs.X29 = u.regs.X29 →
-      (j' = 21 ∨ j' = 27 ∨ j' = 40 ∨ CallerGuard (lowest lo log) (spN u')) →
-      RdOwn F lo (log ++ touched ns) st' := by
-    intro j' u' hs hj' hx hg'
-    rw [next_of_stepToAt hs hp]
-    refine ⟨by rw [hx]; exact hfp, j', hj', rfl, ?_⟩
-    rcases hg' with h | h | h | h
-    · exact .inl h
-    · exact .inr (.inl h)
-    · exact .inr (.inr (.inl h))
-    · exact .inr (.inr (.inr (by rw [lowest_append]; exact h.touch _)))
-  -- a step that keeps `sp` and `x29`, along `Nexts`
-  have ownN : ∀ {j' : Nat}, st'.pc = addr j' → j' ∈ rdOwnL → st'.data.regs.X29 = u.regs.X29 →
-      st'.data.regs.SP = u.regs.SP → CallerGuard (lowest lo log) (spN u) →
-      RdOwn F lo (log ++ touched ns) st' := by
-    intro j' hpc hj' hx hs hG
-    refine ⟨by rw [hx]; exact hfp, j', hj', hpc, .inr (.inr (.inr ?_))⟩
-    rw [lowest_append]
-    refine CallerGuard.touch ?_ _
-    unfold spN; rw [hs]; exact hG
-  -- a probe at `sp`, to `j'`
-  have probe : ∀ {j' : Nat}, (rdUnit rdOff)[j]? = some probeInstr → j' ∈ rdOwnL →
-      addr (j + 1) = addr j' → RdOwn F lo (log ++ touched ns) st' := by
-    intro j' hd hj' he
-    obtain ⟨ht, rfl⟩ := touched_probe (p := rdUnit rdOff) (k := j) hd hp
-    refine ⟨hfp, j', hj', he, .inr (.inr (.inr ?_))⟩
-    rw [ht, lowest_append]
-    unfold CallerGuard
-    simp only [lowest_cons, lowest_nil, spN]
-    omega
-  have lbl : ∀ {k : Nat} {l : Kraken.Label}, (rdUnit rdOff)[k]? = some (.label l) →
-      addr k = addr (k + 1) := fun hk => (addrOf_label_succ hk).symm
-  have hG : j ≠ 21 → j ≠ 27 → CallerGuard (lowest lo log) (spN u) := fun h1 h2 =>
-    (hg.resolve_left h1).resolve_left h2
-  have keep : ∀ {u' : MachineData}, u'.regs.SP = u.regs.SP → j ≠ 21 → j ≠ 27 →
-      CallerGuard (lowest lo log) (spN u') := fun h h1 h2 => by
-    unfold spN; rw [h]; exact hG h1 h2
-  have nx : ∀ {P : MachineState → Prop}, Nexts P (effOf (rdX M) ⟨u, addr j⟩) → P st' :=
-    fun h => h _ _ hp.resolvesTo
-  simp only [rdOwnL, List.mem_cons, List.mem_nil_iff, or_false] at hj
-  rcases hj with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl
-  · -- 4: `add x16, sp, #0`
-    exact own (addImm_step (k := 4) (d := xs .X16) (src := spReg) (n := 0) (hi := false)
-      (by decide) rfl) (by decide) (X29_setRegOrSp _ _ rfl _)
-      (.inr (.inr (.inr (keep (by simp [xs]) (by decide) (by decide)))))
-  · -- 5: the mark's `stur`
-    have h := nx (rd_stur_nexts M (k := 5) rfl u)
-    exact ownN h.1 (by decide) (by rw [h.2]) (by rw [h.2]) (hG (by decide) (by decide))
-  · -- 6: `mov x17, #16`
-    obtain ⟨v, hs⟩ := movz_step (R := M.resolver) (p := rdUnit rdOff) (k := 6) (s := u)
-      (r := .X17) (c := 16) (sh := .LSL0) rfl
-    exact own hs (by decide) (x29_setXReg _ (by decide) _)
-      (.inr (.inr (.inr (keep (SP_setXReg' _ _ _) (by decide) (by decide)))))
-  · -- 7: `subs x16, sp, x17, uxtx`
-    exact own (rd_subsSp M u) (by decide) (x29_setXReg _ (by decide) _)
-      (.inr (.inr (.inr (keep (SP_setXReg' _ _ _) (by decide) (by decide)))))
-  · -- 8: `b.lo` to the trap
-    rcases rd_bcond M (j := 12) (k := 8) rfl rfl u with hs | hs
-    · exact own (hs.congr (lbl rfl)) (by decide) rfl
-        (.inr (.inr (.inr (keep rfl (by decide) (by decide)))))
-    · exact own hs (by decide) rfl (.inr (.inr (.inr (keep rfl (by decide) (by decide)))))
-  · -- 9: `and x16, x16, #-16`
-    exact own (andImm_step (R := M.resolver) (p := rdUnit rdOff) (k := 9) (s := u) (d := .X16)
-      (n := .X16) (c := -16) rfl) (by decide) (x29_setXReg _ (by decide) _)
-      (.inr (.inr (.inr (keep (SP_setXReg' _ _ _) (by decide) (by decide)))))
-  · -- 10: `subs x16, x16, #0`
-    exact own (rd_subsImm M u) (by decide) (x29_setXReg _ (by decide) _)
-      (.inr (.inr (.inr (keep (SP_setXReg' _ _ _) (by decide) (by decide)))))
-  · -- 11: `b.hs` past the trap
-    rcases rd_bcond M (j := 14) (k := 11) rfl rfl u with hs | hs
-    · exact own (hs.congr (lbl rfl)) (by decide) rfl
-        (.inr (.inr (.inr (keep rfl (by decide) (by decide)))))
-    · exact own (StepToAt.congr hs (lbl (k := 12) rfl)) (by decide) rfl
-        (.inr (.inr (.inr (keep rfl (by decide) (by decide)))))
-  · -- 13: the trap
-    exact (nx (rd_brk_nexts M (k := 13) rfl u)).elim
-  · -- 15: `sub x17, sp, x16, uxtx`
-    exact own (subUxtx_step (R := M.resolver) (p := rdUnit rdOff) (k := 15) (s := u)
-      (d := xs .X17) (src := spReg) (m := .X16) rfl) (by decide)
-      (X29_setRegOrSp _ _ rfl _)
-      (.inr (.inr (.inr (keep (by simp [xs]) (by decide) (by decide)))))
-  · -- 16: `lsr x16, x17, #12`
-    exact own (lsr12_step (R := M.resolver) (p := rdUnit rdOff) (k := 16) (s := u) (d := .X16)
-      (n := .X17) rfl) (by decide) (x29_setXReg _ (by decide) _)
-      (.inr (.inr (.inr (keep (SP_setXReg' _ _ _) (by decide) (by decide)))))
-  · -- 17: `and x17, x17, #4095`
-    exact own (andImm_step (R := M.resolver) (p := rdUnit rdOff) (k := 17) (s := u) (d := .X17)
-      (n := .X17) (c := 4095) rfl) (by decide) (x29_setXReg _ (by decide) _)
-      (.inr (.inr (.inr (keep (SP_setXReg' _ _ _) (by decide) (by decide)))))
-  · -- 18: `cbz x16, rest`
-    by_cases h0 : u.regs.getXReg .X16 = 0
-    · exact own ((cbz_taken_step (R := M.resolver) (p := rdUnit rdOff) (k := 18) (j := 24)
-        (s := u) rfl rfl h0).congr (lbl rfl)) (by decide) rfl
-        (.inr (.inr (.inr (keep rfl (by decide) (by decide)))))
-    · exact own (StepToAt.congr (cbz_not_step (R := M.resolver) (p := rdUnit rdOff) (k := 18)
-        (s := u) rfl h0) (lbl (k := 19) rfl)) (by decide) rfl
-        (.inr (.inr (.inr (keep rfl (by decide) (by decide)))))
-  · -- 20: `sub sp, sp, #1, lsl #12`
-    exact own (subImm_step (R := M.resolver) (p := rdUnit rdOff) (k := 20) (s := u)
-      (d := spReg) (src := spReg) (n := 1) (hi := true) (by decide) rfl) (by decide)
-      (X29_setRegOrSp _ _ rfl _) (.inl rfl)
-  · -- 21: the loop's probe
-    exact probe rfl (by decide) rfl
-  · -- 22: `sub x16, x16, #1`
-    exact own (subImm_step (R := M.resolver) (p := rdUnit rdOff) (k := 22) (s := u)
-      (d := xs .X16) (src := xs .X16) (n := 1) (hi := false) (by decide) rfl) (by decide)
-      (X29_setRegOrSp _ _ rfl _)
-      (.inr (.inr (.inr (keep (by simp [xs]) (by decide) (by decide)))))
-  · -- 23: `cbnz x16, loop`
-    by_cases h0 : u.regs.getXReg .X16 = 0
-    · exact own (StepToAt.congr (cbnz_not_step (R := M.resolver) (p := rdUnit rdOff) (k := 23)
-        (s := u) rfl h0) (lbl (k := 24) rfl)) (by decide) rfl
-        (.inr (.inr (.inr (keep rfl (by decide) (by decide)))))
-    · exact own ((cbnz_taken_step (R := M.resolver) (p := rdUnit rdOff) (k := 23) (j := 19)
-        (s := u) rfl rfl h0).congr (lbl rfl)) (by decide) rfl
-        (.inr (.inr (.inr (keep rfl (by decide) (by decide)))))
-  · -- 25: `cbz x17, done`
-    by_cases h0 : u.regs.getXReg .X17 = 0
-    · exact own ((cbz_taken_step (R := M.resolver) (p := rdUnit rdOff) (k := 25) (j := 28)
-        (s := u) rfl rfl h0).congr (lbl rfl)) (by decide) rfl
-        (.inr (.inr (.inr (keep rfl (by decide) (by decide)))))
-    · exact own (cbz_not_step (R := M.resolver) (p := rdUnit rdOff) (k := 25) (s := u) rfl h0)
-        (by decide) rfl (.inr (.inr (.inr (keep rfl (by decide) (by decide)))))
-  · -- 26: `sub sp, sp, x17, uxtx`
-    exact own (subUxtx_step (R := M.resolver) (p := rdUnit rdOff) (k := 26) (s := u)
-      (d := spReg) (src := spReg) (m := .X17) rfl) (by decide)
-      (X29_setRegOrSp _ _ rfl _) (.inr (.inl rfl))
-  · -- 27: the last probe
-    exact probe rfl (by decide) (lbl (k := 28) rfl)
-  · -- 29: `add x9, sp, #0`
-    exact own (addImm_step (R := M.resolver) (p := rdUnit rdOff) (k := 29) (s := u)
-      (d := xs .X9) (src := spReg) (n := 0) (hi := false) (by decide) rfl) (by decide)
-      (X29_setRegOrSp _ _ rfl _)
-      (.inr (.inr (.inr (keep (by simp [xs]) (by decide) (by decide)))))
-  · -- 30: `cbz x0, .Lrel`
-    by_cases h0 : u.regs.getXReg .X0 = 0
-    · exact own ((cbz_taken_step (R := M.resolver) (p := rdUnit rdOff) (k := 30) (j := 33)
-        (s := u) rfl rfl h0).congr (lbl rfl)) (by decide) rfl
-        (.inr (.inr (.inr (keep rfl (by decide) (by decide)))))
-    · exact own (cbz_not_step (R := M.resolver) (p := rdUnit rdOff) (k := 30) (s := u) rfl h0)
-        (by decide) rfl (.inr (.inr (.inr (keep rfl (by decide) (by decide)))))
-  · -- 31: `sub x0, x0, #1`
-    exact own (subImm_step (R := M.resolver) (p := rdUnit rdOff) (k := 31) (s := u)
-      (d := xs .X0) (src := xs .X0) (n := 1) (hi := false) (by decide) rfl) (by decide)
-      (X29_setRegOrSp _ _ rfl _)
-      (.inr (.inr (.inr (keep (by simp [xs]) (by decide) (by decide)))))
-  · exact absurd rfl h32
-  · -- 34: the release's `ldur`
-    obtain ⟨hpc, v, hr⟩ := nx (rd_ldur_nexts M (k := 34) rfl u)
-    exact ownN hpc (by decide) (by rw [hr]; exact X29_setRegOrZr _ _ rfl _)
-      (by rw [hr]; exact SP_setRegOrZr _ _ _) (hG (by decide) (by decide))
-  · -- 35: `cmp sp, x16`
-    exact own (rd_cmp M u) (by decide) rfl (.inr (.inr (.inr (keep rfl (by decide) (by decide)))))
-  · -- 36: `b.ls` past the trap
-    rcases rd_bcond M (j := 38) (k := 36) rfl rfl u with hs | hs
-    · exact own (hs.congr (lbl rfl)) (by decide) rfl
-        (.inr (.inr (.inr (keep rfl (by decide) (by decide)))))
-    · exact own hs (by decide) rfl (.inr (.inr (.inr (keep rfl (by decide) (by decide)))))
-  · -- 37: the trap
-    exact (nx (rd_brk_nexts M (k := 37) rfl u)).elim
-  · -- 39: `add sp, x16, #0`
-    exact own (addImm_step (R := M.resolver) (p := rdUnit rdOff) (k := 39) (s := u)
-      (d := spReg) (src := xs .X16) (n := 0) (hi := false) (by decide) rfl) (by decide)
-      (X29_setRegOrSp _ _ rfl _) (.inr (.inr (.inl rfl)))
-  · exact absurd rfl h40
 
 /-- The `bl` is the unit's only call: a call state is at `addr 32`. -/
 theorem rd_callAt_pc {st : MachineState} (h : CallAt (rdX M) st) : st.pc = addr 32 := by
@@ -1349,24 +1125,18 @@ theorem rd_callAt_pc {st : MachineState} (h : CallAt (rdX M) st) : st.pc = addr 
     decide +kernel
   rw [← hi, h32 i hcall]
 
-/-- The state at the `bl` is a call state. -/
-theorem rd_callAt32 (u : MachineData) : CallAt (rdX M) ⟨u, addr 32⟩ := by
-  have hd : (rdUnit rdOff)[32]? = some (.instr ⟨.W64, .BL (.int64 rdOff)⟩) := rfl
-  obtain ⟨pre, he, -⟩ := Kraken.Program.directivesAtAddress_addrOf (rdUnit rdOff) hd
-    (size_pos_of_instr hd)
-  refine ⟨{ directive := .instr ⟨.W64, .BL (.int64 rdOff)⟩, size := rdLayout.size 32 }, ?_, rfl⟩
-  rw [Executable.directivesAtAddress_withResolver, he]
-  simp
+/-- **The body's guarantee, with the guard's step shapes**: `RdBodyOK` at every depth. -/
+theorem rd_bodyOK (hval : M.addrValue rdNull rdName = some (addr 0)) : ∀ n, RdBodyOK M n
+  | 0 => rd_body0 M
+  | n + 1 => rd_bodyStep M hval (rd_correct M hval n)
 
-/-- **The caller's guard at the body's call** (milestone 21, step 21.6): along every raw prefix
-of the body's run at depth `n` (from its start `s`, under `RdBodyOK`'s premises, to its exit,
-the activation's return or a trap), at every call state of the activation (`CallAt`, with
-`x29` its frame pointer), `sp` is less than 1 KiB below the lowest address touched (from any
-`lo` within the guard at the body's start: `callerGuard_static` gives it after the prologue).
-The invariant (`guard_trace`, `RdOwn`): the body's code keeps `sp` but at the descent's two
-`sub`s, each followed by a probe of the new `sp`, and the release's move, which ends the body;
-the call's callee runs from the guard at the call site to its return to `sp = C` there
-(`EntersValidCalleePD`, from `BodyInvPD`), touching only below. -/
+/-- **The caller's guard at the body's call** (milestone 21, step 21.6), as an instance of the
+generic `body_callerGuard`: along every raw prefix of the body's run at depth `n` (from its start
+`s`, under `RdBodyOK`'s premises, to its exit, the activation's return or a trap), at every call
+state of the activation (`CallAt`, with `x29` its frame pointer), `sp` is less than 1 KiB below
+the lowest address touched (from any `lo` within the guard at the body's start). The body's
+invariant carries the guard's step shapes (`GuardInv`, in `rdBI`), from `BodyFrame` at the
+parts' own states, the `cbz` and the `sub`, and from the `bl`'s valid entry at the call. -/
 theorem rd_callerGuard (hval : M.addrValue rdNull rdName = some (addr 0)) {n e : Nat}
     (he : 48 * n + 16 ≤ e) {Rt : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     (hx0 : t.regs.X0 = n.toUInt64) (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat)
@@ -1378,84 +1148,20 @@ theorem rd_callerGuard (hval : M.addrValue rdNull rdName = some (addr 0)) {n e :
     (hc : CallAt (rdX M) st)
     (hfp : st.data.regs.X29.toBitVec = dynFp exsCfg.cfg t.regs.SP.toBitVec) :
     CallerGuard (lowest lo log) (spN st.data) := by
-  have hbody : RdBodyOK M n := by
-    cases n with
-    | zero => exact rd_body0 M
-    | succ n => exact rd_bodyStep M hval (rd_correct M hval n)
-  have hG := hbody e he Rt ra t hx0 hroom hcall hra s hs hsa hek
-  have h32 := rd_callAt_pc M hc
-  have hF : s.regs.X29.toBitVec = dynFp exsCfg.cfg t.regs.SP.toBitVec := hs.2.2.2.1 16 rfl
-  have hstep : ∀ tr log st ns st', VerifiedAsm.Reach machine (rdX M) (rdBodyStop ra t)
-      ⟨s, addr 4⟩ tr st →
-      (SpAligned st.data ∧ rdI M e ra t st ∧ rdJb Rt t s st) →
-      RdOwn (dynFp exsCfg.cfg t.regs.SP.toBitVec) lo log st → ¬rdBodyStop ra t st →
-      Path (effA (rdX M) st) ns (.next st') →
-      RdOwn (dynFp exsCfg.cfg t.regs.SP.toBitVec) lo (log ++ touched ns) st' ∨
-        InCallee (rdX M) lo (RdOwn (dynFp exsCfg.cfg t.regs.SP.toBitVec) lo)
-          (fun ret C u => StaysOutD (dynFp exsCfg.cfg t.regs.SP.toBitVec)
-            (fun st => rdIn st.pc) ret C u) (log ++ touched ns) st' := by
-    intro tr log st ns st' hreach hinv hO hns hp
-    obtain ⟨hx, j, hj, hpc, hrel⟩ := hO
-    obtain ⟨u, pc⟩ := st
-    simp only at hpc hx
-    subst hpc
-    by_cases j40 : j = 40
-    · subst j40
-      exact absurd (.inl ⟨⟨36, by rw [rd_exits]; simp, rfl⟩, hx⟩) hns
-    by_cases j32 : j = 32
-    · subst j32
-      have hgd : CallerGuard (lowest lo log) (spN u) := by
-        rcases hrel with h | h | h | h
-        · cases h
-        · cases h
-        · cases h
-        · exact h
-      have hE := ((hinv.2.1 (rdIn_iff.mpr ⟨32, by decide, rfl⟩) hx).2.2.1 (rd_callAt32 M u))
-      have hP := VerifiedAsm.step_next (M := machine) hE.2 hp.resolvesTo
-      have hst := VerifiedAsm.step_next (M := machine) (rd_bl_step M u) hp.resolvesTo
-      have h30 : st'.data.regs.X30.toInt64 = addr 33 := by
-        rw [hst]
-        show ((u.regs.setXReg .X30 _).getXReg .X30).toInt64 = _
-        rw [getXReg_setXReg_self]
-        exact Int64.toBitVec_inj.mp (by simp)
-      refine .inr ⟨_, _, _, _, st', [], hP.2.2, .refl, fun h => hP.2.1 h.1,
-        by rw [lowest_append]; exact hgd.touch _, fun _ h => h.2.1, ?_⟩
-      intro log' st'' hret _ hq hg'
-      obtain ⟨-, -, -, -, -, -, -, -, -, -, h29⟩ := hq.2.2
-      refine ⟨?_, 34, by decide, ?_, .inr (.inr (.inr ?_))⟩
-      · rw [h29, hst]
-        show ((u.regs.setXReg .X30 _).getXReg .X29).toBitVec = _
-        rw [getXReg_setXReg_ne _ _ (by decide)]
-        exact hx
-      · rw [hret.1, h30]
-        exact (addrOf_label_succ (p := rdUnit rdOff) (k := 33) rfl).symm
-      · have : spN st''.data = (u.regs.SP.toBitVec).toNat := by
-          unfold spN; rw [hret.2]
-        rw [this]
-        exact hg'
-    · refine .inl (rd_own_step M hj j40 j32 hx ?_ hp)
-      rcases hrel with h | h | h | h
-      · exact .inl h
-      · exact .inr (.inl h)
-      · exact absurd h j40
-      · exact .inr (.inr h)
-  rcases guard_trace hG (lo := lo) (RdOwn (dynFp exsCfg.cfg t.regs.SP.toBitVec) lo)
-      (fun ret C u => StaysOutD (dynFp exsCfg.cfg t.regs.SP.toBitVec) (fun st => rdIn st.pc)
-        ret C u)
-      ⟨hF, 4, by decide, rfl, .inr (.inr (.inr hlo))⟩ hstep hr with
-    ⟨-, j, -, hpc, hg⟩ | hin
-  · rcases hg with rfl | rfl | rfl | hg
-    · exact absurd (hpc.symm.trans h32) (by decide +kernel)
-    · exact absurd (hpc.symm.trans h32) (by decide +kernel)
-    · exact absurd (hpc.symm.trans h32) (by decide +kernel)
-    · exact hg
-  · obtain ⟨ret, C, hout, hnr⟩ := hin.out
-    exact absurd (hout hfp (rdIn_iff.mpr ⟨32, by decide, h32⟩)) hnr
+  have hG := rd_bodyOK M hval n e he Rt ra t hx0 hroom hcall hra s hs hsa hek
+  refine body_callerGuard (before := []) (fl := rdFl rdOff) (after := []) rd_rows
+    (rd_linked rdOff) (Rs := M.resolver) (stop := rdBodyStop ra t) (inv := rdBI M e Rt ra t s)
+    (post := RdPost e Rt ra t) ?_ (fun u h => ?_) (hs.2.2.2.1 16 rfl) hlo ?_
+    ⟨rdIn_iff.mpr ⟨32, by decide, rd_callAt_pc M hc⟩, hfp⟩ ?_
+  · rw [rdW_exe]; exact hG
+  · rw [rdW_exe]; exact h.2.1.2
+  · rw [rdW_exe]; exact hr
+  · rw [rdW_exe]; exact hc
 
-/-- **The guard at the call, from the function's entry**: `rd_callerGuard` from the lowest touch
-of the prologue's run (from `E`) to the body's start, which `callerGuard_static` bounds. Over
-the prologue's touches and the body's, at every call state of the activation, `sp` is less than
-1 KiB below the lowest address touched. -/
+/-- **The guard at the call, from the function's entry**, as an instance of the generic
+`fn_callerGuard`: the prologue's touches (from `E`) bound `sp` at the body's start
+(`callerGuard_static`), then `body_callerGuard`. Over the prologue's touches and the body's, at
+every call state of the activation, `sp` is less than 1 KiB below the lowest address touched. -/
 theorem rd_callerGuard_entry (hval : M.addrValue rdNull rdName = some (addr 0)) {n e : Nat}
     (he : 48 * n + 16 ≤ e) {Rt : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     (hx0 : t.regs.X0 = n.toUInt64) (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat)
@@ -1469,18 +1175,17 @@ theorem rd_callerGuard_entry (hval : M.addrValue rdNull rdName = some (addr 0)) 
     (hc : CallAt (rdX M) st)
     (hfp : st.data.regs.X29.toBitVec = dynFp exsCfg.cfg t.regs.SP.toBitVec) :
     CallerGuard (lowest (spN t) (logP ++ log)) (spN st.data) := by
-  have hW : CodeAt (rdUnit rdOff) 0 (enter exsCfg).prog := fun k hk => by
-    have hk' : k < 4 := hk
-    rcases k with _ | _ | _ | _ | k
-    · rfl
-    · rfl
-    · rfl
-    · rfl
-    · omega
+  have hG := rd_bodyOK M hval n e he Rt ra t hx0 hroom hcall hra s hs hsa hek
   have hN : (geometry exsCfg.cfg).N + exsCfg.cfg.realignMax = 32 := by decide
-  have hlo := callerGuard_static exsCfg M.resolver hW hcall.1 (by omega) hpro rfl rfl []
-  rw [lowest_append]
-  exact rd_callerGuard M hval he hx0 hroom hcall hra hs hsa hek hlo hr hc hfp
+  refine fn_callerGuard (before := []) (fl := rdFl rdOff) (after := []) rd_rows
+    (rd_linked rdOff) rfl (Rs := M.resolver) hcall.1 (by omega) (stop := rdBodyStop ra t)
+    (inv := rdBI M e Rt ra t s) (post := RdPost e Rt ra t) ?_ ?_ (fun u h => ?_)
+    (hs.2.2.2.1 16 rfl) ?_ ⟨rdIn_iff.mpr ⟨32, by decide, rd_callAt_pc M hc⟩, hfp⟩ ?_
+  · rw [rdW_exe]; exact hpro
+  · rw [rdW_exe]; exact hG
+  · rw [rdW_exe]; exact h.2.1.2
+  · rw [rdW_exe]; exact hr
+  · rw [rdW_exe]; exact hc
 
 end Guard
 

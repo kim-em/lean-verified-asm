@@ -1092,16 +1092,6 @@ theorem CallerGuard.up {lo sp sp' : Nat} (h : CallerGuard lo sp) (hsp : sp ≤ s
     CallerGuard lo sp' := by
   unfold CallerGuard at *; omega
 
-theorem lowest_eq_or_mem : ∀ (lo : Nat) (l : List Nat), lowest lo l = lo ∨ lowest lo l ∈ l
-  | _, [] => .inl rfl
-  | lo, a :: l => by
-    rcases lowest_eq_or_mem (min lo a) l with h | h
-    · rw [lowest_cons, h]
-      rcases Nat.le_total lo a with h' | h'
-      · exact .inl (Nat.min_eq_left h')
-      · exact .inr (by rw [Nat.min_eq_right h']; simp)
-    · exact .inr (by rw [lowest_cons]; exact List.mem_cons_of_mem _ h)
-
 /-- **The guard at a static call site**: in a frame with a record, after the prologue, with
 any later touches (the body's, which does not move `sp`), `sp` is within the guard. -/
 theorem callerGuard_static (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
@@ -1140,7 +1130,7 @@ theorem callerGuard_dynAlloc {lbl : String} {W : Code} [WellFormedLayout W]
     {lo : Nat} (hg : CallerGuard lo C) :
     CallerGuard (lowest lo log) (spN st.data) := by
   obtain ⟨-, -, h⟩ := dynAlloc_touches hsub Rs hT hC h0 hr
-  obtain ⟨hsp, hl⟩ := h hend
+  obtain ⟨hsp, hl, -⟩ := h hend
   rw [hsp]
   exact hg.alloc hT hl
 

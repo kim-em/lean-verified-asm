@@ -115,6 +115,17 @@ theorem lowest_le (lo : Nat) : ∀ l : List Nat, lowest lo l ≤ lo
   | [] => Nat.le_refl _
   | a :: l => Nat.le_trans (lowest_le (min lo a) l) (Nat.min_le_left _ _)
 
+/-- The lowest is the seed or one of the addresses. -/
+theorem lowest_eq_or_mem : ∀ (lo : Nat) (l : List Nat), lowest lo l = lo ∨ lowest lo l ∈ l
+  | _, [] => .inl rfl
+  | lo, a :: l => by
+    rcases lowest_eq_or_mem (min lo a) l with h | h
+    · rw [lowest_cons, h]
+      rcases Nat.le_total lo a with h' | h'
+      · exact .inl (Nat.min_eq_left h')
+      · exact .inr (by rw [Nat.min_eq_right h']; simp)
+    · exact .inr (by rw [lowest_cons]; exact List.mem_cons_of_mem _ h)
+
 theorem lowest_le_of_mem {a : Nat} : ∀ {lo : Nat} {l : List Nat}, a ∈ l → lowest lo l ≤ a
   | lo, b :: l, h => by
     rcases List.mem_cons.mp h with rfl | h

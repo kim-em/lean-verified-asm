@@ -437,8 +437,10 @@ theorem descW_reach (hsub : Sub (dynDescent lbl) W i) (Rs : SymbolResolver) (hT 
 /-- **What a dynamic allocation's descent touches** (milestone 21, step 21.6), as it runs in a
 unit `W` (at index `i`, `Sub`, linked against any resolver), from `sp = C` with `x16 = T ≤ C`
 (`DescK C T 0`): along every raw prefix of its run, the touches are in `[T, C)`, each at most a
-page below the lowest so far from `C`, and at the end `sp = T` with the lowest touch at most
-`T`, so `sp` is at or below a touched address (`callerGuard_dynAlloc` at the calls after it). -/
+page below the lowest so far from `C`, and at the end `sp = T` with the lowest touch, seeded
+by `C`, at most `T` (`callerGuard_dynAlloc` at the calls after it). That is a touched address
+only when the descent moved `sp`: for `T < C` some touch is at or below `T`; for `T = C` both
+`cbz`s skip the probes and the log is empty, the minimum being the seed `C = T`. -/
 theorem dynAlloc_touches (hsub : Sub (dynDescent lbl) W i) (Rs : SymbolResolver) (hT : T ≤ C)
     (hC : C < 2 ^ 64) {u : MachineData} (h0 : DescK C T 0 u) {log : List Nat} {st : MachineState}
     (hr : ReachT machine (Executable.withResolver W.toExecutable Rs)
@@ -446,11 +448,15 @@ theorem dynAlloc_touches (hsub : Sub (dynDescent lbl) W i) (Rs : SymbolResolver)
       ⟨u, W.toExecutable.addrOf i⟩ log st) :
     Stride 4096 C log ∧ (∀ a ∈ log, T ≤ a ∧ a < C) ∧
       (st.pc = W.toExecutable.addrOf (i + (dynDescent lbl).length) →
-        spN st.data = T ∧ lowest C log ≤ T) := by
+        spN st.data = T ∧ lowest C log ≤ T ∧ (T < C → ∃ a ∈ log, a ≤ T)) := by
   obtain ⟨hS, hB, j, hpc, hJ⟩ := descW_reach hsub Rs hT hC h0 hr
   refine ⟨hS, hB, fun hend => ?_⟩
   by_cases hj : j = 14
-  · subst hj; exact hJ
+  · subst hj
+    refine ⟨hJ.1, hJ.2, fun hlt => ?_⟩
+    rcases lowest_eq_or_mem C log with h | h
+    · have := hJ.2; omega
+    · exact ⟨_, h, hJ.2⟩
   · obtain ⟨ins, hd⟩ := descT_instr (lbl := lbl) hJ hj
     have hlt : j < (dynDescent lbl).length := (List.getElem?_eq_some_iff.mp hd).1
     have hWd : W[i + j]? = some (.instr ins) := (hsub.get j hlt).trans hd
