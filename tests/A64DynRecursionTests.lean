@@ -56,14 +56,26 @@ callee never reaches a trap.
 `rd_callerGuard_entry`): at every call state of the activation reached from the body's start or
 the function's entry, `sp` is less than 1 KiB below the lowest address touched. Each is an
 instance of the generic `body_callerGuard` or `fn_callerGuard`, from the body premise
-(`RdBodyOK`, `FunctionContractPD`'s, unchanged) and two static facts about the code, decided:
-the guard's code shape (`rd_code`: `GuardCode`) and the own positions' body rows (`rd_rows`:
-`BodyRows`). No step of the body is proved for the guard.
+(`RdBodyOK`, `FunctionContractPD`'s, unchanged) and the function's emission (`rd_function`):
+`Frame.function` checks the guard's code shape (`GuardCode`) and the own positions' body rows
+(`BodyRows`) of a dynamic body (`guardCheck`, `function_guard`). No step of the body is proved
+for the guard.
 
 **A checked body with `nop` and an indirect call** (step 21.6; `cx_callerGuard`): `mark 0;
 dynAlloc 16; release 0; nop; blr x10` and an early return, on the same frame, has the guard at
-every call from any guarantee of `FunctionContractPD`'s body-premise form, by the two decided
-facts alone.
+every call from any guarantee of `FunctionContractPD`'s body-premise form, by the emission's
+check alone (`cx_guard`, `guardCheck_sound`).
+
+**The check's cost** (step 21.6): `guardCheck` builds its tables once and is linear in the
+function; a body of 256, then 65536, `cbz x0, .Lcall` before `.Lcall: blr x10` is accepted by
+the compiled check (`cbzBody`).
+
+**Static frames** (step 21.6; `cxs_callerGuard`, `cxp_callerGuard`): a static body does not
+move `sp`, so every call of its activation is at the body's `sp` `B`, where the prologue's
+touches leave the guard (`fn_callerGuard_static`, `fnSP_callerGuard`), whatever the body writes
+to `x29`: `add x29, x0, #0; blr x10` in a frame with a record and no frame pointer, which
+`GuardCode` does not describe (`cxs_not_code`), and the same body with a stack protector, whose
+failure call `bl __stack_chk_fail` is at `B` too.
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -140,10 +152,13 @@ theorem rd_problem : ∀ p ∈ rdParts,
     simp only [Option.filter_some, hLa, hLr, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     decide +kernel
 
+/-- The emission's guard check accepts the body (`guardCheck`, evaluated). -/
+theorem rd_guard : guardCheck exsCfg rdName rdParts = true := by decide +kernel
+
 theorem rd_function : ∃ items, Frame.function exsCfg.cfg rdName rdParts = .ok items := by
   have h := rd_problem
-  obtain ⟨c, hc⟩ : ∃ c, exsCfg.cfg.checked = .ok c := ⟨_, rfl⟩
-  simp only [Frame.function, hc]
+  simp only [Frame.function, FrameConfig.checked_cfg, bind, Except.bind, rd_guard,
+    Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
   generalize FnPart.Ctx.of exsCfg.cfg rdName rdParts = cx at h ⊢
   simp only [rdParts, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
     forall_eq] at h
@@ -1057,11 +1072,11 @@ theorem rd_callAt_pc {st : MachineState} (h : CallAt (rdX M) st) : st.pc = addr 
     decide +kernel
   rw [← hi, h32 i hcall]
 
-/-- **The body's own positions are its body-row code** (`BodyRows`, decided). -/
-theorem rd_rows : BodyRows exsCfg rdName rdParts := by decide +kernel
-
-/-- **The body has the guard's code shape** (`GuardCode`, decided). -/
-theorem rd_code : GuardCode exsCfg rdName rdParts := by decide +kernel
+/-- **The body has the guard's code shape and its own positions are body-row code**, from its
+emission (`function_guard`). -/
+theorem rd_guardCode : GuardCode exsCfg rdName rdParts ∧ BodyRows exsCfg rdName rdParts :=
+  have ⟨_, h⟩ := rd_function
+  function_guard h (FrameConfig.checked_cfg _) rfl
 
 /-- The body premise at every depth. -/
 theorem rd_bodyOK (hval : M.addrValue rdNull rdName = some (addr 0)) : ∀ n, RdBodyOK M n
@@ -1079,7 +1094,7 @@ generic `body_callerGuard`: along every raw prefix of the body's run at depth `n
 `s`, under `RdBodyOK`'s premises, to its exit, the activation's return or a trap), at every call
 state of the activation (`CallAt`, with `x29` its frame pointer), `sp` is less than 1 KiB below
 the lowest address touched (from any `lo` within the guard at the body's start). From the body
-premise (`rd_bodyOK`) and the decided `rd_rows` and `rd_code`. -/
+premise (`rd_bodyOK`) and the emission's check (`rd_guardCode`). -/
 theorem rd_callerGuard (hval : M.addrValue rdNull rdName = some (addr 0)) {n e : Nat}
     (he : 48 * n + 16 ≤ e) {Rt : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     (hx0 : t.regs.X0 = n.toUInt64) (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat)
@@ -1092,8 +1107,8 @@ theorem rd_callerGuard (hval : M.addrValue rdNull rdName = some (addr 0)) {n e :
     (hfp : st.data.regs.X29.toBitVec = dynFp exsCfg.cfg t.regs.SP.toBitVec) :
     CallerGuard (lowest lo log) (spN st.data) := by
   have hG := rd_bodyOK M hval n e he Rt ra t hx0 hroom hcall hra s hs hsa hek
-  refine body_callerGuard (before := []) (fl := rdFl rdOff) (after := []) rd_rows rd_code
-    (rd_linked rdOff) (Rs := M.resolver) (e := e) (ra := ra) (VE := (· = addr 0))
+  refine body_callerGuard (before := []) (fl := rdFl rdOff) (after := []) rd_guardCode.2
+    rd_guardCode.1 (rd_linked rdOff) (Rs := M.resolver) (e := e) (ra := ra) (VE := (· = addr 0))
     (stop := rdBodyStop ra t) (inv := fun u => SpAligned u.data ∧ rdI M e ra t u ∧ rdJb Rt t s u)
     (post := RdPost e Rt ra t) ?_ (fun u h => ?_)
     (fun u h => .inl ?_) (hs.2.2.2.1 16 rfl) hlo ?_ (rd_ownCall M hc hfp) ?_
@@ -1104,9 +1119,10 @@ theorem rd_callerGuard (hval : M.addrValue rdNull rdName = some (addr 0)) {n e :
   · rw [rdW_exe]; exact hc
 
 /-- **The guard at the call, from the function's entry**, as an instance of the generic
-`fn_callerGuard`: the prologue's touches (from `E`) bound `sp` at the body's start
-(`callerGuard_static`), then `body_callerGuard`. Over the prologue's touches and the body's, at
-every call state of the activation, `sp` is less than 1 KiB below the lowest address touched. -/
+`fn_callerGuard`, from the function's emission (`rd_function`): the prologue's touches (from
+`E`) bound `sp` at the body's start (`callerGuard_static`), then `body_callerGuard`. Over the
+prologue's touches and the body's, at every call state of the activation, `sp` is less than
+1 KiB below the lowest address touched. -/
 theorem rd_callerGuard_entry (hval : M.addrValue rdNull rdName = some (addr 0)) {n e : Nat}
     (he : 48 * n + 16 ≤ e) {Rt : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     (hx0 : t.regs.X0 = n.toUInt64) (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat)
@@ -1122,8 +1138,9 @@ theorem rd_callerGuard_entry (hval : M.addrValue rdNull rdName = some (addr 0)) 
     CallerGuard (lowest (spN t) (logP ++ log)) (spN st.data) := by
   have hG := rd_bodyOK M hval n e he Rt ra t hx0 hroom hcall hra s hs hsa hek
   have hN : (geometry exsCfg.cfg).N + exsCfg.cfg.realignMax = 32 := by decide
-  refine fn_callerGuard (before := []) (fl := rdFl rdOff) (after := []) rd_rows rd_code
-    (rd_linked rdOff) rfl (Rs := M.resolver) hcall.1 (by omega) (e := e) (ra := ra)
+  obtain ⟨_, hf⟩ := rd_function
+  refine fn_callerGuard (before := []) (fl := rdFl rdOff) (after := []) hf rfl
+    (rd_linked rdOff) (Rs := M.resolver) hcall.1 (by omega) (e := e) (ra := ra)
     (VE := (· = addr 0)) (stop := rdBodyStop ra t)
     (inv := fun u => SpAligned u.data ∧ rdI M e ra t u ∧ rdJb Rt t s u)
     (post := RdPost e Rt ra t) ?_ ?_
@@ -1154,16 +1171,18 @@ def cxParts : List FnPart :=
 
 #guard (Frame.function exsCfg.cfg cxName cxParts).isOk
 
-/-- The body's own positions are its body-row code (`BodyRows`, decided). -/
-theorem cx_rows : BodyRows exsCfg cxName cxParts := by decide +kernel
+/-- The emission's guard check accepts the body (`guardCheck`, evaluated). -/
+theorem cx_check : guardCheck exsCfg cxName cxParts = true := by decide +kernel
 
-/-- The body has the guard's code shape (`GuardCode`, decided): the `nop` keeps `sp`, the `blr`
-is a call returning to an own position, the release's `mov sp, x16` follows its check. -/
-theorem cx_code : GuardCode exsCfg cxName cxParts := by decide +kernel
+/-- The body has the guard's code shape and its own positions are body-row code, by the check
+(`guardCheck_sound`): the `nop` keeps `sp`, the `blr` is a call returning to an own position,
+the release's `mov sp, x16` follows its check. -/
+theorem cx_guard : GuardCode exsCfg cxName cxParts ∧ BodyRows exsCfg cxName cxParts :=
+  guardCheck_sound cx_check
 
 /-- **The caller's guard at every call of the body**, from any guarantee of
 `FunctionContractPD`'s body-premise form (stop: the exits, or `Other`; invariant: aligned,
-`BodyInvPD` and the prover's `Jb`): `body_callerGuard` with the decided `cx_rows` and `cx_code`,
+`BodyInvPD` and the prover's `Jb`): `body_callerGuard` with the emission's check (`cx_guard`),
 and no step proof of the body's. -/
 theorem cx_callerGuard {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
     (hlink : LinkedAs (fnProg exsCfg cxName cxParts) fl) {Rs : SymbolResolver} {e : Nat}
@@ -1192,7 +1211,7 @@ theorem cx_callerGuard {before fl after : Code} [WellFormedLayout (before ++ (fl
       (dynFp exsCfg.cfg t.regs.SP.toBitVec) st)
     (hc : CallAt (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) st) :
     CallerGuard (lowest lo log) (spN st.data) :=
-  body_callerGuard cx_rows cx_code hlink hG (fun _ h => h.2.1) (fun _ h => .inl h) hx29 hlo hr
+  body_callerGuard cx_guard.2 cx_guard.1 hlink hG (fun _ h => h.2.1) (fun _ h => .inl h) hx29 hlo hr
     hown hc
 
 /-- A code part `str x0, [x29, #16]`, with writeback `ix`. -/
@@ -1211,5 +1230,77 @@ theorem cxStore_code : GuardCode exsCfg cxName (cxStore none) := by decide +kern
 theorem cxStore_pre : ¬GuardCode exsCfg cxName (cxStore (some .Pre)) := by decide +kernel
 
 #guard !(Frame.function exsCfg.cfg cxName (cxStore (some .Pre))).isOk
+
+/-! ## The check's cost (step 21.6) -/
+
+/-- `n` copies of `cbz x0, .Lcall`, then `.Lcall: blr x10`: `n` branches to one label. -/
+def cbzBody (n : Nat) : List FnPart :=
+  let p : Code := List.replicate n (Emit.cbz .X0 (.label ".Lcall")) ++
+    [.label ".Lcall", Emit.ins (w := .W64) (.BLR .X10)]
+  [.code { prog := p, clobbers := { xregs := [.X30] } }]
+
+-- The compiled check, linear in the function: its tables are built once.
+#guard guardCheck exsCfg "cbz_fn" (cbzBody 256)
+#guard (Frame.function exsCfg.cfg "cbz_fn" (cbzBody 256)).isOk
+#guard (Frame.function exsCfg.cfg "cbz_fn" (cbzBody 65536)).isOk
+
+/-! ## Static frames (step 21.6) -/
+
+/-- A static frame with a record and no frame pointer. -/
+def cxsCfg : CheckedFrameConfig := ⟨{}, by decide⟩
+
+/-- The protected frame. -/
+def cxpCfg : CheckedFrameConfig := ⟨{ stackProtector := true }, by decide⟩
+
+/-- `add x29, x0, #0; blr x10`: the body writes `x29`, then calls. -/
+def cxsParts : List FnPart :=
+  let p : Code := [addImm (xs .X29) (xs .X0) 0, Emit.ins (w := .W64) (.BLR .X10)]
+  [.code { prog := p, clobbers := { xregs := [.X29, .X30] } }]
+
+#guard cxsCfg.cfg.record && !cxsCfg.cfg.fp
+#guard (Frame.function cxsCfg.cfg cxName cxsParts).isOk
+#guard (Frame.function cxpCfg.cfg cxName cxsParts).isOk
+
+/-- The body is not in the dynamic guard's code shape: it writes `x29`. -/
+theorem cxs_not_code : ¬GuardCode cxsCfg cxName cxsParts := by decide +kernel
+
+/-- **The guard at every call of the static body**, from the function's entry: over the
+prologue's touches and any later ones, every state at the body's `sp` `B`, the `blr` included,
+is within the guard (`fn_callerGuard_static`). -/
+theorem cxs_callerGuard {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
+    (hlink : LinkedAs (fnProg cxsCfg cxName cxsParts) fl) {Rs : SymbolResolver}
+    {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
+    (hroom : (geometry cxsCfg.cfg).N + cxsCfg.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
+    {s : MachineData} {logP : List Nat}
+    (hpro : ReachT machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+      (fun st => st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
+        (before.length + (enter cxsCfg).prog.length))
+      ⟨t, (before ++ (fl ++ after)).toExecutable.addrOf before.length⟩ logP
+      ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
+        (before.length + (enter cxsCfg).prog.length)⟩)
+    (hB : s.regs.SP.toBitVec = (geometry cxsCfg.cfg).bodySp t.regs.SP.toBitVec)
+    (log : List Nat) {st : MachineData}
+    (hst : st.regs.SP.toBitVec = (geometry cxsCfg.cfg).bodySp t.regs.SP.toBitVec) :
+    CallerGuard (lowest (spN t) (logP ++ log)) (spN st) :=
+  fn_callerGuard_static hlink rfl hal hroom hpro hB log hst
+
+/-- **The same body with a stack protector**: every state at `B`, the `blr` and the canary
+check's failure call included, is within the guard (`fnSP_callerGuard`). -/
+theorem cxp_callerGuard {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
+    (hlink : LinkedAs (fnProgSP cxpCfg cxName cxsParts) fl) {Rs : SymbolResolver}
+    {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
+    (hroom : (geometry cxpCfg.cfg).N + cxpCfg.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
+    {s : MachineData} {logP : List Nat}
+    (hpro : ReachT machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+      (fun st => st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
+        (before.length + (enter cxpCfg).prog.length))
+      ⟨t, (before ++ (fl ++ after)).toExecutable.addrOf before.length⟩ logP
+      ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
+        (before.length + (enter cxpCfg).prog.length)⟩)
+    (hB : s.regs.SP.toBitVec = (geometry cxpCfg.cfg).bodySp t.regs.SP.toBitVec)
+    (log : List Nat) {st : MachineData}
+    (hst : st.regs.SP.toBitVec = (geometry cxpCfg.cfg).bodySp t.regs.SP.toBitVec) :
+    CallerGuard (lowest (spN t) (logP ++ log)) (spN st) :=
+  fnSP_callerGuard rfl hlink hal hroom hpro hB log hst
 
 end A64DynRecursionTests

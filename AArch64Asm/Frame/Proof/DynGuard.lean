@@ -7,15 +7,17 @@ module
 public import AArch64Asm.Frame.Proof.EnterTouches
 public import AArch64Asm.Frame.Proof.DynBodyCall
 public import AArch64Asm.Frame.Proof.GuardCode
+public import AArch64Asm.Frame.Proof.Protector
 
 /-!
 # The caller's guard at every call of a body
 
 Milestone 21, step 21.6: the 1 KiB caller's guard (`CallerGuard`) at every call state a
-dynamic body reaches, for every checked body with the guard's code shape (`GuardCode`,
-`AArch64Asm.Frame.Proof.GuardCode`) and own positions of body rows (`BodyRows`), static facts
-decided for the body at hand, from any guarantee whose invariant has `FunctionContractPD`'s
-`BodyInvPD`. No step of the body is proved for the guard: each is read from its code.
+dynamic body reaches, for every body with the guard's code shape (`GuardCode`,
+`AArch64Asm.Frame.Proof.GuardCode`) and own positions of body rows (`BodyRows`), which
+`Frame.function` checks for every dynamic body it emits (`function_guard`), from any guarantee
+whose invariant has `FunctionContractPD`'s `BodyInvPD`. No step of the body is proved for the
+guard: each is read from its code. In a static frame the guard holds at the body's `sp`.
 
 * `guard_body`: along every raw prefix of such a run, from an own state (`OwnSt`: an own
   position, `x29` the activation's frame pointer) within the guard, every own call state is
@@ -30,8 +32,13 @@ decided for the body at hand, from any guarantee whose invariant has `FunctionCo
   release's `mov sp, x16` after its check (`RelJ`: `cmp sp, x16; b.ls`, taken only when
   `sp ≤ x16`).
 * `body_callerGuard`: from the body's start, linked in a unit.
-* `fn_callerGuard`: from the function's entry, the prologue's touches first
-  (`callerGuard_static`).
+* `fn_callerGuard`: from the function's entry, for every function `Frame.function` emits with
+  a dynamic area, the prologue's touches first (`callerGuard_static`).
+* Static frames: `callerGuard_bodySp`, every state at the body's `sp` `B` (where a static body's
+  calls are: it does not move `sp`), with any later touches, is within the guard, whatever the
+  body writes to `x29`; `fn_callerGuard_static` from the entry of `fnProg`, `fnSP_callerGuard`
+  of `fnProgSP` with a stack protector, whose failure call is at the check's `sp`
+  (`CheckOut.sp`).
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -334,16 +341,16 @@ theorem body_callerGuard {c : CheckedFrameConfig} {name : String} {parts : List 
     ⟨⟨0, self_mem_ownPosFrom c 0 parts, rfl⟩, hx29⟩
     (relJ_start (linkedAt_of hlink before after) rfl) hlo hr hown hc
 
-/-- **The caller's guard at every call of a dynamic function, from its entry**: the prologue's
-touches bound `sp` at the body's start (`callerGuard_static`, in a frame with a record), then
-`body_callerGuard`. Over the prologue's touches and the body's, at every own call state the
-body's run reaches, `sp` is less than 1 KiB below the lowest address touched since the entry's
-`sp`. -/
+/-- **The caller's guard at every call of a dynamic function, from its entry**: for every
+function `Frame.function` emits with a dynamic area (the code shape is checked at emission,
+`function_guard`), the prologue's touches bound `sp` at the body's start (`callerGuard_static`,
+a dynamic frame having a record), then `body_callerGuard`. Over the prologue's touches and the
+body's, at every own call state the body's run reaches, `sp` is less than 1 KiB below the
+lowest address touched since the entry's `sp`. -/
 theorem fn_callerGuard {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
-    {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
-    (hrows : BodyRows c name parts) (hcode : GuardCode c name parts)
-    (hlink : LinkedAs (fnProg c name parts) fl)
-    (hrec : c.cfg.record = true) {Rs : SymbolResolver} {t : MachineData}
+    {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))] {items : List Item}
+    (hf : Frame.function c.cfg name parts = .ok items) (hd : c.cfg.dynamic = true)
+    (hlink : LinkedAs (fnProg c name parts) fl) {Rs : SymbolResolver} {t : MachineData}
     (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
     {e : Nat} {ra : Int64} {VE : Int64 → Prop}
@@ -381,8 +388,100 @@ theorem fn_callerGuard {c : CheckedFrameConfig} {name : String} {parts : List Fn
     have := CodeAt.mid before (enter c (probeLabel name)).prog ((bfl ++ (epilogue c).prog) ++ after)
     simpa using this
   rw [← hlen] at hpro
+  obtain ⟨hcode, hrows⟩ := function_guard hf (FrameConfig.checked_cfg c) hd
+  have hrec : c.cfg.record = true := by simp [FrameConfig.record, FrameConfig.fp, hd]
   have hlo := callerGuard_static c Rs hW hal hroom hpro (by rw [hlen]) hrec []
   rw [lowest_append]
   exact body_callerGuard hrows hcode hlink hG hinv hexit hx29 hlo hr hown hc
+
+/-! ## Static frames -/
+
+/-- **The guard at the body's `sp` of a static frame**: after the prologue, at `u` with the
+body's `sp` `B`, every state at `B`, with any later touches, is within the guard. A static
+body does not move `sp` (no part writes it, and a call returns with it), so its activation's
+own states are the ones at `B`, those the static contracts' `BodyInvP` asks about: every call
+of the body is one, with a frame pointer or without, whatever the body writes to `x29`. -/
+theorem callerGuard_bodySp (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
+    {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
+    {log : List Nat} {u : MachineState}
+    (hr : ReachT machine (Executable.withResolver W.toExecutable Rs)
+      (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
+      ⟨t, W.toExecutable.addrOf i⟩ log u)
+    (hu : u.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
+    (hrec : c.cfg.record = true)
+    (hB : u.data.regs.SP.toBitVec = (geometry c.cfg).bodySp t.regs.SP.toBitVec)
+    (l : List Nat) {st : MachineData}
+    (hst : st.regs.SP.toBitVec = (geometry c.cfg).bodySp t.regs.SP.toBitVec) :
+    CallerGuard (lowest (lowest (spN t) log) l) (spN st) := by
+  have h := callerGuard_static c Rs hW hal hroom hr hu hrec l
+  rwa [show spN u.data = spN st by simp only [spN, hB, hst]] at h
+
+/-- **The caller's guard at every call of a static function, from its entry**: in a frame with
+a record (one that calls), over the prologue's touches and any later ones, every state at the
+body's `sp` `B` (every call of the body, `callerGuard_bodySp`) is within the guard. -/
+theorem fn_callerGuard_static {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
+    {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
+    (hlink : LinkedAs (fnProg c name parts) fl) (hrec : c.cfg.record = true)
+    {Rs : SymbolResolver} {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
+    {s : MachineData} {logP : List Nat}
+    (hpro : ReachT machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+      (fun st => st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
+        (before.length + (enter c).prog.length))
+      ⟨t, (before ++ (fl ++ after)).toExecutable.addrOf before.length⟩ logP
+      ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
+        (before.length + (enter c).prog.length)⟩)
+    (hB : s.regs.SP.toBitVec = (geometry c.cfg).bodySp t.regs.SP.toBitVec)
+    (log : List Nat) {st : MachineData}
+    (hst : st.regs.SP.toBitVec = (geometry c.cfg).bodySp t.regs.SP.toBitVec) :
+    CallerGuard (lowest (spN t) (logP ++ log)) (spN st) := by
+  have hlen : (enter c (probeLabel name)).prog.length = (enter c).prog.length :=
+    (geometry c.cfg).enterProg_length _ _
+  have hW : CodeAt (before ++ (fl ++ after)) before.length (enter c (probeLabel name)).prog := by
+    obtain ⟨bfl, rfl, -⟩ := fnProg_linked hlink
+    have := CodeAt.mid before (enter c (probeLabel name)).prog ((bfl ++ (epilogue c).prog) ++ after)
+    simpa using this
+  rw [← hlen] at hpro
+  rw [lowest_append]
+  exact callerGuard_bodySp c Rs hW hal hroom hpro (by rw [hlen]) hrec hB log hst
+
+/-- **The same with a stack protector** (`fnProgSP`: the prologue, then the canary store): a
+protected frame has a record, and every state at `B` is within the guard, the canary check's
+failure call `bl __stack_chk_fail` included (at the check's `sp`, `CheckOut.sp`). -/
+theorem fnSP_callerGuard {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
+    {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
+    (hp : c.cfg.stackProtector = true) (hlink : LinkedAs (fnProgSP c name parts) fl)
+    {Rs : SymbolResolver} {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
+    {s : MachineData} {logP : List Nat}
+    (hpro : ReachT machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+      (fun st => st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
+        (before.length + (enter c).prog.length))
+      ⟨t, (before ++ (fl ++ after)).toExecutable.addrOf before.length⟩ logP
+      ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
+        (before.length + (enter c).prog.length)⟩)
+    (hB : s.regs.SP.toBitVec = (geometry c.cfg).bodySp t.regs.SP.toBitVec)
+    (log : List Nat) {st : MachineData}
+    (hst : st.regs.SP.toBitVec = (geometry c.cfg).bodySp t.regs.SP.toBitVec) :
+    CallerGuard (lowest (spN t) (logP ++ log)) (spN st) := by
+  have hlen : (enter c (probeLabel name)).prog.length = (enter c).prog.length :=
+    (geometry c.cfg).enterProg_length _ _
+  have hW : CodeAt (before ++ (fl ++ after)) before.length (enter c (probeLabel name)).prog := by
+    obtain ⟨bfl, i, rfl, -⟩ := fnProgSP_linked hp hlink
+    have := CodeAt.mid before (enter c (probeLabel name)).prog
+      (((canaryStore c).prog ++ (bfl ++ protExitL c (okLabel name (earlyCount parts)) i)) ++
+        after)
+    simpa using this
+  have hrec : c.cfg.record = true := by simp [FrameConfig.record, hp]
+  rw [← hlen] at hpro
+  rw [lowest_append]
+  exact callerGuard_bodySp c Rs hW hal hroom hpro (by rw [hlen]) hrec hB log hst
+
+/-- **The canary check keeps `sp`**: its failure call is at the check's `sp`. -/
+theorem CheckOut.sp {v G : UInt64} {s s' : MachineData} (h : CheckOut v G s s') :
+    s'.regs.SP = s.regs.SP :=
+  h.1.2.1 rfl
 
 end AArch64Asm.Frame

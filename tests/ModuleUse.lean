@@ -571,6 +571,14 @@ example := @AArch64Asm.Frame.Nexts.op_frame
 example := @AArch64Asm.Frame.path_frame
 example := @AArch64Asm.Frame.path_call
 example := @AArch64Asm.Frame.own_row
+-- The guard's code checked at emission (step 21.6), and the static frames' guard.
+example := @AArch64Asm.Frame.guardCheck_sound
+example := @AArch64Asm.Frame.function_guard
+example := @AArch64Asm.Frame.fn_callerGuard_static
+example := @AArch64Asm.Frame.fnSP_callerGuard
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (name : String)
+    (parts : List AArch64Asm.Frame.FnPart) : Bool :=
+  AArch64Asm.Frame.guardCheck c name parts
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (name : String)
     (parts : List AArch64Asm.Frame.FnPart) : Decidable (AArch64Asm.Frame.BodyRows c name parts) :=
   inferInstance
