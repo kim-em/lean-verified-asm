@@ -2701,14 +2701,18 @@ this library at `076f3f98` (the milestone-13 split):
   for AArch64 frame code of 1 KiB or more and every realigned frame, and for the statements
   below; no contract changes its pre- or postcondition.
   - Every descent of the body area of 1 KiB or more ends with a probe `ldr xzr, [sp]` at the new
-    `sp`, no `sp` move between two touches exceeds 4 KiB (`descentSteps`: page pieces, each probed,
+    `sp`, and after the first gap every new lowest touch is at most 4 KiB below the previous one
+    (`descentSteps`: page pieces, each probed,
     below 64 KiB; from 64 KiB the counted loop `movz x16, #q; lbl: sub sp, sp, #1, lsl #12;
     ldr xzr, [sp]; sub x16, x16, #1; cbnz x16, lbl`), and every realigned prologue ends with a
     probe of the realigned `sp`. A recordless frame whose save area has padding and whose body
-    area is 1 KiB or more probes `E − P` after the saves. Frames with a body area below 1 KiB,
-    and their x86-64 counterparts, are unchanged. The 1 KiB caller's guard is a bound at calls
-    (a function that calls stores a record, which touches its `sp`), not at every prologue exit:
-    an unprobed recordless leaf's body can start up to 2032 bytes below the caller's touch.
+    area is 1 KiB or more probes `E − P` after the saves. Non-realigned frames with a body area
+    below 1 KiB, and all x86-64 frames, are unchanged. The caller convention bounds the incoming
+    touch by `E + 1024`, so the first gap is at most 1024 + 4096 (a recordless leaf with a
+    4096-byte body first probes 5120 bytes below a caller's touch at `E + 1024`). The 1 KiB
+    caller's guard is a bound at calls (a function that calls stores a record, which touches its
+    `sp`), not at every prologue exit: an unprobed recordless leaf's body can start up to 2032
+    bytes below the caller's touch.
   - A body area of 64 KiB or more forces a frame pointer, so a record (`fp_spec` gains
     `2^16 ≤ A_b`): a leaf that was `noRecord` becomes `twoStep`, its `P` grows by 16 (so the
     largest accepted recordless body area drops by 16), its prologue writes `x29`, and **a body
@@ -2743,7 +2747,8 @@ this library at `076f3f98` (the milestone-13 split):
     the refusals; the symbolic execution follows the loop), `tests/A64FrameStateTests.lean`
     (`twoLoop_pro`: the loop's states at every executed step), `tests/A64VarargsTests.lean`
     (`manySlots`, 3.2 MB, now `twoStep` with its CFA on `x29`), and `check_cfi.py`'s
-    counted-loop summary (refusing any other entry into the loop) with its self-tests.
+    counted-loop summary (one entry, joined over the dataflow; no relocated instruction) with
+    its self-tests.
 - **The AArch64 frame layout of protected and dynamic frames (milestone 21, step 21.2).**
   Breaking for AArch64 frame layouts and for six layout statements (`shape_spec`, `shape_onePush`,
   `shape_twoStep`, `placement_def`, `placement_eq`, `bodyEnd_def`; `shapeOf` also takes

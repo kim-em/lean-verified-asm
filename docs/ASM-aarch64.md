@@ -3693,26 +3693,29 @@ it is an example, not an ABI rule. `slot_ge_outPad`, `out_slot_within` and `body
 body area's parts: the outgoing area's room, the locals and the canary, in that order and
 disjoint, with possible padding between them.
 
-**Stack probes** (step 21.3). Two bounds are kept, and they differ. The *probe stride*: the prologue
-never moves `sp` more than 4 KiB (a page) below the lowest address touched so far, counting the
-caller's touch at or above `E − 1024`. The *caller's guard* (1 KiB, Q5 a) holds at actual calls: at
-a `bl` or `blr`, `sp` is at most 1 KiB below the lowest address the activation has touched. A
-function that calls stores a record, whose `stp` touches its new `sp`, and a descent of the body
-area of 1 KiB or more ends with a probe `ldr xzr, [sp]` at the new `sp` (`descentSteps`), so a body
-area below 1 KiB leaves `sp` less than 1 KiB below a touch. The bound is not kept at every prologue
-exit: a recordless leaf with a 1008-byte local emits only `sub sp, sp, #1008`, and its body starts
-up to 2032 bytes below the caller's touch, which is within the stride, and the leaf makes no call.
-Stating and proving both bounds is 21.6's work. Below 64 KiB the descent is page pieces, each
-followed by its probe; from 64 KiB it is a counted loop, `movz x16, #q; lbl: sub sp, sp, #1, lsl
-#12; ldr xzr, [sp]; sub x16, x16, #1; cbnz x16, lbl`, then the remainder and its probe. Such a body
-area forces a frame pointer (`fp_spec`), so the loop runs under the `x29`-based CFA
-(`probeLoop_fp`), changes no CFA (`probeLoop_cfa`) and carries no CFI
-(`Geometry.enterStep_loop_cfi`), and the body may not write `x29`. A realigned prologue probes its
-descent when the descent and the realignment's gap reach 1 KiB, and always ends with a probe of the
-realigned `sp`; a recordless frame whose save area has padding, and whose body area is 1 KiB or
-more, probes `E − P` after the saves. A probe reads 8 bytes inside the frame and writes nothing. The
-guard region itself, and that the probes cover every page, are steps 21.6 and 21.13. GCC probes at
-its 64 KiB guard size; 4 KiB is stricter.
+**Stack probes** (step 21.3). The bounds are over the touches that extend the touched stack downward
+(each a new lowest address), and they differ. The caller convention bounds the incoming touch: the
+lowest address the caller has touched, `lo₀`, satisfies `lo₀ ≤ E + 1024`. The *first gap*, from
+`lo₀` to the prologue's first new lowest, is at most 1024 + 4096: a recordless leaf with no saves
+and a 4096-byte body area first probes at `E − 4096`, which can be 5120 bytes below the caller's
+touch. The *probe stride*: every later new lowest is at most 4096 (a page) below the previous one.
+The *caller's guard* (1 KiB, Q5 a) holds at actual calls: at a `bl` or `blr`, `sp` is at most 1 KiB
+below the lowest address the activation has touched. A function that calls stores a record, whose
+`stp` touches its new `sp`, and a descent of the body area of 1 KiB or more ends with a probe `ldr
+xzr, [sp]` at the new `sp` (`descentSteps`), so a body area below 1 KiB leaves `sp` less than 1 KiB
+below a touch. The guard is not kept at every prologue exit: a recordless leaf with a 1008-byte
+local emits only `sub sp, sp, #1008`, and its body starts up to 2032 bytes below the caller's touch,
+within the first gap's bound, and the leaf makes no call. Stating and proving these bounds is 21.6's
+work. Below 64 KiB the descent is page pieces, each followed by its probe; from 64 KiB it is a
+counted loop, `movz x16, #q; lbl: sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1; cbnz
+x16, lbl`, then the remainder and its probe. Such a body area forces a frame pointer (`fp_spec`), so
+the loop runs under the `x29`-based CFA (`probeLoop_fp`), changes no CFA (`probeLoop_cfa`) and
+carries no CFI (`Geometry.enterStep_loop_cfi`), and the body may not write `x29`. A realigned
+prologue probes its descent when the descent and the realignment's gap reach 1 KiB, and always ends
+with a probe of the realigned `sp`; a recordless frame whose save area has padding, and whose body
+area is 1 KiB or more, probes `E − P` after the saves. A probe reads 8 bytes inside the frame and
+writes nothing. The guard region itself, and that the probes cover every page, are steps 21.6 and
+21.13. GCC probes at its 64 KiB guard size; 4 KiB is stricter.
 
 ### The frame code and the CFI
 

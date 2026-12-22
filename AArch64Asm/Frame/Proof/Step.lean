@@ -1341,8 +1341,10 @@ theorem enter_noCalls (c : CheckedFrameConfig) (lbl : Kraken.Label := defaultPro
 
 /-- **The emitted probe loop carries no CFI**: a `probeLoop` step of the prologue runs with the
 CFA on `x29` (`FrameConfig.probeLoop_fp`) and changes no CFA (`FrameConfig.probeLoop_cfa`), so
-its fragment has no CFI directive, and each of its instructions has the row of the instruction
-before it. -/
+its fragment has no CFI directive: every instruction of the loop has the row in effect at the
+loop's entry, which need not be the row of the instruction before it (after `.setFp`, the
+`add x29, sp, #0` still has the `sp`-based row, and its CFI moves the CFA to `x29` from the next
+address on). -/
 theorem Geometry.enterStep_loop_cfi (cfg : FrameConfig) (lbl : Kraken.Label) {k q : Nat}
     (h : cfg.prologue[k]? = some (.probeLoop q)) :
     ((geometry cfg).enterStep lbl k (.probeLoop q)).cfi = [] := by

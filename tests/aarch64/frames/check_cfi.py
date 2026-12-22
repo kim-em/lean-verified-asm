@@ -1513,9 +1513,11 @@ def check_row(st, row, racol, errors, where, during=""):
 PAGE = 4096
 
 
-def probe_loop_at(code, i):
+def probe_loop_at(code, i, relocs=False):
     """Whether code[i:i + 4] is the prologue's probe loop with its head at code[i]:
-    `sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1; cbnz x16, <code[i]>`."""
+    `sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1; cbnz x16, <code[i]>`, none of
+    them relocated (a relocated immediate is not known until link time), or, with `relocs`, the
+    same shape with some of them relocated."""
     if i + 4 > len(code):
         return False
     a, b, c, d = code[i:i + 4]
@@ -1527,7 +1529,8 @@ def probe_loop_at(code, i):
             b.mnem == "ldr" and b.ops == ["xzr", "[sp]"] and
             c.mnem == "sub" and c.ops[:2] == ["x16", "x16"] and len(c.ops) == 3 and
             one(c.ops[2]) and
-            d.mnem == "cbnz" and d.ops[0] == "x16" and d.target == a.addr and not d.relocs)
+            d.mnem == "cbnz" and d.ops[0] == "x16" and d.target == a.addr and
+            bool(a.relocs or b.relocs or c.relocs or d.relocs) == relocs)
 
 
 def probe_loop_summary(st, q):
@@ -1601,6 +1604,13 @@ def check_function(name, insns, fdes, interp, ctx):
     loop_heads = {code[i].addr: code[i + 3].addr for i in range(len(code))
                   if probe_loop_at(code, i)}
     loop_body = {h + 4 * k: e for h, e in loop_heads.items() for k in range(4)}
+    for i in range(len(code)):
+        if probe_loop_at(code, i, relocs=True):
+            errors.append(f"{where(code[i])}: a probe loop with a relocated instruction (its "
+                          f"count is not known before linking; not summarised)")
+    # The state entering each loop's head (by its address), joined over the dataflow's updates
+    # of that one fall-through edge; the summary and the exit state are recomputed from it.
+    loop_entry = {}
     loop_exit = {}
     while work:
         steps += 1
@@ -1642,19 +1652,24 @@ def check_function(name, insns, fdes, interp, ctx):
                               f"into its head)")
                 continue
             if t in loop_heads and not branch:
-                # Entering a probe loop: the count must be exact.
-                q = exact(st.regs.get("x16"), "abs")
-                head, after = (probe_loop_summary(st, q) if q is not None and q >= 1
+                # Entering a probe loop (its one entry, joined over the dataflow's updates):
+                # the count must be exact.
+                ent = st if t not in loop_entry else loop_entry[t].join(st)
+                loop_entry[t] = ent
+                q = exact(ent.regs.get("x16"), "abs")
+                head, after = (probe_loop_summary(ent, q) if q is not None and q >= 1
                                else (None, None))
                 if head is None:
                     errors.append(f"{name}+{t - start:#x}: a probe loop entered with x16 = "
-                                  f"{show(st.regs.get('x16'))} and sp = "
-                                  f"{show(st.regs.get('sp'))}, not a known count and sp")
+                                  f"{show(ent.regs.get('x16'))} and sp = "
+                                  f"{show(ent.regs.get('sp'))}, not a known count and sp")
                     continue
-                if loop_heads[t] in loop_exit and not loop_exit[loop_heads[t]].same(after):
-                    errors.append(f"{name}+{t - start:#x}: a probe loop entered twice")
-                    continue
-                loop_exit[loop_heads[t]] = after
+                e = loop_heads[t]
+                if e not in loop_exit or not loop_exit[e].same(after):
+                    loop_exit[e] = after
+                    # The revised exit leaves by the `cbnz` again.
+                    if e in states:
+                        work.append(e)
                 st_t = head
             old = states.get(t)
             new = st_t if old is None else old.join(st_t)
@@ -2044,6 +2059,17 @@ SELF_TESTS = [
                    "movz x16, #17\n\tcbz x0, .Lload\n.Lprobe:\n"),
             "\tldr xzr, [sp]\n", ".Lload:\n\tldr xzr, [sp]\n"),
      r"a branch into the probe loop"),
+    # Codex's round-2 reproducers: a relocated decrement is not a known count, and a join
+    # before the loop's one entry is not a second entry.
+    ("a probe loop with a relocated decrement",
+     mutate(PROBED, "\tsub x16, x16, #1\n",
+            "\t.reloc ., R_AARCH64_ADD_ABS_LO12_NC, loop_count_adjust\n"
+            "\tsub x16, x16, #1\n"),
+     r"a probe loop with a relocated instruction"),
+    ("clean probed frame with a join before its loop",
+     mutate(PROBED, "\tmovz x16, #17\n",
+            "\tmovz x10, #1\n\tcbz x0, .Linit\n\tmovz x10, #2\n.Linit:\n\tmovz x16, #17\n"),
+     "clean"),
     ("a wrong offset", mutate(TWO_STEP, ".cfi_offset 20, -8", ".cfi_offset 20, -16"),
      r"x20 rule c-16 wrong"),
     ("a missing .cfi_restore", drop_last(TWO_STEP, "\t.cfi_restore 19\n"),

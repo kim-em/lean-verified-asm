@@ -562,8 +562,8 @@ def probedDescent (d : Nat) : List Step :=
 
 /-- **The descent of the body area, `d` bytes**: below `probeMin`, the pieces of `Adjust.of d`
 with no probe (the move is under 1 KiB: at a call `sp` stays within the caller's guard of the
-record's touch, and in a recordless leaf, which makes no call, within the probe stride of the
-caller's); otherwise probed (`probedDescent`). -/
+record's touch, and a recordless leaf, which makes no call, stays within the first gap's bound,
+1024 + 4096 below the caller's touch); otherwise probed (`probedDescent`). -/
 def descentSteps (d : Nat) : List Step :=
   if d < probeMin then (Adjust.of d).pieces.map .down else probedDescent d
 
