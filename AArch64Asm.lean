@@ -19,6 +19,7 @@ public import AArch64Asm.Link.Checked
 public import AArch64Asm.Feasibility.Frame
 public import AArch64Asm.Frame.Layout
 public import AArch64Asm.Frame.Code
+public import AArch64Asm.Frame.Dynamic
 public import AArch64Asm.Frame.Spec
 public import AArch64Asm.Frame.Trace
 public import AArch64Asm.Frame.States
@@ -26,6 +27,7 @@ public import AArch64Asm.Frame.Proof.Step
 public import AArch64Asm.Frame.Proof.Mem
 public import AArch64Asm.Frame.Proof.Varargs
 public import AArch64Asm.Frame.Proof.Enter
+public import AArch64Asm.Frame.Proof.Dynamic
 public import AArch64Asm.Frame.Proof.Call
 public import AArch64Asm.Frame.Proof.Function
 public import AArch64Asm.Frame.Proof.Progressing

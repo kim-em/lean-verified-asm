@@ -160,6 +160,11 @@ srcDir = "tests"
 name = "A64FrameTests"
 srcDir = "tests"
 
+# The AArch64 dynamic-area blocks (milestone 21, step 21.4).
+[[lean_lib]]
+name = "A64DynamicTests"
+srcDir = "tests"
+
 # The AArch64 block copy and block set code (milestone 19, step 19.4).
 [[lean_lib]]
 name = "A64BlockTests"
