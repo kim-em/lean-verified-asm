@@ -2698,11 +2698,13 @@ this library at `076f3f98` (the milestone-13 split):
 ## Notes for consumers
 
 - **The AArch64 frame layout of protected and dynamic frames (milestone 21, step 21.2).**
-  Breaking for AArch64 frame layouts and for three layout statements; no frame contract
-  changes.
+  Breaking for AArch64 frame layouts and for six layout statements (`shape_spec`, `shape_onePush`,
+  `shape_twoStep`, `placement_def`, `placement_eq`, `bodyEnd_def`; `shapeOf` also takes
+  `noOnePush`); no frame contract changes.
   - The locals now start at `outPad`, the outgoing extent `out` rounded up to 16 (as GCC rounds
-    its outgoing-argument size), not at `out`. A frame with an 8-byte outgoing area and a local
-    aligned below 16 places that local 8 bytes higher from `sp`, and its body area may grow by
+    its outgoing-argument size), not at `out`. For example, a frame with an 8-byte outgoing area and
+    an 8-aligned first local places that local 8 bytes higher from `sp` (a later local need not
+    move: an earlier 16-aligned local can absorb the padding), and its body area may grow by
     16 (more under realignment, and the padding alone can push a frame over the 2 GiB limit).
     `placement_def`, `placement_eq` and `bodyEnd_def` state the two-segment placement (the
     outgoing slots from 0, the others from `outPad`); `placement_pairwise` replaces the one-list

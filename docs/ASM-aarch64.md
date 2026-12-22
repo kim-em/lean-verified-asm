@@ -3689,7 +3689,8 @@ higher addresses overwrites the canary before the record or a saved register. Wi
 realignment it is just below the record, at `E − P − 8`, which is `x29 − 8` with a frame pointer
 (`canary_fp`), as in every protected dynamic frame (`canary_dyn`); GCC's place is the same, but
 it is an example, not an ABI rule. `slot_ge_outPad`, `out_slot_within` and `bodyParts` give the
-body area's parts: the outgoing area's room, the locals and the canary, end to end.
+body area's parts: the outgoing area's room, the locals and the canary, in that order and
+disjoint, with possible padding between them.
 
 **No stack-clash guarantee.** There is no stack-clash probing: a static frame of 4 KiB or more is
 allocated without probes, and a frame larger than the guard region can skip it. Probing comes

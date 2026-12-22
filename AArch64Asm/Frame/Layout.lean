@@ -1807,7 +1807,8 @@ theorem canary_aligned (h : cfg.stackProtector = true) : cfg.canaryOff % 16 = 8 
   have := cfg.A_b_mod16; have := cfg.canary_top h; omega
 
 /-- **The body's parts**: the outgoing area's room, then the locals, then (with a protector)
-the canary, end to end within the body area. With `slot_ge_outPad`, `out_slot_within` and
+the canary, in that order within the body area, with possible padding between them (they are
+ordered and disjoint, not a partition). With `slot_ge_outPad`, `out_slot_within` and
 `slot_below_canary`, no two of them overlap; with `areas_disjoint`, none overlaps the gap, the
 record or the saves. -/
 theorem bodyParts :
