@@ -256,7 +256,7 @@ for every checked configuration and every body. -/
 theorem function_correct (c : CheckedFrameConfig) (parts : List FnPart) :
     FunctionContract c parts := by
   intro before fl after _ Rs e R R' ra Q d t name ValidEntry W X base B atExit inBody own targets I
-    _hok hlink _hvalid hd hQ hroom hbody hcall
+    _hsp _hok hlink _hvalid hd hQ hroom hbody hcall
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
   -- The prologue, at `before.length`.
   obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before) (p := (enter c (probeLabel name)).prog)

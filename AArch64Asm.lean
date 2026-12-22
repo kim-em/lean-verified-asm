@@ -40,6 +40,7 @@ public import AArch64Asm.Frame.Proof.EnterStates
 public import AArch64Asm.Frame.Proof.LeaveStates
 public import AArch64Asm.Frame.Proof.FnStates
 public import AArch64Asm.Frame.Proof.CallExample
+public import AArch64Asm.Frame.Proof.Protector
 public import AArch64Asm.Block.Code
 public import AArch64Asm.Builtin
 public import AArch64Asm.Builtin.Spec

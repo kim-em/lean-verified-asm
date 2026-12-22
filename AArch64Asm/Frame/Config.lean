@@ -72,10 +72,12 @@ def dwarfLr : Nat := 30
   record, and its `x30` must hold the return address throughout;
 * `framePointer`: keep a frame pointer (`x29`, pointing at the frame record). Over-aligned
   slots force one;
-* `dynamic`, `alloca` and `stackProtector` are milestone 21's. Their layout is defined
-  (`AArch64Asm.Frame.Layout`, step 21.2: a dynamic area forces a frame pointer, a stack protector
-  a record and a canary at the top of the body area, and neither uses `onePush`), but
-  `FrameConfig.check` still refuses them, as their code is not there yet;
+* `stackProtector`: a canary at the top of the body area, stored at the end of the prologue
+  and checked first in every epilogue, which calls `__stack_chk_fail` on a mismatch (step 21.7;
+  the layout, step 21.2, gives a protected frame a record and never `onePush`);
+* `dynamic` and `alloca` are milestone 21's. Their layout is defined
+  (`AArch64Asm.Frame.Layout`, step 21.2: a dynamic area forces a frame pointer, and does not use
+  `onePush`), but `FrameConfig.check` still refuses them, as their code is not there yet;
 * the slots with purpose `outgoingArgs` hold the stack arguments of the calls the body makes,
   and are placed at the bottom of the body area, where `sp` points (AAPCS64, "Parameter passing
   rules": the callee's NSAA starts at its entry `sp`). Give one, of the largest `stackSize` of

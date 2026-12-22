@@ -955,7 +955,7 @@ theorem enter_realigned_gen {c : CheckedFrameConfig} {lbl : Kraken.Label}
     ARun R p post ⟨t, p.toExecutable.addrOf 0⟩ := by
   have hre := c.cfg.shape_realigned hsh
   have hrec : c.cfg.record = true := c.cfg.fp_record (c.cfg.realign_fp hre)
-  have hk : c.cfg.maxLog2Align < 64 := by have := (c.cfg.check_static.1 c.valid).2.2.2.1; omega
+  have hk : c.cfg.maxLog2Align < 64 := by have := (c.cfg.check_static.1 c.valid).2.2.1; omega
   obtain ⟨hbody, hbase, hrecE, hdepth, hfpE, -⟩ :=
     (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.2.2.2 hsh
   simp only [geometry_recordFromE, geometry_storeDepth, geometry_fpToCfa, geometry_P,

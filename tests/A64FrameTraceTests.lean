@@ -372,7 +372,7 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
       subst this
       exact hra 4 (by omega))
   simp only [toExecutable_cast hU l] at hro
-  refine hfn exParts_function (exParts_linked off) ?_ rfl (fun _ _ _ _ _ => trivial) ?_ hro ?_
+  refine hfn rfl exParts_function (exParts_linked off) ?_ rfl (fun _ _ _ _ _ => trivial) ?_ hro ?_
     hcall
   · -- The helper is not inside the function.
     rintro pc rfl j hj0 hj
