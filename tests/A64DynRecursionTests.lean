@@ -53,13 +53,17 @@ code (`ActInvD`'s `sp` clause), and the caller's return address is not frame cod
 callee never reaches a trap.
 
 **The caller's guard at the call** (milestone 21, step 21.6; `rd_callerGuard`,
-`rd_callerGuard_entry`): at every call state of the activation reached from the function's entry,
-`sp` is less than 1 KiB below the lowest address touched since the entry, at every depth, as an
-instance of the generic `body_callerGuard` and `fn_callerGuard`. The body's invariant (`rdBI`)
-carries the guard's step shapes (`GuardInv`): from `BodyFrame` at the parts' own states (the
-descent's probes, the release's raising move), from the `cbz`'s and the `sub`'s steps
-(`rd_cbz_spStep`, `rd_sub_spStep`), and at the `bl` from its valid entry (`CallStep.of_bl`).
-The own positions are body-row code by a decided static fact (`rd_rows`: `BodyRows`).
+`rd_callerGuard_entry`): at every call state of the activation reached from the body's start or
+the function's entry, `sp` is less than 1 KiB below the lowest address touched. Each is an
+instance of the generic `body_callerGuard` or `fn_callerGuard`, from the body premise
+(`RdBodyOK`, `FunctionContractPD`'s, unchanged) and two static facts about the code, decided:
+the guard's code shape (`rd_code`: `GuardCode`) and the own positions' body rows (`rd_rows`:
+`BodyRows`). No step of the body is proved for the guard.
+
+**A checked body with `nop` and an indirect call** (step 21.6; `cx_callerGuard`): `mark 0;
+dynAlloc 16; release 0; nop; blr x10` and an early return, on the same frame, has the guard at
+every call from any guarantee of `FunctionContractPD`'s body-premise form, by the two decided
+facts alone.
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -254,14 +258,6 @@ theorem rd_notIn {k : Nat} (hk : k ∈ [0, 1, 41, 42]) : ¬rdIn (addr k) := by
   rintro ⟨j, hj, h⟩
   exact rd_notIn_of k hk j hj h
 
-/-- **The body's own positions are its body-row code** (`BodyRows`, a static fact about the
-emitted CFI rows, decided). -/
-theorem rd_rows : BodyRows exsCfg rdName rdParts := by decide +kernel
-
-/-- An own position (`BodyPos`) is body-row code. -/
-theorem rd_pos {pc : Int64} (h : BodyPos exsCfg rdParts rdW 0 pc) : rdIn pc :=
-  rd_rows.bodyCode (before := []) (after := []) (rd_linked rdOff) h
-
 /-- **The frame code**: the prologue (indices 0–3) and the epilogue past its first instruction
 (41, 42). The activation's `sp` is above its body's only there, and at its return. -/
 def FrameCode (pc : Int64) : Prop := ∃ n < 43, (n < 4 ∨ 41 ≤ n) ∧ pc = addr n
@@ -341,22 +337,14 @@ def RdContract (n : Nat) : Prop :=
         AAPCS64.Ret (stackNeed exsCfg.cfg e t) Rt ra t st.data)
       ⟨t, addr 0⟩
 
-/-- The body's invariant, from the body start `s`: aligned, `BodyInvPD` with the guard's step
-shapes (`GuardInv`), and `Jb`. -/
-abbrev rdBI (e : Nat) (Rt : Mem 64 → Prop) (ra : Int64) (t s : MachineData) (u : MachineState) :
-    Prop :=
-  SpAligned u.data ∧ (rdI M e ra t u ∧
-    GuardInv (rdX M) rdIn (dynFp exsCfg.cfg t.regs.SP.toBitVec) (rdBodyStop ra t) u) ∧
-      rdJb Rt t s u
-
-/-- **The body premise at depth `n`** (`FunctionContractPD`'s, with the guard's step shapes),
-under `RdContract`'s premises. -/
+/-- **The body premise at depth `n`** (`FunctionContractPD`'s), under `RdContract`'s premises. -/
 def RdBodyOK (n : Nat) : Prop :=
   ∀ e, 48 * n + 16 ≤ e → ∀ (Rt : Mem 64 → Prop) (ra : Int64) (t : MachineData),
     t.regs.X0 = n.toUInt64 → 32 + e ≤ t.regs.SP.toBitVec.toNat →
     AAPCS64.Call (stackNeed exsCfg.cfg e t) Rt ra t → ¬FrameCode ra →
     ∀ s, FrameInv exsCfg.cfg e Rt ra t s → SameArgs t s → EnterKeeps t s →
-      Guarantee machine (rdX M) (rdBodyStop ra t) (rdBI M e Rt ra t s)
+      Guarantee machine (rdX M) (rdBodyStop ra t)
+        (fun u => SpAligned u.data ∧ rdI M e ra t u ∧ rdJb Rt t s u)
         (fun st => (rdAtExit t st ∧ (∃ L Out gh, FrameInvD exsCfg.cfg e L Out Rt ra gh t st.data) ∧
             True) ∨
           ∃ i, DynTrapAt exsCfg rdParts i ∧
@@ -465,10 +453,7 @@ theorem rd_of_body (M : LinkModel) (n : Nat) (hbody : RdBodyOK M n) : RdContract
       rw [addrW, List.length_nil, Nat.zero_add]
       exact rd_valid j hj hj0)
     (by decide) (fun _ _ _ _ h => h) hroom' hro
-    (fun s hs ha hk => by
-      rw [rdW_exe]
-      exact (hbody e he Rt ra t hx0 hroom hcall hra s hs ha hk).weaken
-        (fun _ h => ⟨h.1, h.2.1.1, h.2.2⟩) fun _ _ h => h)
+    (fun s hs ha hk => by rw [rdW_exe]; exact hbody e he Rt ra t hx0 hroom hcall hra s hs ha hk)
     hcall
   dsimp only at h
   rw [rdW_exe] at h
@@ -656,39 +641,6 @@ theorem rd_sub (Rs : SymbolResolver) (s : MachineData) {n : Nat}
   rw [hv] at this
   exact this
 
-/-- **The `cbz`'s step shape**: it keeps `sp` and `x29`, to the body's own positions 27
-(`addr 31`) and 30 (`.Lrel`, `addr 34`). -/
-theorem rd_cbz_spStep (Rs : SymbolResolver) (u : MachineData) {F : BitVec 64}
-    (hF : u.regs.X29.toBitVec = F) :
-    SpStep (Executable.withResolver rdW.toExecutable Rs) (BodyPos exsCfg rdParts rdW 0) F
-      ⟨u, rdW.toExecutable.addrOf 30⟩ := by
-  have hpos : ∀ x, x ≤ 36 → OwnAt (BodyPos exsCfg rdParts rdW 0) F ⟨u, addr (4 + x)⟩ :=
-    fun x hx => ⟨⟨x, by
-      simp only [ownPosFrom, partPos, rdParts, List.mem_append, List.mem_range'_1,
-        List.mem_singleton]
-      decide +revert, by rw [addrW]; rfl⟩, hF⟩
-  rw [rdW_exe]
-  refine SpStep.of_step1 ?_
-  by_cases h0 : u.regs.X0 = 0
-  · exact step1_imp (rd_cbz_taken Rs u h0) fun _ he => he ▸ ⟨hpos 30 (by decide),
-      Nat.le_refl _⟩
-  · exact step1_imp (rd_cbz_not Rs u h0) fun _ he => he ▸ ⟨hpos 27 (by decide),
-      Nat.le_refl _⟩
-
-/-- **The `sub`'s step shape**: it keeps `sp` and `x29`, to the `bl` (`addr 32`). -/
-theorem rd_sub_spStep (Rs : SymbolResolver) (s : MachineData) {n : Nat}
-    (h : s.regs.X0 = (n + 1).toUInt64) {F : BitVec 64} (hF : s.regs.X29.toBitVec = F) :
-    SpStep (Executable.withResolver (rdUnit rdOff).toExecutable Rs) rdIn F ⟨s, addr 31⟩ :=
-  SpStep.of_step1 (step1_imp (rd_sub Rs s h) fun _ he => by
-    subst he
-    refine ⟨⟨rdIn_iff.mpr ⟨32, by decide, rfl⟩, ?_⟩, ?_⟩
-    · show ((s.regs.setXReg .X0 _).getXReg .X29).toBitVec = F
-      rw [getXReg_setXReg_ne _ _ (by decide)]
-      exact hF
-    · show s.regs.SP.toBitVec.toNat ≤ (s.regs.setXReg .X0 _).SP.toBitVec.toNat
-      rw [SP_setXReg']
-      exact Nat.le_refl _)
-
 /-- The call site's link: the `CALL26` at `0x406C` against `rd_fn`, with `ld`'s target the
 entry `0x4000` (no veneer), for every model. -/
 abbrev rdNull : Kraken.Label → Bool := fun _ => false
@@ -714,6 +666,11 @@ theorem FrameInvD.setX0 {cfg : FrameConfig} {e : Nat} {L Out R : Mem 64 → Prop
 
 /-! ## The body's frame -/
 
+/-- The body's invariant, from the body start `s`: aligned, `BodyInvPD` and `Jb`. -/
+abbrev rdBI (M : LinkModel) (e : Nat) (Rt : Mem 64 → Prop) (ra : Int64) (t s : MachineData)
+    (u : MachineState) : Prop :=
+  SpAligned u.data ∧ rdI M e ra t u ∧ rdJb Rt t s u
+
 theorem rd_bodySp_lt {t : MachineData} (h : 32 ≤ t.regs.SP.toBitVec.toNat) :
     ((geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec).toNat < t.regs.SP.toBitVec.toNat :=
   bodySp_lt (by decide) (by simp only [geometry_N]; exact h)
@@ -726,20 +683,14 @@ theorem rd_frame (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64} {
     (s : MachineData) (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat) :
     BodyFrame exsCfg rdParts [] (rdFl rdOff) [] M.resolver e Rt ra t (rdBI M e Rt ra t s)
       (rdBodyStop ra t) where
-  inv u hu hx29 ha hr hc hb hsp := by
+  inv u hu hx29 ha hr hc hb := by
     have hB := rd_bodySp_lt (t := t) (by omega)
-    have hc' : ¬CallAt (rdX M) u := by
-      show ¬CallAt (Executable.withResolver (rdUnit rdOff).toExecutable M.resolver) u
-      rw [← rdW_exe]; exact hc
-    refine ⟨ha, ⟨bodyInvPD_of_cells exs_dynamic hu.1 hr hc' ?_,
-      GuardInv.of_spStep hc' fun hns => ?_⟩, hu.2, .inl (by have := hr.2; omega),
+    refine ⟨ha, bodyInvPD_of_cells exs_dynamic hu.1 hr ?_ ?_, hu.2, .inl (by have := hr.2; omega),
       fun hlt => absurd (hx29 ▸ hlt) (Nat.lt_irrefl _)⟩
+    · show ¬CallAt (Executable.withResolver (rdUnit rdOff).toExecutable M.resolver) u
+      rw [← rdW_exe]; exact hc
     · show ¬BrAt (Executable.withResolver (rdUnit rdOff).toExecutable M.resolver) u
       rw [← rdW_exe]; exact hb
-    · have h := (hsp hns).mono fun _ => rd_pos
-      rw [rdW_exe] at h
-      exact h
-  exit u x hx hpc h29 := .inl ⟨⟨x, hx, by rw [hpc, addrW]⟩, h29⟩
   stop u hr h := by
     rcases h with ⟨⟨j, hj, hpc⟩, -⟩ | ⟨-, hsp⟩ | ⟨i, hi, hpc⟩
     · exact ⟨j, .inl hj, by rw [hpc, addrW]⟩
@@ -843,8 +794,7 @@ theorem rd_pre (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64} {t 
       rfl
     have hi : rdW[30]? = some (.instr ⟨.W64, .CBZ (.low (.reg .X0) .W64) (.label ".Lrel")⟩) := rfl
     refine .done _ ⟨hB.inv _ hF2.frameMem hF2.x29_dynFp hF2.sp_aligned hF2.inReserve
-      (not_callAt_of_instr hi rfl s2) (not_brAt_of_instr hi rfl s2)
-      (fun _ => rd_cbz_spStep M.resolver s2 hF2.x29_dynFp), by rw [addrW], _, _,
+      (not_callAt_of_instr hi rfl s2) (not_brAt_of_instr hi rfl s2), by rw [addrW], _, _,
       by rw [hT]; exact hF2, by simp [DynGhost.mark], ?_, ?_⟩
     · rw [hT, dynTarget_toNat _ _ _ _ (by rw [hpad]; exact Nat.zero_le _),
         dynBlock_toNat _ _ (by decide), hpad, BitVec.toNat_sub]
@@ -941,30 +891,18 @@ theorem rd_bodySp_toNat {t : MachineData} (h : 32 ≤ t.regs.SP.toBitVec.toNat) 
     ((geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec).toNat = t.regs.SP.toBitVec.toNat - 32 :=
   (dyn_geometry exs_dynamic h).1
 
-/-- The body's invariant at a state in `FrameInvD` with no call and no `br`, from its step
-shape. -/
+/-- The body's invariant at a state in `FrameInvD` with no call and no `br`. -/
 theorem rd_BI_of (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
     {u : MachineState} {L Out : Mem 64 → Prop} {gh : DynGhost}
     (hF : FrameInvD exsCfg.cfg e L Out Rt ra gh t u.data)
     (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat) (hc : ¬CallAt (rdX M) u)
-    (hb : ¬BrAt (rdX M) u)
-    (hsp : SpStep (rdX M) rdIn (dynFp exsCfg.cfg t.regs.SP.toBitVec) u) :
-    rdBI M e Rt ra t s u := by
+    (hb : ¬BrAt (rdX M) u) : rdBI M e Rt ra t s u := by
   have hB := rd_bodySp_lt (t := t) (by omega)
   have := hF.inReserve.2
-  refine ⟨hF.sp_aligned, ⟨bodyInvPD_of_cells exs_dynamic hF.unwindCells hF.inReserve hc hb,
-    GuardInv.of_spStep hc fun _ => hsp⟩, hF.frameMem.2, .inl (by omega), fun hlt => ?_⟩
+  refine ⟨hF.sp_aligned, bodyInvPD_of_cells exs_dynamic hF.unwindCells hF.inReserve hc hb,
+    hF.frameMem.2, .inl (by omega), fun hlt => ?_⟩
   rw [hF.x29_dynFp] at hlt
   exact absurd hlt (Nat.lt_irrefl _)
-
-/-- The state at the `bl` is a call state. -/
-theorem rd_callAt32 (M : LinkModel) (u : MachineData) : CallAt (rdX M) ⟨u, addr 32⟩ := by
-  have hd : (rdUnit rdOff)[32]? = some (.instr ⟨.W64, .BL (.int64 rdOff)⟩) := rfl
-  obtain ⟨pre, he, -⟩ := Kraken.Program.directivesAtAddress_addrOf (rdUnit rdOff) hd
-    (size_pos_of_instr hd)
-  refine ⟨{ directive := .instr ⟨.W64, .BL (.int64 rdOff)⟩, size := rdLayout.size 32 }, ?_, rfl⟩
-  rw [Executable.directivesAtAddress_withResolver, he]
-  simp
 
 /-- **The body at depth `n + 1`**, from the contract at depth `n`: to the guard, where `cbz` falls
 through and `sub` makes `x0 = n`; then the call rule at the `bl` (`body_callP`), whose callee is
@@ -1036,12 +974,8 @@ theorem rd_bodyStep (M : LinkModel) (hval : M.addrValue rdNull rdName = some (ad
     refine (rd_callee M hIH he hroom hra (s0 := s) hCsp hC hx0₁ hx29 (fun u h => rd_cells h) hc
       hargs).weaken (fun _ h => ⟨h.1.1.1, h.1.2.1, h.1.2.2⟩) fun _ _ h => ⟨h.1, h.2.1, h.2.2.1.2.1⟩
   -- The body's invariant at the `bl`.
-  have hI32 : rdI M e ra t ⟨md', addr 32⟩ ∧ GuardInv (rdX M) rdIn
-      (dynFp exsCfg.cfg t.regs.SP.toBitVec) (rdBodyStop ra t) ⟨md', addr 32⟩ := by
-    refine ⟨fun _ hfp => ?_, GuardInv.of_callStep (rd_callAt32 M md')
-      (CallStep.of_bl M.resolver (W := rdUnit rdOff) (k := 32) rfl hEV ?_ hx29)⟩
-    rotate_left
-    · exact rdIn_iff.mpr ⟨34, by decide, by decide +kernel⟩
+  have hI32 : rdI M e ra t ⟨md', addr 32⟩ := by
+    intro _ hfp
     refine ⟨⟨hF₁.unwindCells, fun hr => ?_, fun f hf => ?_⟩, hF₁.inReserve, fun _ => hEV,
       fun h => absurd h (not_brAt_of_instr (W := rdUnit rdOff) (k := 32) rfl rfl md')⟩
     · rw [geometry_record, exsCfg.cfg.dynamic_record exs_dynamic] at hr; cases hr
@@ -1057,17 +991,16 @@ theorem rd_bodyStep (M : LinkModel) (hval : M.addrValue rdNull rdName = some (ad
     (e := e) (L := L) (L' := L) (R := Rt) (R' := Rt) (ra := ra) (gh := gh) (bs' := gh.blocks)
     (t := t) (s := md') (Stop := rdBodyStop ra t) (Own := fun u => rdIn u.pc)
     (K := fun u => rdJb Rt t s u) (Mres := fun _ _ => True) (InBody := rdIn)
-    (I := fun u => rdI M e ra t u ∧ GuardInv (rdX M) rdIn (dynFp exsCfg.cfg t.regs.SP.toBitVec)
-      (rdBodyStop ra t) u) (Jk := fun _ u => SpAligned u.data ∧ rdBI M e Rt ra t s u)
+    (ValidEntry := (· = addr 0)) (OwnF := fun _ _ st => rdIn st.pc) (Targets := rdTargets)
+    (Jk := fun _ u => SpAligned u.data ∧ rdBI M e Rt ra t s u)
     (Qk := fun _ st => RdPost e Rt ra t st)
   dsimp only at hcp
   rw [show (callUnit rdBefore .nonPic false rdName ".Lskip" rdOff rdRest).toExecutable.addrOf
       rdBefore.length + callBytes .nonPic false = addr 34 by decide +kernel,
     show (callUnit rdBefore .nonPic false rdName ".Lskip" rdOff rdRest).toExecutable.addrOf
       rdBefore.length = addr 32 from rfl, hBC] at hcp
-  have hcall := hcp
-    (fun u h => ⟨BodyInvPD.of_not_own h, GuardInv.of_not_own fun ho => h ho.1 ho.2⟩) hF₁ rfl rd_a64
-    rfl hval (by decide +kernel) (by decide +kernel) (rd_site M) rd_off (fun _ h => h) hI32 hK32
+  have hcall := hcp hF₁ rfl rd_a64 rfl hval (by decide +kernel) (by decide +kernel) (rd_site M)
+    rd_off (fun _ h => h) hI32 hK32
     (rd_notStop_guard hFm (.inr (.inr rfl)) md' (SP_setXReg' _ _ _))
     (fun en hc => rd_calleeAt M hIH he hroom hra (s0 := s) hCsp hC hx0₁ hx29
       (fun u h => rd_cells h) hc)
@@ -1091,7 +1024,6 @@ theorem rd_bodyStep (M : LinkModel) (hval : M.addrValue rdNull rdName = some (ad
     · exact hI
     · exact rd_BI_of M hF hroom (not_callAt_of_instr (W := rdUnit rdOff) (k := 31) rfl rfl md)
         (not_brAt_of_instr (W := rdUnit rdOff) (k := 31) rfl rfl md)
-        (rd_sub_spStep M.resolver md hsx hF.x29_dynFp)
   · exact h
   · exact h.2
 
@@ -1125,18 +1057,29 @@ theorem rd_callAt_pc {st : MachineState} (h : CallAt (rdX M) st) : st.pc = addr 
     decide +kernel
   rw [← hi, h32 i hcall]
 
-/-- **The body's guarantee, with the guard's step shapes**: `RdBodyOK` at every depth. -/
+/-- **The body's own positions are its body-row code** (`BodyRows`, decided). -/
+theorem rd_rows : BodyRows exsCfg rdName rdParts := by decide +kernel
+
+/-- **The body has the guard's code shape** (`GuardCode`, decided). -/
+theorem rd_code : GuardCode exsCfg rdName rdParts := by decide +kernel
+
+/-- The body premise at every depth. -/
 theorem rd_bodyOK (hval : M.addrValue rdNull rdName = some (addr 0)) : ∀ n, RdBodyOK M n
   | 0 => rd_body0 M
   | n + 1 => rd_bodyStep M hval (rd_correct M hval n)
+
+/-- The call state is an own state. -/
+theorem rd_ownCall {t : MachineData} {st : MachineState} (hc : CallAt (rdX M) st)
+    (hfp : st.data.regs.X29.toBitVec = dynFp exsCfg.cfg t.regs.SP.toBitVec) :
+    OwnSt exsCfg rdParts rdW 0 (dynFp exsCfg.cfg t.regs.SP.toBitVec) st :=
+  ⟨⟨28, by decide, by rw [rd_callAt_pc M hc, rd_enterLen, addrW]⟩, hfp⟩
 
 /-- **The caller's guard at the body's call** (milestone 21, step 21.6), as an instance of the
 generic `body_callerGuard`: along every raw prefix of the body's run at depth `n` (from its start
 `s`, under `RdBodyOK`'s premises, to its exit, the activation's return or a trap), at every call
 state of the activation (`CallAt`, with `x29` its frame pointer), `sp` is less than 1 KiB below
-the lowest address touched (from any `lo` within the guard at the body's start). The body's
-invariant carries the guard's step shapes (`GuardInv`, in `rdBI`), from `BodyFrame` at the
-parts' own states, the `cbz` and the `sub`, and from the `bl`'s valid entry at the call. -/
+the lowest address touched (from any `lo` within the guard at the body's start). From the body
+premise (`rd_bodyOK`) and the decided `rd_rows` and `rd_code`. -/
 theorem rd_callerGuard (hval : M.addrValue rdNull rdName = some (addr 0)) {n e : Nat}
     (he : 48 * n + 16 ≤ e) {Rt : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     (hx0 : t.regs.X0 = n.toUInt64) (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat)
@@ -1149,12 +1092,14 @@ theorem rd_callerGuard (hval : M.addrValue rdNull rdName = some (addr 0)) {n e :
     (hfp : st.data.regs.X29.toBitVec = dynFp exsCfg.cfg t.regs.SP.toBitVec) :
     CallerGuard (lowest lo log) (spN st.data) := by
   have hG := rd_bodyOK M hval n e he Rt ra t hx0 hroom hcall hra s hs hsa hek
-  refine body_callerGuard (before := []) (fl := rdFl rdOff) (after := []) rd_rows
-    (rd_linked rdOff) (Rs := M.resolver) (stop := rdBodyStop ra t) (inv := rdBI M e Rt ra t s)
-    (post := RdPost e Rt ra t) ?_ (fun u h => ?_) (hs.2.2.2.1 16 rfl) hlo ?_
-    ⟨rdIn_iff.mpr ⟨32, by decide, rd_callAt_pc M hc⟩, hfp⟩ ?_
+  refine body_callerGuard (before := []) (fl := rdFl rdOff) (after := []) rd_rows rd_code
+    (rd_linked rdOff) (Rs := M.resolver) (e := e) (ra := ra) (VE := (· = addr 0))
+    (stop := rdBodyStop ra t) (inv := fun u => SpAligned u.data ∧ rdI M e ra t u ∧ rdJb Rt t s u)
+    (post := RdPost e Rt ra t) ?_ (fun u h => ?_)
+    (fun u h => .inl ?_) (hs.2.2.2.1 16 rfl) hlo ?_ (rd_ownCall M hc hfp) ?_
   · rw [rdW_exe]; exact hG
-  · rw [rdW_exe]; exact h.2.1.2
+  · delta dynTargets; rw [rdW_exe]; exact h.2.1
+  · rw [rdW_exe] at h; exact h
   · rw [rdW_exe]; exact hr
   · rw [rdW_exe]; exact hc
 
@@ -1177,16 +1122,94 @@ theorem rd_callerGuard_entry (hval : M.addrValue rdNull rdName = some (addr 0)) 
     CallerGuard (lowest (spN t) (logP ++ log)) (spN st.data) := by
   have hG := rd_bodyOK M hval n e he Rt ra t hx0 hroom hcall hra s hs hsa hek
   have hN : (geometry exsCfg.cfg).N + exsCfg.cfg.realignMax = 32 := by decide
-  refine fn_callerGuard (before := []) (fl := rdFl rdOff) (after := []) rd_rows
-    (rd_linked rdOff) rfl (Rs := M.resolver) hcall.1 (by omega) (stop := rdBodyStop ra t)
-    (inv := rdBI M e Rt ra t s) (post := RdPost e Rt ra t) ?_ ?_ (fun u h => ?_)
-    (hs.2.2.2.1 16 rfl) ?_ ⟨rdIn_iff.mpr ⟨32, by decide, rd_callAt_pc M hc⟩, hfp⟩ ?_
+  refine fn_callerGuard (before := []) (fl := rdFl rdOff) (after := []) rd_rows rd_code
+    (rd_linked rdOff) rfl (Rs := M.resolver) hcall.1 (by omega) (e := e) (ra := ra)
+    (VE := (· = addr 0)) (stop := rdBodyStop ra t)
+    (inv := fun u => SpAligned u.data ∧ rdI M e ra t u ∧ rdJb Rt t s u)
+    (post := RdPost e Rt ra t) ?_ ?_
+    (fun u h => ?_) (fun u h => .inl ?_) (hs.2.2.2.1 16 rfl) ?_ (rd_ownCall M hc hfp) ?_
   · rw [rdW_exe]; exact hpro
   · rw [rdW_exe]; exact hG
-  · rw [rdW_exe]; exact h.2.1.2
+  · delta dynTargets; rw [rdW_exe]; exact h.2.1
+  · rw [rdW_exe] at h; exact h
   · rw [rdW_exe]; exact hr
   · rw [rdW_exe]; exact hc
 
 end Guard
+
+/-! ## A checked body with `nop` and an indirect call (step 21.6) -/
+
+/-- The function's name. -/
+def cxName : String := "cx_fn"
+
+/-- A code part: `nop; blr x10`. -/
+def cxCode : Fragment :=
+  { prog := [Emit.ins (w := .W64) .NOP, Emit.ins (w := .W64) (.BLR .X10)],
+    clobbers := { xregs := [.X30] } }
+
+/-- The body: `mark 0; dynAlloc 16 into x9; release 0; nop; blr x10`, then an early return. -/
+def cxParts : List FnPart :=
+  [.mark 0 exsMark, .dynAlloc (.imm 16) .X9 ".La" 4 exsA1, .release 0 ".Lr" exsR1, .code cxCode,
+    .earlyReturn]
+
+#guard (Frame.function exsCfg.cfg cxName cxParts).isOk
+
+/-- The body's own positions are its body-row code (`BodyRows`, decided). -/
+theorem cx_rows : BodyRows exsCfg cxName cxParts := by decide +kernel
+
+/-- The body has the guard's code shape (`GuardCode`, decided): the `nop` keeps `sp`, the `blr`
+is a call returning to an own position, the release's `mov sp, x16` follows its check. -/
+theorem cx_code : GuardCode exsCfg cxName cxParts := by decide +kernel
+
+/-- **The caller's guard at every call of the body**, from any guarantee of
+`FunctionContractPD`'s body-premise form (stop: the exits, or `Other`; invariant: aligned,
+`BodyInvPD` and the prover's `Jb`): `body_callerGuard` with the decided `cx_rows` and `cx_code`,
+and no step proof of the body's. -/
+theorem cx_callerGuard {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
+    (hlink : LinkedAs (fnProg exsCfg cxName cxParts) fl) {Rs : SymbolResolver} {e : Nat}
+    {ra : Int64} {t s : MachineData} {VE : Int64 → Prop}
+    {Other Jb post : MachineState → Prop}
+    (hG : Guarantee machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+      (fun st => atExitD exsCfg.cfg t (fun pc => ∃ j ∈ exits exsCfg cxParts,
+          pc = (before ++ (fl ++ after)).toExecutable.addrOf
+            (before.length + (enter exsCfg).prog.length + j)) st ∨ Other st)
+      (fun u => SpAligned u.data ∧ BodyInvPD exsCfg.cfg e ra t
+        (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+        (bodyCode exsCfg cxParts (before ++ (fl ++ after)) before.length)
+        (fun _ _ st => bodyCode exsCfg cxParts (before ++ (fl ++ after)) before.length st.pc) VE
+        (dynTargets exsCfg cxParts (before ++ (fl ++ after)) before.length) u ∧ Jb u)
+      post ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
+        (before.length + (enter exsCfg).prog.length)⟩)
+    (hx29 : s.regs.X29.toBitVec = dynFp exsCfg.cfg t.regs.SP.toBitVec) {lo : Nat}
+    (hlo : CallerGuard lo (spN s)) {log : List Nat} {st : MachineState}
+    (hr : ReachT machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+      (fun st => atExitD exsCfg.cfg t (fun pc => ∃ j ∈ exits exsCfg cxParts,
+          pc = (before ++ (fl ++ after)).toExecutable.addrOf
+            (before.length + (enter exsCfg).prog.length + j)) st ∨ Other st)
+      ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
+        (before.length + (enter exsCfg).prog.length)⟩ log st)
+    (hown : OwnSt exsCfg cxParts (before ++ (fl ++ after)) before.length
+      (dynFp exsCfg.cfg t.regs.SP.toBitVec) st)
+    (hc : CallAt (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) st) :
+    CallerGuard (lowest lo log) (spN st.data) :=
+  body_callerGuard cx_rows cx_code hlink hG (fun _ h => h.2.1) (fun _ h => .inl h) hx29 hlo hr
+    hown hc
+
+/-- A code part `str x0, [x29, #16]`, with writeback `ix`. -/
+def cxStore (ix : Option Index) : List FnPart :=
+  [.code { prog := [Emit.ins (.STR (xz .X0)
+    { base := xs .X29, off := .imm { imm := .int64 16, index := ix } })], clobbers := {} }]
+
+#guard (Frame.function exsCfg.cfg cxName (cxStore none)).isOk
+
+/-- **A store through `x29` without writeback has the guard's code shape**: `x29` is only its
+base (`Writes.ofAddr`). -/
+theorem cxStore_code : GuardCode exsCfg cxName (cxStore none) := by decide +kernel
+
+/-- A store through `x29` with writeback writes `x29`: not the guard's code shape (nor
+`Frame.function`'s). -/
+theorem cxStore_pre : ¬GuardCode exsCfg cxName (cxStore (some .Pre)) := by decide +kernel
+
+#guard !(Frame.function exsCfg.cfg cxName (cxStore (some .Pre))).isOk
 
 end A64DynRecursionTests

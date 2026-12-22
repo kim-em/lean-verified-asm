@@ -7,7 +7,6 @@ module
 public import AArch64Asm.Frame.Proof.DynSteps
 public import AArch64Asm.Frame.Proof.DynFunction
 public import AArch64Asm.Frame.Proof.CallExample
-public import AArch64Asm.Frame.Proof.GuardStep
 
 /-!
 # The body of a dynamic frame, part by part
@@ -20,14 +19,6 @@ state with the unwind cells, an aligned `sp` within the reservation (`InReserve`
 `br`; a stop within the reservation only at an exit or at a trap of the body. `BodyFrame.D` (for
 `BodyInvD` and `FunctionContractD`'s stop) and `BodyFrame.PD` (for `BodyInvPD` and
 `FunctionContractPD`'s, whose return has `sp` above the reservation) meet it.
-
-**The caller's guard** (milestone 21, step 21.6). `BodyFrame.inv` is also told each state's step
-shape (`SpStep`, `AArch64Asm.Frame.Proof.GuardStep`): to the body's own positions
-(`ownPosFrom`, `BodyPos`), with `sp` no lower or at a probe. `body_seg` lifts it from each
-piece's per-opcode step facts (`PartSteps`: code that keeps `sp`, the descent, the release) by
-`always_of_part_inv`. `BodyFrame.PDG` adds the guard's invariant (`GuardInv`) to
-`BodyFrame.PD`'s, at the body-row code: the own positions are body-row code by `BodyRows`, a
-static fact about the emitted CFI rows that `decide` settles for a given body.
 
 Each lemma runs one part from its place in the body to its end and continues with `hk`, so a
 whole body composes by nesting them, in program order:
@@ -57,7 +48,6 @@ open Kraken.AArch64.Stack
 open Kraken.Stack
 open AArch64Asm.Link
 open AArch64Asm.Frame.CallExample (instr_of_mem_dirs)
-open VerifiedAsm.Writes (Path Node)
 
 @[expose] public section
 
@@ -178,124 +168,6 @@ theorem MemShape.instr {p : Code} (h : MemShape p) {j : Nat} {d : Directive}
           simp_all [keepsMemB, keepsMemOp])
   | label l => exact .inl ⟨_, rfl⟩
   | _ => rcases h' with h' | ⟨_, _, h'⟩ | ⟨_, _, h'⟩ <;> simp_all [keepsMemB]
-
-/-! ## The body's own positions -/
-
-/-- **A part's own positions**, at offset `k`: an early return's first (its epilogue's entry),
-every index of any other part. -/
-def partPos (c : CheckedFrameConfig) (k : Nat) : FnPart → List Nat
-  | .earlyReturn => [k]
-  | pt => List.range' k (partCode c pt).length
-
-theorem partPos_of_ne (c : CheckedFrameConfig) (k : Nat) {pt : FnPart}
-    (h : pt ≠ .earlyReturn) : partPos c k pt = List.range' k (partCode c pt).length := by
-  cases pt <;> first | rfl | exact absurd rfl h
-
-/-- **The body's own positions** from offset `k`: each part's (`partPos`), and the body's end.
-A step of a part that is not an early return goes to one of them (`body_seg`). -/
-def ownPosFrom (c : CheckedFrameConfig) : Nat → List FnPart → List Nat
-  | k, [] => [k]
-  | k, pt :: ps => partPos c k pt ++ ownPosFrom c (k + (partCode c pt).length) ps
-
-theorem self_mem_ownPosFrom (c : CheckedFrameConfig) :
-    ∀ (k : Nat) (ps : List FnPart), k ∈ ownPosFrom c k ps
-  | k, [] => List.mem_singleton_self k
-  | k, pt :: ps => by
-    rw [ownPosFrom]
-    by_cases hpt : pt = .earlyReturn
-    · subst hpt
-      exact List.mem_append_left _ (List.mem_singleton_self k)
-    · rw [partPos_of_ne c k hpt]
-      rcases Nat.eq_zero_or_pos (partCode c pt).length with h0 | hpos
-      · refine List.mem_append_right _ ?_
-        have := self_mem_ownPosFrom c (k + (partCode c pt).length) ps
-        rw [h0, Nat.add_zero] at this ⊢
-        exact this
-      · exact List.mem_append_left _ (List.mem_range'_1.mpr ⟨Nat.le_refl _, by omega⟩)
-
-/-- **Every position of a part that is not an early return, and its end, is own.** -/
-theorem mem_ownPosFrom (c : CheckedFrameConfig) {pt : FnPart} (hne : pt ≠ .earlyReturn)
-    (post : List FnPart) :
-    ∀ (pre : List FnPart) (k y : Nat), y ≤ (partCode c pt).length →
-      k + (bodyProg c pre).length + y ∈ ownPosFrom c k (pre ++ pt :: post)
-  | [], k, y, hy => by
-    simp only [bodyProg, List.length_nil, Nat.add_zero, List.nil_append, ownPosFrom,
-      partPos_of_ne c k hne]
-    rcases Nat.lt_or_eq_of_le hy with h | rfl
-    · exact List.mem_append_left _ (List.mem_range'_1.mpr ⟨by omega, by omega⟩)
-    · exact List.mem_append_right _ (self_mem_ownPosFrom c _ _)
-  | q :: pre, k, y, hy => by
-    rw [List.cons_append, ownPosFrom, bodyProg_cons, List.length_append]
-    refine List.mem_append_right _ ?_
-    have := mem_ownPosFrom c hne post pre (k + (partCode c q).length) y hy
-    rwa [show k + (partCode c q).length + (bodyProg c pre).length + y =
-      k + ((partCode c q).length + (bodyProg c pre).length) + y by omega] at this
-
-/-- **The body's own code, by position**: the addresses, linked in `W` from index `start`, of
-the body's own positions (`ownPosFrom`). -/
-def BodyPos (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout W] (start : Nat)
-    (pc : Int64) : Prop :=
-  ∃ x ∈ ownPosFrom c 0 parts, pc = W.toExecutable.addrOf (start + (enter c).prog.length + x)
-
-/-- The directive at `y` is a label. -/
-def isLabelAt (p : Code) (y : Nat) : Bool :=
-  match p[y]? with
-  | some (.label _) => true
-  | _ => false
-
-theorem exists_of_isLabelAt {p : Code} {y : Nat} (h : isLabelAt p y = true) :
-    ∃ l, p[y]? = some (.label l) := by
-  unfold isLabelAt at h
-  split at h
-  · rename_i l hl
-    exact ⟨l, hl⟩
-  · cases h
-
-/-- **The body's own positions are its body-row code** (a static fact about the emitted CFI,
-decided for a given body): each, past the prologue, is an index of `bodyIdx`, or labels up to
-one (a label's address is its next directive's). -/
-def BodyRows (c : CheckedFrameConfig) (name : String) (parts : List FnPart) : Prop :=
-  ∀ x ∈ ownPosFrom c 0 parts, ∃ m ∈ bodyIdx c parts, (enter c).prog.length + x ≤ m ∧
-    (List.range' ((enter c).prog.length + x) (m - ((enter c).prog.length + x))).all
-      (isLabelAt (fnProg c name parts)) = true
-
-instance (c : CheckedFrameConfig) (name : String) (parts : List FnPart) :
-    Decidable (BodyRows c name parts) := by
-  unfold BodyRows; infer_instance
-
-/-- **A label run keeps the address**: from `i` up to `m`, over labels of `q` linked in `W` from
-`b`. -/
-theorem addrOf_labels {W : Code} [WellFormedLayout W] {q : Code} {b : Nat}
-    (hq : ∀ y l, q[y]? = some (.label l) → W[b + y]? = some (.label l)) :
-    ∀ (n i : Nat), (List.range' i n).all (isLabelAt q) = true →
-      W.toExecutable.addrOf (b + i) = W.toExecutable.addrOf (b + (i + n))
-  | 0, i, _ => rfl
-  | n + 1, i, h => by
-    rw [List.range'_succ, List.all_cons, Bool.and_eq_true] at h
-    obtain ⟨l, hl⟩ := exists_of_isLabelAt h.1
-    have h1 := addrOf_label_succ (hq i l hl)
-    rw [← h1, show b + i + 1 = b + (i + 1) by omega, addrOf_labels hq n (i + 1) h.2]
-    congr 2
-    omega
-
-/-- **An own position is body-row code** (`BodyRows`): its address is a `bodyIdx` index's. -/
-theorem BodyRows.bodyCode {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
-    (h : BodyRows c name parts) {before fl after : Code}
-    [WellFormedLayout (before ++ (fl ++ after))] (hlink : LinkedAs (fnProg c name parts) fl)
-    {pc : Int64} (hp : BodyPos c parts (before ++ (fl ++ after)) before.length pc) :
-    bodyCode c parts (before ++ (fl ++ after)) before.length pc := by
-  obtain ⟨x, hx, rfl⟩ := hp
-  obtain ⟨m, hm, hle, hl⟩ := h x hx
-  refine ⟨m, hm, ?_⟩
-  have hq : ∀ y l, (fnProg c name parts)[y]? = some (.label l) →
-      (before ++ (fl ++ after))[before.length + y]? = some (.label l) := fun y l hy => by
-    have hf := LinkedAs.get hlink hy (fun sym h => by simp [Seq.bl] at h)
-    rw [List.getElem?_append_right (Nat.le_add_right _ _), Nat.add_sub_cancel_left,
-      List.getElem?_append_left (List.getElem?_eq_some_iff.mp hf).1]
-    exact hf
-  have := addrOf_labels hq _ _ hl
-  rw [Nat.add_sub_cancel' hle, ← Nat.add_assoc] at this
-  exact this
 
 /-! ## Addresses -/
 
@@ -420,9 +292,7 @@ the reservation `e` (`InReserve`), where no call and no `br` is (`BodyInvD`, `Bo
 return of the activation, `FunctionContractPD`'s third stop, has `sp` at the entry's `E`, above
 the reservation: `BodyFrame.PD`. So a part lemma rules it out by `sp`, wherever the return
 address is.) The part lemmas know `x29` at every state from the parts' `x29` shape (`FpShape`):
-no instruction of a dynamic-area part writes it. `I` is also given the state's step shape
-(`SpStep`, for the caller's guard) away from a stop; and the exits, with `x29` the frame pointer,
-are stops (`exit`). -/
+no instruction of a dynamic-area part writes it. -/
 structure BodyFrame (c : CheckedFrameConfig) (parts : List FnPart) (before fl after : Code)
     [Layout (before ++ (fl ++ after))] (Rs : SymbolResolver) (e : Nat) (R : Mem 64 → Prop)
     (ra : Int64) (t : MachineData) (I stop : MachineState → Prop) : Prop where
@@ -430,56 +300,11 @@ structure BodyFrame (c : CheckedFrameConfig) (parts : List FnPart) (before fl af
     u.data.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec → SpAligned u.data →
     InReserve c.cfg e t u.data →
     ¬CallAt (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) u →
-    ¬BrAt (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) u →
-    (¬stop u → SpStep (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
-      (BodyPos c parts (before ++ (fl ++ after)) before.length)
-      (dynFp c.cfg t.regs.SP.toBitVec) u) → I u
-  exit : ∀ (u : MachineState) x, x ∈ exits c parts →
-    u.pc = (before ++ (fl ++ after)).toExecutable.addrOf
-      (before.length + (enter c).prog.length + x) →
-    u.data.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec → stop u
+    ¬BrAt (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) u → I u
   stop : ∀ u, InReserve c.cfg e t u.data → stop u →
     ∃ x, (x ∈ exits c parts ∨ DynTrapAt c parts x) ∧
       u.pc = (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length + x)
-
-/-! ## The step shapes of a part's code -/
-
-/-- **The step shape of a part's code**, at every layout: a step invariant `K` of its own
-executable, at its start whatever the state, under which each of its steps has the step shape
-(`SpOrProbe`: `sp` no lower, or on to a probe). -/
-structure PartSteps (p : Code) : Prop where
-  steps : ∀ [lp : WellFormedLayout p], ∃ K : MachineState → Prop,
-    (∀ u, K ⟨u, p.toExecutable.addrOf 0⟩) ∧
-    (∀ j d (u : MachineData), p[j]? = some d → 0 < lp.size j → K ⟨u, p.toExecutable.addrOf j⟩ →
-      ∀ P', step1 (Executable.withResolver p.toExecutable (Executable.resolver p.toExecutable))
-        ⟨u, p.toExecutable.addrOf j⟩ P' →
-      step1 (Executable.withResolver p.toExecutable (Executable.resolver p.toExecutable))
-        ⟨u, p.toExecutable.addrOf j⟩ K) ∧
-    ∀ j d (u : MachineData), p[j]? = some d → 0 < lp.size j → K ⟨u, p.toExecutable.addrOf j⟩ →
-      ∀ P', step1 (Executable.withResolver p.toExecutable (Executable.resolver p.toExecutable))
-        ⟨u, p.toExecutable.addrOf j⟩ P' →
-      step1 (Executable.withResolver p.toExecutable (Executable.resolver p.toExecutable))
-        ⟨u, p.toExecutable.addrOf j⟩ (SpOrProbe p u)
-
-/-- **Code that keeps `sp`** has the step shape, with no invariant. -/
-theorem PartSteps.of_keepsSp {p : Code} (h : keepsSpB p = true) : PartSteps p :=
-  ⟨⟨fun _ => True, fun _ => trivial, fun _ _ _ _ _ _ _ hs => all_imp hs fun _ _ => trivial,
-    fun _ _ _ hd hpos _ _ hs => step1_spOrProbe_all h hd hpos hs⟩⟩
-
-/-- **A release has the step shape** (`RelJ`): its move raises `sp`. -/
-theorem releaseProg_steps (m : Nat) (lbl : String) : PartSteps (releaseProg m lbl) := by
-  refine ⟨fun {lp} => ?_⟩
-  have hcmp : (releaseProg m lbl)[(loadMark m).length]? =
-      some (Emit.ins (.SUBS_e (.low .XZR .W64) spReg (extX .X16))) := by
-    simpa using release_get_tail (p := releaseProg m lbl) rfl 0
-  have hne : ∀ k, (loadMark m).length < k → (releaseProg m lbl).toExecutable.addrOf k ≠
-      (releaseProg m lbl).toExecutable.addrOf 0 := fun k hk =>
-    addrOf_ne_of_between hcmp (size_pos_of_instr hcmp) (Nat.zero_le _) hk
-  exact ⟨RelJ (releaseProg m lbl) (loadMark m).length,
-    fun _ => relJ_of_ne (fun h => hne _ (by omega) h.symm) (fun h => hne _ (by omega) h.symm),
-    fun _ _ _ hd hpos hJ _ hs => step1_relJ rfl hd hpos hJ hs,
-    fun _ _ _ hd hpos hJ _ hs => step1_relSp rfl hd hpos hJ hs⟩
 
 section Part
 
@@ -515,12 +340,6 @@ theorem body_seg (hB : BodyFrame c parts before fl after Rs e R ra t I stop) {na
           ⟨u, p.toExecutable.addrOf j⟩ P' →
         step1 (Executable.withResolver p.toExecutable (Executable.resolver p.toExecutable))
           ⟨u, p.toExecutable.addrOf j⟩ J) ∧
-      (∀ j d (u : MachineData), p[j]? = some d → 0 < lp.size j →
-        J ⟨u, p.toExecutable.addrOf j⟩ → ∀ P',
-        step1 (Executable.withResolver p.toExecutable (Executable.resolver p.toExecutable))
-          ⟨u, p.toExecutable.addrOf j⟩ P' →
-        step1 (Executable.withResolver p.toExecutable (Executable.resolver p.toExecutable))
-          ⟨u, p.toExecutable.addrOf j⟩ (SpOrProbe p u)) ∧
       ∀ j d (u : MachineData), p[j]? = some d → 0 < lp.size j →
         J ⟨u, p.toExecutable.addrOf j⟩ → InReserve c.cfg e t u)
     (hk : ∀ j u, j ≤ p.length → P j u →
@@ -571,14 +390,13 @@ theorem body_seg (hB : BodyFrame c parts before fl after Rs e R ra t I stop) {na
       show before.length + (enter c).prog.length + y =
         (before ++ (enter c (probeLabel name)).prog).length + y by simp [hlenE],
       List.getElem?_append_right (by simp), Nat.add_sub_cancel_left]
-  obtain ⟨J, hrun, hJ0, hJ, hsp, hJR⟩ := @h lp
-  refine always_of_part_inv (J := fun st => J st ∧ FpInv s.regs.X29 st) hsub hcl hfree Rs hpm
-    hrun (fun st ⟨j, hj, hpc, _⟩ => ⟨j, hj, hpc⟩) ⟨hJ0, rfl⟩
-    (fun j d u hd hpos hm ha hJu P' hs => step1_and (hJ j d u hd hpos hm ha hJu.1 P' hs)
-      (step1_fpInv _ hfp hJu.2 hs)) ?_ ?_
-  · intro j d u hd hpos hmem ⟨hJu, hFu⟩ ⟨P', hstep⟩ hctl
+  obtain ⟨J, hrun, hJ0, hJ, hJR⟩ := @h lp
+  refine always_of_part_inv (J := fun st => J st ∧ FpInv p s.regs.X29 st) hsub hcl hfree Rs hpm
+    hrun ⟨hJ0, .inl rfl⟩ (fun j d u hd hpos hm ha hJu P' hs => step1_and (hJ j d u hd hpos hm ha
+      hJu.1 P' hs) (step1_fpInv _ hfp hJu.2 hs)) ?_ ?_
+  · intro j d u hd hpos hmem ⟨hJu, hFu⟩ ⟨P', hstep⟩
     have hxu : u.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec := by
-      rw [show u.regs.X29 = s.regs.X29 from hFu]
+      rw [show u.regs.X29 = s.regs.X29 from hFu.resolve_right (addrOf_ne_end hd hpos)]
       exact hx29
     have hjlt : j < p.length := (List.getElem?_eq_some_iff.mp hd).1
     have hWd := (hsub.get j hjlt).trans hd
@@ -591,35 +409,7 @@ theorem body_seg (hB : BodyFrame c parts before fl after Rs e R ra t I stop) {na
     have hposW := size_pos_of_instr hWd
     have hr := hJR j _ u hd hpos hJu
     refine ⟨BodyFrame.inv hB ⟨u, _⟩ (hcells.of_dmem hmem.symm) hxu hstep.1 hr
-      (not_callAt_of_instr hWd hcall u) (not_brAt_of_instr hWd hbr u) (fun _ => ?_),
-      fun hs => ?_⟩
-    · -- the step's shape: on to an own position, `sp` no lower or at a probe
-      have hst := hstep.2
-      rw [← step1_withResolver_resolver] at hst
-      have hsc := hctl _ (hsp j _ u hd hpos hJu _ hst)
-      intro ns st' hpth
-      obtain ⟨⟨⟨j', hj', hpc'⟩, -, hF'⟩, hsp'⟩ :=
-        VerifiedAsm.step_next (M := machine) hsc hpth.resolvesTo
-      refine ⟨⟨⟨(bodyProg c pre).length + a.length + j', ?_, ?_⟩, ?_⟩, ?_⟩
-      · have hm := mem_ownPosFrom c hne post pre 0 (a.length + j') (by omega)
-        rw [← hparts, Nat.zero_add, ← Nat.add_assoc] at hm
-        exact hm
-      · rw [hpc']
-        congr 1
-        omega
-      · show st'.data.regs.X29.toBitVec = _
-        rw [hF']
-        exact hx29
-      · rcases hsp' with hle | ⟨j'', hj'', hpc''⟩
-        · exact .inl hle
-        · have hjlt := (List.getElem?_eq_some_iff.mp hj'').1
-          have hWp := (hsub.get j'' hjlt).trans hj''
-          obtain ⟨d', pc'⟩ := st'
-          simp only at hpc''
-          rw [hsub.addr j'' (Nat.le_of_lt hjlt)] at hpc''
-          subst hpc''
-          exact .inr ⟨not_callAt_of_instr hWp rfl d',
-            fun ns' st'' hp' => (touched_probe hWp hp').1⟩
+      (not_callAt_of_instr hWd hcall u) (not_brAt_of_instr hWd hbr u), fun hs => ?_⟩
     obtain ⟨x, hx | hx, hpc⟩ := hB.stop _ hr hs
     · rcases hexits x hx with ⟨-, h2, h3⟩ | h2
       · rw [Nat.sub_zero] at h2 h3
@@ -650,8 +440,7 @@ theorem body_part (hB : BodyFrame c parts before fl after Rs e R ra t I stop) {n
     (hlink : LinkedAs (fnProg c name parts) fl) {pre post : List FnPart} {pt : FnPart}
     (hparts : parts = pre ++ pt :: post) (hne : pt ≠ .earlyReturn)
     (hp : MemShape (partCode c pt)) (hfp : FpShape (partCode c pt))
-    (hsp : SpShape (partCode c pt)) (hst : PartSteps (partCode c pt))
-    (hcl : alignedMachine.Closed (partCode c pt))
+    (hsp : SpShape (partCode c pt)) (hcl : alignedMachine.Closed (partCode c pt))
     (hfree : resolverFreeB (partCode c pt) = true) {Q : MachineState → Prop} {s : MachineData}
     (hcells : FrameMem c.cfg R ra t s)
     (hx29 : s.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec) (hr : InReserve c.cfg e t s)
@@ -675,15 +464,11 @@ theorem body_part (hB : BodyFrame c parts before fl after Rs e R ra t I stop) {n
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length + (bodyProg c pre).length)⟩ :=
   body_seg hB hlink hparts hne hp (a := []) (b := []) (by simp) hp hfp hcl hfree hcells hx29
-    (fun {_} => by
-      obtain ⟨K, hK0, hK, hKsp⟩ := hst.steps
-      exact ⟨fun st => SpInv (partCode c pt) s.regs.SP st ∧ K st, h, ⟨.inl rfl, hK0 s⟩,
-        fun _ _ _ hd hpos _ _ hJ _ hs => step1_and (step1_spInv hsp hd hpos hJ.1 hs)
-          (hK _ _ _ hd hpos hJ.2 _ hs),
-        fun _ _ _ hd hpos hJ _ hs => hKsp _ _ _ hd hpos hJ.2 _ hs,
-        fun _ _ u hd hpos hJ => by
-          have hv : u.regs.SP = s.regs.SP := hJ.1.resolve_right fun h => addrOf_ne_end hd hpos h
-          unfold InReserve; rw [hv]; exact hr⟩) hk
+    (fun {_} => ⟨SpInv (partCode c pt) s.regs.SP, h, .inl rfl,
+      fun _ _ _ hd hpos _ _ hJ _ hs => step1_spInv hsp hd hpos hJ hs,
+      fun _ _ u hd hpos hJ => by
+        have hv : u.regs.SP = s.regs.SP := hJ.resolve_right fun h => addrOf_ne_end hd hpos h
+        unfold InReserve; rw [hv]; exact hr⟩) hk
 
 end Part
 
@@ -745,7 +530,7 @@ theorem body_exit (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
         (before.length + (enter c).prog.length + x)⟩ := by
   obtain ⟨i, hi, hc, hb⟩ := exit_instr (before := before) (after := after) hd hlink hx
   exact .done _ ⟨hB.inv _ hcells hx29 ha hr (not_callAt_of_instr hi hc s)
-    (not_brAt_of_instr hi hb s) (fun hns => absurd (hB.exit _ x hx rfl hx29) hns), hQ⟩
+    (not_brAt_of_instr hi hb s), hQ⟩
 
 /-- **The body's run at a trap**: it stops there, with `I` from the unwind cells, within the
 reservation. -/
@@ -762,7 +547,7 @@ theorem body_trapped (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
         (before.length + (enter c).prog.length + x)⟩ := by
   have hi := DynTrapAt.brk_at (before := before) (after := after) hlink hx
   exact .done _ ⟨hB.inv _ hcells hx29 ha hr (not_callAt_of_instr hi rfl s)
-    (not_brAt_of_instr hi rfl s) (fun _ _ _ hp => (no_next_of_trap hi hp).elim), hQ⟩
+    (not_brAt_of_instr hi rfl s), hQ⟩
 
 end Ends
 
@@ -781,8 +566,7 @@ theorem body_fragment (hB : BodyFrame c parts before fl after Rs e R ra t I stop
     (hlink : LinkedAs (fnProg c name parts) fl) {pt : FnPart}
     (hparts : parts = pre ++ pt :: post) (hne : pt ≠ .earlyReturn)
     (hp : MemShape (partCode c pt)) (hfp : FpShape (partCode c pt))
-    (hsp : SpShape (partCode c pt)) (hst : PartSteps (partCode c pt))
-    (hcl : alignedMachine.Closed (partCode c pt))
+    (hsp : SpShape (partCode c pt)) (hcl : alignedMachine.Closed (partCode c pt))
     (hfree : resolverFreeB (partCode c pt) = true) {A : MachineData → Prop}
     {B : MachineData → MachineData → Prop}
     (h : ∀ [WellFormedLayout (partCode c pt)], Kraken.FragmentSpec alignedStep (partCode c pt) A B)
@@ -797,7 +581,7 @@ theorem body_fragment (hB : BodyFrame c parts before fl after Rs e R ra t I stop
         (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) stop) Q
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length + (bodyProg c pre).length)⟩ :=
-  body_part hB hlink hparts hne hp hfp hsp hst hcl hfree hcells hx29 hr
+  body_part hB hlink hparts hne hp hfp hsp hcl hfree hcells hx29 hr
     (P := fun j u => j = (partCode c pt).length ∧ B s u)
     (fun {l} => by
       have := h s hs
@@ -812,8 +596,7 @@ theorem body_trapRun (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
     (hlink : LinkedAs (fnProg c name parts) fl) {pt : FnPart}
     (hparts : parts = pre ++ pt :: post) (hne : pt ≠ .earlyReturn)
     (hp : MemShape (partCode c pt)) (hfp : FpShape (partCode c pt))
-    (hsp : SpShape (partCode c pt)) (hst : PartSteps (partCode c pt))
-    (hcl : alignedMachine.Closed (partCode c pt))
+    (hsp : SpShape (partCode c pt)) (hcl : alignedMachine.Closed (partCode c pt))
     (hfree : resolverFreeB (partCode c pt) = true) {jt : Nat}
     (hjt : (partCode c pt)[jt]? = some trapInstr)
     (ht : DynTrapAt c parts ((bodyProg c pre).length + jt)) {B : MachineData → Prop}
@@ -836,16 +619,12 @@ theorem body_trapRun (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
   have hWt := DynTrapAt.brk_at (before := before) (after := after) hlink ht
   refine body_seg hB hlink hparts hne hp (a := []) (b := []) (by simp) hp hfp hcl hfree hcells hx29
     (P := fun j u => j = jt ∧ B u)
-    (fun {_} => by
-      obtain ⟨K, hK0, hK, hKsp⟩ := hst.steps
-      exact ⟨fun st => SpInv (partCode c pt) s.regs.SP st ∧ K st, eventually_weaken _ _ _ _
-        (fun st hst => ⟨jt, Nat.le_of_lt hjlt, hst.1, rfl, hst.2⟩) h, ⟨.inl rfl, hK0 s⟩,
-        fun _ _ _ hd hpos _ _ hJ _ hs => step1_and (step1_spInv hsp hd hpos hJ.1 hs)
-          (hK _ _ _ hd hpos hJ.2 _ hs),
-        fun _ _ _ hd hpos hJ _ hs => hKsp _ _ _ hd hpos hJ.2 _ hs,
-        fun _ _ u hd hpos hJ => by
-          have hv : u.regs.SP = s.regs.SP := hJ.1.resolve_right fun h => addrOf_ne_end hd hpos h
-          unfold InReserve; rw [hv]; exact hr⟩) ?_
+    (fun {_} => ⟨SpInv (partCode c pt) s.regs.SP, eventually_weaken _ _ _ _ (fun st hst =>
+      ⟨jt, Nat.le_of_lt hjlt, hst.1, rfl, hst.2⟩) h,
+      .inl rfl, fun _ _ _ hd hpos _ _ hJ _ hs => step1_spInv hsp hd hpos hJ hs,
+      fun _ _ u hd hpos hJ => by
+        have hv : u.regs.SP = s.regs.SP := hJ.resolve_right fun h => addrOf_ne_end hd hpos h
+        unfold InReserve; rw [hv]; exact hr⟩) ?_
   rintro j u - ⟨rfl, hu⟩ hm
   dsimp only [List.length_nil, Nat.add_zero] at hm ⊢
   have hm' : u.dmem = s.dmem := hm.resolve_right fun he => by
@@ -999,7 +778,6 @@ theorem body_allocRun (hB : BodyFrame c parts before fl after Rs e R ra t I stop
       OnlyChanges dynCheckClobbers s u ∧ (u.regs.getXReg .X16).toBitVec = T)
     (fun {_} => ⟨SpInv _ s.regs.SP, ?_, .inl rfl,
       fun _ _ _ hd hpos _ _ hJ _ hs => step1_spInv (dynCheck_spShape _ _ _ _) hd hpos hJ hs,
-      fun _ _ _ hd hpos _ _ hs => step1_spOrProbe_all (dynCheck_noSp _ _ _ _) hd hpos hs,
       fun _ _ u hd hpos hJ => by
         have hv : u.regs.SP = s.regs.SP := hJ.resolve_right fun h => addrOf_ne_end hd hpos h
         unfold InReserve; rw [hv]; exact hrs⟩) ?_
@@ -1029,7 +807,6 @@ theorem body_allocRun (hB : BodyFrame c parts before fl after Rs e R ra t I stop
     (fun {_} => ⟨AtIdx (dynDescent lbl) (DescK C.toNat T.toNat), ?_,
       AtIdx.of_instr (m := 0) rfl ⟨by rw [hsp1], by rw [hx1]⟩,
       fun _ _ _ hd hpos _ _ hJ _ hs => step1_descK hTC C.isLt hd hpos hJ hs,
-      fun _ _ _ hd hpos _ _ hs => descent_spOrProbe hd hpos hs,
       fun j d u hd hpos hJ => by
         have := DescK.sp hTC (hJ j d hd hpos rfl) (descent_idx hd hpos)
         dsimp only at this
@@ -1064,7 +841,6 @@ theorem body_allocRun (hB : BodyFrame c parts before fl after Rs e R ra t I stop
       (u.regs.getXReg dst).toBitVec = u2.regs.SP.toBitVec + .ofNat 64 c.cfg.outPad)
     (fun {_} => ⟨SpInv _ u2.regs.SP, ?_, .inl rfl,
       fun _ _ _ hd hpos _ _ hJ _ hs => step1_spInv (dynResult_spShape _ _) hd hpos hJ hs,
-      fun _ _ _ hd hpos _ _ hs => step1_spOrProbe_all (dynResult_keepsSp _ _) hd hpos hs,
       fun _ _ u hd hpos hJ => by
         have hv : u.regs.SP = u2.regs.SP := hJ.resolve_right fun h => addrOf_ne_end hd hpos h
         exact (show B.toNat - e ≤ u.regs.SP.toBitVec.toNat ∧
@@ -1125,7 +901,6 @@ theorem body_allocTrap (hB : BodyFrame c parts before fl after Rs e R ra t I sto
     (P := fun j u => j = dynTrapIdx size c.cfg.outPad ∧ OnlyChanges dynCheckClobbers s u)
     (fun {_} => ⟨SpInv _ s.regs.SP, ?_, .inl rfl,
       fun _ _ _ hd hpos _ _ hJ _ hs => step1_spInv (dynCheck_spShape _ _ _ _) hd hpos hJ hs,
-      fun _ _ _ hd hpos _ _ hs => step1_spOrProbe_all (dynCheck_noSp _ _ _ _) hd hpos hs,
       fun _ _ u hd hpos hJ => by
         have hv : u.regs.SP = s.regs.SP := hJ.resolve_right fun h => addrOf_ne_end hd hpos h
         unfold InReserve; rw [hv]; exact hrs⟩) ?_
@@ -1260,12 +1035,10 @@ theorem body_mark (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
         (before.length + (enter c).prog.length + (bodyProg c pre).length)⟩ := by
   obtain ⟨hp, hcl, hfree⟩ := mark_part hf
   have hsp : SpShape f.prog := by rw [(mark_ok hf).1]; exact markProg_spShape _
-  have hst : PartSteps f.prog := by
-    rw [(mark_ok hf).1]; exact PartSteps.of_keepsSp (markProg_keepsSp _)
   have hfp : FpShape f.prog := by rw [(mark_ok hf).1]; exact markProg_fpShape _
   have hspec := fun [_l : WellFormedLayout f.prog] =>
     FrameInvD.mark (e := e) (L := L) (Out := Out) (R := R) (ra := ra) (gh := gh) (t := t) hf
-  exact body_fragment hB hlink hparts (fun h => by cases h) hp hfp hsp hst hcl hfree
+  exact body_fragment hB hlink hparts (fun h => by cases h) hp hfp hsp hcl hfree
     (fun {l} => @hspec l) hF hF.frameMem hF.x29_dynFp hF.inReserve
     fun u ⟨hu1, hu2, hu3⟩ => hk u hu1 hu2 hu3
 
@@ -1291,11 +1064,10 @@ theorem body_release (hB : BodyFrame c parts before fl after Rs e R ra t I stop)
         (before.length + (enter c).prog.length + (bodyProg c pre).length)⟩ := by
   obtain ⟨hp, hcl, hfree⟩ := release_part hf
   have hsp : SpShape f.prog := by rw [(release_ok hf).1]; exact releaseProg_spShape _ _
-  have hst : PartSteps f.prog := by rw [(release_ok hf).1]; exact releaseProg_steps _ _
   have hfp : FpShape f.prog := by rw [(release_ok hf).1]; exact releaseProg_fpShape _ _
   have hspec := fun [_l : WellFormedLayout f.prog] =>
     FrameInvD.release (e := e) (L := L) (Out := Out) (R := R) (ra := ra) (gh := gh) (t := t) hf hv
-  exact body_fragment hB hlink hparts (fun h => by cases h) hp hfp hsp hst hcl hfree
+  exact body_fragment hB hlink hparts (fun h => by cases h) hp hfp hsp hcl hfree
     (fun {l} => @hspec l) hF hF.frameMem hF.x29_dynFp hF.inReserve
     fun u ⟨hu1, hu2, hu3⟩ => hk u hu1 hu2 hu3
 
@@ -1320,11 +1092,10 @@ theorem body_release_trap (hB : BodyFrame c parts before fl after Rs e R ra t I 
         (before.length + (enter c).prog.length + (bodyProg c pre).length)⟩ := by
   obtain ⟨hp, hcl, hfree⟩ := release_part hf
   have hsp : SpShape f.prog := by rw [(release_ok hf).1]; exact releaseProg_spShape _ _
-  have hst : PartSteps f.prog := by rw [(release_ok hf).1]; exact releaseProg_steps _ _
   have hfp : FpShape f.prog := by rw [(release_ok hf).1]; exact releaseProg_fpShape _ _
   have hc : CodeAt f.prog 0 (releaseProg ((geometry c.cfg).markFromFp i) lbl) :=
     (release_ok hf).1 ▸ CodeAt.refl _
-  refine body_trapRun hB hlink hparts (fun h => by cases h) hp hfp hsp hst hcl hfree
+  refine body_trapRun hB hlink hparts (fun h => by cases h) hp hfp hsp hcl hfree
     (B := OnlyChanges { xregs := [.X16, .X17], nzcv := true } s)
     (jt := relTrapIdx ((geometry c.cfg).markFromFp i))
     (by have := relTrap_brk hc; rwa [Nat.zero_add] at this)
@@ -1360,8 +1131,7 @@ theorem BodyFrame.D (hd : c.cfg.dynamic = true) {e : Nat} {R : Mem 64 → Prop}
             (before.length + (enter c).prog.length + j)) st ∨
         ∃ i, DynTrapAt c parts i ∧ st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
           (before.length + (enter c).prog.length + i)) where
-  inv _ hu _ _ hr hc hb _ := bodyInvD_of_cells hd hu.1 hr hc hb
-  exit _ x hx hpc hfp := .inl ⟨⟨x, hx, hpc⟩, hfp⟩
+  inv _ hu _ _ hr hc hb := bodyInvD_of_cells hd hu.1 hr hc hb
   stop _ _ h := by
     rcases h with ⟨⟨j, hj, hpc⟩, -⟩ | ⟨i, hi, hpc⟩
     · exact ⟨j, .inl hj, hpc⟩
@@ -1384,51 +1154,7 @@ theorem BodyFrame.PD (hd : c.cfg.dynamic = true) {e : Nat} {R : Mem 64 → Prop}
         Returned ra t.regs.SP.toBitVec st ∨
         ∃ i, DynTrapAt c parts i ∧ st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
           (before.length + (enter c).prog.length + i)) where
-  inv _ hu _ _ hr hc hb _ := bodyInvPD_of_cells hd hu.1 hr hc hb
-  exit _ x hx hpc hfp := .inl ⟨⟨x, hx, hpc⟩, hfp⟩
-  stop _ hr h := by
-    rcases h with ⟨⟨j, hj, hpc⟩, -⟩ | ⟨-, hsp⟩ | ⟨i, hi, hpc⟩
-    · exact ⟨j, .inl hj, hpc⟩
-    · have := bodySp_lt hN hroom
-      have := hr.2
-      rw [hsp] at this
-      omega
-    · exact ⟨i, .inr hi, hpc⟩
-
-/-- **`FunctionContractPD`'s body invariant with the caller's guard**: `BodyFrame.PD`, and the
-guard's invariant (`GuardInv`) at the body-row code with `x29` the frame pointer, from each
-step's shape (`BodyFrame.inv`'s, at the body's own positions: body-row code by `BodyRows`). A
-call's `GuardInv` is `body_callP`'s premise (`CallStep.of_bl`); a callee's states have it as
-they are not own (`StaysOutD`). -/
-theorem BodyFrame.PDG (hd : c.cfg.dynamic = true) {e : Nat} {R : Mem 64 → Prop}
-    {ValidEntry : Int64 → Prop}
-    {OwnF : MachineData → Int64 → MachineState → Prop} {Targets : Int64 → Int64 → Prop}
-    (hN : 0 < (geometry c.cfg).N) (hroom : (geometry c.cfg).N ≤ t.regs.SP.toBitVec.toNat)
-    {name : String} (hrows : BodyRows c name parts) (hlink : LinkedAs (fnProg c name parts) fl) :
-    BodyFrame c parts before fl after Rs e R ra t
-      (fun u => BodyInvPD c.cfg e ra t
-          (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
-          (bodyCode c parts (before ++ (fl ++ after)) before.length) OwnF ValidEntry Targets u ∧
-        GuardInv (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
-          (bodyCode c parts (before ++ (fl ++ after)) before.length)
-          (dynFp c.cfg t.regs.SP.toBitVec)
-          (fun st => atExitD c.cfg t (fun pc => ∃ j ∈ exits c parts,
-              pc = (before ++ (fl ++ after)).toExecutable.addrOf
-                (before.length + (enter c).prog.length + j)) st ∨
-            Returned ra t.regs.SP.toBitVec st ∨
-            ∃ i, DynTrapAt c parts i ∧ st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
-              (before.length + (enter c).prog.length + i)) u)
-      (fun st => atExitD c.cfg t (fun pc => ∃ j ∈ exits c parts,
-          pc = (before ++ (fl ++ after)).toExecutable.addrOf
-            (before.length + (enter c).prog.length + j)) st ∨
-        Returned ra t.regs.SP.toBitVec st ∨
-        ∃ i, DynTrapAt c parts i ∧ st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
-          (before.length + (enter c).prog.length + i)) where
-  inv u hu hx ha hr hc hb hsp :=
-    ⟨(BodyFrame.PD hd hN hroom (OwnF := OwnF) (ValidEntry := ValidEntry)
-        (Targets := Targets)).inv u hu hx ha hr hc hb hsp,
-      GuardInv.of_spStep hc fun hns => (hsp hns).mono fun _ h => hrows.bodyCode hlink h⟩
-  exit _ x hx hpc hfp := .inl ⟨⟨x, hx, hpc⟩, hfp⟩
+  inv _ hu _ _ hr hc hb := bodyInvPD_of_cells hd hu.1 hr hc hb
   stop _ hr h := by
     rcases h with ⟨⟨j, hj, hpc⟩, -⟩ | ⟨-, hsp⟩ | ⟨i, hi, hpc⟩
     · exact ⟨j, .inl hj, hpc⟩

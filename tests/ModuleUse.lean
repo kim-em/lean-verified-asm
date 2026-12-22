@@ -567,13 +567,15 @@ example := @AArch64Asm.Frame.guard_trace
 example := @AArch64Asm.Frame.body_callerGuard
 example := @AArch64Asm.Frame.fn_callerGuard
 example := @AArch64Asm.Frame.guard_body
-example := @AArch64Asm.Frame.BodyFrame.PDG
-example := @AArch64Asm.Frame.CallStep.of_bl
-example := @AArch64Asm.Frame.PartSteps.of_keepsSp
-example := @AArch64Asm.Frame.releaseProg_steps
-example := @AArch64Asm.Frame.descent_spOrProbe
+example := @AArch64Asm.Frame.Nexts.op_frame
+example := @AArch64Asm.Frame.path_frame
+example := @AArch64Asm.Frame.path_call
+example := @AArch64Asm.Frame.own_row
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (name : String)
     (parts : List AArch64Asm.Frame.FnPart) : Decidable (AArch64Asm.Frame.BodyRows c name parts) :=
+  inferInstance
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (name : String)
+    (parts : List AArch64Asm.Frame.FnPart) : Decidable (AArch64Asm.Frame.GuardCode c name parts) :=
   inferInstance
 -- The contracts of a function with a dynamic frame (step 21.5b), proved.
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
