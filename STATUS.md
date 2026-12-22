@@ -2700,28 +2700,41 @@ this library at `076f3f98` (the milestone-13 split):
 - **Probe coverage of AArch64 frames (milestone 21, step 21.6).** New modules, nothing
   breaking: no existing statement changes.
   - New, generic: `VerifiedAsm.Touches`. `touched` lists the lower ends of the read and write
-    spans a raw path passes, and `Touches t as` says every path of `t` to a next state touches
-    `as`. `ReachT` is `Reach` with the touches so far (`ReachT.induct`, `ReachT.induct_reach`,
-    `ReachT.trans`). `lowest lo l`, `Stride n lo l` (each touch at most `n` below the lowest so
-    far) and `Gaps first n lo l` (the docs' form), with `Stride.gaps` and `Stride.chain`.
-  - New: `AArch64Asm.Frame.Proof.Touch` (what each instruction touches, with no premise on
-    memory: `probe_touches`, `ldrSp_touches`, `strSp_touches`, `stpSp_touches`,
-    `touchFree_touches`), `Frame.Proof.DynTouches` (`dynAlloc_touches`: a dynamic allocation's
-    descent from `sp = C` to `T` touches only `[T, C)`, with `Stride 4096 C`, and ends with its
-    lowest touch at most `T`), `Frame.Proof.Spacing` (the prologue's gap model: `Spaced`,
-    `gapRun`, `probedAlloc_touches`, `realign_touches`, `proOps_spaced`) and
-    `Frame.Proof.EnterTouches` (`fits_enter`, the instruction that runs each prologue op;
+    spans a raw path passes, and `Touches t as` says every path of `t` touches a prefix of
+    `as`, and every path to a next state all of it (`Touches.next`, `Touches.prefix`).
+    `ReachT` is `Reach` with the touches so far (`ReachT.induct`, `ReachT.induct_reach`,
+    `ReachT.trans`), and `ReachA` a logged prefix plus one attempted step, which may be
+    rejected (`ReachA.of_reachT`). `lowest lo l`, `Stride n lo l` (each touch at most `n` below
+    the lowest so far) and `Gaps first n lo l` (the docs' form), with `Stride.gaps`,
+    `Stride.chain` and `Stride.of_prefix`.
+  - New: `AArch64Asm.Frame.Proof.Touch` (what each instruction touches, along every path, a
+    rejected one included, with no premise on memory: `probe_touches`, `ldrSp_touches`,
+    `strSp_touches`, `stpSp_touches`, `touchFree_touches`; and `noMem`, `touchFree_noMem`,
+    `strSp_next`, `stpSp_next` for runs up to memory), `Frame.Proof.DynTouches`
+    (`dynAlloc_touches`: a dynamic allocation's descent embedded in a function's code
+    (`Sub`), from `sp = C` to `T`, touches only `[T, C)`, with `Stride 4096 C`, and ends with
+    its lowest touch at most `T`; `dynAlloc_attempts`, its `ReachA` form),
+    `Frame.Proof.Spacing` (the prologue's gap model: `Spaced`, `gapRun`, `probedAlloc_touches`,
+    `realign_touches`, `proOps_spaced`) and `Frame.Proof.EnterTouches` (`fits_enter`, the
+    instruction that runs each prologue op; `enter_sim` and `enter_states_free`, the
+    prologue's states from an aligned `sp` with room, with no premise on memory;
     `enter_touches`: every raw prefix of the prologue touches only `[B, E)` with
     `Stride 4096 E`, and ends with `sp` less than 1 KiB below the lowest touch in a frame with
-    a record, at or below it in a dynamic or realigned frame; `enter_gaps`, from any incoming
-    touch `lo₀ ≤ E + 1024`, `Gaps (1024 + 4096) 4096 lo₀`; `CallGuard`, `callGuard_static`,
-    `callGuard_dynAlloc`).
-  - Not here: the guard over a function's whole trace (that every `bl` and `blr` of a body is
-    at a point where `callGuard_static` or `callGuard_dynAlloc` applies), and x86-64's
-    counterpart of these theorems, a recorded follow-up. `tests/A64DynamicTests.lean`'s
-    `probeGap` stays as a smoke test of the generated code: its bound follows from
-    `enter_touches`, `dynAlloc_touches` (with `dynCheck_touchFree` for the checks before the
-    descent) and `Stride.chain`, which are not composed into one theorem here.
+    a record, at or below it in a dynamic or realigned frame; `enter_attempts`, its `ReachA`
+    form; `enter_gaps`, over `ReachA`, from any incoming touch `lo₀ ≤ E + 1024`,
+    `Gaps (1024 + 4096) 4096 lo₀`; `CallerGuard`, `callerGuard_static`,
+    `callerGuard_dynAlloc`; `guard_trace` and `InCallee`, an invariant of a body's own states
+    carried along its trace, over calls by the callee's `Guarantee`).
+  - `tests/A64DynRecursionTests.lean`: `rd_callerGuard` and `rd_callerGuard_entry`, the
+    caller's guard at every call state of the recursive `rd` function from its entry, at every
+    depth, from `guard_trace`.
+  - New in `Frame.Proof.EnterStates`: `enter_next`.
+  - Not here: `guard_trace` instantiated for every `Frame.function` body (it is applied to
+    `rd`), and x86-64's counterpart of these theorems, a recorded follow-up.
+    `tests/A64DynamicTests.lean`'s `probeGap` stays as a smoke test of the generated code: its
+    bound follows from `enter_touches`, `dynAlloc_touches` (with `dynCheck_touchFree` for the
+    checks before the descent) and `Stride.chain`, which are not composed into one theorem
+    here.
 - **The function's contracts of a dynamic frame (milestone 21, step 21.5b).** New modules,
   nothing breaking: `AArch64Asm.Frame.DynFunction` (the contracts), `Frame.Proof.DynFunction`
   (their proofs), `Frame.Proof.DynExample`, `Frame.Proof.DynStates` and `Frame.Proof.DynBody`

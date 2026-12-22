@@ -554,8 +554,15 @@ example := @AArch64Asm.Frame.proOps_spaced
 example := @AArch64Asm.Frame.fits_enter
 example := @AArch64Asm.Frame.enter_touches
 example := @AArch64Asm.Frame.enter_gaps
-example := @AArch64Asm.Frame.callGuard_static
-example := @AArch64Asm.Frame.callGuard_dynAlloc
+example := @AArch64Asm.Frame.callerGuard_static
+example := @AArch64Asm.Frame.callerGuard_dynAlloc
+example := @VerifiedAsm.Writes.Touches.next
+example := @VerifiedAsm.ReachA.of_reachT
+example := @AArch64Asm.Frame.Touch.touchFree_noMem
+example := @AArch64Asm.Frame.dynAlloc_attempts
+example := @AArch64Asm.Frame.enter_states_free
+example := @AArch64Asm.Frame.enter_attempts
+example := @AArch64Asm.Frame.guard_trace
 -- The contracts of a function with a dynamic frame (step 21.5b), proved.
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
     AArch64Asm.Frame.FunctionContractD c parts :=

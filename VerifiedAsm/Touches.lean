@@ -15,9 +15,12 @@ permission nodes a raw path passes (`VerifiedAsm.Writes.Path`):
 
 * `touched ns`: the lowest address of each read and write requirement on a path, in order (the
   execute checks are not touches).
-* `Touches t as`: every resolution of `t` to a next state touches exactly `as`.
+* `Touches t as`: every resolution of `t` to a next state touches exactly `as`, and every
+  resolution, a rejected one included, a prefix of it.
 * `ReachT M e stop x log st`: `Reach` with the addresses touched so far; `ReachT.induct` is Floyd
-  induction over it, `ReachT.reach` and `Reach.reachT` relate it to `Reach`.
+  induction over it, `ReachT.reach` and `Reach.reachT` relate it to `Reach`. `ReachA M e stop x
+  log`: a logged prefix and one more attempted step, which may be rejected (a faulting probe):
+  the bounds are stated over these too.
 * `Stride n lo l`: each address of `l` is at most `n` below the lowest address so far, from `lo`
   (`lowest lo l` at the end). Only the touches that extend the touched stack downward, each a
   new lowest, can fail it.
@@ -55,9 +58,43 @@ def touched : List Node → List Nat
 @[simp] theorem touched_pass (b : Bool) (ns : List Node) :
     touched (.pass b :: ns) = touched ns := rfl
 
-/-- **What a tree touches**: every resolution of `t` to a next state touches exactly `as`. -/
+/-- **What a tree touches**: every resolution of `t` to a next state touches exactly `as`, and
+every resolution, a rejected one included, a prefix of `as`. Kraken asks for an access before it
+performs it, so a step that faults on an access (a probe of an unmapped page) has touched it. -/
 def Touches {Data : Type} (t : Kraken.Effects Data) (as : List Nat) : Prop :=
-  ∀ ns st, Path t ns (.next st) → touched ns = as
+  ∀ ns o, Path t ns o → touched ns <+: as ∧ ∀ st, o = .next st → touched ns = as
+
+/-- **Every tree has a resolution**: each node is traversed (an `undefined` by any choice, an
+`exclusive_pass` by either outcome) until a next state or a rejection. -/
+theorem path_exists {Data : Type} : ∀ t : Kraken.Effects Data, ∃ ns o, Path t ns o
+  | .done st => ⟨[], _, .done st⟩
+  | .unimplemented _ | .gp_unaligned .. | .divide_error | .invalid_opcode | .halt
+  | .unaligned_sp _ | .alignment_fault .. | .data_abort .. | .breakpoint _ | .pac_fail
+  | .nonmem_load .. | .nonmem_store .. => ⟨[], _, .reject trivial⟩
+  | @Kraken.Effects.undefined _ α _ k => by
+    obtain ⟨ns, o, h⟩ := path_exists (k (Kraken.NondetSupportingType.from_hash 0))
+    exact ⟨_, _, .undefined _ h⟩
+  | .exclusive_pass k => by
+    obtain ⟨ns, o, h⟩ := path_exists (k true)
+    exact ⟨_, _, .pass true h⟩
+  | .require_read_access _ k => by
+    obtain ⟨ns, o, h⟩ := path_exists (k ())
+    exact ⟨_, _, .read h⟩
+  | .require_write_access _ k => by
+    obtain ⟨ns, o, h⟩ := path_exists (k ())
+    exact ⟨_, _, .write h⟩
+  | .require_exec_access _ k => by
+    obtain ⟨ns, o, h⟩ := path_exists (k ())
+    exact ⟨_, _, .exec h⟩
+
+theorem Touches.next {Data : Type} {t : Kraken.Effects Data} {as : List Nat} (h : Touches t as)
+    {ns : List Node} {st : Kraken.MachineState Data} (hp : Path t ns (.next st)) :
+    touched ns = as :=
+  (h ns _ hp).2 st rfl
+
+theorem Touches.prefix {Data : Type} {t : Kraken.Effects Data} {as : List Nat} (h : Touches t as)
+    {ns : List Node} {o : Outcome Data} (hp : Path t ns o) : touched ns <+: as :=
+  (h ns o hp).1
 
 end Writes
 
@@ -138,6 +175,13 @@ touches keeping it from `C` (a later run from `sp = C`), keep it from `lo`. -/
 theorem Stride.chain {n lo C : Nat} {l₁ l₂ : List Nat} (h₁ : Stride n lo l₁)
     (hC : lowest lo l₁ ≤ C) (h₂ : Stride n C l₂) : Stride n lo (l₁ ++ l₂) :=
   h₁.append (h₂.mono hC)
+
+/-- A prefix of the touches keeps the stride. -/
+theorem Stride.of_prefix {n lo : Nat} {log l l' : List Nat} (hp : l' <+: l)
+    (h : Stride n lo (log ++ l)) : Stride n lo (log ++ l') := by
+  obtain ⟨r, rfl⟩ := hp
+  rw [← List.append_assoc] at h
+  exact h.left
 
 /-- Addresses at or above `x`, from a start at most `x + n`, keep the stride. -/
 theorem Stride.of_ge {n x : Nat} : ∀ {lo : Nat} {l : List Nat}, lo ≤ x + n →
@@ -250,6 +294,26 @@ theorem ReachT.trans {e : Kraken.Executable M.A.Instr M.A.Const}
   induction h₂ with
   | refl => simpa using h₁
   | step _ hns hp ih => simpa [List.append_assoc] using ih.step hns hp
+
+variable (M) in
+/-- **An attempted prefix**: a logged prefix, then one more step attempted from its last state
+(not a stop) along any resolution, to a next state or to a rejection, with the touches of both.
+A step that faults on an access (a probe of the guard page, which is what the guard page is for)
+is an attempt whose log has the access. Every logged prefix but the empty one is an attempt
+(`ReachA.of_reachT`). -/
+inductive ReachA (e : Kraken.Executable M.A.Instr M.A.Const)
+    (stop : Kraken.MachineState M.Data → Prop) (x : Kraken.MachineState M.Data) :
+    List Nat → Prop
+  | mk {log : List Nat} {st : Kraken.MachineState M.Data} {ns : List Node}
+      {o : Outcome M.Data} : ReachT M e stop x log st → ¬ stop st → Path (eff e st) ns o →
+      ReachA e stop x (log ++ touched ns)
+
+theorem ReachA.of_reachT {e : Kraken.Executable M.A.Instr M.A.Const}
+    {stop : Kraken.MachineState M.Data → Prop} {x st : Kraken.MachineState M.Data}
+    {log : List Nat} (h : ReachT M e stop x log st) : log = [] ∨ ReachA M e stop x log := by
+  cases h with
+  | refl => exact .inl rfl
+  | step h hns hp => exact .inr (.mk h hns hp)
 
 /-- A prefix from a stop touches nothing. -/
 theorem ReachT.of_stop {e : Kraken.Executable M.A.Instr M.A.Const}

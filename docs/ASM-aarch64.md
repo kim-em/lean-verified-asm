@@ -3600,7 +3600,7 @@ milestone 21's later steps, and the saves of `d8`–`d15` milestone 18's.
 | `AArch64Asm.Frame.DynFunction` | the function's contracts of a dynamic frame: `FunctionContractD`, `FunctionContractPD`, with the body's traps (`DynTrapAt`) as a terminal outcome (see "Dynamic frames") |
 | `AArch64Asm.Frame.Proof.DynFunction`, `Proof.DynExample` | their proofs (`function_correct_dyn`, `functionP_correct_dyn`), `leave_dyn_spec`, the traps lifted, `bodyInvD_of_staysOut`, and a function with a dynamic frame through `function_correct_dyn` |
 | `AArch64Asm.Frame.Proof.DynStates`, `Proof.DynSteps`, `Proof.DynBody`, `Proof.DynScopeExample` | the body part by part: memory kept per opcode (`always_of_part_inv`), `sp` within the reservation at every state (`SpInv`, `DescK`), the part and scope lemmas (`BodyFrame`, `body_seg`, `body_scope`), and a function with two scopes through both contracts |
-| `AArch64Asm.Frame.Proof.Touch`, `Proof.DynTouches`, `Proof.Spacing`, `Proof.EnterTouches` | probe coverage (step 21.6): what each instruction touches, a dynamic allocation's touches (`dynAlloc_touches`), the prologue's spacing model (`proOps_spaced`) and touches (`enter_touches`, `enter_gaps`), and the caller's guard (`CallGuard`, `callGuard_static`, `callGuard_dynAlloc`) |
+| `AArch64Asm.Frame.Proof.Touch`, `Proof.DynTouches`, `Proof.Spacing`, `Proof.EnterTouches` | probe coverage (step 21.6): what each instruction touches, a dynamic allocation's touches (`dynAlloc_touches`), the prologue's spacing model (`proOps_spaced`) and touches (`enter_touches`, `enter_gaps`), and the caller's guard (`CallerGuard`, `callerGuard_static`, `callerGuard_dynAlloc`) |
 
 ### The description and the geometry
 
@@ -3714,8 +3714,10 @@ below the lowest address the activation has touched. A function that calls store
 xzr, [sp]` at the new `sp` (`descentSteps`), so a body area below 1 KiB leaves `sp` less than 1 KiB
 below a touch. The guard is not kept at every prologue exit: a recordless leaf with a 1008-byte
 local emits only `sub sp, sp, #1008`, and its body starts up to 2032 bytes below the caller's touch,
-within the first gap's bound, and the leaf makes no call. These bounds are proved (step 21.6, "Probe
-coverage" below). For a body area `A_b` below 64 KiB the descent is page pieces, each followed by
+within the first gap's bound, and the leaf makes no call. The first gap, the stride and the guard
+after the prologue and after each dynamic allocation are proved for every frame; the guard at every
+call along a body's trace is proved for the recursive dynamic example, and its generic form is to
+come (step 21.6, "Probe coverage" below). For a body area `A_b` below 64 KiB the descent is page pieces, each followed by
 its probe; from 64 KiB it is a counted loop (the cutoff is on `A_b`, not the whole descent: a
 16-byte record and a
 65,520-byte body descend 64 KiB without a loop), `movz x16, #q; lbl: sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1; cbnz
@@ -3732,20 +3734,30 @@ writes nothing. That a guard region below the stack takes the first fault is ste
 GCC probes at its 64 KiB guard size; 4 KiB is stricter.
 
 **Probe coverage** (step 21.6, `AArch64Asm.Frame.Proof.EnterTouches`). The bounds above are
-theorems over raw runs, any resolver, with no premise on memory. A raw path's touches are the
-lower ends of the read and write spans it passes (`VerifiedAsm.Writes.touched`, `Touches`), and
-`VerifiedAsm.ReachT` is `Reach` with the touches so far. `Stride n lo l` says each address of `l`
-is at most `n` below the lowest so far from `lo`; `Gaps first n lo l` is the form above (the first
-new lowest at most `first` below `lo`, each later one at most `n` below the one before), and
-`Stride.gaps` turns a stride from `E` into the gaps from any `lo₀ ≤ E + m`.
+theorems over raw runs, any resolver, and any memory: the stack below the entry `sp` may be
+unmapped, which is the case the probes exist for. A raw path's touches are the lower ends of the
+read and write spans it passes (`VerifiedAsm.Writes.touched`, `Touches`), and
+`VerifiedAsm.ReachT` is `Reach` with the touches so far; `ReachA` is a logged prefix followed by
+one attempted step whose outcome may be a rejection, so a faulting access is counted.
+`Stride n lo l` says each address of `l` is at most `n` below the lowest so far from `lo`;
+`Gaps first n lo l` is the form above (the first new lowest at most `first` below `lo`, each
+later one at most `n` below the one before), and `Stride.gaps` turns a stride from `E` into the
+gaps from any `lo₀ ≤ E + m`.
 
 * The instruction lemmas (`AArch64Asm.Frame.Proof.Touch`): a probe touches `sp`, a load or store
-  at `[sp, #c]` its address, an `stp` its two cells, and register-only instructions nothing. A
-  probe of an unreadable address touches `sp` too, and reaches no next state.
-* `enter_touches`: every raw prefix of the prologue from an entry `sp = E` with room for the frame
-  (`enter_states`' premises) touches only `[B, E)`, with `Stride 4096 E`. At its end, in a frame
-  with a record, the lowest touch is less than 1 KiB above `sp`; in a dynamic or realigned frame it
-  is at or below `sp`. `enter_gaps` is the docs' form from any incoming touch `lo₀ ≤ E + 1024`:
+  at `[sp, #c]` its address, an `stp` its two cells, and register-only instructions nothing,
+  along every path of the step, a rejected one included: a probe of an unreadable address
+  touches `sp` and reaches no next state.
+* `enter_states_free`: the prologue's states from an entry `sp = E` that is 16-aligned with room
+  for the frame below it (`N + realignMax ≤ E`, no wrap) and any memory. No prologue op reads
+  memory, so the run matches `enter_states`' up to memory (`enter_sim`, over `noMem`), and no
+  ownership premise (`Reserve`) is needed. Alignment and no-wrap stay: a misaligned `sp` rejects
+  at the first access, and a frame that wraps has no range `[B, E)`.
+* `enter_touches`: under those two premises, every raw prefix of the prologue touches only
+  `[B, E)`, with `Stride 4096 E`. At its end, in a frame with a record, the lowest touch is less
+  than 1 KiB above `sp`; in a dynamic or realigned frame it is at or below `sp`.
+  `enter_attempts` gives the stride and range over every attempted prefix (`ReachA`), and
+  `enter_gaps` is the docs' form over it, from any incoming touch `lo₀ ≤ E + 1024`:
   `Gaps (1024 + 4096) 4096 lo₀`.
 * The proof runs the prologue's ops (`proOps`) with their ghosts: `fits_enter` gives the
   instruction at each executed index (`ProOp.Runs`; a save stores its slot at `[sp, #off]`), and a
@@ -3756,15 +3768,26 @@ new lowest at most `first` below `lo`, each later one at most `n` below the one 
   probe) and the stores' lemmas compose into `proOps_spaced`, shape by shape. A recordless frame
   whose save area has no padding needs no header probe: its lowest save is at `sp = E − P`
   (`storesAtSp_of_pad`).
-* `dynAlloc_touches` (`AArch64Asm.Frame.Proof.DynTouches`): a dynamic allocation's descent from
-  `sp = C` to `T` touches only `[T, C)`, with `Stride 4096 C`, and ends with the lowest touch at
-  most `T`. `Stride.chain` joins it to the prologue's touches, whose lowest is at most `sp`.
-* The caller's guard, `CallGuard lo sp` (`lo ≤ sp + 1024`), is kept by more touches and by a
-  higher `sp`. `callGuard_static`: after the prologue of a frame with a record, with any later
-  touches. `callGuard_dynAlloc`: after a dynamic allocation that starts within the guard. These
-  are stated at the frame's own points, the prologue's end and the allocation's; that every `bl`
-  or `blr` of a body is at such a point, with the body's touches in between, is not yet stated
-  over the function's trace.
+* `dynAlloc_touches` (`AArch64Asm.Frame.Proof.DynTouches`): a dynamic allocation's descent,
+  wherever it sits in a function's code (`Sub (dynDescent lbl) W i`), from `sp = C` to `T`
+  touches only `[T, C)`, with `Stride 4096 C`, and ends with the lowest touch at most `T`, from
+  any memory. `dynAlloc_attempts` is its `ReachA` form. `Stride.chain` joins it to the
+  prologue's touches, whose lowest is at most `sp`.
+* The caller's guard, `CallerGuard lo sp` (`lo ≤ sp + 1024`), is kept by more touches and by a
+  higher `sp`. `callerGuard_static`: after the prologue of a frame with a record, with any later
+  touches. `callerGuard_dynAlloc`: after an embedded dynamic allocation that starts within the
+  guard.
+* The guard at every call of a body, over the function's trace: `guard_trace` carries an
+  invariant of the body's own states along a `ReachT`, with each own step preserving it or
+  entering a call, and a call bridged by the callee's `Guarantee` (`InCallee`): the callee's
+  return puts `sp` back at the call site and the lowest touch only goes down. The recursive
+  `rd` function (`tests/A64DynRecursionTests.lean`, `rd_callerGuard_entry`) applies it at every
+  depth: from the entry, through the prologue, the mark, the dynamic block, the call and its
+  return, at each `bl` state `sp` is within the guard of the lowest touch. Its own steps are
+  checked by index with no memory premise; the bridge over the call uses the function's
+  correctness contract (`RdBodyOK`, which carries the frame's reservation), since only the
+  callee's contract says where `sp` is after it returns. A generic version for every
+  `Frame.function` body is not yet stated.
 
 x86-64's probes have no such theorems yet; their counterpart is a recorded follow-up.
 

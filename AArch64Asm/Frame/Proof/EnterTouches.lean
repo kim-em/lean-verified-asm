@@ -17,17 +17,29 @@ of its run, and the caller's guard at calls.
   `proPcs` runs its op of `proOps` (`ProOp.Runs`): a probe is `ldr xzr, [sp]`, the record's push
   is its `stp`, a save is a `stp`/`str` of its slot at `[sp, #off]` below `sp + storeDepth`, and
   every other op is register-only (`Touch.touchFree`).
-* **What each step touches** (`touched_push`, `touched_stp`, `touched_str`), from the
-  instruction lemmas of `AArch64Asm.Frame.Proof.Touch`.
+* **The prologue's states with no memory premise** (`enter_sim`, `enter_states_free`): the
+  prologue's run from any state whose `sp` is 16-aligned with room for the frame below it
+  matches, register for register, the run of `enter_states` from the same state with owned
+  memory (`noMem` erases memory, and no prologue op reads it). No `Reserve` premise is needed.
+* **What each step touches** (`touches_push`, `touches_stp`, `touches_str`, `touches_probe`,
+  `touches_free`), as `Touches` facts that bound every path of the step, including one that
+  faults, from the instruction lemmas of `AArch64Asm.Frame.Proof.Touch`.
 * **`enter_touches`**: every raw prefix of the prologue's run touches only `[B, E)`, each touch
   at most a page below the lowest so far from `E`; at the end the lowest touch is less than 1 KiB
   above `sp` in a frame with a record, and at most `sp` in a dynamic or realigned frame. The
-  proof follows the gap model of `AArch64Asm.Frame.Proof.Spacing` (`proOps_spaced`) along the
-  run, with `enter_states` for `sp` at each step. `enter_gaps` is the docs' form, from any
-  incoming touch `lo₀ ≤ E + 1024`.
-* **The caller's guard** (`CallGuard`): after the prologue of a frame with a record
-  (`callGuard_static`) and after a dynamic allocation (`callGuard_dynAlloc`), with any later
-  touches and any higher `sp`.
+  premises are alignment and no-wrap of the incoming `sp` only. The proof follows the gap model
+  of `AArch64Asm.Frame.Proof.Spacing` (`proOps_spaced`) along the run.
+* **`enter_attempts`**: the same bounds for the touches of a logged prefix plus one attempted
+  step (`ReachA`), so a probe that faults on the guard page is covered too. `enter_gaps` is the
+  docs' form over `ReachA`, from any incoming touch `lo₀ ≤ E + 1024`.
+* **The caller's guard** (`CallerGuard`): after the prologue of a frame with a record
+  (`callerGuard_static`) and after a dynamic allocation embedded in a function
+  (`callerGuard_dynAlloc`), with any later touches and any higher `sp`.
+* **The guard along a body's trace** (`guard_trace`): an invariant `Own` of the body's own
+  states, preserved by each own step, carries over calls by the callee's `Guarantee`
+  (`InCallee`): while the callee runs, the caller's state is suspended, and its return gives
+  back `sp` and the guard. `tests/A64DynRecursionTests.lean` applies it to the recursive `rd`
+  body (`rd_callerGuard_entry`).
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -246,15 +258,15 @@ theorem fits_ofStep (G : Geometry) (lbl : Kraken.Label) (d : Nat) {st : Step} (h
   | up _ => exact h.elim
   | popRecord _ => exact h.elim
 
-theorem pairs_map {α β : Type} (f : α → β) : ∀ l : List α,
+theorem pairs_map_store {α β : Type} (f : α → β) : ∀ l : List α,
     pairs (l.map f) = (pairs l).map fun x => (f x.1, x.2.map f)
   | [] => rfl
   | [_] => rfl
-  | _ :: _ :: l => by simp [pairs, pairs_map f l]
+  | _ :: _ :: l => by simp [pairs, pairs_map_store f l]
 
 theorem storeOps_map {α β : Type} (mk : Nat → ProOp) (f : α → β) (l : List α) :
     storeOps mk (l.map f) = storeOps mk l := by
-  simp [storeOps, pairs_map, Function.comp_def]
+  simp [storeOps, pairs_map_store, Function.comp_def]
 
 /-- **The stores run the save ops**, one per instruction, for slots `8 ≤ k ≤ D`: the ghost's
 count (`cnt`) of the stores so far indexes the slot each stores first (`ks`). -/
@@ -468,6 +480,180 @@ theorem fits_enter (cfg : FrameConfig) (lbl : Kraken.Label) :
       (h2.append (h3.append h4))
     simpa [segPcs, Step.seg, stepProg_length lbl defaultProbeLabel] using this
 
+/-! ## The prologue's states, with no premise on memory -/
+
+/-- **A prologue instruction ignores memory**: from two states that differ only in memory
+(`noMem`), its steps go to the same pc and to states that differ only in memory. Stores change
+only memory and the writeback, the probe changes nothing, the rest is register-only. -/
+theorem ProOp.Runs.noMem {G : Geometry} {o : ProOp} {g : ProGhost} {ins : Instr}
+    (hrun : o.Runs G g ins) {L : Kraken.Labels} {R : SymbolResolver} {q : Std.Rco Int64}
+    {pc' : Int64} {s s₂ : MachineData} (hs : Touch.noMem s = Touch.noMem s₂) {ns ns₂ : List Node}
+    {st st₂ : MachineState} (hp : Path (T L R (.instr ins) s q pc') ns (.next st))
+    (hp₂ : Path (T L R (.instr ins) s₂ q pc') ns₂ (.next st₂)) :
+    Touch.noMem st.data = Touch.noMem st₂.data ∧ st.pc = st₂.pc := by
+  have store : ∀ (f : Reg64s → Reg64s),
+      st.pc = pc' ∧ Touch.noMem st.data = Touch.noMem { s with regs := f s.regs } →
+      st₂.pc = pc' ∧ Touch.noMem st₂.data = Touch.noMem { s₂ with regs := f s₂.regs } →
+      Touch.noMem st.data = Touch.noMem st₂.data ∧ st.pc = st₂.pc :=
+    fun f h h₂ => ⟨h.2.trans ((noMem_withRegs hs f).trans h₂.2.symm), h.1.trans h₂.1.symm⟩
+  have spStore : ∀ {D off : Nat}, SpStore D off ins →
+      Touch.noMem st.data = Touch.noMem st₂.data ∧ st.pc = st₂.pc := by
+    rintro D off (⟨⟨a, b, hi⟩, -⟩ | ⟨⟨a, hi⟩, -⟩)
+    · rw [hi] at hp hp₂
+      exact store (fun r => immWb r .SP (.ofInt (off : Int)) none)
+        (stpSp_next (a := xz a) (b := xz b) (c := .ofInt (off : Int)) (i := none) hp)
+        (stpSp_next (a := xz a) (b := xz b) (c := .ofInt (off : Int)) (i := none) hp₂)
+    · rw [hi] at hp hp₂
+      exact store (fun r => immWb r .SP (.ofInt (off : Int)) none)
+        (strSp_next (w := .W64) (d := xz a) (c := .ofInt (off : Int)) (i := none) hp)
+        (strSp_next (w := .W64) (d := xz a) (c := .ofInt (off : Int)) (i := none) hp₂)
+  cases o with
+  | probe =>
+    have hd : (.instr ins : Directive) = probeInstr := hrun
+    rw [hd] at hp hp₂
+    rw [probe_next_eq hp, probe_next_eq hp₂]
+    exact ⟨hs, rfl⟩
+  | push n =>
+    have hd : (.instr ins : Directive) = stpSp .X29 .X30 (-(n : Int)) (some .Pre) := hrun
+    rw [hd] at hp hp₂
+    exact store (fun r => immWb r .SP (.ofInt (-(n : Int))) (some .Pre))
+      (stpSp_next (a := xz .X29) (b := xz .X30) (c := .ofInt (-(n : Int))) (i := some .Pre) hp)
+      (stpSp_next (a := xz .X29) (b := xz .X30) (c := .ofInt (-(n : Int))) (i := some .Pre) hp₂)
+  | saves m => exact spStore hrun
+  | gps m => exact spStore hrun
+  | down n => exact touchFree_noMem hrun hs hp hp₂
+  | realign => exact touchFree_noMem hrun hs hp hp₂
+  | scratch v => exact touchFree_noMem hrun hs hp hp₂
+  | setFp => exact touchFree_noMem hrun hs hp hp₂
+  | branch => exact touchFree_noMem hrun hs hp hp₂
+
+/-- A determined step has a resolution, to its state. -/
+theorem path_of_stepToAt {R : SymbolResolver} {p : Code} [Layout p] {k k' : Nat}
+    {s s' : MachineData} (h : StepToAt R p k k' s s') :
+    ∃ ns, Path (effA (Executable.withResolver p.toExecutable R) ⟨s, p.toExecutable.addrOf k⟩) ns
+      (.next ⟨s', p.toExecutable.addrOf k'⟩) := by
+  obtain ⟨ns, o, hp⟩ := path_exists
+    (effA (Executable.withResolver p.toExecutable R) ⟨s, p.toExecutable.addrOf k⟩)
+  cases o with
+  | reject => exact (VerifiedAsm.step_not_reject (M := machine) h hp.resolvesTo).elim
+  | next st =>
+    have := VerifiedAsm.step_next (M := machine) (P := (· = ⟨s', p.toExecutable.addrOf k'⟩)) h
+      hp.resolvesTo
+    subst this
+    exact ⟨ns, hp⟩
+
+/-- **The instruction of each executed index** of the prologue at index `i` of `W`, and the op it
+runs (`fits_enter`). -/
+theorem enter_instr (c : CheckedFrameConfig) {W : Code} {lbl : Kraken.Label} {i : Nat}
+    (hW : CodeAt W i (enter c lbl).prog) {k : Nat} (hk : k < (geometry c.cfg).enterSteps) :
+    ∃ o x ins, (geometry c.cfg).proOps[k]? = some o ∧ proPc c k = x ∧
+      x < (enter c lbl).prog.length ∧ W[i + x]? = some (.instr ins) ∧
+      o.Runs (geometry c.cfg) ((geometry c.cfg).proGhost k) ins := by
+  have hfit := fits_enter c.cfg lbl
+  have hlen := proOps_length c.cfg
+  obtain ⟨o, ho⟩ : ∃ o, (geometry c.cfg).proOps[k]? = some o :=
+    ⟨_, List.getElem?_eq_getElem (by rw [hlen]; exact hk)⟩
+  obtain ⟨x, hx⟩ : ∃ x, (geometry c.cfg).proPcs[k]? = some x := ⟨_, List.getElem?_eq_getElem hk⟩
+  obtain ⟨ins, hins, hrun⟩ := hfit.2 k o x ho hx
+  have hxl : x < (enter c lbl).prog.length := (List.getElem?_eq_some_iff.mp hins).1
+  refine ⟨o, x, ins, ho, ?_, hxl, ?_, hrun⟩
+  · simp only [proPc, Geometry.proPc, List.getD_eq_getElem?_getD, hx]; rfl
+  · rw [hW x hxl, ← List.getElem?_eq_getElem hxl]; exact hins
+
+/-- Past the executed instructions, the prologue's end. -/
+theorem proPc_of_ge (c : CheckedFrameConfig) (lbl : Kraken.Label) {k : Nat}
+    (hk : (geometry c.cfg).enterSteps ≤ k) : proPc c k = (enter c lbl).prog.length := by
+  simp only [proPc, Geometry.proPc]
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hk, Option.getD_none,
+    show (enter c lbl).prog = (geometry c.cfg).enterProg lbl from rfl,
+    (geometry c.cfg).enterProg_length lbl defaultProbeLabel]
+
+/-- **The simulation**: a run from `t` is matched, step for step, by one from a state `t'` that
+differs only in memory and holds the frame's reservation, to states that differ only in memory,
+at the same pc. -/
+theorem enter_sim (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
+    {t t' : MachineData} (hm0 : Touch.noMem t' = Touch.noMem t) {ra : Int64}
+    (hroom' : (geometry c.cfg).N + c.cfg.realignMax + 0 ≤ t'.regs.SP.toBitVec.toNat)
+    (hcall : AAPCS64.Call (stackNeed c.cfg 0 t') Std.ExtHashMap.emp ra t')
+    {tr₀ : List (MachineState × List Bool)} {u₀ : MachineState}
+    (h₀ : VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+      (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
+      ⟨t, W.toExecutable.addrOf i⟩ tr₀ u₀) :
+    ∃ tr' u', VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+      (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
+      ⟨t', W.toExecutable.addrOf i⟩ tr' u' ∧ tr'.length = tr₀.length ∧
+      Touch.noMem u'.data = Touch.noMem u₀.data ∧ u'.pc = u₀.pc := by
+  suffices H : ∀ {tr u}, VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+      (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
+      ⟨t, W.toExecutable.addrOf i⟩ tr u →
+      ∃ tr' u', VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+        (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
+        ⟨t', W.toExecutable.addrOf i⟩ tr' u' ∧ tr'.length = tr.length ∧
+        Touch.noMem u'.data = Touch.noMem u.data ∧ u'.pc = u.pc from H h₀
+  intro tr u hr
+  induction hr with
+  | refl => exact ⟨[], _, .refl, rfl, hm0, rfl⟩
+  | @step tr st st₁ ls _ hns hres ih =>
+    obtain ⟨tr', u', hr', hlen, hm, hpc⟩ := ih
+    obtain ⟨-, hpcu, -, -⟩ := enter_states c Rs hW hroom' hcall (fun _ h => h) hr'
+    have hk : tr'.length < enterSteps c := by
+      rcases Nat.lt_or_ge tr'.length (enterSteps c) with h | h
+      · exact h
+      · exact absurd (by rw [← hpc, hpcu, proPc_of_ge c lbl h]) hns
+    obtain ⟨s', hs'⟩ := enter_next c Rs hW hroom' hcall (fun _ h => h) hr' hk
+    obtain ⟨ns', hp'⟩ := path_of_stepToAt hs'
+    obtain ⟨o, x, ins, -, hpcx, -, hWx, hrun⟩ := enter_instr c hW hk
+    obtain ⟨ns, -, hp⟩ := Writes.ResolvesTo.path hres
+    obtain ⟨dt, pc⟩ := st
+    simp only at hpc
+    rw [hpcx] at hp' hpcu
+    rw [← hpc, hpcu] at hp
+    have h1 := path_at hWx (size_pos_of_instr hWx) hp'
+    have h2 := path_at hWx (size_pos_of_instr hWx) hp
+    obtain ⟨hm', hpc'⟩ := hrun.noMem hm h1 h2
+    refine ⟨tr' ++ [(u', Writes.labelsOf ns')], _, hr'.step (by rw [hpc]; exact hns) ?_,
+      by simp [hlen], hm', hpc'⟩
+    have : u' = ⟨u'.data, W.toExecutable.addrOf (i + x)⟩ := by rw [← hpcu]
+    rw [this]
+    exact hp'.resolvesTo
+
+/-- **The prologue's states, with no premise on memory**: every state of every raw prefix of the
+prologue's run, from an aligned entry `sp = E` with room for the frame (no wrap), after `k`
+executed instructions, is at the index `proPc k` with `sp` aligned and where the ghost says.
+Memory may be anything, the stack unmapped included: a step that completes changes registers as
+the step of a run over owned stack (`enter_states`) does (`ProOp.Runs.noMem`), so the run is
+simulated by one from the same registers with exactly the frame's reservation in memory. -/
+theorem enter_states_free (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
+    {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
+    {tr : List (MachineState × List Bool)} {u : MachineState}
+    (hr : VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+      (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
+      ⟨t, W.toExecutable.addrOf i⟩ tr u) :
+    tr.length ≤ enterSteps c ∧ u.pc = W.toExecutable.addrOf (i + proPc c tr.length) ∧
+      SpAligned u.data ∧ u.data.regs.SP.toBitVec =
+        ((geometry c.cfg).proGhost tr.length).sp.value (geometry c.cfg) t.regs.SP.toBitVec := by
+  -- the shadow entry: the same registers, exactly the reservation in memory
+  let d := stackNeed c.cfg 0 t
+  let t' : MachineData :=
+    { t with dmem := (List.replicate d 0).At (t.regs.SP.toBitVec - .ofNat 64 d) }
+  have hcall : AAPCS64.Call (stackNeed c.cfg 0 t') Std.ExtHashMap.emp
+      (Int64.ofBitVec t.regs.X30.toBitVec) t' := by
+    refine ⟨hal, by simp [t'], ?_⟩
+    show (Kraken.Stack.Reserve d t.regs.SP.toBitVec ⋆ Std.ExtHashMap.emp) t'.dmem
+    rw [Std.ExtHashMap.sep_emp]
+    exact ⟨List.replicate d 0, List.length_replicate .., rfl⟩
+  have hroom' : (geometry c.cfg).N + c.cfg.realignMax + 0 ≤ t'.regs.SP.toBitVec.toNat := hroom
+  obtain ⟨tr', u', hr', hlen, hm, hpc⟩ := enter_sim c Rs hW (t := t) (t' := t') rfl hroom' hcall hr
+  obtain ⟨hk, hpc', hal', hpro⟩ := enter_states c Rs hW hroom' hcall (fun _ h => h) hr'
+  rw [hlen] at hk hpc' hpro
+  refine ⟨hk, hpc ▸ hpc', ?_, ?_⟩
+  · show u.data.regs.SP.toBitVec.toNat % 16 = 0
+    rw [← noMem_regs hm]; exact hal'
+  · rw [← noMem_regs hm]; exact hpro.2.2.2.2.2.1
+
 /-! ## What the prologue touches -/
 
 theorem add_ofNat_toNat {x : BitVec 64} {n : Nat} (h : x.toNat + n < 2 ^ 64) :
@@ -482,49 +668,73 @@ theorem add_neg_ofNat_toNat {x : BitVec 64} {n : Nat} (h : n ≤ x.toNat) :
 
 section
 variable {p : Code} [l : WellFormedLayout p] {R : SymbolResolver} {k : Nat} {u : MachineData}
-  {ns : List Node} {st' : MachineState}
 
-theorem touched_push {m : Nat} (hd : p[k]? = some (stpSp .X29 .X30 (-(m : Int)) (some .Pre)))
-    (hm : m ≤ spN u) (h16 : 16 ≤ m)
-    (hp : Path (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩) ns
-      (.next st')) :
-    touched ns = [spN u - m, spN u - m + 8] := by
-  have h := path_at hd (size_pos_of_instr hd) hp
+/-- What a directive touches is what its step at its index touches. -/
+theorem touches_at {d : Directive} (hd : p[k]? = some d) (hpos : 0 < l.size k) {as : List Nat}
+    (h : Touches (T p.toExecutable.labels R d u
+      ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩
+      (p.toExecutable.addrOf (k + 1))) as) :
+    Touches (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩) as :=
+  fun ns o hp => h ns o (path_at hd hpos hp)
+
+/-- The record's push touches its two halves, `m` below `sp`. -/
+theorem touches_push {m : Nat} (hd : p[k]? = some (stpSp .X29 .X30 (-(m : Int)) (some .Pre)))
+    (hm : m ≤ spN u) (h16 : 16 ≤ m) :
+    Touches (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩)
+      [spN u - m, spN u - m + 8] := by
   have ha : (spAt u (.ofInt (-(m : Int))) (some .Pre)).toNat = spN u - m := by
     simp only [spAt, immAddr_pre, getRegOrSp64_sp, toBitVec_ofInt_neg]
     exact add_neg_ofNat_toNat hm
   have := u.regs.SP.toBitVec.isLt
   have hs : spN u = u.regs.SP.toBitVec.toNat := rfl
-  have := stpSp_touches (s := u) (L := p.toExecutable.labels) (R := R) (a := xz .X29) (b := xz .X30)
-    (c := .ofInt (-(m : Int))) (i := some .Pre) (by rw [ha]; unfold spN at *; omega) ns st' h
-  rw [this, ha]
+  have h := stpSp_touches (s := u) (L := p.toExecutable.labels) (R := R) (a := xz .X29)
+    (b := xz .X30) (c := .ofInt (-(m : Int))) (i := some .Pre)
+    (q := ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩)
+    (pc' := p.toExecutable.addrOf (k + 1)) (by rw [ha]; unfold spN at *; omega)
+  rw [ha] at h
+  exact touches_at hd (size_pos_of_instr hd) h
 
-theorem touched_stp {a b : XReg} {off : Nat} (hd : p[k]? = some (stpSp a b (off : Int)))
-    (hoff : spN u + off + 16 ≤ 2 ^ 64)
-    (hp : Path (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩) ns
-      (.next st')) :
-    touched ns = [spN u + off, spN u + off + 8] := by
-  have h := path_at hd (size_pos_of_instr hd) hp
+/-- A save's `stp` at `[sp, #off]` touches its two halves. -/
+theorem touches_stp {a b : XReg} {off : Nat} (hd : p[k]? = some (stpSp a b (off : Int)))
+    (hoff : spN u + off + 16 ≤ 2 ^ 64) :
+    Touches (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩)
+      [spN u + off, spN u + off + 8] := by
   have ha : (spAt u (.ofInt (off : Int)) none).toNat = spN u + off := by
     simp only [spAt, immAddr_none, getRegOrSp64_sp, toBitVec_ofInt_nat]
     exact add_ofNat_toNat (by unfold spN at hoff; omega)
-  have := stpSp_touches (s := u) (L := p.toExecutable.labels) (R := R) (a := xz a) (b := xz b)
-    (c := .ofInt (off : Int)) (i := none) (by rw [ha]; omega) ns st' h
-  rw [this, ha]
+  have h := stpSp_touches (s := u) (L := p.toExecutable.labels) (R := R) (a := xz a) (b := xz b)
+    (c := .ofInt (off : Int)) (i := none)
+    (q := ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩)
+    (pc' := p.toExecutable.addrOf (k + 1)) (by rw [ha]; omega)
+  rw [ha] at h
+  exact touches_at hd (size_pos_of_instr hd) h
 
-theorem touched_str {a : XReg} {off : Nat} (hd : p[k]? = some (strSp a off))
-    (hoff : spN u + off + 8 ≤ 2 ^ 64)
-    (hp : Path (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩) ns
-      (.next st')) :
-    touched ns = [spN u + off] := by
-  have h := path_at hd (size_pos_of_instr hd) hp
+/-- A save's `str` at `[sp, #off]` touches its address. -/
+theorem touches_str {a : XReg} {off : Nat} (hd : p[k]? = some (strSp a off))
+    (hoff : spN u + off + 8 ≤ 2 ^ 64) :
+    Touches (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩)
+      [spN u + off] := by
   have ha : (spAt u (.ofInt (off : Int)) none).toNat = spN u + off := by
     simp only [spAt, immAddr_none, getRegOrSp64_sp, toBitVec_ofInt_nat]
     exact add_ofNat_toNat (by unfold spN at hoff; omega)
-  have := strSp_touches (s := u) (L := p.toExecutable.labels) (R := R) (d := xz a) (w := .W64)
-    (c := .ofInt (off : Int)) (i := none) (by rw [ha]; show spN u + off + 8 ≤ 2 ^ 64; exact hoff)
-        ns st' h
-  rw [this, ha]
+  have h := strSp_touches (s := u) (L := p.toExecutable.labels) (R := R) (d := xz a) (w := .W64)
+    (c := .ofInt (off : Int)) (i := none)
+    (q := ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩)
+    (pc' := p.toExecutable.addrOf (k + 1)) (by rw [ha]; show spN u + off + 8 ≤ 2 ^ 64; exact hoff)
+  rw [ha] at h
+  exact touches_at hd (size_pos_of_instr hd) h
+
+/-- The probe touches `sp`. -/
+theorem touches_probe (hd : p[k]? = some probeInstr) :
+    Touches (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩)
+      [spN u] :=
+  touches_at hd (size_pos_of_instr hd) probe_touches
+
+/-- A register-only instruction touches nothing. -/
+theorem touches_free {i : Instr} (hd : p[k]? = some (.instr i))
+    (hf : touchFree i.operation = true) :
+    Touches (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩) [] :=
+  touches_at hd (size_pos_of_instr hd) (touchFree_touches hf)
 end
 
 /-- The body's `sp` is at least `E − N − realignMax`. -/
@@ -540,14 +750,19 @@ theorem bodySp_ge (cfg : FrameConfig) {E : BitVec 64} (hE : E.toNat % 16 = 0)
   unfold FrameConfig.bodyFromE FrameConfig.gap alignDown
   split <;> omega
 
-/-- **What the prologue touches**: every raw prefix of the prologue's run, at index `i` of `W`
-and linked against any resolver, from an entry `sp = E` with room for the frame and the caller's
-reservation (`enter_states`' premises), touches only `[B, E)` (the frame, `B` the body's `sp`),
-each touch at most a page below the lowest so far from `E` (`Stride 4096 E`). At the
-prologue's end, in a frame with a record (any that may call) `sp` is less than 1 KiB below the
-lowest touch, and in a dynamic or realigned frame at or above it. -/
 theorem val_depth {G : Geometry} {E : BitVec 64} {d : Nat} (h : d ≤ E.toNat) :
     ((SpAt.depth d).value G E).toNat = E.toNat - d := below_toNat h
+
+/-- **The ghost's `sp` is between the body's `B` and the entry's `E`.** -/
+theorem ghost_sp_bounds (c : CheckedFrameConfig) (k : Nat) {E : BitVec 64}
+    (hN : c.cfg.N ≤ E.toNat) :
+    ((geometry c.cfg).bodySp E).toNat ≤
+        (((geometry c.cfg).proGhost k).sp.value (geometry c.cfg) E).toNat ∧
+      (((geometry c.cfg).proGhost k).sp.value (geometry c.cfg) E).toNat ≤ E.toNat := by
+  have hb := bodySp_le c.cfg hN
+  rcases proGhost_sp c k with hg | ⟨d, hd, hg⟩
+  · rw [hg, SpAt.value]; omega
+  · rw [hg, val_depth (by omega)]; omega
 
 /-- **One step's touches keep the bounds**: the stride, the frame's range and the lowest
 touch against the new `sp` and gap, from the touches `T` of the step. -/
@@ -561,11 +776,229 @@ theorem step_inv {E B sp' gap' : Nat} {log T : List Nat} (hS : Stride 4096 E log
   · exact hb a h
   · exact hTb a h
 
+/-- The gap after the prologue's first `k` ops. -/
+abbrev proGap (c : CheckedFrameConfig) (k : Nat) : Nat :=
+  gapRun (geometry c.cfg) c.cfg.realignMax ((geometry c.cfg).proOps.take k) {} 0
+
+/-- **What the prologue's `k`-th executed instruction touches**, from a state where the ghost
+says `sp` is, with the lowest touch so far `lo` within the gap model's gap of `sp`: its touches
+`T` (along every resolution: a prefix of `T`, a rejected one included), with the stride from
+the entry `E`, within `[B, E)`, and the lowest touch within the next gap of the next `sp`. -/
+theorem step_touches (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
+    {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat) {k : Nat}
+    (hk : k < (geometry c.cfg).enterSteps) {u : MachineData}
+    (hspu : u.regs.SP.toBitVec =
+      ((geometry c.cfg).proGhost k).sp.value (geometry c.cfg) t.regs.SP.toBitVec)
+    {log : List Nat} (hS : Stride 4096 (spN t) log)
+    (hb : ∀ a ∈ log, ((geometry c.cfg).bodySp t.regs.SP.toBitVec).toNat ≤ a ∧ a < spN t)
+    (hL : lowest (spN t) log ≤ spN u + proGap c k) :
+    ∃ T, Touches (effA (Executable.withResolver W.toExecutable Rs)
+        ⟨u, W.toExecutable.addrOf (i + proPc c k)⟩) T ∧
+      Stride 4096 (spN t) (log ++ T) ∧
+      (∀ a ∈ log ++ T, ((geometry c.cfg).bodySp t.regs.SP.toBitVec).toNat ≤ a ∧ a < spN t) ∧
+      lowest (spN t) (log ++ T) ≤
+        (((geometry c.cfg).proGhost (k + 1)).sp.value (geometry c.cfg)
+          t.regs.SP.toBitVec).toNat + proGap c (k + 1) := by
+  have hlt := t.regs.SP.toBitVec.isLt
+  have hN : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
+  have hB := bodySp_ge c.cfg hal hN
+  have hB' := bodySp_le c.cfg hN
+  obtain ⟨hsp0, -, -⟩ := proOps_spaced c
+  obtain ⟨o, x, ins, ho, hpcx, -, hWx, hrun⟩ := enter_instr c hW hk
+  rw [hpcx]
+  have hg' : (geometry c.cfg).proGhost (k + 1) = o.apply ((geometry c.cfg).proGhost k) :=
+    runOps_take_succ ho {}
+  have hok : o.gapOk (geometry c.cfg) ((geometry c.cfg).proGhost k) (proGap c k) :=
+    hsp0.get ho
+  have hgap : proGap c (k + 1) = o.gapAfter (geometry c.cfg) c.cfg.realignMax
+      ((geometry c.cfg).proGhost k) (proGap c k) := gapRun_take_succ ho {} 0
+  have hbd := ghost_sp_bounds c k hN
+  have hbd' := ghost_sp_bounds c (k + 1) hN
+  have hcl := proGhost_sp c k
+  have hcl' := proGhost_sp c (k + 1)
+  rw [hg'] at hbd' hcl' ⊢
+  rw [hgap]
+  generalize (geometry c.cfg).proGhost k = g at *
+  generalize proGap c k = x0 at *
+  have hV : spN u = u.regs.SP.toBitVec.toNat := rfl
+  have hGN : (geometry c.cfg).N = c.cfg.N := rfl
+  have hSD : (geometry c.cfg).storeDepth = c.cfg.storeDepth := rfl
+  have hE : spN t = t.regs.SP.toBitVec.toNat := rfl
+  rw [hE] at hS hb hL ⊢
+  rw [hV, hspu] at hL
+  have hNpos : ∀ {d}, g.sp = .depth d → d ≤ c.cfg.N := fun h => by
+    rcases hcl with h' | ⟨d', hd', h'⟩ <;> rw [h] at h' <;> cases h'; exact hd'
+  have hsu : ∀ {d}, g.sp = .depth d → spN u = t.regs.SP.toBitVec.toNat - d := fun h => by
+    rw [hV, hspu, h, val_depth (by have := hNpos h; omega)]
+  cases o with
+  | push m =>
+    obtain ⟨hm, h16, hg0⟩ := hok
+    have hu := hsu hg0
+    simp only [ProOp.gapAfter]
+    simp only [ProOp.apply, hg0, SpAt.down, Nat.zero_add] at hbd' hcl' ⊢
+    have hmN : m ≤ c.cfg.N := by
+      rcases hcl' with h' | ⟨d', hd', h'⟩ <;> cases h'; exact hd'
+    rw [hg0, val_depth (by omega)] at hbd hL
+    rw [val_depth (by omega)] at hbd' ⊢
+    have hWx' : W[i + x]? = some (stpSp .X29 .X30 (-(m : Int)) (some .Pre)) := by
+      rw [hWx, hrun]
+    refine ⟨_, touches_push (R := Rs) hWx' (by omega) h16, step_inv hS hb ?_ ?_ ?_⟩
+    · simp only [stride_cons, stride_nil, and_true]; omega
+    · intro a ha
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+      rcases ha with rfl | rfl <;> omega
+    · simp only [lowest_cons, lowest_nil]; omega
+  | probe =>
+    obtain ⟨hx4, hpos⟩ := hok
+    have hWx' : W[i + x]? = some probeInstr := by rw [hWx, hrun]
+    refine ⟨_, touches_probe (R := Rs) hWx', ?_⟩
+    rw [hV, hspu]
+    simp only [ProOp.gapAfter, ProOp.apply]
+    refine step_inv hS hb ?_ ?_ ?_
+    · simp only [stride_cons, stride_nil, and_true]; omega
+    · intro a ha
+      simp only [List.mem_singleton] at ha
+      subst ha
+      refine ⟨hbd.1, ?_⟩
+      revert hpos
+      rcases hcl with h' | ⟨d', hd', h'⟩ <;> rw [h'] <;> intro hpos
+      · show ((geometry c.cfg).bodySp _).toNat < _; simp only [geometry_N] at hpos; omega
+      · rw [val_depth (by omega)]; omega
+    · simp only [lowest_cons, lowest_nil]; omega
+  | saves m =>
+    obtain ⟨hx4, hgD⟩ := hok
+    have hD := hNpos hgD
+    have hu := hsu hgD
+    simp only [ProOp.apply] at hbd' ⊢
+    rw [hgD, val_depth (by omega)] at hbd hL ⊢
+    simp only [ProOp.gapAfter]
+    rcases hrun with ⟨⟨a, b, hi⟩, hoff⟩ | ⟨⟨a, hi⟩, hoff⟩
+    · refine ⟨_, touches_stp (R := Rs) (show W[i + x]? = some (stpSp a b _) by rw [hWx, hi])
+        (by omega), step_inv hS hb ?_ ?_ ?_⟩
+      · simp only [stride_cons, stride_nil, and_true]; omega
+      · intro a ha
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+        rcases ha with rfl | rfl <;> omega
+      · simp only [lowest_cons, lowest_nil]; omega
+    · refine ⟨_, touches_str (R := Rs) (show W[i + x]? = some (strSp a _) by rw [hWx, hi])
+        (by omega), step_inv hS hb ?_ ?_ ?_⟩
+      · simp only [stride_cons, stride_nil, and_true]; omega
+      · intro a ha
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+        rcases ha with rfl | rfl <;> omega
+      · simp only [lowest_cons, lowest_nil]; omega
+  | gps m =>
+    obtain ⟨hx4, hgD⟩ := hok
+    have hD := hNpos hgD
+    have hu := hsu hgD
+    simp only [ProOp.apply] at hbd' ⊢
+    rw [hgD, val_depth (by omega)] at hbd hL ⊢
+    simp only [ProOp.gapAfter]
+    rcases hrun with ⟨⟨a, b, hi⟩, hoff⟩ | ⟨⟨a, hi⟩, hoff⟩
+    · refine ⟨_, touches_stp (R := Rs) (show W[i + x]? = some (stpSp a b _) by rw [hWx, hi])
+        (by omega), step_inv hS hb ?_ ?_ ?_⟩
+      · simp only [stride_cons, stride_nil, and_true]; omega
+      · intro a ha
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+        rcases ha with rfl | rfl <;> omega
+      · simp only [lowest_cons, lowest_nil]; omega
+    · refine ⟨_, touches_str (R := Rs) (show W[i + x]? = some (strSp a _) by rw [hWx, hi])
+        (by omega), step_inv hS hb ?_ ?_ ?_⟩
+      · simp only [stride_cons, stride_nil, and_true]; omega
+      · intro a ha
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+        rcases ha with rfl | rfl <;> omega
+      · simp only [lowest_cons, lowest_nil]; omega
+  | down n =>
+    refine ⟨_, touches_free (R := Rs) hWx hrun,
+      step_inv hS hb trivial (fun a ha => by simp at ha) ?_⟩
+    simp only [lowest_nil, ProOp.gapAfter]
+    simp only [ProOp.apply] at hcl' ⊢
+    rcases hcl with h' | ⟨d, hd, h'⟩ <;> rw [h'] at hL hcl' ⊢
+    · show _ ≤ ((geometry c.cfg).bodySp _).toNat + _
+      exact Nat.le_trans hL (by show ((geometry c.cfg).bodySp _).toNat + x0 ≤ _; omega)
+    · simp only [SpAt.down] at hcl' ⊢
+      have : d + n ≤ c.cfg.N := by
+        rcases hcl' with h'' | ⟨d', hd', h''⟩ <;> cases h''; exact hd'
+      rw [val_depth (by omega)] at hL ⊢
+      omega
+  | realign =>
+    refine ⟨_, touches_free (R := Rs) hWx hrun,
+      step_inv hS hb trivial (fun a ha => by simp at ha) ?_⟩
+    simp only [lowest_nil, ProOp.gapAfter]
+    simp only [ProOp.apply]
+    show _ ≤ ((geometry c.cfg).bodySp _).toNat + _
+    rcases hcl with h' | ⟨d, hd, h'⟩ <;> rw [h'] at hL ⊢
+    · exact Nat.le_trans hL (by show ((geometry c.cfg).bodySp _).toNat + x0 ≤ _; omega)
+    · rw [val_depth (by omega)] at hL
+      simp only [geometry_N]
+      omega
+  | scratch v =>
+    refine ⟨_, touches_free (R := Rs) hWx hrun,
+      step_inv hS hb trivial (fun a ha => by simp at ha) ?_⟩
+    simpa [ProOp.gapAfter, ProOp.apply] using hL
+  | setFp =>
+    refine ⟨_, touches_free (R := Rs) hWx hrun,
+      step_inv hS hb trivial (fun a ha => by simp at ha) ?_⟩
+    simpa [ProOp.gapAfter, ProOp.apply] using hL
+  | branch =>
+    refine ⟨_, touches_free (R := Rs) hWx hrun,
+      step_inv hS hb trivial (fun a ha => by simp at ha) ?_⟩
+    simpa [ProOp.gapAfter, ProOp.apply] using hL
+
+/-- **The prologue's run invariant**: along every raw prefix, the stride from `E`, the range
+`[B, E)`, and the lowest touch within the gap model's gap of `sp` (`proOps_spaced`). -/
+theorem enter_inv (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
+    {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
+    {log : List Nat} {u : MachineState}
+    (hr : ReachT machine (Executable.withResolver W.toExecutable Rs)
+      (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
+      ⟨t, W.toExecutable.addrOf i⟩ log u) :
+    ∃ tr, VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+        (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
+        ⟨t, W.toExecutable.addrOf i⟩ tr u ∧
+      Stride 4096 (spN t) log ∧
+      (∀ a ∈ log, ((geometry c.cfg).bodySp t.regs.SP.toBitVec).toNat ≤ a ∧ a < spN t) ∧
+      lowest (spN t) log ≤ spN u.data + proGap c tr.length := by
+  refine ReachT.induct_reach (I := fun tr log st => Stride 4096 (spN t) log ∧
+      (∀ a ∈ log, ((geometry c.cfg).bodySp t.regs.SP.toBitVec).toNat ≤ a ∧ a < spN t) ∧
+      lowest (spN t) log ≤ spN st.data + proGap c tr.length)
+    ⟨trivial, fun a h => by simp at h, by simp [proGap, gapRun]⟩
+    (fun tr log st ns st' hreach hI hns hp => ?_) hr
+  obtain ⟨hk, hpc, -, hspu⟩ := enter_states_free c Rs hW hal hroom hreach
+  obtain ⟨-, -, -, hspu'⟩ := enter_states_free c Rs hW hal hroom (hreach.step hns hp.resolvesTo)
+  rw [List.length_append, List.length_singleton] at hspu' ⊢
+  have hk' : tr.length < (geometry c.cfg).enterSteps := by
+    rcases Nat.lt_or_ge tr.length (geometry c.cfg).enterSteps with h | h
+    · exact h
+    · exact absurd (by rw [hpc, proPc_of_ge c lbl h]) hns
+  obtain ⟨hS, hb, hL⟩ := hI
+  obtain ⟨T, hT, hS', hb', hL'⟩ := step_touches c Rs hW hal hroom hk' hspu hS hb hL
+  obtain ⟨dt, pc⟩ := st
+  simp only at hpc
+  subst hpc
+  rw [(hT ns _ hp).2 st' rfl]
+  refine ⟨hS', hb', ?_⟩
+  have hV' : spN st'.data = st'.data.regs.SP.toBitVec.toNat := rfl
+  rw [hV', hspu']
+  exact hL'
+
+/-- **What the prologue touches** (milestone 21, step 21.6): every raw prefix of the prologue's
+run, at index `i` of `W` and linked against any resolver, from an aligned entry `sp = E` with
+room for the frame (no wrap), and any memory (the stack unmapped included), touches only
+`[B, E)` (the frame, `B` the body's `sp`), each touch at most a page below the lowest so far
+from `E` (`Stride 4096 E`). At the prologue's end, in a frame with a record (any that may call)
+`sp` is less than 1 KiB below the lowest touch, and in a dynamic or realigned frame at or above
+it. `enter_attempts` adds a last, rejected step. -/
 theorem enter_touches (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
-    {e : Nat} {R : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-    (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
-    (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t) {log : List Nat} {u : MachineState}
+    {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
+    {log : List Nat} {u : MachineState}
     (hr : ReachT machine (Executable.withResolver W.toExecutable Rs)
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
       ⟨t, W.toExecutable.addrOf i⟩ log u) :
@@ -574,282 +1007,90 @@ theorem enter_touches (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
       (u.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length) →
         (c.cfg.record = true → lowest (spN t) log < spN u.data + probeMin) ∧
         (c.cfg.dynamic = true ∨ c.cfg.realign = true → lowest (spN t) log ≤ spN u.data)) := by
-  have hlt := t.regs.SP.toBitVec.isLt
-  have hN : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
-  have hNr : c.cfg.N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat := by
-    simp only [geometry_N] at hroom; omega
-  have hB := bodySp_ge c.cfg hcall.1 hN
-  have hB' := bodySp_le c.cfg hN
-  obtain ⟨hsp0, hend1, hend2⟩ := proOps_spaced c
-  have hfit := fits_enter c.cfg lbl
+  obtain ⟨-, hend1, hend2⟩ := proOps_spaced c
   have hlen := proOps_length c.cfg
-  have hprog : (enter c lbl).prog = (geometry c.cfg).enterProg lbl := rfl
-  let gp := fun (k : Nat) => gapRun (geometry c.cfg) c.cfg.realignMax
-      ((geometry c.cfg).proOps.take k) {} 0
-  let I := fun (tr : List (MachineState × List Bool)) (log : List Nat) (st : MachineState) =>
-    Stride 4096 (spN t) log ∧
-        (∀ a ∈ log, ((geometry c.cfg).bodySp t.regs.SP.toBitVec).toNat ≤ a ∧ a < spN t) ∧
-      lowest (spN t) log ≤ spN st.data + gp tr.length
-  have hst := fun {tr} {st} (h : VerifiedAsm.Reach machine
-      (Executable.withResolver W.toExecutable Rs)
-      (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
-      ⟨t, W.toExecutable.addrOf i⟩ tr st) => enter_states c Rs hW hroom hcall (fun _ h => h) h
-  have hE : spN t = t.regs.SP.toBitVec.toNat := rfl
-  -- the instruction of each executed index
-  have hat : ∀ k, k < (geometry c.cfg).enterSteps → ∃ o x ins, (geometry c.cfg).proOps[k]? = some o
-      ∧ proPc c k = x ∧
-      x < (enter c lbl).prog.length ∧ W[i + x]? = some (.instr ins) ∧
-      o.Runs (geometry c.cfg) ((geometry c.cfg).proGhost k) ins := by
-    intro k hk
-    obtain ⟨o, ho⟩ : ∃ o, (geometry c.cfg).proOps[k]? = some o :=
-      ⟨_, List.getElem?_eq_getElem (by rw [hlen]; exact hk)⟩
-    obtain ⟨x, hx⟩ : ∃ x, (geometry c.cfg).proPcs[k]? = some x := ⟨_, List.getElem?_eq_getElem hk⟩
-    obtain ⟨ins, hins, hrun⟩ := hfit.2 k o x ho hx
-    have hxl : x < (enter c lbl).prog.length := (List.getElem?_eq_some_iff.mp hins).1
-    refine ⟨o, x, ins, ho, ?_, hxl, ?_, hrun⟩
-    · simp only [proPc, Geometry.proPc, List.getD_eq_getElem?_getD, hx]; rfl
-    · rw [hW x hxl, ← List.getElem?_eq_getElem hxl]; exact hins
-  have hend : ∀ k, (geometry c.cfg).enterSteps ≤ k → proPc c k = (enter c lbl).prog.length := by
-    intro k hk
-    simp only [proPc, Geometry.proPc]
-    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hk, Option.getD_none, hprog,
-      (geometry c.cfg).enterProg_length lbl defaultProbeLabel]
-  obtain ⟨tr, hreach, hI⟩ := ReachT.induct_reach (I := I) (by
-      refine ⟨trivial, fun a h => by simp at h, ?_⟩
-      simp [gp, gapRun]) (fun tr log st ns st' hreach hI hns hp => by
-      obtain ⟨hk, hpc, -, hpro⟩ := hst hreach
-      obtain ⟨-, -, -, hpro'⟩ := hst (hreach.step hns hp.resolvesTo)
-      rw [List.length_append, List.length_singleton] at hpro'
-      have hk' : tr.length < (geometry c.cfg).enterSteps := by
-        rcases Nat.lt_or_ge tr.length (geometry c.cfg).enterSteps with h | h
-        · exact h
-        · exact absurd (by rw [hpc, hend _ h]) hns
-      obtain ⟨o, x, ins, ho, hpcx, hxl, hWx, hrun⟩ := hat _ hk'
-      obtain ⟨dt, pc⟩ := st
-      simp only at hpc hpro
-      rw [hpcx] at hpc
-      subst hpc
-      simp only [I] at hI ⊢
-      rw [List.length_append, List.length_singleton]
-      obtain ⟨hS, hb, hL⟩ := hI
-      have hspu : dt.regs.SP.toBitVec =
-          ((geometry c.cfg).proGhost tr.length).sp.value (geometry c.cfg) t.regs.SP.toBitVec :=
-        hpro.2.2.2.2.2.1
-      have hspu' : st'.data.regs.SP.toBitVec =
-          ((geometry c.cfg).proGhost (tr.length + 1)).sp.value (geometry c.cfg)
-            t.regs.SP.toBitVec := hpro'.2.2.2.2.2.1
-      have hg' : (geometry c.cfg).proGhost (tr.length + 1) =
-          o.apply ((geometry c.cfg).proGhost tr.length) := runOps_take_succ ho {}
-      have hok : o.gapOk (geometry c.cfg) ((geometry c.cfg).proGhost tr.length) (gp tr.length) :=
-        hsp0.get ho
-      have hgap : gp (tr.length + 1) = o.gapAfter (geometry c.cfg) c.cfg.realignMax
-          ((geometry c.cfg).proGhost tr.length) (gp tr.length) := gapRun_take_succ ho {} 0
-      have hbd := hpro.sp_bounds hN
-      have hbd' := hpro'.sp_bounds hN
-      have hcl := proGhost_sp c tr.length
-      have hcl' := proGhost_sp c (tr.length + 1)
-      rw [hg'] at hspu' hcl'
-      rw [hgap]
-      generalize (geometry c.cfg).proGhost tr.length = g at *
-      generalize gp tr.length = x0 at *
-      have hV : spN dt = dt.regs.SP.toBitVec.toNat := rfl
-      have hGN : (geometry c.cfg).N = c.cfg.N := rfl
-      have hSD : (geometry c.cfg).storeDepth = c.cfg.storeDepth := rfl
-      have hV' : spN st'.data = st'.data.regs.SP.toBitVec.toNat := rfl
-      rw [hE] at hS hb hL ⊢
-      rw [hV] at hL
-      rw [hV']
-      rw [hspu] at hbd hL
-      rw [hspu'] at hbd' ⊢
-      have hNpos : ∀ {d}, g.sp = .depth d → d ≤ c.cfg.N := fun h => by
-        rcases hcl with h' | ⟨d', hd', h'⟩ <;> rw [h] at h' <;> cases h'; exact hd'
-      cases o with
-      | push m =>
-        obtain ⟨hm, h16, hg0⟩ := hok
-        simp only [ProOp.gapAfter]
-        simp only [ProOp.apply, hg0, SpAt.down, Nat.zero_add] at hspu' hbd' hcl' ⊢
-        have hmN : m ≤ c.cfg.N := by
-          rcases hcl' with h' | ⟨d', hd', h'⟩ <;> cases h'; exact hd'
-        rw [hg0, val_depth (by omega)] at hbd hL
-        rw [val_depth (by omega)] at hbd' ⊢
-        have hWx' : W[i + x]? = some (stpSp .X29 .X30 (-(m : Int)) (some .Pre)) := by
-          rw [hWx, hrun]
-        have ht := touched_push (R := Rs) hWx'
-          (show m ≤ spN dt by rw [hV, hspu, hg0, val_depth (by omega)]; omega) h16 hp
-        rw [hV, hspu, hg0, val_depth (by omega)] at ht
-        rw [ht]
-        refine step_inv hS hb ?_ ?_ ?_
-        · simp only [stride_cons, stride_nil, and_true]; omega
-        · intro a ha
-          simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
-          rcases ha with rfl | rfl <;> omega
-        · simp only [lowest_cons, lowest_nil]; omega
-      | probe =>
-        obtain ⟨hx4, hpos⟩ := hok
-        have hWx' : W[i + x]? = some probeInstr := by rw [hWx, hrun]
-        obtain ⟨ht, rfl⟩ := touched_probe (R := Rs) hWx' hp
-        rw [ht, hspu]
-        simp only [ProOp.gapAfter, ProOp.apply]
-        refine step_inv hS hb ?_ ?_ ?_
-        · simp only [stride_cons, stride_nil, and_true]; omega
-        · intro a ha
-          simp only [List.mem_singleton] at ha
-          subst ha
-          refine ⟨hbd.1, ?_⟩
-          revert hpos
-          rcases hcl with h' | ⟨d', hd', h'⟩ <;> rw [h'] <;> intro hpos
-          · show ((geometry c.cfg).bodySp _).toNat < _; simp only [geometry_N] at hpos; omega
-          · rw [val_depth (by omega)]; omega
-        · simp only [lowest_cons, lowest_nil]; omega
-      | saves m =>
-        obtain ⟨hx4, hgD⟩ := hok
-        have hD := hNpos hgD
-        simp only [ProOp.apply] at hspu' hbd' ⊢
-        rw [hgD, val_depth (by omega)] at hbd hL ⊢
-        simp only [ProOp.gapAfter]
-        rcases hrun with ⟨⟨a, b, hi⟩, hoff⟩ | ⟨⟨a, hi⟩, hoff⟩
-        · have ht := touched_stp (R := Rs) (show W[i + x]? = some (stpSp a b _) by rw [hWx, hi])
-            (show spN dt + _ + 16 ≤ 2 ^ 64 by
-              rw [hV, hspu, hgD, val_depth (by omega)]
-              omega) hp
-          rw [hV, hspu, hgD, val_depth (by omega)] at ht
-          rw [ht]
-          refine step_inv hS hb ?_ ?_ ?_
-          · simp only [stride_cons, stride_nil, and_true]; omega
-          · intro a ha
-            simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
-            rcases ha with rfl | rfl <;> omega
-          · simp only [lowest_cons, lowest_nil]; omega
-        · have ht := touched_str (R := Rs) (show W[i + x]? = some (strSp a _) by rw [hWx, hi])
-            (show spN dt + _ + 8 ≤ 2 ^ 64 by
-              rw [hV, hspu, hgD, val_depth (by omega)]
-              omega) hp
-          rw [hV, hspu, hgD, val_depth (by omega)] at ht
-          rw [ht]
-          refine step_inv hS hb ?_ ?_ ?_
-          · simp only [stride_cons, stride_nil, and_true]; omega
-          · intro a ha
-            simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
-            rcases ha with rfl | rfl <;> omega
-          · simp only [lowest_cons, lowest_nil]; omega
-      | gps m =>
-        obtain ⟨hx4, hgD⟩ := hok
-        have hD := hNpos hgD
-        simp only [ProOp.apply] at hspu' hbd' ⊢
-        rw [hgD, val_depth (by omega)] at hbd hL ⊢
-        simp only [ProOp.gapAfter]
-        rcases hrun with ⟨⟨a, b, hi⟩, hoff⟩ | ⟨⟨a, hi⟩, hoff⟩
-        · have ht := touched_stp (R := Rs) (show W[i + x]? = some (stpSp a b _) by rw [hWx, hi])
-            (show spN dt + _ + 16 ≤ 2 ^ 64 by
-              rw [hV, hspu, hgD, val_depth (by omega)]
-              omega) hp
-          rw [hV, hspu, hgD, val_depth (by omega)] at ht
-          rw [ht]
-          refine step_inv hS hb ?_ ?_ ?_
-          · simp only [stride_cons, stride_nil, and_true]; omega
-          · intro a ha
-            simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
-            rcases ha with rfl | rfl <;> omega
-          · simp only [lowest_cons, lowest_nil]; omega
-        · have ht := touched_str (R := Rs) (show W[i + x]? = some (strSp a _) by rw [hWx, hi])
-            (show spN dt + _ + 8 ≤ 2 ^ 64 by
-              rw [hV, hspu, hgD, val_depth (by omega)]
-              omega) hp
-          rw [hV, hspu, hgD, val_depth (by omega)] at ht
-          rw [ht]
-          refine step_inv hS hb ?_ ?_ ?_
-          · simp only [stride_cons, stride_nil, and_true]; omega
-          · intro a ha
-            simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
-            rcases ha with rfl | rfl <;> omega
-          · simp only [lowest_cons, lowest_nil]; omega
-      | down n =>
-        rw [touched_free hWx hrun hp]
-        refine step_inv hS hb trivial (fun a ha => by simp at ha) ?_
-        simp only [lowest_nil, ProOp.gapAfter]
-        simp only [ProOp.apply] at hspu' hcl' ⊢
-        rcases hcl with h' | ⟨d, hd, h'⟩ <;> rw [h'] at hL hcl' ⊢
-        · show _ ≤ ((geometry c.cfg).bodySp _).toNat + _
-          exact Nat.le_trans hL (by show ((geometry c.cfg).bodySp _).toNat + x0 ≤ _; omega)
-        · simp only [SpAt.down] at hcl' ⊢
-          have : d + n ≤ c.cfg.N := by
-            rcases hcl' with h'' | ⟨d', hd', h''⟩ <;> cases h''; exact hd'
-          rw [val_depth (by omega)] at hL ⊢
-          omega
-      | realign =>
-        rw [touched_free hWx hrun hp]
-        refine step_inv hS hb trivial (fun a ha => by simp at ha) ?_
-        simp only [lowest_nil, ProOp.gapAfter]
-        simp only [ProOp.apply]
-        show _ ≤ ((geometry c.cfg).bodySp _).toNat + _
-        rcases hcl with h' | ⟨d, hd, h'⟩ <;> rw [h'] at hL ⊢
-        · exact Nat.le_trans hL (by show ((geometry c.cfg).bodySp _).toNat + x0 ≤ _; omega)
-        · rw [val_depth (by omega)] at hL
-          simp only [geometry_N]
-          omega
-      | scratch v =>
-        rw [touched_free hWx hrun hp]
-        refine step_inv hS hb trivial (fun a ha => by simp at ha) ?_
-        simpa [ProOp.gapAfter, ProOp.apply] using hL
-      | setFp =>
-        rw [touched_free hWx hrun hp]
-        refine step_inv hS hb trivial (fun a ha => by simp at ha) ?_
-        simpa [ProOp.gapAfter, ProOp.apply] using hL
-      | branch =>
-        rw [touched_free hWx hrun hp]
-        refine step_inv hS hb trivial (fun a ha => by simp at ha) ?_
-        simpa [ProOp.gapAfter, ProOp.apply] using hL) hr
-  obtain ⟨hk, hpc, -, -⟩ := hst hreach
-  refine ⟨hI.1, hI.2.1, fun hu => ?_⟩
+  obtain ⟨tr, hreach, hS, hb, hL⟩ := enter_inv c Rs hW hal hroom hr
+  obtain ⟨-, hpc, -, -⟩ := enter_states_free c Rs hW hal hroom hreach
+  refine ⟨hS, hb, fun hu => ?_⟩
   have hk' : tr.length = (geometry c.cfg).enterSteps := by
     rcases Nat.lt_or_ge tr.length (geometry c.cfg).enterSteps with h | h
     · exfalso
-      obtain ⟨o, x, ins, -, hpcx, hxl, hWx, -⟩ := hat _ h
+      obtain ⟨o, x, ins, -, hpcx, hxl, hWx, -⟩ := enter_instr c hW h
       rw [hpcx] at hpc
       exact addrOf_ne_of_lt hWx (size_pos_of_instr hWx) (show i + x < i + _ by omega)
         (hu.symm.trans hpc)
-    · have : enterSteps c = (geometry c.cfg).enterSteps := rfl
+    · have := (enter_states_free c Rs hW hal hroom hreach).1
+      have : enterSteps c = (geometry c.cfg).enterSteps := rfl
       omega
-  have hgp : gp tr.length = gapRun (geometry c.cfg) c.cfg.realignMax (geometry c.cfg).proOps {} 0
-      := by
-    simp only [gp, hk']; rw [← hlen, List.take_length]
-  have h3 := hI.2.2
-  rw [hgp] at h3
+  have hgp : proGap c tr.length =
+      gapRun (geometry c.cfg) c.cfg.realignMax (geometry c.cfg).proOps {} 0 := by
+    simp only [proGap, hk']; rw [← hlen, List.take_length]
+  rw [hgp] at hL
   refine ⟨fun h => ?_, fun h => ?_⟩
   · have := hend1 h; omega
   · have := hend2 h; omega
 
+/-- **What the prologue attempts**: `enter_touches`' stride and range over every attempted
+prefix (`ReachA`), whose last step may be rejected. A probe or a store that faults (on an
+unmapped page: the guard page doing its job) has touched its address, within the bounds. -/
+theorem enter_attempts (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
+    {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
+    {log : List Nat}
+    (hr : ReachA machine (Executable.withResolver W.toExecutable Rs)
+      (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
+      ⟨t, W.toExecutable.addrOf i⟩ log) :
+    Stride 4096 (spN t) log ∧
+      ∀ a ∈ log, ((geometry c.cfg).bodySp t.regs.SP.toBitVec).toNat ≤ a ∧ a < spN t := by
+  cases hr with
+  | @mk log₀ st ns o hr hns hp =>
+  obtain ⟨tr, hreach, hS, hb, hL⟩ := enter_inv c Rs hW hal hroom hr
+  obtain ⟨hk, hpc, -, hspu⟩ := enter_states_free c Rs hW hal hroom hreach
+  have hk' : tr.length < (geometry c.cfg).enterSteps := by
+    rcases Nat.lt_or_ge tr.length (geometry c.cfg).enterSteps with h | h
+    · exact h
+    · exact absurd (by rw [hpc, proPc_of_ge c lbl h]) hns
+  obtain ⟨T, hT, hS', hb', -⟩ := step_touches c Rs hW hal hroom hk' hspu hS hb hL
+  obtain ⟨dt, pc⟩ := st
+  simp only at hpc
+  subst hpc
+  have hpre := hT.prefix hp
+  refine ⟨Stride.of_prefix hpre hS', fun a ha => hb' a ?_⟩
+  rcases List.mem_append.mp ha with h | h
+  · exact List.mem_append_left _ h
+  · exact List.mem_append_right _ (hpre.subset h)
 
 /-- **The docs' bounds**: from any incoming touch `lo₀ ≤ E + 1024` (the caller convention), the
 prologue's first new lowest is at most 1024 + 4096 below `lo₀`, and every later one at most a
-page below the one before. -/
+page below the one before, over every attempted prefix, a rejected last step included. -/
 theorem enter_gaps (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
-    {e : Nat} {R : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-    (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
-    (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t) {log : List Nat} {u : MachineState}
-    (hr : ReachT machine (Executable.withResolver W.toExecutable Rs)
+    {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
+    {log : List Nat}
+    (hr : ReachA machine (Executable.withResolver W.toExecutable Rs)
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
-      ⟨t, W.toExecutable.addrOf i⟩ log u)
+      ⟨t, W.toExecutable.addrOf i⟩ log)
     {lo₀ : Nat} (hlo : lo₀ ≤ spN t + probeMin) : Gaps (probeMin + 4096) 4096 lo₀ log :=
-  have h := enter_touches c Rs hW hroom hcall hr
-  h.1.gaps (fun a ha => (h.2.1 a ha).2) hlo
+  have h := enter_attempts c Rs hW hal hroom hr
+  h.1.gaps (fun a ha => (h.2 a ha).2) hlo
 
 /-! ## The caller's guard at calls -/
 
 /-- **The caller's guard** (1 KiB, Q5 a): `sp` is at most 1 KiB below the lowest address
 touched, `lo`. It holds at every actual call (`bl`, `blr`) of a function with a frame record. -/
-def CallGuard (lo sp : Nat) : Prop := lo ≤ sp + probeMin
+def CallerGuard (lo sp : Nat) : Prop := lo ≤ sp + probeMin
 
 /-- More touches keep the guard. -/
-theorem CallGuard.touch {lo sp : Nat} (h : CallGuard lo sp) (l : List Nat) :
-    CallGuard (lowest lo l) sp :=
+theorem CallerGuard.touch {lo sp : Nat} (h : CallerGuard lo sp) (l : List Nat) :
+    CallerGuard (lowest lo l) sp :=
   Nat.le_trans (lowest_le lo l) h
 
 /-- A higher `sp` keeps the guard (a release, or the epilogue's moves up). -/
-theorem CallGuard.up {lo sp sp' : Nat} (h : CallGuard lo sp) (hsp : sp ≤ sp') :
-    CallGuard lo sp' := by
-  unfold CallGuard at *; omega
+theorem CallerGuard.up {lo sp sp' : Nat} (h : CallerGuard lo sp) (hsp : sp ≤ sp') :
+    CallerGuard lo sp' := by
+  unfold CallerGuard at *; omega
 
 theorem lowest_eq_or_mem : ∀ (lo : Nat) (l : List Nat), lowest lo l = lo ∨ lowest lo l ∈ l
   | _, [] => .inl rfl
@@ -863,24 +1104,24 @@ theorem lowest_eq_or_mem : ∀ (lo : Nat) (l : List Nat), lowest lo l = lo ∨ l
 
 /-- **The guard at a static call site**: in a frame with a record, after the prologue, with
 any later touches (the body's, which does not move `sp`), `sp` is within the guard. -/
-theorem callGuard_static (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+theorem callerGuard_static (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
-    {e : Nat} {R : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-    (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
-    (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t) {log : List Nat} {u : MachineState}
+    {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
+    {log : List Nat} {u : MachineState}
     (hr : ReachT machine (Executable.withResolver W.toExecutable Rs)
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
       ⟨t, W.toExecutable.addrOf i⟩ log u)
     (hu : u.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
     (hrec : c.cfg.record = true) (l : List Nat) :
-    CallGuard (lowest (lowest (spN t) log) l) (spN u.data) :=
-  CallGuard.touch (Nat.le_of_lt (((enter_touches c Rs hW hroom hcall hr).2.2 hu).1 hrec)) l
+    CallerGuard (lowest (lowest (spN t) log) l) (spN u.data) :=
+  CallerGuard.touch (Nat.le_of_lt (((enter_touches c Rs hW hal hroom hr).2.2 hu).1 hrec)) l
 
 /-- **The guard after a dynamic allocation**: from a guard at its start `sp = C`, a descent to
 `T ≤ C` whose touches reach `T` (`dynAlloc_touches`) leaves the guard at `T`. -/
-theorem CallGuard.alloc {lo C T : Nat} {log : List Nat} (h : CallGuard lo C) (hT : T ≤ C)
-    (hl : lowest C log ≤ T) : CallGuard (lowest lo log) T := by
-  unfold CallGuard at *
+theorem CallerGuard.alloc {lo C T : Nat} {log : List Nat} (h : CallerGuard lo C) (hT : T ≤ C)
+    (hl : lowest C log ≤ T) : CallerGuard (lowest lo log) T := by
+  unfold CallerGuard at *
   rcases lowest_eq_or_mem C log with he | hm
   · have := lowest_le lo log; omega
   · have := lowest_le_of_mem (lo := lo) hm; omega
@@ -888,18 +1129,73 @@ theorem CallGuard.alloc {lo C T : Nat} {log : List Nat} (h : CallGuard lo C) (hT
 /-- **The guard at a dynamic call site**: a dynamic allocation's run to its end, from `sp = C`
 within the guard of the lowest touch `lo`, leaves its new `sp` within the guard of the lowest
 touch, its own touches included. -/
-theorem callGuard_dynAlloc {lbl : String} [WellFormedLayout (dynDescent lbl)] {C T : Nat}
-    (hT : T ≤ C)
-    (hC : C < 2 ^ 64) {u : MachineData} (h0 : DescK C T 0 u) {log : List Nat} {st : MachineState}
-    (hr : ReachT machine (descExe lbl)
-      (fun st => st.pc = (dynDescent lbl).toExecutable.addrOf (dynDescent lbl).length)
-      ⟨u, (dynDescent lbl).toExecutable.addrOf 0⟩ log st)
-    (hend : st.pc = (dynDescent lbl).toExecutable.addrOf (dynDescent lbl).length)
-    {lo : Nat} (hg : CallGuard lo C) :
-    CallGuard (lowest lo log) (spN st.data) := by
-  obtain ⟨-, -, h⟩ := dynAlloc_touches (lbl := lbl) hT hC h0 hr
+theorem callerGuard_dynAlloc {lbl : String} {W : Code} [WellFormedLayout W]
+    [WellFormedLayout (dynDescent lbl)] {i : Nat} (hsub : Sub (dynDescent lbl) W i)
+    (Rs : SymbolResolver) {C T : Nat} (hT : T ≤ C) (hC : C < 2 ^ 64) {u : MachineData}
+    (h0 : DescK C T 0 u) {log : List Nat} {st : MachineState}
+    (hr : ReachT machine (Executable.withResolver W.toExecutable Rs)
+      (fun st => st.pc = W.toExecutable.addrOf (i + (dynDescent lbl).length))
+      ⟨u, W.toExecutable.addrOf i⟩ log st)
+    (hend : st.pc = W.toExecutable.addrOf (i + (dynDescent lbl).length))
+    {lo : Nat} (hg : CallerGuard lo C) :
+    CallerGuard (lowest lo log) (spN st.data) := by
+  obtain ⟨-, -, h⟩ := dynAlloc_touches hsub Rs hT hC h0 hr
   obtain ⟨hsp, hl⟩ := h hend
   rw [hsp]
   exact hg.alloc hT hl
+
+/-! ## The guard along a body's trace -/
+
+/-- **A callee's run in progress**, for the guard along its caller's trace (`guard_trace`): the
+callee's guarantee from its entry `y` to its return to `ret` at the call site's `sp = C`, whose
+invariant gives `Out ret C`, a run from `y` to `st` before that return, the guard at the call
+site (`sp = C`) of the lowest touch from `lo`, and the caller's own invariant `Own` at the
+return, from the guard there (`sp` is back at `C`), whatever the callee touched below. -/
+def InCallee (X : Executable) (lo : Nat) (Own : List Nat → MachineState → Prop)
+    (Out : Int64 → BitVec 64 → MachineState → Prop) (log : List Nat) (st : MachineState) :
+    Prop :=
+  ∃ (ret : Int64) (C : BitVec 64) (K Q : MachineState → Prop) (y : MachineState)
+    (tr : List (MachineState × List Bool)),
+    Guarantee machine X (Returned ret C) K Q y ∧
+    VerifiedAsm.Reach machine X (Returned ret C) y tr st ∧ ¬Returned ret C st ∧
+    CallerGuard (lowest lo log) C.toNat ∧ (∀ u, K u → Out ret C u) ∧
+    ∀ log' st', Returned ret C st' → K st' → Q st' → CallerGuard (lowest lo log') C.toNat →
+      Own log' st'
+
+/-- A callee's state has `Out` and is before its return. -/
+theorem InCallee.out {X : Executable} {lo : Nat} {Own : List Nat → MachineState → Prop}
+    {Out : Int64 → BitVec 64 → MachineState → Prop} {log : List Nat} {st : MachineState}
+    (h : InCallee X lo Own Out log st) : ∃ ret C, Out ret C st ∧ ¬Returned ret C st := by
+  obtain ⟨ret, C, K, Q, y, tr, hg, hr, hnr, -, hK, -⟩ := h
+  exact ⟨ret, C, hK _ (hg.safe.inv _ _ hr), hnr⟩
+
+/-- **The guard along a trace** (milestone 21, step 21.6): over every raw prefix of a run with a
+guarantee, each state is one of the caller's own (`Own`, which the caller's code keeps step by
+step, the guard at a call among it) or a callee's (`InCallee`). A callee's touches only lower
+the lowest touch, and its return puts `sp` back at the call site's, so the guard there holds at
+the return: the caller's steps (`hstep`) need only keep `Own`, or enter a callee from the guard
+at the call. -/
+theorem guard_trace {X : Executable} {stop inv post : MachineState → Prop} {x : MachineState}
+    (hG : Guarantee machine X stop inv post x) {lo : Nat}
+    (Own : List Nat → MachineState → Prop) (Out : Int64 → BitVec 64 → MachineState → Prop)
+    (h0 : Own [] x)
+    (hstep : ∀ tr log st ns st', VerifiedAsm.Reach machine X stop x tr st → inv st →
+      Own log st → ¬stop st → Path (effA X st) ns (.next st') →
+      Own (log ++ touched ns) st' ∨ InCallee X lo Own Out (log ++ touched ns) st')
+    {log : List Nat} {st : MachineState} (hr : ReachT machine X stop x log st) :
+    Own log st ∨ InCallee X lo Own Out log st := by
+  have h := ReachT.induct_reach
+    (I := fun _ log st => Own log st ∨ InCallee X lo Own Out log st) (.inl h0)
+    (fun tr log st ns st' hreach hI hns hp => by
+      rcases hI with hO | ⟨ret, C, K, Q, y, tr₁, hg, hr₁, hnr, hc, hK, hk⟩
+      · exact hstep tr log st ns st' hreach (hG.safe.inv tr st hreach) hO hns hp
+      · have hr₂ := hr₁.step hnr hp.resolvesTo
+        have hc' : CallerGuard (lowest lo (log ++ touched ns)) C.toNat := by
+          rw [lowest_append]; exact hc.touch _
+        by_cases hret : Returned ret C st'
+        · exact .inl (hk _ _ hret (hg.safe.inv _ _ hr₂) (hg.safe.post _ _ hr₂ hret) hc')
+        · exact .inr ⟨ret, C, K, Q, y, _, hg, hr₂, hret, hc', hK, hk⟩) hr
+  obtain ⟨_, -, h⟩ := h
+  exact h
 
 end AArch64Asm.Frame
