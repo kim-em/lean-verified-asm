@@ -2705,14 +2705,20 @@ this library at `076f3f98` (the milestone-13 split):
     protected frame, the canary store at the end of the prologue (the guard through its GOT
     slot, `adrp`/`ldr x16`, `ldr x17, [x16]`, `str x17, [sp, #co]`, `mov x17, #0`) and, first
     in every epilogue, the check with its own failure call (`ldr x17, [sp, #co]`, the guard into
-    `x16`, `cmp x17, x16`, `mov x16, #0`, `mov x17, #0`, `b.eq #8`, `bl __stack_chk_fail`).
-    The failure call runs under the body's unwind row, and the `b.eq`'s displacement target is
-    never a relaxation candidate. Beyond the scaled range (`co > 32760`) the canary is addressed
+    `x16`, `cmp x17, x16`, `mov x16, #0`, `mov x17, #0`, `b.eq ok`, `bl __stack_chk_fail`,
+    `ok:`). The failure call runs under the body's unwind row, and the `b.eq` reaches its label
+    8 bytes on, so relaxation never rewrites it and keeps it right when other branches grow. The
+    labels are `okLabel name k` (`.Lssp_ok<k>.name`); `Frame.function` refuses the reserved
+    prefix `.Lssp_ok` as a function name, a body's label and a call target. Beyond the scaled range (`co > 32760`) the canary is addressed
     through `x16`. Unprotected frames are unchanged.
+  - A protected function's program must declare `__stack_chk_guard` an imported global object
+    and `__stack_chk_fail` an imported function, neither weak (`check` refuses it otherwise),
+    and the link must give a guard that stays fixed and a handler that does not return
+    (milestone 21's assumption A7, not proved: the contract stops at the call).
   - Changed statements: `FunctionContract`, `FunctionContractP` and `FunctionContractPK` gain
     the premise `c.cfg.stackProtector = false` (`fnProg` is the unprotected code). A protected
     function's contract is `function_correct_sp` (`AArch64Asm.Frame.Proof.Protector`, over
-    `fnProgSP`, at the AArch64 layout `A64Sized`): from a body premise that runs to an exit in
+    `fnProgSP`): from a body premise that runs to an exit in
     `CanaryExit` (`sp` at the body's, the guard's cells and the canary's value `v`) and, if
     `v = G`, in the frame invariant with `Q`, the function returns (`v = G`, `AAPCS64.Ret`)
     or reaches that exit's `bl __stack_chk_fail` (`v ≠ G`), whatever else of the frame the body
@@ -2724,9 +2730,9 @@ this library at `076f3f98` (the milestone-13 split):
     protected code are tested, not proved.
   - Tests: `tests/A64FrameTests.lean` (the emission against `fnFragSP` and `fnProgSP` for eight
     configurations and three bodies, every code model, the body's row at every directive of
-    every check, the exact items of a small frame and beyond the scaled range, no relaxation
-    candidate in the protector's code, an early return 1 MiB from the end unrelaxed); a one-off
-    QEMU run (nine protected functions; intact returns at early and final exits; canaries
+    every check, the exact items of a small frame and beyond the scaled range, no relaxation of
+    the protector's branches with an early return 1 MiB from the end or a relaxed `tbz` in the
+    same section, the reserved prefix); a one-off QEMU run (nine protected functions; intact returns at early and final exits; canaries
     smashed, alone or with the record and saves, aborting with glibc's
     `*** stack smashing detected ***` at early and final exits chosen independently;
     `check_cfi.py`: no errors on the functions that do not overwrite their frame).

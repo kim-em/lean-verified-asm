@@ -1465,15 +1465,17 @@ def protProblems (cfg : FrameConfig) (parts : List Frame.FnPart) : Except String
       throw s!"Frame.rowAt and CfiRows.interp differ before directive {j}"
   let br := Frame.bodyRow c
   let base := k + (Frame.canaryStore c).prog.length
-  let check := canaryCheckProg cfg.canaryOff
-  unless check.getLast? == some failCall do throw "the check does not end with the failure call"
-  for j in Frame.exitsSP c parts do
+  for (j, m) in (Frame.exitsSP c "f" parts).zipIdx do
+    let check := canaryCheckProg cfg.canaryOff (okLabel "f" m)
     unless (f.prog.drop (base + j)).take check.length == check do
       throw s!"no canary check at exit {j}"
+    unless (f.prog.drop (base + j + (canaryCmpProg cfg.canaryOff).length)).take 3 ==
+        [beqOk (okLabel "f" m), failCall, .label (okLabel "f" m)] do
+      throw s!"exit {j} does not skip its failure call"
     for i in [0:check.length] do
       unless Frame.rowAt f.cfi (base + j + i) == br do
         throw s!"the check of exit {j} is not under the body's row at {i}"
-  unless (Frame.exitsSP c parts).length ==
+  unless (Frame.exitsSP c "f" parts).length ==
       parts.countP (· matches .earlyReturn) + 1 do
     throw "not one exit per early return and the end"
 
@@ -1492,7 +1494,8 @@ def protOk (cfg : FrameConfig) (parts : List Frame.FnPart) : Bool :=
     "ldr x16, [x16, :got_lo12:__stack_chk_guard]", "ldr x17, [x16]", "str x17, [sp, #8]",
     "movz x17, #0, lsl #0", "ldr x17, [sp, #8]", "adrp x16, :got:__stack_chk_guard",
     "ldr x16, [x16, :got_lo12:__stack_chk_guard]", "ldr x16, [x16]", "subs xzr, x17, x16",
-    "movz x16, #0, lsl #0", "movz x17, #0, lsl #0", "b.eq #8", "bl __stack_chk_fail",
+    "movz x16, #0, lsl #0", "movz x17, #0, lsl #0", "b.eq .Lssp_ok0.f", "bl __stack_chk_fail",
+    ".Lssp_ok0.f:",
     "add sp, sp, #16", "\t.cfi_def_cfa_offset 16", "ldp x29, x30, [sp], #16", "\t.cfi_restore 30",
     "\t.cfi_restore 29", "\t.cfi_def_cfa_offset 0", "ret", "\t.cfi_endproc"]
   | .error _ => false
@@ -1503,19 +1506,38 @@ def protOk (cfg : FrameConfig) (parts : List Frame.FnPart) : Bool :=
       ks.contains "str x17, [x16]" && ks.contains "ldr x17, [x16]"
   | .error _ => false
 
--- Branch relaxation never rewrites the protector's code: the check's `b.eq` has a
--- displacement, not a label, so it is no candidate (the only ones are the probe loop's `cbnz`),
--- even with an early return 1 MiB before the end (a `b.ne` to a shared failure label there
--- would be relaxed to `b.eq #8; b fail`).
+-- Branch relaxation never rewrites the protector's code: each check's `b.eq` reaches its label
+-- 8 bytes on, even with an early return 1 MiB before the end (a `b.ne` to a shared failure
+-- label there would be relaxed to `b.eq #8; b fail`).
 #guard protCfgs.all fun cfg =>
   match fnProgram cfg [.earlyReturn, .earlyReturn, code [nop]] [chkGuard, chkFail] with
-  | .ok p => (Layout.candidates p).all (·.target == probeLabel "f")
+  | .ok p => (Layout.relaxFlags p).all (!·.2)
   | .error _ => false
 #guard match fnProgram { stackProtector := true }
     [.earlyReturn, code (List.replicate 262144 nop)] [chkGuard, chkFail] with
-  | .ok p => (Layout.candidates p).isEmpty && (Layout.relax p).sections.map (·.items.length) ==
-    p.sections.map (·.items.length)
+  | .ok p => (Layout.relaxFlags p).all (!·.2)
   | .error _ => false
+-- And when another branch of the section is relaxed, the checks still emit (a literal skip
+-- `b.eq #8` would be refused there: `Error.relaxation`). The protector's code moves this body's
+-- `tbz` from +32764 to beyond its 32 KiB reach; only the `tbz` is relaxed.
+def relaxedBody : List Frame.FnPart :=
+  [code [ins (.TBZ (xr .X0) 0 (lbl ".Ldone"))], .earlyReturn,
+   code (List.replicate 8188 nop ++ [.label ".Ldone", nop])]
+#guard match fnProgram { stackProtector := true } relaxedBody [chkGuard, chkFail] with
+  | .ok p =>
+    (Layout.relaxFlags p).all (fun (c, r) => r == (c.target == ".Ldone")) &&
+      (Layout.relaxFlags p).any (·.2) &&
+      cms.all (fun cm => (AArch64Asm.emit { codeModel := cm } p) matches .ok _)
+  | .error _ => false
+#guard match fnProgram {} relaxedBody with
+  | .ok p => (Layout.relaxFlags p).all (!·.2)
+  | .error _ => false
+-- The skip labels' prefix is reserved like the probe loop's.
+#guard okLabel "f" 0 == ".Lssp_ok0.f" && okLabel "f" 12 == ".Lssp_ok12.f" &&
+  Names.isPlain (okLabel "a b" 3)
+#guard (Frame.function { stackProtector := true } ".Lssp_ok0.f" [code [nop]]) matches .error _
+#guard refused {} [code [.label ".Lssp_ok0.f", nop]] &&
+  refused {} [code [ins (.BL (lbl ".Lssp_ok0.f"))]]
 -- Without a protector, the code is unchanged: `fnProg`.
 #guard [leafSaves, callerLocal, fpBody, big].all fun cfg =>
   match cfg.checked, Frame.function cfg "f" rowParts with

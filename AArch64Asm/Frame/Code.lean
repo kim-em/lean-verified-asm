@@ -99,9 +99,11 @@ every other call (a `bl` to a name defined elsewhere, `blr`, the TLS descriptor 
 valid callee, are semantic: they are the body's obligations in the contracts of milestone 17,
 step 17.5, not checked here.
 
-The function's name may not start with `.Lprobe` (`probePrefix`), nor may a body define or
-call such a label: the prefix is reserved for the prologues' loop labels (`probeLabel`), so two
-`Frame.function`s of a unit never define the same label. (A raw fragment of the unit that
+The function's name may not start with `.Lprobe` (`probePrefix`) or `.Lssp_ok`
+(`okPrefix`), nor may a body define or call such a label: the prefixes are reserved for the
+prologues' loop labels (`probeLabel`) and the labels the stack protector's checks skip their
+failure calls to (`okLabel`), so two `Frame.function`s of a unit never define the same label.
+(A raw fragment of the unit that
 defines one is reported by `Program.check` as a duplicate label.)
 -/
 
@@ -199,15 +201,31 @@ def defaultProbeLabel : Kraken.Label := probePrefix
 /-- The hex digit of `n < 16`. -/
 def hexDigit (n : Nat) : Char := if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
 
+/-- A label of the frame code of the function `name`, with the reserved prefix `pre`:
+`pre.name` when that is a plain name, otherwise `pre$` and the hex digits of `name`'s UTF-8
+bytes. Always plain (an instruction may branch to it unquoted), and different for different
+names. -/
+def frameLabel (pre name : String) : Kraken.Label :=
+  let l := pre ++ "." ++ name
+  if Names.isPlain l then l
+  else pre ++ "$" ++ String.ofList (name.toUTF8.toList.flatMap fun b =>
+    [hexDigit (b.toNat / 16), hexDigit (b.toNat % 16)])
+
 /-- The label of the probe loop in the prologue of the function `name` (`Frame.function`):
 `.Lprobe.name` when that is a plain name, otherwise `.Lprobe$` and the hex digits of `name`'s
-UTF-8 bytes. Always plain (an instruction may branch to it unquoted), and different for
-different names. -/
-def probeLabel (name : String) : Kraken.Label :=
-  let l := probePrefix ++ "." ++ name
-  if Names.isPlain l then l
-  else probePrefix ++ "$" ++ String.ofList (name.toUTF8.toList.flatMap fun b =>
-    [hexDigit (b.toNat / 16), hexDigit (b.toNat % 16)])
+UTF-8 bytes (`frameLabel`). -/
+def probeLabel (name : String) : Kraken.Label := frameLabel probePrefix name
+
+/-- The prefix of the stack protector's skip labels, reserved like `probePrefix`. -/
+def okPrefix : String := ".Lssp_ok"
+
+/-- `s` starts with the reserved prefix `okPrefix`. -/
+def isOkName (s : String) : Bool := okPrefix.toList.isPrefixOf s.toList
+
+/-- The label after the failure call of the `k`-th canary check of the function `name`
+(`Frame.function`; the early exits from 0, then the final one): `.Lssp_ok<k>.name` when that
+is a plain name (`frameLabel`). Different for different `name`s and `k`s. -/
+def okLabel (name : String) (k : Nat) : Kraken.Label := frameLabel (okPrefix ++ toString k) name
 
 /-! ## The steps -/
 
@@ -542,12 +560,18 @@ reached through its GOT slot in every code model (no copy relocation):
   mov x17, #0` (`canaryStoreProg`), so the guard is not left in a register;
 * **the check**, first in every epilogue, before `sp` moves: `ldr x17, [sp, #co]`, the guard's
   value into `x16` the same way, `cmp x17, x16; mov x16, #0; mov x17, #0` (so neither register
-  holds the canary, the guard or their difference), then `b.eq #8; bl __stack_chk_fail`
-  (`canaryCheckProg`): the failure call is inline, under the body's unwind row, and the `b.eq`
-  skips exactly it. Its target is a displacement, not a label, so branch relaxation never
-  rewrites it (`AArch64Asm.Layout`'s candidates are branches to labels), however large the
-  function; `__stack_chk_fail` is a non-nullable import, so a `bl` in every model
+  holds the canary, the guard or their difference), then `b.eq ok; bl __stack_chk_fail; ok:`
+  (`canaryCheckProg`, with `ok` the check's own `okLabel`): the failure call is inline, under
+  the body's unwind row, and the `b.eq` skips exactly it. Its target is a label 8 bytes on, so
+  branch relaxation never needs to rewrite it and keeps it right when other branches of the
+  section grow; `__stack_chk_fail` is a non-nullable import, so a `bl` in every model
   (`CodeModel.callAccess`), which the linker may route through a veneer.
+
+The program must declare `__stack_chk_guard` an imported object (global, not weak: its address
+is loaded from its GOT slot unchecked) and `__stack_chk_fail` an imported function (not weak);
+`Frame.function` does not declare them. The link must provide a guard that keeps its value while
+the function runs and a handler that does not return (assumption A7 of milestone 21): the
+contract (`function_correct_sp`) stops at the call.
 
 Beyond `ldr`/`str`'s scaled range (`co > 32760`) the canary's address is put in `x16` first
 (`canaryAddrProg`: `movz`/`movk x16, #co; add x16, sp, x16, uxtx`), and accessed as `[x16]`. -/
@@ -591,14 +615,15 @@ def canaryCmpProg (co : Nat) : Code :=
     [Emit.ldr .X16 .X16 (.int64 0),
      ins (.SUBS_s (.low .XZR .W64) (xz .X17) ⟨xz .X16, 0, .LSL⟩), movZero .X16, movZero .X17]
 
-/-- `b.eq #8`: past the next instruction when `Z` is set. -/
-def beqSkip : Directive := ins (.B_cond .EQ (.int64 8))
+/-- `b.eq ok`. -/
+def beqOk (ok : Kraken.Label) : Directive := ins (.B_cond .EQ (.label ok))
 
 /-- The failure call, `bl __stack_chk_fail`. -/
 def failCall : Directive := Emit.bl (.label stackChkFail)
 
-/-- **The canary check**: the comparison, then `b.eq #8; bl __stack_chk_fail`. -/
-def canaryCheckProg (co : Nat) : Code := canaryCmpProg co ++ [beqSkip, failCall]
+/-- **The canary check**: the comparison, then `b.eq ok; bl __stack_chk_fail; ok:`. -/
+def canaryCheckProg (co : Nat) (ok : Kraken.Label) : Code :=
+  canaryCmpProg co ++ [beqOk ok, failCall, .label ok]
 
 /-- What the canary store writes: `x16` and `x17` (and the canary, in memory). -/
 def storeClobbers : Clobbers := { xregs := [.X16, .X17] }
@@ -615,16 +640,18 @@ def canaryStore : Fragment := match g.canaryOff with
   | some o => { prog := canaryStoreProg (g.bodyBase + o), clobbers := storeClobbers }
   | none => { prog := [] }
 
-/-- The canary check, with its inline failure call, with a stack protector (nothing without).
+/-- The canary check, with its inline failure call and the label `ok` after it, with a stack
+protector (nothing without).
 Its clobbers are `checkClobbers` and, at the failure call, which does not return, `x30`. -/
-def canaryCheck : Fragment := match g.canaryOff with
-  | some o => { prog := canaryCheckProg (g.bodyBase + o),
+def canaryCheck (ok : Kraken.Label) : Fragment := match g.canaryOff with
+  | some o => { prog := canaryCheckProg (g.bodyBase + o) ok,
                 clobbers := { checkClobbers with xregs := [.X16, .X17, .X30] } }
   | none => { prog := [] }
 
 /-- **An exit of the function**, the epilogue's place in `Frame.function`: the canary check
-(nothing without a stack protector), then `epilogueFrag last`. -/
-def exitFrag (last : Bool := true) : Fragment := g.canaryCheck ++ g.epilogueFrag last
+skipping to `ok` (nothing without a stack protector), then `epilogueFrag last`. -/
+def exitFrag (ok : Kraken.Label) (last : Bool := true) : Fragment :=
+  g.canaryCheck ok ++ g.epilogueFrag last
 
 end Geometry
 
@@ -934,6 +961,8 @@ def callProblem (cx : Ctx) (d : Kraken.AArch64.Directive) : Kraken.AArch64.Const
     if l == cx.entry then none
     else if isProbeName l then
       some s!"a call to {l}, a prologue's probe loop label: {Print.directive d}"
+    else if isOkName l then
+      some s!"a call to {l}, a stack protector check's label: {Print.directive d}"
     else if cx.defs.contains l then
       some s!"a call to {l}, a label of the function's body: {Print.directive d}"
     else none
@@ -957,6 +986,9 @@ def directiveProblem (cx : Ctx) (br : Bool := false) : Kraken.AArch64.Directive 
     if isProbeName l then
       some s!"a definition of {l}: the prefix {probePrefix} is reserved for the prologue's probe \
         loop"
+    else if isOkName l then
+      some s!"a definition of {l}: the prefix {okPrefix} is reserved for the stack \
+        protector's checks"
     else none
   | d@(.instr i) =>
     let w := Writes.ofInstr i
@@ -1015,8 +1047,8 @@ end FnPart
 `earlyReturn` replaced by `epilogue c (last := false)`), the final epilogue and `ret`,
 `.cfi_endproc`. With a stack protector, the prologue is followed by the canary store and each
 epilogue is preceded by the canary check with its failure call (`Geometry.canaryStore`,
-`Geometry.exitFrag`). The configuration must pass `FrameConfig.check`, and the body its
-control-flow obligations (`FnPart.ok`). -/
+`Geometry.exitFrag`), the `k`-th skipping to `okLabel name k`. The configuration must pass
+`FrameConfig.check`, and the body its control-flow obligations (`FnPart.ok`). -/
 def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
     Except String (List Item) := do
   let _ ← cfg.checked
@@ -1030,13 +1062,16 @@ def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
   if isProbeName name then
     throw s!"Frame.function {name}: the prefix {probePrefix} is reserved for the prologue's \
       probe loop"
-  let early := (g.exitFrag (last := false)).items
-  let body := parts.foldl (init := (#[] : Array Item)) fun acc p => match p with
-    | .code f | .dispatch f _ => f.items.foldl Array.push acc
-    | .earlyReturn => early.foldl Array.push acc
+  if isOkName name then
+    throw s!"Frame.function {name}: the prefix {okPrefix} is reserved for the stack \
+      protector's checks"
+  let (body, n) := parts.foldl (init := ((#[] : Array Item), 0)) fun (acc, n) p => match p with
+    | .code f | .dispatch f _ => (f.items.foldl Array.push acc, n)
+    | .earlyReturn =>
+      ((g.exitFrag (okLabel name n) (last := false)).items.foldl Array.push acc, n + 1)
   return [Item.kraken (A := aarch64) (.label name), .cfi .startproc] ++
     (g.enter (probeLabel name)).items ++ g.canaryStore.items ++
-    body.toList ++ g.exitFrag.items ++ [.cfi .endproc]
+    body.toList ++ (g.exitFrag (okLabel name n)).items ++ [.cfi .endproc]
 
 end Frame
 
