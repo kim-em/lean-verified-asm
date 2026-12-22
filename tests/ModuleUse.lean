@@ -528,6 +528,13 @@ example (cfg : AArch64Asm.Frame.FrameConfig) (h : cfg.record = true) :
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
     AArch64Asm.Frame.FunctionContractP c parts :=
   AArch64Asm.Frame.functionP_correct c parts
+-- The contracts of a function with a dynamic frame (step 21.5b), proved.
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
+    AArch64Asm.Frame.FunctionContractD c parts :=
+  AArch64Asm.Frame.function_correct_dyn c parts
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
+    AArch64Asm.Frame.FunctionContractPD c parts :=
+  AArch64Asm.Frame.functionP_correct_dyn c parts
 -- They unfold to their quantified statements, with their conclusions' shapes: a raw-run
 -- guarantee and the trace decomposition.
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart)

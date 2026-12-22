@@ -73,6 +73,62 @@ theorem enterAt (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellF
       (atEnd_sub hsub st).trans (by rw [enter_length])).weaken (fun _ h => h)
     (fun _ _ h => ⟨h.1.2.1, h.1.2.2.1⟩)
 
+/-- **An epilogue and its `ret` in a unit, from its run**: the epilogue at index `i` of `W`, its
+`ret` right after, from `s`, given the epilogue's raw-run guarantee to its end (`hL`: aligned,
+in `AfterLeave`, memory unchanged, only its clobbers changed), when no state of the epilogue's
+run up to and including its `ret` is the return (`hno`): every raw run is aligned, at one of
+the epilogue's addresses or its `ret`'s until the return, and stops first at the return.
+`exitAt` (from `FrameInv`) and `exitAtD` (from `FrameInvD`) are its instances. -/
+theorem exitAt_of (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
+    {i : Nat} {lv : WellFormedLayout (leave c).prog}
+    (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
+    (hk : W[i + (leave c).prog.length]? = some retInstr) {e : Nat} {R' : Mem 64 → Prop}
+    {ra : Int64} {t s : MachineData}
+    (hL : Guarantee machine (Executable.withResolver W.toExecutable Rs)
+      (fun st => st.pc = W.toExecutable.addrOf (i + (leave c).prog.length))
+      (fun st => SpAligned st.data)
+      (fun st => AfterLeave c.cfg e R' ra t st.data ∧ SpAligned st.data ∧
+        memory st.data = memory s ∧ (leave c).clobbers.Agree s st.data)
+      ⟨s, W.toExecutable.addrOf i⟩)
+    (hno : ∀ tr u, VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+      (fun st => st.pc = W.toExecutable.addrOf (i + (leave c).prog.length))
+      ⟨s, W.toExecutable.addrOf i⟩ tr u → ¬Returned ra t.regs.SP.toBitVec u) :
+    Guarantee machine (Executable.withResolver W.toExecutable Rs) (Returned ra t.regs.SP.toBitVec)
+      (fun st => SpAligned st.data ∧
+        ((∃ n ≤ (leave c).prog.length, st.pc = W.toExecutable.addrOf (i + n)) ∨
+          Returned ra t.regs.SP.toBitVec st))
+      (fun st => Returned ra t.regs.SP.toBitVec st ∧ SpAligned st.data ∧
+        AfterLeave c.cfg e R' ra t st.data ∧ memory st.data = memory s ∧
+        (leave c).clobbers.Agree s st.data)
+      ⟨s, W.toExecutable.addrOf i⟩ := by
+  have hL := hL.strengthen
+    (P := fun st => ¬Returned ra t.regs.SP.toBitVec st ∧
+      ∃ n ≤ (leave c).prog.length, st.pc = W.toExecutable.addrOf (i + n))
+    fun tr st hr => ⟨hno tr st hr, tr.length,
+      Reach.falls Rs (leave_falls c) hsub.get (fun _ h => h) rfl hr⟩
+  refine (Guarantee.seq hL (S₂ := Returned ra t.regs.SP.toBitVec)
+    (J := fun _ st => SpAligned st.data ∧
+      (st.pc = W.toExecutable.addrOf (i + (leave c).prog.length) ∨
+        Returned ra t.regs.SP.toBitVec st))
+    (Q₂ := fun m st => st = ⟨m.data, ra⟩) ?_ fun _ h _ => h.2.1).weaken ?_ ?_
+  · rintro ⟨md, pc⟩ hm ⟨hsa, hnr, -⟩ ⟨hal, -, -, -⟩
+    simp only at hm
+    subst hm
+    refine Guarantee.ofAlways (T := fun st P => ¬Returned ra t.regs.SP.toBitVec st ∧
+      machine.step (Executable.withResolver W.toExecutable Rs) st P) (fun _ _ h => h) ?_
+    refine .step _ (· = ⟨md, Int64.ofBitVec (md.regs.getRegOrZr (xz .X30))⟩)
+      ⟨⟨hsa, .inl rfl⟩, hnr, ret_step1 Rs hk md⟩ fun _ h => ?_
+    subst h
+    rw [ret_target hal]
+    exact .done _ ⟨⟨hsa, .inr ⟨rfl, hal.1⟩⟩, ⟨rfl, hal.1⟩, rfl⟩
+  · intro st h
+    rcases h with ⟨hsa, -, hpc⟩ | ⟨m, -, -, hsa, h⟩
+    · exact ⟨hsa, .inl hpc⟩
+    · exact ⟨hsa, h.imp_left fun h => ⟨_, Nat.le_refl _, h⟩⟩
+  · intro st _ h
+    obtain ⟨m, -, ⟨hal, hsa, hmem, hag⟩, rfl⟩ := h
+    exact ⟨⟨rfl, hal.1⟩, hsa, hal, hmem, hag⟩
+
 /-- **An epilogue and its `ret` in a unit**, over the raw machine: the epilogue at index `i` of
 `W`, its `ret` right after, from `s` in `FrameInv`, when no state of the epilogue's run up to and
 including its `ret` is the return (`hno`, `ReturnsOnce`'s epilogue clause): every raw run is
@@ -93,35 +149,10 @@ theorem exitAt (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFo
       (fun st => Returned ra t.regs.SP.toBitVec st ∧ SpAligned st.data ∧
         AfterLeave c.cfg e R' ra t st.data ∧ memory st.data = memory s ∧
         (leave c).clobbers.Agree s st.data)
-      ⟨s, W.toExecutable.addrOf i⟩ := by
-  have hL := ((Progressing.«at» (leaveProgressing c) (by exact leave_closed c) (R := Rs) trivial
-    hsub ⟨e, R', ra, t⟩ s hs).congrStop (atEnd_sub hsub)).strengthen
-    (P := fun st => ¬Returned ra t.regs.SP.toBitVec st ∧
-      ∃ n ≤ (leave c).prog.length, st.pc = W.toExecutable.addrOf (i + n))
-    fun tr st hr => ⟨hno tr st hr, tr.length,
-      Reach.falls Rs (leave_falls c) hsub.get (fun _ h => h) rfl hr⟩
-  refine (Guarantee.seq hL (S₂ := Returned ra t.regs.SP.toBitVec)
-    (J := fun _ st => SpAligned st.data ∧
-      (st.pc = W.toExecutable.addrOf (i + (leave c).prog.length) ∨
-        Returned ra t.regs.SP.toBitVec st))
-    (Q₂ := fun m st => st = ⟨m.data, ra⟩) ?_ fun _ h _ => h.2.1).weaken ?_ ?_
-  · rintro ⟨md, pc⟩ hm ⟨hsa, hnr, -⟩ ⟨⟨-, hal, -, -⟩, -⟩
-    simp only at hm
-    subst hm
-    refine Guarantee.ofAlways (T := fun st P => ¬Returned ra t.regs.SP.toBitVec st ∧
-      machine.step (Executable.withResolver W.toExecutable Rs) st P) (fun _ _ h => h) ?_
-    refine .step _ (· = ⟨md, Int64.ofBitVec (md.regs.getRegOrZr (xz .X30))⟩)
-      ⟨⟨hsa, .inl rfl⟩, hnr, ret_step1 Rs hk md⟩ fun _ h => ?_
-    subst h
-    rw [ret_target hal]
-    exact .done _ ⟨⟨hsa, .inr ⟨rfl, hal.1⟩⟩, ⟨rfl, hal.1⟩, rfl⟩
-  · intro st h
-    rcases h with ⟨hsa, -, hpc⟩ | ⟨m, -, -, hsa, h⟩
-    · exact ⟨hsa, .inl hpc⟩
-    · exact ⟨hsa, h.imp_left fun h => ⟨_, Nat.le_refl _, h⟩⟩
-  · intro st _ h
-    obtain ⟨m, -, ⟨⟨-, hal, hsa, hmem⟩, hag⟩, rfl⟩ := h
-    exact ⟨⟨rfl, hal.1⟩, hsa, hal, hmem, hag⟩
+      ⟨s, W.toExecutable.addrOf i⟩ :=
+  exitAt_of c Rs hsub hk (((Progressing.«at» (leaveProgressing c) (by exact leave_closed c)
+    (R := Rs) trivial hsub ⟨e, R', ra, t⟩ s hs).congrStop (atEnd_sub hsub)).weaken
+      (fun _ h => h) fun _ _ ⟨⟨_, hal, hsa, hm⟩, hag⟩ => ⟨hal, hsa, hm, hag⟩) hno
 
 /-- **Every state of the activation is aligned**, whatever its phase. -/
 theorem FnSegInv.spAligned {c : CheckedFrameConfig} {parts : List FnPart} {W : Code} {_ : Layout W}

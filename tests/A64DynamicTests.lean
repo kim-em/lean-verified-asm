@@ -410,6 +410,18 @@ def fnProgram (cfg : FrameConfig) : Except String AArch64Asm.Program := do
 
 #guard [dyn, dynBig].all fun cfg => checks (fnProgram cfg)
 
+/-- The code of `f` with the body `ps` (prologue, body, final epilogue), the early epilogues
+at their `earlyReturn`s. -/
+def fnCodeOf (cfg : FrameConfig) (ps : List FnPart) : Code :=
+  let g := geometry cfg
+  let early := g.exitFrag (okLabel "f" 0) (last := false)
+  let frag : FnPart → Fragment
+    | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
+    | .release _ _ f => f
+    | .earlyReturn => early
+  (g.enter (probeLabel "f")).prog ++ (ps.flatMap fun q => (frag q).prog) ++
+    (g.exitFrag (okLabel "f" 0)).prog
+
 /-- A run of `f`'s code (the prologue, the body and the epilogue, up to its `ret`) from
 `sp = C` and `x0 = N`: it reaches the `ret` with `sp = C`, and `x29` and `x30` the caller's. -/
 def fnRuns (cfg : FrameConfig) (C N : Nat) : Bool :=
@@ -417,13 +429,7 @@ def fnRuns (cfg : FrameConfig) (C N : Nat) : Bool :=
   | .error _ => false
   | .ok ps =>
     let g := geometry cfg
-    let early := g.exitFrag (okLabel "f" 0) (last := false)
-    let frag : FnPart → Fragment
-      | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
-      | .release _ _ f => f
-      | .earlyReturn => early
-    let p := (g.enter (probeLabel "f")).prog ++ (ps.flatMap fun q => (frag q).prog) ++
-      (g.exitFrag (okLabel "f" 0)).prog
+    let p := fnCodeOf cfg ps
     let s := init C N (C - N - 5000 - 2 * g.outPad - g.N - 64)
     p.getLast? == some (Emit.ins (.RET (.low (.reg .X30) .W64))) &&
     match runTo p s (p.length - 1) with
@@ -635,5 +641,71 @@ def wide : FrameConfig :=
   | .ok p => (Frame.function dyn ".La_ok" [p] matches .error _) &&
       (Frame.function dyn ".Lentry" [p] matches .ok _)
   | .error _ => false
+
+/-! ## Step 21.5b: whole functions, to the return or a trap of the body
+
+`FunctionContractD`'s two outcomes, on whole functions from their entry: the return (`fnRuns`,
+above) and a trap of the body (`DynTrapAt`), where the run stops at the dynamic-area part's
+`brk`, with `sp` where the part found it. -/
+
+/-- A whole function whose body is `ps`, from `sp = C` and `x0 = N`: the run reaches index `i`
+(a `brk`) with `sp = sp'`, and stops there: a run to the `ret` does not get past it. -/
+def trapsAt (cfg : FrameConfig) (ps : List FnPart) (C N i sp' : Nat) : Bool :=
+  let p := fnCodeOf cfg ps
+  let g := geometry cfg
+  let s := init C N (C - 5000 - 2 * g.outPad - g.N - 64)
+  p[i]?.map Kraken.AArch64.Print.directive == some (Kraken.AArch64.Print.directive trapInstr) &&
+  (match runTo p s i with
+    | .ok (s', _, _) => s'.regs.SP.toNat == sp'
+    | .error _ => false) &&
+  (runTo p s (p.length - 1)) matches .error _
+
+/-- `body dyn` with a size that wraps `sp − size`: the first allocation (after the prologue and
+the mark) traps at its `brk` (`dynTrapIdx`), with `sp` at the body's `B`. -/
+def fnAllocTraps (cfg : FrameConfig) (C : Nat) : Bool :=
+  match body cfg, FnPart.markOf cfg 0 with
+  | .ok ps, .ok (.mark _ m) =>
+    let g := geometry cfg
+    let i := (g.enter (probeLabel "f")).prog.length + m.prog.length +
+      dynTrapIdx (.reg .X0) cfg.outPad
+    trapsAt cfg ps C (C + 1) i (C - g.N)
+  | _, _ => false
+
+#guard fnAllocTraps dyn C0 && fnAllocTraps dynBig C0 && fnAllocTraps dyn (C0 + 0x7f0)
+
+/-- Marks used out of order: `mark 0; dynAlloc 32; mark 1; release 0; release 1`. The second
+release's mark (the block's `sp`) is below `sp` (back at `B`), so it traps at its `brk`
+(`relTrapIdx`), with `sp` at `B`. -/
+def lifoParts (cfg : FrameConfig) : Except String (List FnPart) := do
+  return [← FnPart.markOf cfg 0, ← FnPart.dynAllocOf cfg (.imm 32) .X1 ".La",
+    ← FnPart.markOf cfg 1, ← FnPart.releaseOf cfg 0 ".Lr0", ← FnPart.releaseOf cfg 1 ".Lr1"]
+
+#guard accepted dynTwo (lifoParts dynTwo)
+
+def fnReleaseTraps (C : Nat) : Bool :=
+  match lifoParts dynTwo with
+  | .ok ps =>
+    let g := geometry dynTwo
+    let pre := (ps.take 4).flatMap fun
+      | .dynAlloc _ _ _ _ f | .mark _ f | .release _ _ f => f.prog
+      | _ => []
+    let i := (g.enter (probeLabel "f")).prog.length + pre.length + relTrapIdx (g.markFromFp 1)
+    trapsAt dynTwo ps C 0 i (C - g.N)
+  | .error _ => false
+
+#guard fnReleaseTraps C0 && fnReleaseTraps (C0 + 0x7f0)
+
+-- The same marks in order (`release 1` before `release 0`) return, with `sp` the caller's.
+def lifoOk (C : Nat) : Bool :=
+  match lifoParts dynTwo with
+  | .ok [m0, a, m1, r0, r1] =>
+    let p := fnCodeOf dynTwo [m0, a, m1, r1, r0]
+    let s := init C 0 (C - 5000 - 2 * (geometry dynTwo).outPad - (geometry dynTwo).N - 64)
+    match runTo p s (p.length - 1) with
+    | .ok (s', _, _) => s'.regs.SP.toNat == C
+    | .error _ => false
+  | _ => false
+
+#guard lifoOk C0
 
 end A64DynamicTests
