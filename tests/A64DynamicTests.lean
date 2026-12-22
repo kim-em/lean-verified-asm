@@ -2,7 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import AArch64Asm.Frame.Dynamic
+import AArch64Asm.Frame.Function
+import AArch64Asm.Frame.DynSpec
+import AArch64Asm.Call.Varargs
 import AArch64Asm.Interface
 import A64AgreeParts
 
@@ -25,6 +27,12 @@ the code down and run it.
   `dynProbeAddrs`, writes nothing and changes nothing outside its clobbers; when `C − N` or the
   descent would wrap it reaches its `brk` with `sp` unchanged; a mark, an allocation and the
   release leave `sp` where it was; a release of a mark below `sp` reaches its `brk`.
+* The dynamic-area parts of a function body (step 21.5a): `Frame.function` accepts the
+  builders' fragments (`FnPart.dynAllocOf`, `allocaOf`, `markOf`, `releaseOf`) and refuses a
+  part whose code, clobbers, CFI or labels are not the builder's, or that a code part branches
+  into; a dynamic frame's epilogue starts `mov sp, x29`; the function passes `AArch64Asm.check`
+  under every code model; and a run of the prologue, a body that marks, allocates twice and
+  releases once, and the epilogue returns with `sp`, `x29` and `x30` the caller's.
 -/
 
 open Kraken.AArch64 VerifiedAsm AArch64Asm AArch64Asm.Frame
@@ -305,6 +313,327 @@ def releaseFrom (cfg : FrameConfig) (i C v : Nat) (stop : Nat → Nat) :
     | .error _ => false) &&
   match releaseFrom cfg 0 C0 v fun _ => idx with
   | .ok (s', _, ws) => s'.regs.SP.toNat == C0 && ws.isEmpty
+  | .error _ => false
+
+/-! ## The dynamic-area parts in a function body (step 21.5a) -/
+
+/-- `FnPart.code` of one instruction. -/
+def ins {w} (op : Operation w) : FnPart := .code { prog := [Emit.ins op] }
+
+/-- A body: mark slot 0, allocate `x0` bytes into `x1`, store `x0` at the block, release the
+mark, then an allocation that is never released (the epilogue frees it). -/
+def body (cfg : FrameConfig) : Except String (List FnPart) := do
+  return [← FnPart.markOf cfg 0, ← FnPart.dynAllocOf cfg (.reg .X0) .X1 ".La",
+    ins (.STR (.low (.reg .X0) .W64)
+      { base := .low (.reg .X1) .W64, off := .imm { imm := .int64 0, index := none } }),
+    ← FnPart.releaseOf cfg 0 ".Lr",
+    ← FnPart.dynAllocOf cfg (.imm 5000) .X2 ".Lb"]
+
+def accepted (cfg : FrameConfig) (parts : Except String (List FnPart)) : Bool :=
+  match parts with
+  | .ok ps => ((Frame.function cfg "f" ps) matches .ok _)
+  | .error _ => false
+
+def refusedFn (cfg : FrameConfig) (parts : Except String (List FnPart)) : Bool :=
+  match parts with
+  | .ok ps => ((Frame.function cfg "f" ps) matches .error _)
+  | .error _ => false
+
+#guard accepted dyn (body dyn) && accepted dynBig (body dynBig)
+#guard accepted { dyn with alloca := true } do
+  return [← FnPart.allocaOf { dyn with alloca := true } (.reg .X0) .X1 ".La"]
+-- A dynamic part in a frame without a dynamic area; the fragment of another frame (a different
+-- outgoing area), or of another label prefix; an `alloca` part without `FrameConfig.alloca`.
+#guard refusedFn { slots := dyn.slots.filter (·.purpose != .outgoingArgs) } (body dyn)
+#guard refusedFn dyn (body dynBig)
+#guard refusedFn dyn do
+  let a ← dynAlloc dyn (.reg .X0) .X1 ".La"
+  return [.dynAlloc (.reg .X0) .X1 ".Lother" 4 a]
+#guard refusedFn dyn do
+  let a ← dynAlloc { dyn with alloca := true } (.reg .X0) .X1 ".La"
+  return [.alloca (.reg .X0) .X1 ".La" 4 a]
+-- Other clobbers; a CFI directive; a mark of another slot.
+#guard refusedFn dyn do
+  let a ← dynAlloc dyn (.reg .X0) .X1 ".La"
+  return [.dynAlloc (.reg .X0) .X1 ".La" 4 { a with clobbers := { a.clobbers with xregs := [] } }]
+#guard refusedFn dyn do
+  let m ← mark dyn 0
+  return [.mark 0 { m with cfi := [(0, .rememberState)] }]
+#guard refusedFn { dyn with slots := dyn.slots ++ [{ size := 8 }] } do
+  let m ← mark { dyn with slots := dyn.slots ++ [{ size := 8 }] } 2
+  return [.mark 0 m]
+-- Label prefixes: not a `.L` label; the prologue's and the stack protector's reserved ones.
+#guard ["La", ".Lprobe_x", ".Lssp_ok_x"].all fun l => refusedFn dyn do
+  return [← FnPart.dynAllocOf dyn (.reg .X0) .X1 l]
+#guard refusedFn dyn do return [← FnPart.releaseOf dyn 0 "r"]
+-- A label defined twice by dynamic parts, or also by a code part; a code part's branch into a
+-- dynamic part.
+#guard refusedFn dyn do
+  let a ← FnPart.dynAllocOf dyn (.reg .X0) .X1 ".La"
+  return [a, a]
+#guard refusedFn dyn do
+  return [← FnPart.dynAllocOf dyn (.reg .X0) .X1 ".La", .code { prog := [.label ".La_ok"] }]
+#guard refusedFn dyn do
+  return [← FnPart.dynAllocOf dyn (.reg .X0) .X1 ".La", ins (.B (.label ".La_ok"))]
+-- Nor a direct call into one, past its checks (review round 1): `bl .La_ok`, and `bl` to the
+-- part's other labels.
+#guard [".La_ok", ".La_trap", ".La_loop", ".La_done"].all fun l => refusedFn dyn do
+  return [← FnPart.dynAllocOf dyn (.reg .X0) .X1 ".La", ins (.BL (.label l))]
+#guard refusedFn dyn do
+  return [← FnPart.releaseOf dyn 0 ".Lr", ins (.BL (.label ".Lr_ok"))]
+-- A call to a label no part defines is still a call out of the function.
+#guard accepted dyn do
+  return [← FnPart.dynAllocOf dyn (.reg .X0) .X1 ".La", ins (.BL (.label "ext"))]
+-- Many dynamic parts: their labels are counted once per body (review round 1), so a body of
+-- 1000 allocations, each with its own five labels, is checked in one pass over them.
+#guard accepted dyn do
+  (List.range 1000).mapM fun k => FnPart.dynAllocOf dyn (.reg .X0) .X1 s!".La{k}"
+#guard refusedFn dyn do
+  let ps ← (List.range 1000).mapM fun k => FnPart.dynAllocOf dyn (.reg .X0) .X1 s!".La{k}"
+  return ps ++ [← FnPart.dynAllocOf dyn (.reg .X0) .X1 ".La999"]
+-- A code part still may not write `sp`.
+#guard refusedFn dyn do
+  return [ins (.ADD_e (.low .SP .W64) (.low (.reg .X29) .W64)
+    (.imm { imm := .int64 0, shift := .S0 }))]
+
+-- The epilogue of a dynamic frame leaves from `x29` (whatever `sp` the body left), then pops the
+-- record.
+#guard match FrameConfig.checked dyn with
+  | .ok c => ((epilogue c).prog.take 1).map Kraken.AArch64.Print.directive == ["add sp, x29, #0"]
+  | .error _ => false
+
+/-- The function `f` with the body of `cfg`, as a program. -/
+def fnProgram (cfg : FrameConfig) : Except String AArch64Asm.Program := do
+  let items ← Frame.function cfg "f" (← body cfg)
+  return { sections := [{ name := .text, items := items ++ [Item.label ".Lf_end"] }],
+           symbols := [fSym] }
+
+#guard [dyn, dynBig].all fun cfg => checks (fnProgram cfg)
+
+/-- A run of `f`'s code (the prologue, the body and the epilogue, up to its `ret`) from
+`sp = C` and `x0 = N`: it reaches the `ret` with `sp = C`, and `x29` and `x30` the caller's. -/
+def fnRuns (cfg : FrameConfig) (C N : Nat) : Bool :=
+  match body cfg with
+  | .error _ => false
+  | .ok ps =>
+    let g := geometry cfg
+    let early := g.exitFrag (okLabel "f" 0) (last := false)
+    let frag : FnPart → Fragment
+      | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
+      | .release _ _ f => f
+      | .earlyReturn => early
+    let p := (g.enter (probeLabel "f")).prog ++ (ps.flatMap fun q => (frag q).prog) ++
+      (g.exitFrag (okLabel "f" 0)).prog
+    let s := init C N (C - N - 5000 - 2 * g.outPad - g.N - 64)
+    p.getLast? == some (Emit.ins (.RET (.low (.reg .X30) .W64))) &&
+    match runTo p s (p.length - 1) with
+    | .ok (s', _, _) =>
+      s'.regs.SP.toNat == C && s'.regs.getXReg .X29 == s.regs.getXReg .X29 &&
+      s'.regs.getXReg .X30 == s.regs.getXReg .X30
+    | .error _ => false
+
+#guard [0, 1, 4096, 9000].all fun N => fnRuns dyn C0 N && fnRuns dynBig C0 N
+
+/-! ## Review round 1: the ghost's release, and the static frame from a dynamic body -/
+
+-- Two marks of the same `sp` (slots 0 and 1 at 4096), then a release to the older one (slot 0,
+-- position 1): the younger mark is retired by its position, though it saved the same address,
+-- and so is the released one (review round 2); both cells go back to the locals. A release to
+-- the younger one retires it alone.
+def twoMarks : DynGhost := (({} : DynGhost).mark 0 4096).mark 1 4096
+#guard twoMarks.marks == [(1, 4096), (0, 4096)]
+#guard (twoMarks.release 1 4096).marks == [] && twoMarks.freed 1 == twoMarks.marks
+#guard (twoMarks.release 0 4096).marks == [(0, 4096)] && twoMarks.freed 0 == [(1, 4096)]
+
+/-- A variadic dynamic frame with a 32-byte local, and a 16-byte outgoing area. -/
+def dynVa : FrameConfig :=
+  { dynamic := true, start := some ⟨1, 0⟩,
+    slots := [{ size := 32 }, { size := 16, purpose := .outgoingArgs }] }
+
+-- A dynamic frame's local slots are addressed from `x29`, its outgoing slots from `sp`; a static
+-- frame's all from `sp`.
+#guard (geometry dynVa).slotAddr 0 ==
+  ⟨.reg .X29, -(((geometry dynVa).A_b - (geometry dynVa).slotOff 0 : Nat) : Int)⟩
+#guard (geometry dynVa).slotAddr 1 == ⟨.SP, 0⟩
+#guard (geometry { dynVa with dynamic := false }).slotAddr 0 ==
+  ⟨.SP, ((geometry { dynVa with dynamic := false }).slotOff 0 : Int)⟩
+
+/-- The reviewer's case: from entry `sp = E`, the prologue, then an allocation of 32 bytes
+(`x0`), then `va_start` into slot 0 (`Geometry.slotAddr 0`): the `va_list`'s stores all land in
+slot 0, at `E − N + slotOff 0`, and not in the block below. -/
+def vaAfterAlloc (E : Nat) : Bool :=
+  let g := geometry dynVa
+  match FrameConfig.checked dynVa, dynAlloc dynVa (.reg .X0) .X1 ".Ld",
+      g.vaOps (g.slotAddr 0) ⟨.X9, .X10⟩ with
+  | .ok _, .ok a, .ok v =>
+    let pro := (g.enter (probeLabel "f")).prog
+    let s := init E 32 (E - g.N - 32 - 2 * g.outPad - 64)
+    match runTo pro s pro.length with
+    | .ok (s1, _, _) =>
+      let p := a.prog ++ vaStart v
+      match runTo p s1 p.length with
+      | .ok (s2, _, ws) =>
+        let lo := E - g.N + g.slotOff 0
+        s2.regs.SP.toNat < E - g.N && !ws.isEmpty &&
+          ws.all fun (a, b) => lo ≤ a && b ≤ lo + 32
+      | .error _ => false
+    | .error _ => false
+  | _, _, _ => false
+
+#guard vaAfterAlloc 4096 && vaAfterAlloc C0 && vaAfterAlloc (C0 + 0x7f0)
+
+/-! ## Review round 2: the probe before the dynamic body -/
+
+/-- A dynamic frame whose static body area (one 8-byte local) is under 1 KiB. -/
+def dynSmall : FrameConfig := { dynamic := true, slots := [{ size := 8 }] }
+
+-- Its prologue probes the body bottom whatever its size (`prologue_dyn_probe`).
+#guard dynSmall.prologue == [.pushRecord 16, .setFp, .down 16, .probe]
+
+/-- The reviewer's case: from entry `sp = E`, the prologue, then an allocation of 4096 bytes:
+the allocation's first probe is at most 4096 bytes below the lowest byte the prologue touched. -/
+def probeGap (E : Nat) : Bool :=
+  let g := geometry dynSmall
+  match FrameConfig.checked dynSmall, dynAlloc dynSmall (.imm 4096) .X1 ".La" with
+  | .ok _, .ok a =>
+    let pro := (g.enter (probeLabel "f")).prog
+    let s := init E 4096 (E - g.N - 4096 - 2 * g.outPad - 64)
+    match runTo pro s pro.length with
+    | .ok (s1, rs, ws) =>
+      let low := ((rs ++ ws).map (·.1)).foldl min E
+      match runTo a.prog s1 a.prog.length with
+      | .ok (_, (p, _) :: _, _) => low ≤ E - g.N && low ≤ p + 4096
+      | _ => false
+    | .error _ => false
+  | _, _ => false
+
+#guard probeGap 65536 && probeGap C0
+
+/-! ## Review round 2: repeated scopes -/
+
+/-- The reviewer's sequence, `mark 0; dynAlloc 16; release 0` twice with fresh labels, in
+`dynSmall` (`FrameInvD.twoScopes`). -/
+def scopes (cfg : FrameConfig) : Except String (List FnPart) := do
+  return [← FnPart.markOf cfg 0, ← FnPart.dynAllocOf cfg (.imm 16) .X1 ".La1",
+    ← FnPart.releaseOf cfg 0 ".Lr1", ← FnPart.markOf cfg 0,
+    ← FnPart.dynAllocOf cfg (.imm 16) .X1 ".La2", ← FnPart.releaseOf cfg 0 ".Lr2"]
+
+#guard accepted dynSmall (scopes dynSmall)
+
+/-- The two scopes' code from `sp = C`: `sp` back at `C` after each, the slot written once per
+mark (at `x29 − markFromFp 0`), holding `C`. -/
+def scopesRun (C : Nat) : Bool :=
+  match mark dynSmall 0, dynAlloc dynSmall (.imm 16) .X1 ".La1",
+      release dynSmall 0 ".Lr1", dynAlloc dynSmall (.imm 16) .X1 ".La2",
+      release dynSmall 0 ".Lr2" with
+  | .ok m, .ok a1, .ok r1, .ok a2, .ok r2 =>
+    let one := m.prog ++ a1.prog ++ r1.prog
+    let p := one ++ (m.prog ++ a2.prog ++ r2.prog)
+    let A := fpAt.toNat - (geometry dynSmall).markFromFp 0
+    let s := init C 16 (C - 16 - (geometry dynSmall).outPad - 64)
+    (match runTo p s one.length with
+      | .ok (s1, _, _) => s1.regs.SP.toNat == C
+      | .error _ => false) &&
+    match runTo p s p.length with
+    | .ok (s', _, ws) =>
+      s'.regs.SP.toNat == C && ws == [(A, A + 8), (A, A + 8)] &&
+        Mem.loadBytes s'.dmem (.ofNat 64 A) 8 == some (Int.toBytes 8 (Int.ofNat C))
+    | .error _ => false
+  | _, _, _, _, _ => false
+
+#guard scopesRun C0 && scopesRun (C0 + 0x7f0) && scopesRun 65536
+
+/-! ## Review round 2: outgoing slots by purpose -/
+
+/-- A zero-sized outgoing-argument slot, at `slotOff = out = 0`, then an 8-byte local. -/
+def dynEmptyOut : FrameConfig :=
+  { dynamic := true, slots := [{ size := 0, purpose := .outgoingArgs }, { size := 8 }] }
+
+#guard (geometry dynEmptyOut).out == 0 && (geometry dynEmptyOut).slotOff 0 == 0
+-- Slot 0 is an outgoing slot, so `sp`-relative though `out ≤ slotOff 0`; slot 1 a local one.
+#guard (geometry dynEmptyOut).slotAddr 0 == ⟨.SP, 0⟩
+#guard ((geometry dynEmptyOut).slotAddr 1).base == .reg .X29
+
+/-- The reviewer's case: from entry `sp = E`, the prologue and an allocation of 32 bytes; slot
+0's address is then the current `sp`, slot 1's its place in the body area, `E − N + slotOff 1`. -/
+def emptyOutAfterAlloc (E : Nat) : Bool :=
+  let g := geometry dynEmptyOut
+  match FrameConfig.checked dynEmptyOut, dynAlloc dynEmptyOut (.reg .X0) .X1 ".Ld" with
+  | .ok _, .ok a =>
+    let pro := (g.enter (probeLabel "f")).prog
+    match runTo (pro ++ a.prog) (init E 32 (E - g.N - 32 - 64)) (pro ++ a.prog).length with
+    | .ok (s, _, _) =>
+      s.regs.SP.toNat < E - g.N &&
+        (g.slotAddr 0).value (regsOf s) == some (s.regs.SP.toNat : Int) &&
+        (g.slotAddr 1).value (regsOf s) == some ((E - g.N + g.slotOff 1 : Nat) : Int)
+    | .error _ => false
+  | _, _ => false
+
+#guard emptyOutAfterAlloc 4096 && emptyOutAfterAlloc C0
+
+/-! ## Review round 3: allocations of no distance, and one context per body -/
+
+/-- Two 8-byte locals and no outgoing area: an allocation of 0 bytes from an aligned `sp` moves
+it by nothing (`outPad = 0`). -/
+def dynTwo : FrameConfig := { dynamic := true, slots := [{ size := 8 }, { size := 8 }] }
+
+#guard (geometry dynTwo).outPad == 0
+
+-- The ghost: an allocation that moves `sp` by nothing adds no block, so a release to the mark of
+-- that `sp` restores the ghost (`DynGhost.release_scope`); one that moves it adds the block.
+#guard ((({} : DynGhost).mark 0 4064).allocFrom 4064 ⟨4064, fun _ => True⟩).blocks.isEmpty
+#guard ((({} : DynGhost).mark 0 4064).allocFrom 4064 ⟨4048, fun _ => True⟩).blocks.length == 1
+#guard (((({} : DynGhost).mark 0 4064).allocFrom 4064 ⟨4064, fun _ => True⟩).release 0
+  4064).blocks.isEmpty
+
+/-- The reviewer's sequence, `mark 0; dynAlloc 0; release 0` twice with fresh labels
+(`FrameInvD.twoScopes_zero`). -/
+def zeroScopes (cfg : FrameConfig) : Except String (List FnPart) := do
+  return [← FnPart.markOf cfg 0, ← FnPart.dynAllocOf cfg (.imm 0) .X1 ".La1",
+    ← FnPart.releaseOf cfg 0 ".Lr1", ← FnPart.markOf cfg 0,
+    ← FnPart.dynAllocOf cfg (.imm 0) .X1 ".La2", ← FnPart.releaseOf cfg 0 ".Lr2"]
+
+#guard accepted dynTwo (zeroScopes dynTwo)
+
+/-- From entry `sp = E`: the prologue, then the two scopes of no bytes. `sp` is `B = E − N`
+after the prologue and stays there through both scopes, which read and write only slot 0. -/
+def zeroScopesRun (E : Nat) : Bool :=
+  let g := geometry dynTwo
+  match FrameConfig.checked dynTwo, zeroScopes dynTwo with
+  | .ok _, .ok ps =>
+    let frag : FnPart → Code
+      | .mark _ f | .dynAlloc _ _ _ _ f | .release _ _ f => f.prog
+      | _ => []
+    let pro := (g.enter (probeLabel "f")).prog
+    let body := ps.flatMap frag
+    match runTo pro (init E 0 (E - g.N - 64)) pro.length with
+    | .ok (s1, _, _) =>
+      let A := E - g.P - g.markFromFp 0
+      s1.regs.SP.toNat == E - g.N &&
+      match runTo body s1 body.length with
+      | .ok (s2, _, ws) =>
+        s2.regs.SP.toNat == E - g.N && ws == [(A, A + 8), (A, A + 8)]
+      | .error _ => false
+    | .error _ => false
+  | _, _ => false
+
+#guard zeroScopesRun 4096 && zeroScopesRun C0
+
+-- One context per body (`DynCtx`): 512 slots and 512 allocation sites, each part still
+-- compared with its builder's fragment. Validation walks the slots once, not once per part.
+def wide : FrameConfig :=
+  { dynamic := true, slots := (List.range 512).map fun _ => { size := 8 } }
+
+#guard accepted wide do
+  (List.range 512).mapM fun k => FnPart.dynAllocOf wide (.reg .X0) .X1 s!".La{k}"
+
+/-! ## Review round 4: a dynamic label that is the function's entry -/
+
+-- `Frame.function dyn ".La_ok"` with an allocation of prefix `.La`, which defines `.La_ok`: the
+-- entry label would be defined twice. Refused; the same body under another entry is accepted.
+#guard match FnPart.dynAllocOf dyn (.imm 16) .X1 ".La" with
+  | .ok p => (Frame.function dyn ".La_ok" [p] matches .error _) &&
+      (Frame.function dyn ".Lentry" [p] matches .ok _)
   | .error _ => false
 
 end A64DynamicTests

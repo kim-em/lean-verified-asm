@@ -361,10 +361,17 @@ def vaOps (g : Geometry) (va : Addr) (scratch : Scratch) : Except String (VaStar
     | .ok o => .ok ⟨s, o, hs, (check_ok' hc).1, (check_ok' hc).2⟩
     | .error e => .error e
 
-/-- Slot `i` as an address in the body, `sp`-relative: `sp + bodyBase + slotOff i`, read from
-the geometry's offset table (constant work per slot). For a `va_list`, the slot must be a local
+/-- Slot `i` as an address in the body, read from the geometry's tables (constant work per
+slot): `sp + bodyBase + slotOff i`, except for a slot of a dynamic frame, whose body moves `sp`,
+that is not an outgoing-argument slot (by its purpose, `Geometry.slotOut`): that one is
+`x29 − (A_b − slotOff i)`, a dynamic frame's record being right above its body area
+(`Geometry.markFromFp`). An outgoing-argument slot, even one of no bytes, stays relative to the
+current `sp`, where a call reads its stack arguments. For a `va_list`, the slot must be a local
 one of at least 32 bytes and alignment at least 8. -/
-def slotAddr (g : Geometry) (i : Nat) : Addr := ⟨.SP, (g.bodyBase + g.slotOff i : Nat)⟩
+def slotAddr (g : Geometry) (i : Nat) : Addr :=
+  if g.dynamic && !g.slotOut i then
+    ⟨.reg .X29, -((g.A_b - g.slotOff i : Nat) : Int)⟩
+  else ⟨.SP, (g.bodyBase + g.slotOff i : Nat)⟩
 
 end Geometry
 
@@ -480,8 +487,15 @@ theorem vaOps_eq (c : CheckedFrameConfig) (va : Addr) (sc : Scratch) :
     vaOps c va sc = (geometry c.cfg).vaOps va sc := rfl
 
 theorem slotAddr_eq (c : CheckedFrameConfig) (i : Nat) :
-    slotAddr c i = ⟨.SP, (c.cfg.bodyBase + c.cfg.slotOff i : Nat)⟩ := by
+    slotAddr c i = if c.cfg.dynamic && (slotAt c.cfg.slots i).purpose != .outgoingArgs then
+      ⟨.reg .X29, -((c.cfg.A_b - c.cfg.slotOff i : Nat) : Int)⟩
+    else ⟨.SP, (c.cfg.bodyBase + c.cfg.slotOff i : Nat)⟩ := by
   simp [slotAddr, Geometry.slotAddr]
+
+/-- Without a dynamic area, slot `i` is `sp + bodyBase + slotOff i`. -/
+theorem slotAddr_static {g : Geometry} (h : g.dynamic = false) (i : Nat) :
+    g.slotAddr i = ⟨.SP, (g.bodyBase + g.slotOff i : Nat)⟩ := by
+  simp [Geometry.slotAddr, h]
 
 /-- Without a frame pointer the body's `sp` is `E − N`: there is no realignment. -/
 theorem bodyFromE_noFp {cfg : FrameConfig} (h : cfg.fpToCfa = none) (E : Nat) :

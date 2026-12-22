@@ -3578,20 +3578,25 @@ AAPCS64 frames are built in the same three layers as x86-64's ([`FRAMES.md`](FRA
 declarative description, a layout from which everything else is generated, and the code, the
 CFI and the contracts over it. The prologue, the epilogue, the CFI, `va_start` ("Calls and
 varargs on AArch64") and the contracts all read the layout's `Geometry`, and none recomputes an
-address. This section covers static frames for integer code, with their stack-clash probes
-(step 21.3): the dynamic area, `alloca`, the stack protector, BTI and PAC-ret are milestone 21's
-(their layout, step 21.2, is described below; their code is not there yet), and the saves of
-`d8`–`d15` milestone 18's.
+address. This section covers frames for integer code, with their stack-clash probes (step 21.3),
+the stack protector of static frames (step 21.7) and the dynamic area's blocks in a function
+body with their frame invariant (steps 21.4 and 21.5a, "Dynamic frames"): the compositions of a
+dynamic body, the stack protector of dynamic frames, BTI and PAC-ret are milestone 21's later
+steps, and the saves of `d8`–`d15` milestone 18's.
 
 | Module | Contents |
 |---|---|
 | `AArch64Asm.Frame.Config` | `CalleeSaved` (`x19`–`x28`), the DWARF numbers `dwarfSp`, `dwarfFp`, `dwarfLr`, and `FrameConfig` |
 | `AArch64Asm.Frame.Layout` | the derived flags, the sizes, the five shapes, `Geometry`/`geometry`, `FrameLayout`/`layout`, `FrameConfig.check` and `CheckedFrameConfig`, and the layout theorems |
-| `AArch64Asm.Frame.Code` | `Frame.enter`, `leave`, `epilogue`, `FnPart`, `FnPart.ok` and `Frame.function`, with the CFI |
+| `AArch64Asm.Frame.Code` | `Frame.enter`, `leave` and `epilogue`, with the CFI, and the body's directive checks (`FnPart.directiveProblem`) |
+| `AArch64Asm.Frame.Dynamic` | the dynamic area's blocks: `Frame.dynAlloc`, `alloca`, `mark` and `release` (step 21.4) |
+| `AArch64Asm.Frame.Function` | `FnPart`, `FnPart.ok` and `Frame.function` |
 | `AArch64Asm.Frame.Spec` | the aligned machine (`alignedMachine`), the frame invariants and the frame, call and `va_start` contracts |
-| `AArch64Asm.Frame.Proof.Step`, `Proof.Mem`, `Proof.Enter`, `Proof.Varargs`, `Proof.Call`, `Proof.Function`, `Proof.CallExample` | the contracts' proofs, and `Frame.enterVerified`/`leaveVerified` (see "Frame and call proofs") |
+| `AArch64Asm.Frame.Proof.Step`, `Proof.Mem`, `Proof.Enter`, `Proof.Varargs`, `Proof.Call`, `Proof.Function`, `Proof.Protector`, `Proof.CallExample` | the contracts' proofs, and `Frame.enterVerified`/`leaveVerified` (see "Frame and call proofs") |
 | `AArch64Asm.Frame.Trace` | the contracts over raw runs (`CalleeContractP`, `CallRuleP`, `ReturnsOnce`, `FunctionContractP`, and `FunctionContractPK`, whose body premise also has what the prologue keeps, `EnterKeeps`), for bodies and callees that retry (see "Trace-level frame contracts") |
 | `AArch64Asm.Frame.Proof.Falls`, `Proof.CallP`, `Proof.FunctionP` | their proofs (`callRuleP_correct`, `functionP_correct`) and adapters from the total contracts |
+| `AArch64Asm.Frame.DynSpec` | a dynamic frame's body: `FrameInvD`, `CallRuleD`, `CallRulePD`, `BodyInvD`, `atExitD` (see "Dynamic frames") |
+| `AArch64Asm.Frame.Proof.Dynamic`, `Proof.DynFrame`, `Proof.DynCall` | the blocks' contracts, and `FrameInvD` across the start, each dynamic-area part, a call and an exit |
 
 ### The description and the geometry
 
@@ -3606,8 +3611,8 @@ layout's own rules: it refuses slot alignments above a page, an NGRN above 8, na
 arguments that are not a multiple of 8 bytes, a dynamic area with over-aligned slots, `alloca`
 without a dynamic area, and frames of 2 GiB or more with their realignment gap
 (`N + realignMax ≥ 2^31`); `checkLayout_spec` says exactly what it accepts. `FrameConfig.check`
-also refuses a dynamic area, `alloca` and the stack protector, whose code is not there yet (steps
-21.5a and 21.7 lift these refusals); `check_static` says exactly what it accepts, and
+also refuses a dynamic area with a stack protector (whose dynamic form is not there yet);
+`check_spec` says exactly what it accepts, and
 `valid_layoutValid` that it implies `checkLayout`. `FrameConfig.checked` gives a
 `CheckedFrameConfig`, which the emitters take.
 
@@ -3672,7 +3677,7 @@ checked configuration's are below `2^31`), and so is the realignment mask for `5
 realignment gap is at most `realignMax`, which is reached (`realignGap_le`,
 `realignGap_max`); for a 16-aligned `E` with `N + realignMax + e ≤ E`, no address of
 `[B − e, E)` wraps (`noWrap`), a condition on the entry `sp` that no check of the
-configuration can give, and which the contracts take as a hypothesis; and `check_static` says
+configuration can give, and which the contracts take as a hypothesis; and `check_spec` says
 exactly what the check accepts. `tests/A64FrameTests.lean` pins the numbers for each shape.
 
 **Protected and dynamic layouts** (step 21.2). `onePush` puts the record at `B`, below the body
@@ -3714,7 +3719,10 @@ the loop runs under the `x29`-based CFA (`probeLoop_fp`), changes no CFA (`probe
 carries no CFI (`Geometry.enterStep_loop_cfi`), and the body may not write `x29`. A realigned
 prologue probes its descent when the descent and the realignment's gap reach 1 KiB, and always ends
 with a probe of the realigned `sp`; a recordless frame whose save area has padding, and whose body
-area is 1 KiB or more, probes `E − P` after the saves. A probe reads 8 bytes inside the frame and
+area is 1 KiB or more, probes `E − P` after the saves. A dynamic frame probes its body area's
+descent whatever its size (`bodyDescent`, `prologue_dyn`), so its prologue ends with a probe of the
+body's `sp` `B` (`prologue_dyn_probe`): its first allocation, which probes at most a page below
+its `sp`, then keeps the stride. A probe reads 8 bytes inside the frame and
 writes nothing. The guard region itself, and that the probes cover every page, are steps 21.6 and
 21.13. GCC probes at its 64 KiB guard size; 4 KiB is stricter.
 
@@ -3754,6 +3762,56 @@ gets no rule. `Frame.epilogue c (last := false)` brackets the epilogue and its `
 `.cfi_remember_state`/`.cfi_restore_state`. CFI correctness is tested, not proved: by the CFI
 rows of `tests/A64FrameTests.lean`, the block-invariants test and `check_cfi.py` (below).
 
+**The stack protector** (step 21.7, static frames). With `stackProtector` the canary is the top
+8 bytes of the body area, `canaryOff` bytes above the body's `sp`. The guard is glibc's
+`__stack_chk_guard`, reached through its GOT slot in every code model. The prologue ends with
+the canary store, and every epilogue starts with the check, before `sp` moves, with its own
+failure call:
+
+    adrp x16, :got:__stack_chk_guard            // the store, after the prologue
+    ldr x16, [x16, :got_lo12:__stack_chk_guard]
+    ldr x17, [x16]
+    str x17, [sp, #co]
+    mov x17, #0
+    ...
+    ldr x17, [sp, #co]                          // the check, before each epilogue
+    adrp x16, :got:__stack_chk_guard
+    ldr x16, [x16, :got_lo12:__stack_chk_guard]
+    ldr x16, [x16]
+    cmp x17, x16
+    mov x16, #0
+    mov x17, #0
+    b.eq .Lssp_ok0.f                            // past the failure call
+    bl __stack_chk_fail
+    .Lssp_ok0.f:
+    ...                                         // the epilogue and its ret
+
+Neither `x16` nor `x17` is left holding the canary, the guard or their difference. Beyond the
+scaled range of `ldr`/`str` (`co > 32760`) the canary's address is put in `x16` first
+(`movz`/`movk x16`; `add x16, sp, x16, uxtx`) and accessed as `[x16]`. The failure call is
+inline, before the epilogue, so it runs under the body's unwind row. The `b.eq` skips exactly
+the `bl`, to a label of its own just after it: `okLabel name k` for the function's `k`-th exit
+(`.Lssp_ok<k>.name`; the prefix `.Lssp_ok` is reserved, as `.Lprobe` is: `Frame.function`
+refuses it as a function name, a body's label or a call target). The label is 8 bytes on in
+every layout, so branch relaxation ("Branch relaxation") never rewrites the `b.eq`, and it stays
+right when other branches of the section are relaxed (a literal `b.eq #8` would be refused
+there). The `bl` reaches any distance through the linker's veneers. The code is `fnProgSP`
+(`AArch64Asm.Frame.Proof.Protector`), and its contract `function_correct_sp` ("Frame and call
+proofs").
+
+**What a protected function needs from the program and the link.** `Frame.function` does not
+declare the two symbols its code references; the program must, for glibc:
+`__stack_chk_guard` as an imported global object (`{ name := "__stack_chk_guard",
+type := .object }`: not weak, since its address is loaded from its GOT slot and used without a
+null check) and `__stack_chk_fail` as an imported function that is not weak
+(`{ name := "__stack_chk_fail", type := .function }`). Without them `check` refuses the
+program, even with an empty body, and it refuses a weak `__stack_chk_fail`; it accepts a weak
+guard import, so keeping the guard non-weak is the caller's job (a successful `check` does not
+make the guard load safe). The link must then provide a guard whose value stays the same while
+the function runs and a `__stack_chk_fail` that does not return (assumption A7 of milestone 21).
+Neither is proved: `function_correct_sp` asks for the guard's cells with value `G` only at body
+entry and at the chosen exit, and stops at the call.
+
 The public fragments' clobbers are what they *may* change, a conservative summary: the
 prologue's are `sp`, `x16` and, with a record, `x29` (`enterClobbers`), and the epilogue's
 `sp`, `x16`, `x29` and `x30` with a record, and every saved register (`leaveClobbers`), even
@@ -3766,8 +3824,9 @@ code it holds.
 ### Functions and the body's obligations
 
 `Frame.function cfg name parts` takes the body as a list of `FnPart`s, `code f`,
-`earlyReturn`, which becomes `Frame.epilogue c (last := false)`, and `dispatch f targets`, a
-register branch's code (a jump table's, `Jump.tablePart`) with the labels its `br` may reach; the result is `name:`,
+`earlyReturn`, which becomes `Frame.epilogue c (last := false)`, `dispatch f targets`, a
+register branch's code (a jump table's, `Jump.tablePart`) with the labels its `br` may reach,
+and the dynamic-area parts `dynAlloc`, `alloca`, `mark` and `release` ("Dynamic frames"); the result is `name:`,
 `.cfi_startproc`, the prologue, the body, the final epilogue and `ret`, and `.cfi_endproc`. It
 computes the geometry and the early epilogue once, and flattens the parts in one pass.
 `Frame.function` refuses a configuration `FrameConfig.check` refuses, and a body that breaks its
@@ -3869,8 +3928,8 @@ body area is just owned (`frameInv_eq`).
   `leaveClobbers` and over memory survives it. Equal final memory does not exclude a store that
   is later undone; the block-invariants test rejects every epilogue store. Proved (milestone
   19): `leave_correct` and `leave_preservesMem`, for every checked configuration;
-* `FunctionContract c parts`: the prologue, body and epilogue (`fnProg`, the code
-  `Frame.function` emits for `parts` it accepted), linked (`LinkedAs`, a shape relation: each
+* `FunctionContract c parts`: for a frame without a stack protector, the prologue, body and
+  epilogue (`fnProg`, the code `Frame.function` emits for `parts` it accepted), linked (`LinkedAs`, a shape relation: each
   directive is unchanged, or a symbolic `bl` replaced by a `bl` with some displacement; it does
   not require every call resolved, nor that a displacement reaches its symbol. Neither does the
   rest of `FunctionContract`: its body premise checks a call's actual target against the
@@ -3964,6 +4023,90 @@ linked call sites are `CallRule`'s units), and checks that the contracts are not
 `FrameInvS.body_nonempty`, `Geometry.bodyArea_of_parts` (the memory a callee returns is the body
 area `FrameInvS` needs back), `CallRule.callee_of_skipped`, `CalleeContract.of_eq`,
 `Called.not_returned` and `StartContract.va_ne_save`.
+
+### Dynamic frames
+
+A frame with `FrameConfig.dynamic` has a dynamic area below its static frame, and with
+`FrameConfig.alloca` one whose blocks live until the function returns. Its shape is `twoStep`
+with a frame pointer (`dynamic_shape`, `dynamic_fp`): `x29` holds the record's address `E − P`
+from the end of the prologue. `FrameConfig.check` accepts it, but not with a stack protector
+(the protector's dynamic form is a later step).
+
+**The blocks** (`AArch64Asm.Frame.Dynamic`, step 21.4). `Frame.dynAlloc cfg size dst lbl
+log2Align` allocates `size` bytes (a register other than `x16`/`x17`, or a constant below
+`2^31`) aligned to `2^(max 4 log2Align)` below `sp = C`: the block is
+`D = alignDown(C − N, 2^k)`, returned in `dst`, and the new `sp` is `T = D − outPad`, so the
+outgoing area stays at `sp`. It traps (`brk #0x3e8`) before any write of `sp` if `C − N` or
+`D − outPad` would wrap, and probes each page of the descent. `Frame.alloca` is `dynAlloc` in a
+frame with `alloca`. `Frame.mark cfg i` stores `sp` in the 8-byte slot `i`, addressed from
+`x29`; `Frame.release cfg i lbl` loads it, traps unless `sp ≤ mark`, and moves `sp` up to it.
+
+**In a body** (step 21.5a). The parts `dynAlloc size dst lbl log2Align f`,
+`alloca size dst lbl log2Align f`, `mark i f` and `release i lbl f` carry the fragment `f` of
+their builder (`FnPart.dynAllocOf`, `allocaOf`, `markOf`, `releaseOf` make them), and are the
+body's only writes to `sp`. `FnPart.ok` rebuilds each part's fragment for the frame (with the
+`…In` builders at one `DynCtx` per body: the geometry, the slots and the layout check computed
+once) and refuses
+a part whose code or clobbers are not exactly the builder's, that carries CFI, whose label prefix
+is not a `.L` label or starts with `.Lprobe` or `.Lssp_ok`, or one of whose labels is the
+function's entry, or is defined twice in the body or also by a code part (the labels are
+counted once per body). A code part's
+branch may target only code parts' labels, and its direct call no label of the body, so the body
+enters a dynamic part only at its start. The static frame's cells are addressed from `x29` in a
+dynamic body, whose `sp` moves: the mark slots, the local slots (`Geometry.slotAddr` gives a
+dynamic frame's slot as `x29 − (A_b − slotOff i)`, and an outgoing-argument slot, by its purpose
+(`Geometry.slotOut`) and so even one of no bytes, relative to the current `sp`, where a call reads
+its stack arguments), and `va_start`'s save-area and CFA operands. (The canary is addressed from `sp`, and `check` refuses a protector with a dynamic
+area.) Every epilogue of a dynamic frame
+begins `add sp, x29, #0` (`mov sp, x29`), as a realigned one does, so it leaves from whatever
+`sp` the body's blocks left (`epilogue_dyn`, `leave_fromFp_run`).
+
+**The frame invariant** (`AArch64Asm.Frame.DynSpec`). `FrameInvD cfg e L Out R ra gh t s` is
+the frame invariant at the current `sp` `C`, the `sp` of the most recent live block of the ghost
+`gh` (`DynGhost`), or the body's `B` with none. Memory is the frame's parts, the locals' part of
+the body area (holding the live marks, `MarkCells`, and the locals `L`), the live blocks
+(`Blocks`: each owns the extent from its `sp` above the outgoing area to the previous one's, its
+contents fixed in footprint), the active outgoing area `[C, C + out)` with contents `Out`, the
+callees' remaining budget `Reserve (e − (B − C)) C`, and the rest `R`. Every live mark holds `B`
+or a live block's `sp`, and no more than an older one (`MarksOk`); a release to the `k`-th most
+recent mark retires it and the `k` younger ones by their position, also those that saved the
+same `sp`, and their cells go back to the locals. The marks are a stack, as the scopes they come
+from are: a release closes its mark's scope, and the next scope marks afresh. A dynamic frame's `sp` moves, so the activation is identified by `x29`:
+a callee may not reach this function's body-row code with `x29 = E − P` before it returns
+(`StaysOutD`), and an exit is an epilogue's entry with that `x29` (`atExitD`). The call rules
+`CallRuleD` and `CallRulePD` are `CallRule` and `CallRuleP` at the call site's `C`: the
+callee gets the remaining budget below `C`, its stack arguments at `C`, and the static frame,
+the blocks and the rest as its untouched rest.
+
+Proved (`AArch64Asm.Frame.Proof.DynFrame`, `Proof.DynCall`):
+* `FrameInv.toD`: the prologue's `FrameInv` is `FrameInvD` with no block and no mark;
+* `FrameInvD.dynAlloc`, `FrameInvD.alloca`, `FrameInvD.mark`, `FrameInvD.release`: from
+  `FrameInvD`, each part's fragment, as `FnPart.ok` accepts it, runs to its end in `FrameInvD`
+  with the ghost updated (a new block below `C`, its extent holding the block and the previous
+  outgoing area, or none for an allocation that moves `sp` by nothing, `DynGhost.allocFrom`; a
+  new live mark, its slot owned in the locals beforehand; a release to the `k`-th live mark `v`,
+  `sp := v`, the blocks below `v` freed into the budget and that mark and the `k` younger ones
+  retired into the locals), changing nothing but its clobbers and keeping `x29` and the
+  callee-saved registers. An allocation's premises are that it does not trap and stays within
+  the budget; a release's, that its mark is live;
+* `callRule_dyn_correct` and `callRuleP_dyn_correct`: `CallRuleD` and `CallRulePD` hold for
+  every configuration (the same cores as `callRule_correct` and `callRuleP_correct`, at `C`);
+  `FrameInvD.callArgs` and `FrameInvD.of_retArgs` connect `FrameInvD` with the callee's
+  arguments and results;
+* `FrameInvD.slotAddr_local`, `FrameInvD.slotAddr_out`, `FrameInvD.vaStart_operands`: in every
+  state of a dynamic body, a local slot's `slotAddr` evaluates to its place in the body area
+  (`Geometry.markAddr`, where `FrameInvD` has it), an outgoing slot's to the current `sp` plus
+  its offset, and `va_start`'s CFA and save-area operands to `E` and `E − G`;
+* `atExit_dyn`: from `FrameInvD`, the epilogue runs as from `FrameInv` at `B`, whatever `sp` the
+  dynamic area left (`FrameInvD.toFrameInv`);
+* `FrameInvD.scope`, `FrameInvD.twoScopes` and `FrameInvD.twoScopes_zero`: `mark i`, an
+  allocation of a constant (0 included) and `release i` compose by `FragmentSpec.seq` (the
+  parts are label-closed: `markProg_closed`, `releaseProg_closed`, `dynAlloc_closed`) and end in
+  the ghost they began with, slot `i`'s cell back in the locals as its bytes
+  (`markCells_retake`, `FrameInvD.mono_locals`), so a second scope of the same slot follows.
+
+Not yet: the composition of a whole dynamic body into the function contract (step 21.5b), and
+the protector's dynamic form.
 
 ### Tests and the frames harness
 
@@ -4125,8 +4268,8 @@ the caller's to ensure. `StartOps.check` checks only the scratch registers (two 
 registers of `x9`–`x17`, neither a base of `va`, `save` or `cfa`); that the `va_list`'s 32
 bytes are owned in the model's memory (`Owned 32`), 8-aligned and disjoint from the live save
 area is `StartContract`'s precondition, not checked; that they are writable on hardware is the
-caller's, since Kraken has no access permissions ([`KRAKEN.md`](KRAKEN.md), gap L3). `Frame.slotAddr` only computes a slot's address from `sp`,
-and does not check its index: an index that names no slot gives offset 0, the body area's
+caller's, since Kraken has no access permissions ([`KRAKEN.md`](KRAKEN.md), gap L3). `Frame.slotAddr` only computes a slot's address (from `sp`, or for a
+dynamic frame's slot that is not an outgoing-argument one from `x29`), and does not check its index: an index that names no slot gives offset 0, the body area's
 start. A consumer gives the index of a 32-byte, 8-aligned local slot for the `va_list`. milestone 17 saves no
 FP/SIMD registers, as GCC does with `-mgeneral-regs-only`, so `va_arg` never reads the FP/SIMD
 save area. The entry points have x86-64's shapes ([`ASM.md`](ASM.md), "Architecture parity");
@@ -4171,6 +4314,7 @@ early returns, and the unwind cells at every state of a call.
 | `AArch64Asm.Link.Aligned` | the call sequences as aligned guarded runs (`blRel_runs_aligned`, `pageAddr_runs_aligned`, `gotAddr_runs_aligned`, `gotCall_runs_aligned`), `callSeq_always` (a state invariant kept at every state of the call, given at the call sequence's own states and its ends, a boundary `Halt` never stepped from) and `call_correct_aligned` |
 | `AArch64Asm.Frame.Proof.Call` | `callRule_correct : ∀ cfg, cfg.record = true → CallRule cfg`, from `callSeq_always`, `FrameInvS.callArgs` (the callee's `AAPCS64.CallArgs`, with the outgoing arguments at its entry `sp`) and `FrameInvS.of_retArgs` (back in `FrameInvS` at the return); `bodyInv_of_staysOut` (`BodyInv` at every state of a call, for any body), `ownState_of_bodyCode` and `CallRule.cells` (`Own := fun _ => False`) |
 | `AArch64Asm.Frame.Proof.Function` | `function_correct : ∀ c parts, FunctionContract c parts`: the prologue (`enter_correct`), the body premise, then the epilogue it reaches, final or early (`leave_correct`), and its `ret` |
+| `AArch64Asm.Frame.Proof.Protector` | the stack protector of a static frame: `canaryStore_spec` (the store leaves the guard's value in the canary, `x17` cleared), `canaryCheck_spec` (the comparison sets `Z` exactly when the canary equals the guard, `x16` and `x17` cleared, memory unchanged) and `canaryCheck_contract` (with its `b.eq ok`, the failure call and `ok:`: past `ok` when intact, at the call otherwise); `function_correct_sp`: a protected function (`fnProgSP`) from a body premise that ends at an exit in `CanaryExit` (`sp` at the body's, the guard's cells and the canary's value `v` in memory), and in its frame invariant if `v = G`, either returns (`v = G`, `AAPCS64.Ret`) or reaches that exit's `bl __stack_chk_fail` (`v ≠ G`, with nothing else of the frame intact); `function_correct_sp_intact`, its case for a body that keeps the canary and the frame |
 | `AArch64Asm.Frame.Proof.CallExample` | `CallExample.ex_correct`: a function with a frame pointer whose body is one `bl` to a helper, through `function_correct` with the body premise met by `callRule_correct` and `bodyInv_of_staysOut`, from `BodyInv` at the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`) |
 | `AArch64Asm.Frame.Proof.Falls` | `Reach.falls`: a raw prefix through code that falls through (`fallsB`: the frame code's operations, which continue only to the next directive; `stepProg_falls` for every step but the probe loop, `leave_falls`) is at the address its length gives, up to the code's end |
 | `AArch64Asm.Frame.Proof.CallP` | `callRuleP_correct : ∀ cfg, cfg.record = true → CallRuleP cfg`, from `callSeq_chain` (the call sequence's `callSeqLen` determined steps through `callChain`'s states), `Guarantee.chain_then`, the veneer's guarded derivation cut at its first end (`Always.cutFin`) and `Guarantee.always_then_reach`, with the trace cut by `Reach.chain` and `Reach.split_always_src`; the adapters `CalleeContract.toP`, `EntersValidCallee.toP`, `BodyInv.toP`, `CalleeContractP.routed` (the callee premise at routed entries); `EntersValidCalleeP.of_bl` and `of_blr` (the callee's guarantee at the arrivals the call actually produces, `EntryFrom` after the veneer or the `blr`'s one entry, gives the call's, with `OwnState.of_keeps` for the `blr`'s `x16`, `x17` and `x30`; `CallRouted.of_step` and `CallRouted.entryFrom` relate `EntryFrom` to `CallRouted`); `bodyInvP_of_callSeg` and `bodyInvP_of_calleeSeg` |

@@ -6,7 +6,7 @@ module
 
 public import Kraken.AArch64.AAPCS64
 public import Kraken.AArch64.Sep
-public import AArch64Asm.Frame.Code
+public import AArch64Asm.Frame.Function
 public import AArch64Asm.Call.Varargs
 public import AArch64Asm.Link.Lowering
 public import AArch64Asm.Guarded
@@ -58,7 +58,8 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
   only `leaveClobbers`, with final memory equal to the initial memory (`LeavePreservesMem`, its
   memory half);
 * `FunctionContract c parts`: prologue, body and epilogue (`fnProg`, the code
-  `Frame.function` emits, for `parts` it accepted), linked (`LinkedAs`, a shape relation: a symbolic `bl` may be replaced by a `bl` with
+  `Frame.function` emits without a stack protector, for `parts` it accepted), linked
+  (`LinkedAs`, a shape relation: a symbolic `bl` may be replaced by a `bl` with
   some displacement, which need not reach its symbol; `FunctionContract` has no binding
   premise, its body premise checking a call's actual target against `ValidEntry` and `BodyInv`,
   while `CallRule` has the binding premises a caller may use in proving it; the executable
@@ -561,18 +562,22 @@ theorem LeaveContract.preservesMem {c : CheckedFrameConfig} (h : LeaveContract c
 
 /-! ## The whole function -/
 
-/-- A function body as code: each `code` part's directives, and for each `earlyReturn` the
-early epilogue `Frame.function` puts there (`epilogue c (last := false)`, with its `ret`). -/
+/-- A function body as code: each other part's fragment's directives (`code`, `dispatch` and
+the dynamic-area parts), and for each `earlyReturn` the early epilogue `Frame.function` puts
+there (`epilogue c (last := false)`, with its `ret`). -/
 def bodyProg (c : CheckedFrameConfig) : List FnPart → Code
   | [] => []
-  | .code f :: ps | .dispatch f _ :: ps => f.prog ++ bodyProg c ps
+  | .code f :: ps | .dispatch f _ :: ps | .dynAlloc _ _ _ _ f :: ps
+  | .alloca _ _ _ _ f :: ps | .mark _ f :: ps | .release _ _ f :: ps => f.prog ++ bodyProg c ps
   | .earlyReturn :: ps => (epilogue c (last := false)).prog ++ bodyProg c ps
 
 /-- The indices in `bodyProg c parts`, from `k`, where an epilogue starts: each
 `earlyReturn`'s, then the final one's, at the end. -/
 def exitsFrom (c : CheckedFrameConfig) : Nat → List FnPart → List Nat
   | k, [] => [k]
-  | k, .code f :: ps | k, .dispatch f _ :: ps => exitsFrom c (k + f.prog.length) ps
+  | k, .code f :: ps | k, .dispatch f _ :: ps | k, .dynAlloc _ _ _ _ f :: ps
+  | k, .alloca _ _ _ _ f :: ps | k, .mark _ f :: ps | k, .release _ _ f :: ps =>
+    exitsFrom c (k + f.prog.length) ps
   | k, .earlyReturn :: ps => k :: exitsFrom c (k + (epilogue c (last := false)).prog.length) ps
 
 /-- The indices in `bodyProg c parts` where an epilogue starts. -/
@@ -589,7 +594,8 @@ label at the end of one part has the address of the next part's first instructio
 any directive of a part would let an adjacent part's `br` use its targets. -/
 def dispatchBrsFrom (c : CheckedFrameConfig) : Nat → List FnPart → List (Nat × List Kraken.Label)
   | _, [] => []
-  | k, .code f :: ps => dispatchBrsFrom c (k + f.prog.length) ps
+  | k, .code f :: ps | k, .dynAlloc _ _ _ _ f :: ps | k, .alloca _ _ _ _ f :: ps
+  | k, .mark _ f :: ps | k, .release _ _ f :: ps => dispatchBrsFrom c (k + f.prog.length) ps
   | k, .dispatch f ts :: ps =>
     (f.prog.zipIdx.filterMap fun (d, j) => if isBrDir d then some (k + j, ts) else none) ++
       dispatchBrsFrom c (k + f.prog.length) ps
@@ -599,16 +605,18 @@ def dispatchBrsFrom (c : CheckedFrameConfig) : Nat → List FnPart → List (Nat
 def dispatchBrs (c : CheckedFrameConfig) (parts : List FnPart) : List (Nat × List Kraken.Label) :=
   dispatchBrsFrom c 0 parts
 
-/-- The code of the function `name`, as `Frame.function` emits it (its label and CFI aside): the
-prologue (its probe loop's label `probeLabel name`), the body (`bodyProg`) and the final
-epilogue with its `ret`. -/
+/-- The code of the function `name`, as `Frame.function` emits it without a stack protector (its
+label and CFI aside): the prologue (its probe loop's label `probeLabel name`), the body
+(`bodyProg`) and the final epilogue with its `ret`. (With a stack protector it emits
+`fnProgSP`, `AArch64Asm.Frame.Proof.Protector`.) -/
 def fnProg (c : CheckedFrameConfig) (name : String) (parts : List FnPart) : Code :=
   (enter c (probeLabel name)).prog ++ (bodyProg c parts ++ (epilogue c).prog)
 
 /-- A body part's fragment, with its CFI (a part `Frame.function` accepts has none), and for an
 `earlyReturn` the early epilogue `early`. -/
 def FnPart.frag (early : Fragment) : FnPart → Fragment
-  | .code f | .dispatch f _ => f
+  | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
+  | .release _ _ f => f
   | .earlyReturn => early
 
 /-- A function body's fragments, with their CFI: each part's (`FnPart.frag`), the early
@@ -631,7 +639,8 @@ def fnFrag (c : CheckedFrameConfig) (parts : List FnPart)
 theorem bodyFrags_prog (c : CheckedFrameConfig) :
     ∀ parts, (bodyFrags c parts).flatMap (·.prog) = bodyProg c parts
   | [] => rfl
-  | .code f :: ps | .dispatch f _ :: ps | .earlyReturn :: ps => by
+  | .code f :: ps | .dispatch f _ :: ps | .earlyReturn :: ps | .dynAlloc _ _ _ _ f :: ps
+  | .alloca _ _ _ _ f :: ps | .mark _ f :: ps | .release _ _ f :: ps => by
     have ih := bodyFrags_prog c ps
     simp only [bodyFrags, List.map_cons, List.flatMap_cons] at ih ⊢
     rw [ih]; rfl
@@ -1059,6 +1068,10 @@ the `blr`'s included, where its
 `EntersValidCallee` is a separate obligation; `bodyInv_of_staysOut`, in
 `AArch64Asm.Frame.Proof.Call`). For the chosen entry state
 `t`:
+* **an unprotected frame** (`c.cfg.stackProtector = false`): `fnProg` is then the code
+  `Frame.function` emits. A protected function's code is `fnProgSP`, with its canary store,
+  checks and failure call, and its contract is `function_correct_sp`
+  (`AArch64Asm.Frame.Proof.Protector`);
 * **the checked body**: `Frame.function` accepted `parts` (the syntactic rules of 17.4: no
   write to `sp` or to a register the unwind row keeps, branches inside the function, a `br` only
   in a `dispatch` part whose declared targets are labels of the body, calls to names defined
@@ -1113,6 +1126,7 @@ def FunctionContract (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
     let I := BodyInv c.cfg ra t X inBody own ValidEntry targets
+    c.cfg.stackProtector = false →
     (∃ items, Frame.function c.cfg name parts = .ok items) →
     LinkedAs (fnProg c name parts) fl →
     (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →

@@ -20,7 +20,9 @@ public import AArch64Asm.Feasibility.Frame
 public import AArch64Asm.Frame.Layout
 public import AArch64Asm.Frame.Code
 public import AArch64Asm.Frame.Dynamic
+public import AArch64Asm.Frame.Function
 public import AArch64Asm.Frame.Spec
+public import AArch64Asm.Frame.DynSpec
 public import AArch64Asm.Frame.Trace
 public import AArch64Asm.Frame.States
 public import AArch64Asm.Frame.Proof.Step
@@ -40,6 +42,9 @@ public import AArch64Asm.Frame.Proof.EnterStates
 public import AArch64Asm.Frame.Proof.LeaveStates
 public import AArch64Asm.Frame.Proof.FnStates
 public import AArch64Asm.Frame.Proof.CallExample
+public import AArch64Asm.Frame.Proof.Protector
+public import AArch64Asm.Frame.Proof.DynFrame
+public import AArch64Asm.Frame.Proof.DynCall
 public import AArch64Asm.Block.Code
 public import AArch64Asm.Builtin
 public import AArch64Asm.Builtin.Spec

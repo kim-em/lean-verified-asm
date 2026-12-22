@@ -719,15 +719,39 @@ private theorem leave_gsteps (c : CheckedFrameConfig) {i : Nat}
   have hstart : ∀ (hre : c.cfg.shape ≠ .realigned),
       (geometry c.cfg).epiStart.sp = .depth c.cfg.N := fun hre => by
     simp [Geometry.epiStart, hre]
+  -- An epilogue from the frame pointer (`realigned`, and a dynamic `twoStep`).
+  have hfromFp (hepi : c.cfg.epilogue = [Step.fromFp] ++ [.popRecord c.cfg.P])
+      (hrecE : c.cfg.recordFromE = some c.cfg.P) (hdepth : c.cfg.storeDepth = c.cfg.P)
+      (hfpE : c.cfg.fpToCfa = some c.cfg.P) :
+      GSteps R W i (EpiInv c.cfg ra t s) EpiOp.apply (geometry c.cfg).epiOps
+        (geometry c.cfg).epiStart := by
+    have h29 : s.regs.X29.toBitVec = below t.regs.SP.toBitVec c.cfg.P :=
+      hs.2.2.2.1 _ (by rw [geometry_fpToCfa, hfpE])
+    have hal : (below t.regs.SP.toBitVec c.cfg.P).toNat % 16 = 0 := by
+      rw [← ofNat_sub_toNat _ (by omega), BitVec.toNat_ofNat,
+        Nat.mod_eq_of_lt (a := t.regs.SP.toBitVec.toNat - c.cfg.P) (by omega)]
+      omega
+    refine snoc_egsteps hepi hc hs (fun hc => ?_) ?_ rfl
+      fun i hc => GSteps.single (pop_epi hs hc hrecE ?_ rfl)
+    · simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil, hfpE, Option.getD_some]
+        at hc ⊢
+      exact GSteps.single (fromFp_epi hc h29 rfl hal)
+    · simp [EpiOp.ofStep, hfpE, EpiOp.apply, hdepth]
+    · simp [EpiOp.ofStep, hfpE, EpiOp.apply]
   cases hsh : c.cfg.shape with
   | twoStep =>
-    obtain ⟨-, -, hrecE, hdepth, -, -⟩ :=
+    obtain ⟨-, -, hrecE, hdepth, hfpE, -⟩ :=
       (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.2.2.1 hsh
-    simp only [geometry_recordFromE, geometry_storeDepth, geometry_P] at hrecE hdepth
+    simp only [geometry_recordFromE, geometry_storeDepth, geometry_fpToCfa, geometry_P]
+      at hrecE hdepth hfpE
+    cases hd : c.cfg.dynamic
+    case true =>
+      simp only [c.cfg.dynamic_fp hd, ↓reduceIte] at hfpE
+      exact hfromFp (c.cfg.epilogue_dyn hd hsh) hrecE hdepth hfpE
     have h0 := hstart (by rw [hsh]; decide)
     obtain ⟨hu1, hu2, hu3⟩ := ups_eghost (c.cfg.fpToCfa.getD 0)
       (Adjust.of c.cfg.A_b).pieces.reverse (geometry c.cfg).epiStart
-    refine snoc_egsteps (c.cfg.epilogue_twoStep hsh) hc hs
+    refine snoc_egsteps (c.cfg.epilogue_twoStep hsh hd) hc hs
       (fun hc => ups_egsteps _ _ hrev16 (by omega) (by omega) hc h0)
       (by rw [hu1, h0, hrevsum]; simp [SpAt.up, hdepth]; omega) (by rw [hu2]; rfl)
       fun i hc => GSteps.single (pop_epi hs hc hrecE ?_ ?_)
@@ -748,21 +772,7 @@ private theorem leave_gsteps (c : CheckedFrameConfig) {i : Nat}
       (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.2.2.2 hsh
     simp only [geometry_recordFromE, geometry_storeDepth, geometry_fpToCfa, geometry_P]
       at hrecE hdepth hfpE
-    have hepi : c.cfg.epilogue = [Step.fromFp] ++ [.popRecord c.cfg.P] := by
-      simp [FrameConfig.epilogue, epilogueOf, hsh]
-    have h29 : s.regs.X29.toBitVec = below t.regs.SP.toBitVec c.cfg.P :=
-      hs.2.2.2.1 _ (by rw [geometry_fpToCfa, hfpE])
-    have hal : (below t.regs.SP.toBitVec c.cfg.P).toNat % 16 = 0 := by
-      rw [← ofNat_sub_toNat _ (by omega), BitVec.toNat_ofNat,
-        Nat.mod_eq_of_lt (a := t.regs.SP.toBitVec.toNat - c.cfg.P) (by omega)]
-      omega
-    refine snoc_egsteps hepi hc hs (fun hc => ?_) ?_ rfl
-      fun i hc => GSteps.single (pop_epi hs hc hrecE ?_ rfl)
-    · simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil, hfpE, Option.getD_some]
-        at hc ⊢
-      exact GSteps.single (fromFp_epi hc h29 rfl hal)
-    · simp [EpiOp.ofStep, hfpE, EpiOp.apply, hdepth]
-    · simp [EpiOp.ofStep, hfpE, EpiOp.apply]
+    exact hfromFp (by simp [FrameConfig.epilogue, epilogueOf, hsh]) hrecE hdepth hfpE
   | noRecord =>
     obtain ⟨hrec, -⟩ := c.cfg.shape_noRecord hsh
     obtain ⟨-, -, -, -, hdepth, -⟩ := (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.1 hsh
@@ -848,7 +858,13 @@ theorem epiGhost_end (c : CheckedFrameConfig) :
   cases hsh : c.cfg.shape with
   | twoStep =>
     have hrec := (c.cfg.shape_twoStep hsh).1
-    rw [hsnoc (c.cfg.epilogue_twoStep hsh), hg₁]
+    cases hd : c.cfg.dynamic
+    case true =>
+      obtain ⟨-, -, -, -, hfpE, -⟩ := (c.cfg.geometry_spec 0).2.2.2.1 hsh
+      simp only [geometry_fpToCfa, geometry_P, c.cfg.dynamic_fp hd, ↓reduceIte] at hfpE
+      rw [hsnoc (c.cfg.epilogue_dyn hd hsh)]
+      simp [EpiOp.ofStep, EpiOp.apply, SpAt.up, hrec, Geometry.epiStart, hfpE]
+    rw [hsnoc (c.cfg.epilogue_twoStep hsh hd), hg₁]
     rw [hstart (by rw [hsh]; decide)] at hu1 hu2 hu3
     refine ⟨?_, ?_, by rw [hrec]; rfl⟩
     · show (g₁.sp.up c.cfg.P) = _

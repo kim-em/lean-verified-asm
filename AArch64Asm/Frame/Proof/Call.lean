@@ -236,8 +236,76 @@ theorem FrameInvS.of_retArgs {cfg : FrameConfig} {e : Nat} {args : List UInt8}
 
 /-! ## The call rule -/
 
+/-- **The call rule's run**, for any frame: `callSeq_always` and the callee's run from the entry
+the call reaches, with the routing's invariant `Seg` and the callee's `Keep`, stopping at
+`Halt`, the return to the continuation with `sp` at the call site's `C` or the enclosing run's
+`Stop`. The frame enters through the call site's state `s` (aligned, at `C`, its memory
+`CallReady` over some rest), `Seg` at the call sequence's own states and the skipped call's
+continuation, the callee's runs (`Post`, from each entry the call reaches) and `Seg` at a
+callee's entry from `Keep`. `callRule_correct` (the static frame's `CallRule`) and
+`callRule_dyn_correct` (`CallRuleD`) are this with their frames' invariants. -/
+theorem callRule_run (M : LinkModel) (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label)
+    (off : Int64) (before rest : Code)
+    [WellFormedLayout (callUnit before cm nullable sym skip off rest)] (a slot : Int64)
+    (C : BitVec 64) (Stop Seg Keep : MachineState → Prop) (Pv : MachineData → Prop)
+    (Post : MachineData → MachineState → Prop) (s : MachineData) :
+    let U := callUnit before cm nullable sym skip off rest
+    let X := Executable.withResolver U.toExecutable M.resolver
+    let P := U.toExecutable.addrOf before.length
+    let ret := P + callBytes cm nullable
+    let acc := CodeModel.callAccess cm nullable
+    let skipped := nullable = true ∧ a = 0
+    let Halt : MachineState → Prop := fun st => Returned ret C st ∨ Stop st
+    let Reach : MachineData → MachineData → Prop := fun s t' =>
+      acc = .gotCall → t'.regs.X16 = a.toUInt64 ∧ t'.regs.X17 = s.regs.X17 ∧ t'.status = s.status
+    A64Layout U → (¬skipped → a.toBitVec.toNat % 4 = 0) →
+    (acc = .gotCall → M.got sym = some slot) →
+    (∀ st, Stop st → st.pc ∉ callAddrs cm nullable P) →
+    (acc = .branch → AlignedVeneerAvoiding X (P + off) a (fun st => Halt st ∨ ¬Seg st) Pv) →
+    (acc = .branch → Pv { s with regs := s.regs.setXReg .X30 ret.toUInt64 }) →
+    SpAligned s → s.regs.SP.toBitVec = C →
+    (∃ Rest, s.dmem =⋆ LinkModel.CallReady acc slot a Rest) →
+    (∀ u, CallSeqState cm nullable P a slot s u → Seg u) →
+    (skipped → Seg ⟨{ s with regs := s.regs.setXReg .X16 0 }, ret⟩) →
+    (¬skipped → ∀ st, Called a ret s st → Reach s st.data →
+      Always Keep (gstepUntil alignedMachine SpAligned X Halt) (Post st.data) st) →
+    (¬skipped → ∀ st, Called a ret s st → Reach s st.data → Keep st → Seg st) →
+    Always Seg (gstepUntil alignedMachine SpAligned X Halt)
+      (fun st => if skipped then
+          Returned ret C st ∧ SpAligned st.data ∧
+            st.data = { s with regs := s.regs.setXReg .X16 0 }
+        else Called a ret s st ∧ Reach s st.data ∧ SpAligned st.data ∧
+          Always Keep (gstepUntil alignedMachine SpAligned X Halt) (Post st.data) st)
+      ⟨s, P⟩ := by
+  intro U X P ret acc skipped Halt Reach h4 halign hgot hStop hbr hPv hsa hC hmem hseq hskip
+    hcallee hentry
+  obtain ⟨Rest, hmem⟩ := hmem
+  have hrun := callSeq_always M cm nullable sym skip off before rest a slot Rest Seg Halt Pv s h4
+    halign hgot (Frame.halt_not_mem_callAddrs hStop C) hbr hPv hmem hseq hskip
+    (fun hsk st hc hr => hentry hsk st hc hr (hcallee hsk st hc hr).init) hsa
+  refine eventually_weaken _ _ _ _ ?_ hrun
+  rintro ⟨std, pc⟩ ⟨hIst, hsa', hst⟩
+  refine ⟨hIst, ?_⟩
+  by_cases hsk : nullable = true ∧ a = 0
+  · -- The call skipped: only `x16` changed, so `sp` is still `C`.
+    rw [ite_eq_left hsk] at hst
+    show if nullable = true ∧ a = 0 then _ else _
+    rw [ite_eq_left hsk]
+    obtain ⟨hpc, hd⟩ := hst
+    refine ⟨⟨hpc, ?_⟩, hsa', hd⟩
+    rw [hd]
+    show (s.regs.setXReg .X16 0).SP.toBitVec = C
+    rw [SP_setXReg]
+    exact hC
+  · rw [ite_eq_right hsk] at hst
+    show if nullable = true ∧ a = 0 then _ else _
+    rw [ite_eq_right hsk]
+    obtain ⟨hcall, hreach⟩ := hst
+    exact ⟨hcall, hreach, hsa', hcallee hsk _ hcall hreach⟩
+
 /-- **The call rule** (`CallRule`, stated in `AArch64Asm.Frame.Spec`), for every frame with a
-record.
+record: `callRule_run` at the body's `B`, with the unwind cells and `CallStaysOut` as the
+routing's invariant and the unwind cells and `StaysOut` as the callee's.
 
 Some of `CallRule`'s premises are requirements of the contract, not dependencies of this proof:
 * its own `cfg.record = true` is the outer `hrec`, which supplies it;
@@ -253,28 +321,15 @@ theorem callRule_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallRu
     Pre Mres U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach _ hlen hPre h4 _hnull
     _hval halign hne hStop hbr hgot hcallee s hs
   have hF := hPre s hs
-  have hsa := hF.sp_aligned
-  have hmem : s.dmem =⋆ LinkModel.CallReady acc slot a
-      (Fr ⋆ g.BodyArea E S ⋆ Reserve e B ⋆ R₀) :=
-    callReady_frame hF.2.2.2.2.2.2
-  let I : MachineState → Prop := fun u =>
-    UnwindCells cfg ra t u.data ∧ CallStaysOut Own cm nullable P a slot ret B s u
   have hcells : ∀ u : MachineData, u.dmem = s.dmem → UnwindCells cfg ra t u :=
     fun u hu => unwindCells_of_dmem hF.unwindCells hu
-  -- The callee's entry stays out: the callee's contract holds there, and its first state is in
-  -- its invariant.
-  have hentry : ¬skipped → ∀ st : MachineState, Called a ret s st → Reach s st.data → I st := by
-    intro hsk ⟨std, pc⟩ hcall hreach
-    have hpc : pc = a := hcall.1
-    subst hpc
-    have hk := hcall.2.2.2
-    have hargs := FrameInvS.callArgs hlen hF hk hcall.2.2.1
-    have h0 := (hcallee hsk s hs std hcall hreach hargs).init
-    exact ⟨hcells _ hk.dmem, fun hsp hown => .inl (h0.2 hsp hown)⟩
-  have hseq := callSeq_always M cm nullable sym skip off before rest a slot
-    (Fr ⋆ g.BodyArea E S ⋆ Reserve e B ⋆ R₀) I Halt
-    (fun s' => ∃ s, Pre s ∧ s' = { s with regs := s.regs.setXReg .X30 ret.toUInt64 }) s h4
-    halign hgot (Frame.halt_not_mem_callAddrs hStop B)
+  refine callRule_run M cm nullable sym skip off before rest a slot B Stop
+    (fun u => UnwindCells cfg ra t u.data ∧ CallStaysOut Own cm nullable P a slot ret B s u)
+    (fun u => UnwindCells cfg ra t u.data ∧ StaysOut Own ret B u)
+    (fun s' => ∃ s, Pre s ∧ s' = { s with regs := s.regs.setXReg .X30 ret.toUInt64 })
+    (fun en st' => Returned ret B st' ∧ SpAligned st'.data ∧
+      FrameInvS cfg e (Owned g.out base ⋆ L') R' ra t st'.data ∧ Mres en st'.data) s
+    h4 halign hgot hStop
     (fun hb => (hbr hb).2.mono fun st h => by
       rcases h with h | h
       · exact .inl h
@@ -282,40 +337,21 @@ theorem callRule_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallRu
         · refine .inr (.inr (Classical.byContradiction fun hn => h ⟨hc, fun hsp hown => ?_⟩))
           exact absurd ⟨hsp, hown⟩ hn
         · exact .inr (.inl hc))
-    (fun _ => ⟨s, hs, rfl⟩) hmem
+    (fun _ => ⟨s, hs, rfl⟩) hF.sp_aligned hF.2.2.1 ⟨_, callReady_frame hF.2.2.2.2.2.2⟩
     (fun u hu => ⟨hcells _ hu.keeps.1.dmem, fun _ _ => .inr hu⟩)
     (fun _ => ⟨hcells _ rfl, fun _ _ => .inl ⟨rfl, by
       show (s.regs.setXReg .X16 0).SP.toBitVec = B
       rw [SP_setXReg]
       exact hF.2.2.1⟩⟩)
-    (fun hsk st hc hr => hentry hsk st hc hr) hsa
-  refine eventually_weaken _ _ _ _ ?_ hseq
-  rintro ⟨std, pc⟩ ⟨hIst, hsa', hst⟩
-  refine ⟨hIst, ?_⟩
-  by_cases hsk : nullable = true ∧ a = 0
-  · -- The call skipped: only `x16` changed, so `sp` is still `B`.
-    rw [ite_eq_left hsk] at hst
-    show if nullable = true ∧ a = 0 then _ else _
-    rw [ite_eq_left hsk]
-    obtain ⟨hpc, hd⟩ := hst
-    refine ⟨⟨hpc, ?_⟩, hsa', hd⟩
-    rw [hd]
-    show (s.regs.setXReg .X16 0).SP.toBitVec = B
-    rw [SP_setXReg]
-    exact hF.2.2.1
-  · -- The call taken: from the callee's entry, the callee's contract, back in `FrameInvS`.
-    rw [ite_eq_right hsk] at hst
-    show if nullable = true ∧ a = 0 then _ else _
-    rw [ite_eq_right hsk]
-    obtain ⟨hcall, hreach⟩ := hst
-    refine ⟨hcall, hreach, hsa', ?_⟩
-    have hst : (⟨std, pc⟩ : MachineState) = ⟨std, a⟩ := by rw [show pc = a from hcall.1]
-    rw [hst] at hcall ⊢
-    have hk := hcall.2.2.2
-    have hargs := FrameInvS.callArgs hlen hF hk hcall.2.2.1
-    refine eventually_weaken _ _ _ _ ?_ (hcallee hsk s hs std hcall hreach hargs)
-    rintro u ⟨hIu, hret, hsau, hra, hmres⟩
-    exact ⟨hIu, hret, hsau, FrameInvS.of_retArgs hrec hlen hF hk hra, hmres⟩
+    (fun hsk ⟨std, pc⟩ hcall hreach => by
+      have hpc : pc = a := hcall.1
+      subst hpc
+      have hk := hcall.2.2.2
+      refine eventually_weaken _ _ _ _ ?_
+        (hcallee hsk s hs std hcall hreach (FrameInvS.callArgs hlen hF hk hcall.2.2.1))
+      rintro u ⟨hIu, hret, hsau, hra, hmres⟩
+      exact ⟨hIu, hret, hsau, FrameInvS.of_retArgs hrec hlen hF hk hra, hmres⟩)
+    (fun _ st hcall _ h0 => ⟨hcells _ hcall.2.2.2.dmem, fun hsp hown => .inl (h0.2 hsp hown)⟩)
 
 /-! ## The body's invariant over a call -/
 

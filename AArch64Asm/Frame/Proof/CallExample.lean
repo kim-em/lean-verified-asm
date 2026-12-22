@@ -144,10 +144,12 @@ theorem exUnit_eq (off : Int64) : exUnit off = [] ++ (exFl off ++ helper) := by
 
 theorem exParts_function : ∃ items, Frame.function exCfg.cfg "ex_fn" exParts = .ok items := by
   have hl : FnPart.bodyLabels exParts = ∅ := rfl
+  have hd : FnPart.bodyDynCount exParts = ∅ := rfl
   have h : (Frame.function exCfg.cfg "ex_fn" exParts).isOk = true := by
-    simp only [Frame.function, hl]
+    simp only [Frame.function, FnPart.Ctx.of, hl, hd]
     simp [exParts, FnPart.problem?, FnPart.directiveProblem, FnPart.callProblem, CodeModel.call,
-      Emit.callSeq, CodeModel.callAccess, Std.HashSet.contains_empty, Emit.bl, Emit.ins]
+      Emit.callSeq, CodeModel.callAccess, Std.HashSet.contains_empty,
+      Std.HashMap.contains_empty, Emit.bl, Emit.ins]
     decide
   revert h
   cases Frame.function exCfg.cfg "ex_fn" exParts <;> simp [Except.isOk, Except.toBool]
@@ -348,7 +350,7 @@ theorem ex_correct (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkMo
     R R ra (fun _ _ => True) {} t "ex_fn" (· = addr (off := off) 5)
   simp only [toExecutable_cast hU l] at hfn
   refine eventually_weaken _ _ _ _ (fun _ ⟨h1, h1a, h3, _⟩ => ⟨h1, h1a, h3⟩)
-    (hfn exParts_function (exParts_linked off) ?_ rfl (fun _ _ _ _ _ => trivial) ?_ ?_ hcall)
+    (hfn rfl exParts_function (exParts_linked off) ?_ rfl (fun _ _ _ _ _ => trivial) ?_ ?_ hcall)
   · -- The helper is not inside the function.
     rintro pc rfl j hj0 hj
     have : (exFl off).length = 5 := rfl

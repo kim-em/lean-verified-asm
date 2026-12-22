@@ -95,6 +95,8 @@ theorem recParts_contains (l : Kraken.Label) : (FnPart.bodyLabels recParts).cont
   rw [recParts_labels, Std.HashSet.contains_insert, Std.HashSet.contains_insert,
     Std.HashSet.contains_empty, Bool.or_false]
 
+theorem recParts_dynCount : FnPart.bodyDynCount recParts = ∅ := rfl
+
 theorem recParts_problem : ∀ p ∈ recParts,
     p.problem? (FnPart.Ctx.of recCfg.cfg recName recParts) = none := by
   intro p hp
@@ -105,7 +107,8 @@ theorem recParts_problem : ∀ p ∈ recParts,
   · simp (config := { decide := true }) only [recPart₀, FnPart.problem?, List.findSome?_cons,
       guardCode, callCode, CodeModel.call, Emit.callSeq, CodeModel.callAccess, Emit.bl, Emit.ins,
       Emit.cbz, List.cons_append, List.nil_append, FnPart.directiveProblem, FnPart.callProblem,
-      FnPart.targetProblem, FnPart.branchTarget?, recParts_contains]
+      FnPart.targetProblem, FnPart.branchTarget?, recParts_contains, recParts_dynCount,
+      Std.HashMap.contains_empty, Bool.or_false]
     decide +kernel
   · decide
   · simp (config := { decide := true }) only [recPart₂, FnPart.problem?, List.findSome?_cons,
@@ -119,10 +122,9 @@ theorem recParts_function : ∃ items, Frame.function recCfg.cfg recName recPart
   have h0 := recParts_problem recPart₀ (by simp [recParts])
   have h1 := recParts_problem recPart₁ (by simp [recParts])
   have h2 := recParts_problem recPart₂ (by simp [recParts])
-  simp only [FnPart.Ctx.of] at h0 h1 h2
   obtain ⟨c, hc⟩ : ∃ c, recCfg.cfg.checked = .ok c := ⟨_, rfl⟩
   simp only [Frame.function, hc]
-  generalize FnPart.bodyLabels recParts = D at h0 h1 h2 ⊢
+  generalize FnPart.Ctx.of recCfg.cfg recName recParts = cx at h0 h1 h2 ⊢
   simp only [recParts, List.forIn_cons, List.forIn_nil, h0, h1, h2]
   exact ⟨_, rfl⟩
 
@@ -539,7 +541,7 @@ theorem rec_of_body (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64
   have hroom' : (geometry recCfg.cfg).N + recCfg.cfg.realignMax + e ≤ E.toNat := by
     rw [rec_N, rec_realignMax]; omega
   have hfn := functionPK_correct recCfg recParts [] (recFl recOff) [] M.resolver e R R ra
-    (RecQ (recA th o)) {} t recName (· = addr 0) (RecJb F t) recParts_function
+    (RecQ (recA th o)) {} t recName (· = addr 0) (RecJb F t) rfl recParts_function
     (recParts_linked recOff) ?_ rfl ?_ hroom' (rec_returnsOnce M hroom hcall h0 h15) ?_ hcall
   rotate_left
   · rintro pc rfl j hj0 hj

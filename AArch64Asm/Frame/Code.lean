@@ -15,7 +15,8 @@ public import Std.Data.HashSet
 # AArch64 prologue, epilogue and CFI
 
 The code `Frame.enter` and `Frame.leave` emit for a checked `FrameConfig`, with its CFI, and
-`Frame.function`, which wraps a body in them. Every emitter reads only the frame's `Geometry`
+the checks of a body's directives; `Frame.function` (`AArch64Asm.Frame.Function`) wraps a body
+in them. Every emitter reads only the frame's `Geometry`
 (`AArch64Asm.Frame.Layout`): the steps that move `sp` or set `x29` (`Geometry.prologue`,
 `Geometry.epilogue`) with their operands, the CFA after each (`cfaAt`, `cfaLeaveAt`), the
 record's place (`recordFromE`), the saved registers' slots (`saveSlots`, at `storeDepth`) and the
@@ -53,20 +54,24 @@ bracketed by `.cfi_remember_state`/`.cfi_restore_state`, so the code after it un
 body does.
 
 **Registers.** The scratch register is `x16`; the frame code never writes `x0`–`x8`, and never
-uses `x17` or `x18`. No instruction of the frame code sets NZCV: the probe loop counts its pages
-down in `x16` and branches with `cbnz`.
+uses `x18`. Outside the stack protector it never uses `x17`, and no instruction of it sets NZCV:
+the probe loop counts its pages down in `x16` and branches with `cbnz`. The stack protector's
+store and check (below) also write `x17`, and the check sets NZCV.
 
 **Stack probes** (milestone 21, step 21.3; `AArch64Asm.Frame.Layout`'s `descentSteps`): a body
 area of 1 KiB or more is allocated a page (`probeInterval`) at a time, each `sub sp` followed by
 `ldr xzr, [sp]`, so after the first gap (at most 1024 + 4096 below the caller's touch, which the
 caller convention bounds by `E + 1024`) each new lowest touch is at most a page below the
 previous lowest, and the descent ends on a touched address; from 64 KiB (`loopMin`, where a
-frame pointer is forced, so the CFA is on `x29`) the pages are a loop. The loop's head is a `.L`
+frame pointer is forced, so the CFA is on `x29`) the pages are a loop. A dynamic frame probes
+its body area whatever its size (`bodyDescent`), so its body starts on a touched `sp` and its
+first allocation keeps the page stride (step 21.5a). The loop's head is a `.L`
 label (`Frame.enter`'s `lbl`; `Frame.function` uses `probeLabel name`), so the code does not
 depend on instruction sizes.
 
-**`Frame.function`.** A body is a list of `FnPart`s: code fragments, and `earlyReturn`s, which
-`Frame.function` replaces by `epilogue c (last := false)`. `FnPart.ok` is the body's
+**`Frame.function`.** A body is a list of `FnPart`s: code fragments, `earlyReturn`s, which
+`Frame.function` replaces by `epilogue c (last := false)`, and the dynamic area's parts
+(`AArch64Asm.Frame.Function`), the only ones that may write `sp`. `FnPart.ok` is the body's
 control-flow obligation, which `Frame.function` checks: every direct branch (`b`, `b.cond`,
 `cbz`/`cbnz`, `tbz`/`tbnz`) targets exactly a `.L` local label defined in the body (not a
 label with an addend, not a literal or `.`-relative displacement, and no other kind of name,
@@ -98,9 +103,11 @@ every other call (a `bl` to a name defined elsewhere, `blr`, the TLS descriptor 
 valid callee, are semantic: they are the body's obligations in the contracts of milestone 17,
 step 17.5, not checked here.
 
-The function's name may not start with `.Lprobe` (`probePrefix`), nor may a body define or
-call such a label: the prefix is reserved for the prologues' loop labels (`probeLabel`), so two
-`Frame.function`s of a unit never define the same label. (A raw fragment of the unit that
+The function's name may not start with `.Lprobe` (`probePrefix`) or `.Lssp_ok`
+(`okPrefix`), nor may a body define or call such a label: the prefixes are reserved for the
+prologues' loop labels (`probeLabel`) and the labels the stack protector's checks skip their
+failure calls to (`okLabel`), so two `Frame.function`s of a unit never define the same label.
+(A raw fragment of the unit that
 defines one is reported by `Program.check` as a duplicate label.)
 -/
 
@@ -198,15 +205,31 @@ def defaultProbeLabel : Kraken.Label := probePrefix
 /-- The hex digit of `n < 16`. -/
 def hexDigit (n : Nat) : Char := if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
 
+/-- A label of the frame code of the function `name`, with the reserved prefix `pre`:
+`pre.name` when that is a plain name, otherwise `pre$` and the hex digits of `name`'s UTF-8
+bytes. Always plain (an instruction may branch to it unquoted), and different for different
+names. -/
+def frameLabel (pre name : String) : Kraken.Label :=
+  let l := pre ++ "." ++ name
+  if Names.isPlain l then l
+  else pre ++ "$" ++ String.ofList (name.toUTF8.toList.flatMap fun b =>
+    [hexDigit (b.toNat / 16), hexDigit (b.toNat % 16)])
+
 /-- The label of the probe loop in the prologue of the function `name` (`Frame.function`):
 `.Lprobe.name` when that is a plain name, otherwise `.Lprobe$` and the hex digits of `name`'s
-UTF-8 bytes. Always plain (an instruction may branch to it unquoted), and different for
-different names. -/
-def probeLabel (name : String) : Kraken.Label :=
-  let l := probePrefix ++ "." ++ name
-  if Names.isPlain l then l
-  else probePrefix ++ "$" ++ String.ofList (name.toUTF8.toList.flatMap fun b =>
-    [hexDigit (b.toNat / 16), hexDigit (b.toNat % 16)])
+UTF-8 bytes (`frameLabel`). -/
+def probeLabel (name : String) : Kraken.Label := frameLabel probePrefix name
+
+/-- The prefix of the stack protector's skip labels, reserved like `probePrefix`. -/
+def okPrefix : String := ".Lssp_ok"
+
+/-- `s` starts with the reserved prefix `okPrefix`. -/
+def isOkName (s : String) : Bool := okPrefix.toList.isPrefixOf s.toList
+
+/-- The label after the failure call of the `k`-th canary check of the function `name`
+(`Frame.function`; the early exits from 0, then the final one): `.Lssp_ok<k>.name` when that
+is a plain name (`frameLabel`). Different for different `name`s and `k`s. -/
+def okLabel (name : String) (k : Nat) : Kraken.Label := frameLabel (okPrefix ++ toString k) name
 
 /-! ## The steps -/
 
@@ -529,6 +552,114 @@ def epilogueFrag (last : Bool := true) : Fragment :=
 
 end Geometry
 
+/-! ## The stack protector
+
+With `FrameConfig.stackProtector` (step 21.7, static frames), the canary is the top 8 bytes of
+the body area, at `B + bodyBase + canaryOff` (`Geometry.canaryOff`), `co` bytes above `sp` in
+the body. The guard is glibc's AArch64 `__stack_chk_guard`, data the C library defines, so it is
+reached through its GOT slot in every code model (no copy relocation):
+
+* **the store**, at the end of the prologue: `adrp x16, :got:__stack_chk_guard;
+  ldr x16, [x16, :got_lo12:__stack_chk_guard]; ldr x17, [x16]; str x17, [sp, #co];
+  mov x17, #0` (`canaryStoreProg`), so the guard is not left in a register;
+* **the check**, first in every epilogue, before `sp` moves: `ldr x17, [sp, #co]`, the guard's
+  value into `x16` the same way, `cmp x17, x16; mov x16, #0; mov x17, #0` (so neither register
+  holds the canary, the guard or their difference), then `b.eq ok; bl __stack_chk_fail; ok:`
+  (`canaryCheckProg`, with `ok` the check's own `okLabel`): the failure call is inline, under
+  the body's unwind row, and the `b.eq` skips exactly it. Its target is a label 8 bytes on, so
+  branch relaxation never needs to rewrite it and keeps it right when other branches of the
+  section grow; `__stack_chk_fail` is a non-nullable import, so a `bl` in every model
+  (`CodeModel.callAccess`), which the linker may route through a veneer.
+
+The program must declare `__stack_chk_guard` an imported object (global, not weak: its address
+is loaded from its GOT slot unchecked; `check` does not refuse a weak guard import, so this is
+the caller's to keep) and `__stack_chk_fail` an imported function (not weak; `check` refuses a
+weak one); `Frame.function` does not declare them. The link must provide a guard that keeps
+its value while the function runs and a handler that does not return (assumption A7 of
+milestone 21): the contract (`function_correct_sp`) stops at the call.
+
+Beyond `ldr`/`str`'s scaled range (`co > 32760`) the canary's address is put in `x16` first
+(`canaryAddrProg`: `movz`/`movk x16, #co; add x16, sp, x16, uxtx`), and accessed as `[x16]`. -/
+
+/-- glibc's AArch64 stack guard (an object of `ld.so`, `__stack_chk_guard@@GLIBC_2.17`). -/
+def stackChkGuard : Kraken.Label := "__stack_chk_guard"
+
+/-- The function called on a canary mismatch (`__stack_chk_fail@@GLIBC_2.17`); it does not
+return. -/
+def stackChkFail : Kraken.Label := "__stack_chk_fail"
+
+/-- The largest offset of an 8-byte `ldr`/`str` with a scaled unsigned immediate (4095 × 8). -/
+def scaledMax : Nat := 32760
+
+/-- `x16 := sp + co` when `co` is beyond the scaled range; nothing otherwise. -/
+def canaryAddrProg (co : Nat) : Code :=
+  if co ≤ scaledMax then [] else movInto .X16 co ++ [ins (.ADD_e (xs .X16) spReg x16uxtx)]
+
+/-- The canary's memory operand: `[sp, #co]`, or `[x16]` after `canaryAddrProg co`. -/
+def canaryMem (co : Nat) : AddrExpr :=
+  if co ≤ scaledMax then spAddr co
+  else { base := xs .X16, off := .imm { imm := .int64 0, index := none } }
+
+/-- `mov r, #0` (`movz`). -/
+def movZero (r : XReg) : Directive := ins (.MOVZ (xz r) (.int64 0) (movShift 0))
+
+/-- The guard's address into `x16`: `adrp x16, :got:__stack_chk_guard;
+ldr x16, [x16, :got_lo12:__stack_chk_guard]`. -/
+def guardAddrProg : Code := Emit.gotLoad stackChkGuard .X16
+
+/-- **The canary store**, for the canary `co` bytes above `sp`: the guard's value through `x16`
+into `x17`, stored at the canary, and `x17` cleared. -/
+def canaryStoreProg (co : Nat) : Code :=
+  guardAddrProg ++ [Emit.ldr .X17 .X16 (.int64 0)] ++ canaryAddrProg co ++
+    [ins (.STR (xz .X17) (canaryMem co)), movZero .X17]
+
+/-- **The canary comparison**: the canary into `x17`, the guard's value into `x16`,
+`cmp x17, x16` (`Z` set exactly when they are equal), and both registers cleared. -/
+def canaryCmpProg (co : Nat) : Code :=
+  canaryAddrProg co ++ [ins (.LDR (xz .X17) (.addr (canaryMem co)))] ++ guardAddrProg ++
+    [Emit.ldr .X16 .X16 (.int64 0),
+     ins (.SUBS_s (.low .XZR .W64) (xz .X17) ⟨xz .X16, 0, .LSL⟩), movZero .X16, movZero .X17]
+
+/-- `b.eq ok`. -/
+def beqOk (ok : Kraken.Label) : Directive := ins (.B_cond .EQ (.label ok))
+
+/-- The failure call, `bl __stack_chk_fail`. -/
+def failCall : Directive := Emit.bl (.label stackChkFail)
+
+/-- **The canary check**: the comparison, then `b.eq ok; bl __stack_chk_fail; ok:`. -/
+def canaryCheckProg (co : Nat) (ok : Kraken.Label) : Code :=
+  canaryCmpProg co ++ [beqOk ok, failCall, .label ok]
+
+/-- What the canary store writes: `x16` and `x17` (and the canary, in memory). -/
+def storeClobbers : Clobbers := { xregs := [.X16, .X17] }
+
+/-- What the canary check writes when the canary is intact: `x16`, `x17` and NZCV. -/
+def checkClobbers : Clobbers := { xregs := [.X16, .X17], nzcv := true }
+
+namespace Geometry
+
+variable (g : AArch64Asm.Frame.Geometry)
+
+/-- The canary store at the end of the prologue, with a stack protector (nothing without). -/
+def canaryStore : Fragment := match g.canaryOff with
+  | some o => { prog := canaryStoreProg (g.bodyBase + o), clobbers := storeClobbers }
+  | none => { prog := [] }
+
+/-- The canary check, with its inline failure call and the label `ok` after it, with a stack
+protector (nothing without).
+Its clobbers are `checkClobbers` and, at the failure call, which does not return, `x30`. -/
+def canaryCheck (ok : Kraken.Label) : Fragment := match g.canaryOff with
+  | some o => { prog := canaryCheckProg (g.bodyBase + o) ok,
+                clobbers := { checkClobbers with xregs := [.X16, .X17, .X30] } }
+  | none => { prog := [] }
+
+/-- **An exit of the function**, the epilogue's place in `Frame.function`: the canary check
+skipping to `ok` (nothing without a stack protector), then `epilogueFrag last`. -/
+def exitFrag (ok : Kraken.Label) (last : Bool := true) : Fragment :=
+  g.canaryCheck ok ++ g.epilogueFrag last
+
+end Geometry
+
 /-- The prologue fragment, for a checked configuration, with `lbl` the label of its probe loop
 (defined by the prologue of a body area `A_b` of 64 KiB or more, which loops; `Frame.function`
 passes `probeLabel name`). Its length,
@@ -746,37 +877,41 @@ def ofInstr : Instr → Writes
 
 end Writes
 
-/-! ## Functions -/
+/-! ## The body's checks
 
-/-- A part of a function body: code, or an early return (`Frame.function` puts the epilogue
-there). Besides what `FnPart.ok` checks, the body must not overwrite the frame record or the
-saved registers' slots (`Geometry.recordFromE`, `saveSlots`), which the row says hold the
-caller's values and the epilogue reloads; and every call must enter a valid callee, at a
-function's entry: for a direct `bl` to a name defined outside the function, and for every `blr`
-and TLS descriptor call (`BLR_tlsdesc`), whose target is a register. These are semantic
-obligations of the body, stated in milestone 17, step 17.5's contracts. (`FnPart.ok` refuses a
-`bl` to a label of this function other than its entry, and one whose target is not exactly a
-label.) -/
-inductive FnPart where
-  | code (f : Fragment)
-  | earlyReturn
-  /-- A code part whose register branches `br` reach the labels `targets`, each a `.L` label
-  defined in the body (a jump table's dispatch, `Jump.tablePart`); its other directives are
-  checked as a code part's. -/
-  | dispatch (f : Fragment) (targets : List Kraken.Label)
+What `Frame.function` (`AArch64Asm.Frame.Function`) checks of each directive of a body's code
+parts. -/
+
+/-- **A frame's dynamic-area context**, computed once per frame (`DynCtx.of`): the frame, its
+geometry, its slots as an array (constant-time lookup) and its layout check. The builders
+`Frame.dynAlloc`, `alloca`, `mark` and `release` (`AArch64Asm.Frame.Dynamic`) are the `…In`
+builders at `DynCtx.of cfg`; `FnPart.ok` builds one context per body, so checking `P` dynamic
+parts of a frame of `S` slots walks the slots once, not once per part. -/
+structure DynCtx where
+  cfg : FrameConfig
+  g : Geometry
+  slots : Array VerifiedAsm.Frame.SlotSpec
+  layout : Except String Unit
+
+/-- The context of `cfg`: `geometry cfg`, the slots and `cfg.checkLayout`, each computed once. -/
+def DynCtx.of (cfg : FrameConfig) : DynCtx :=
+  { cfg, g := geometry cfg, slots := cfg.slots.toArray, layout := cfg.checkLayout }
+
+/-- Slot `i` of the context's frame (`slotAt`, from the array). -/
+def DynCtx.slot (d : DynCtx) (i : Nat) : VerifiedAsm.Frame.SlotSpec :=
+  d.slots[i]?.getD { size := 0 }
+
+@[simp] theorem DynCtx.of_cfg (cfg : FrameConfig) : (DynCtx.of cfg).cfg = cfg := rfl
+@[simp] theorem DynCtx.of_g (cfg : FrameConfig) : (DynCtx.of cfg).g = geometry cfg := rfl
+@[simp] theorem DynCtx.of_layout (cfg : FrameConfig) :
+    (DynCtx.of cfg).layout = cfg.checkLayout := rfl
+@[simp] theorem DynCtx.of_size (cfg : FrameConfig) :
+    (DynCtx.of cfg).slots.size = cfg.slots.length := List.size_toArray
+@[simp] theorem DynCtx.of_slot (cfg : FrameConfig) (i : Nat) :
+    (DynCtx.of cfg).slot i = VerifiedAsm.Frame.slotAt cfg.slots i := by
+  simp [DynCtx.slot, DynCtx.of, VerifiedAsm.Frame.slotAt]
 
 namespace FnPart
-
-/-- The labels a part defines. -/
-def labels : FnPart → List Kraken.Label
-  | .code f | .dispatch f _ => f.prog.filterMap fun | .label l => some l | _ => none
-  | .earlyReturn => []
-
-/-- The labels the body's `br`s may reach: the declared targets of its `dispatch` parts. -/
-def brTargets : List FnPart → List Kraken.Label
-  | [] => []
-  | .dispatch _ ts :: ps => ts ++ brTargets ps
-  | _ :: ps => brTargets ps
 
 /-- The direct branch target of an instruction (`b`, `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`),
 if it is one. -/
@@ -816,26 +951,36 @@ def keeps (g : Geometry) : List (XReg × String) :=
   rowRegs.filter fun (r, _) => !may.contains r
 
 /-- What the checks of a body read: the configuration's `leaf`, the registers the body must
-leave as they are (`keeps`), the function's entry symbol, and the labels the body defines. -/
+leave as they are (`keeps`), the function's entry symbol, the labels the body defines that its
+branches may target (`defs`: the code parts'), the frame's dynamic-area context (`DynCtx`: a
+dynamic-area part's fragment must be the one its builder makes for it), and how many times each
+label of the
+dynamic-area parts is defined (`dynCount`: each must be defined once, and none may be a branch's
+or a call's target). -/
 structure Ctx where
   leaf : Bool
   keep : List (XReg × String)
   entry : Kraken.Label
   defs : Std.HashSet Kraken.Label
+  dyn : Frame.DynCtx
+  dynCount : Std.HashMap Kraken.Label Nat
 
 /-- Why a direct call `bl t` breaks the body's obligations: its target must be exactly a label
 (no addend, literal or `.`-relative displacement), and not one this function defines, except
 its own entry `cx.entry` (a recursive call enters the function at its prologue, as any caller
-does), nor a prologue's probe loop label (`probePrefix`). A call to a label of the body would
-run the body's code as a callee's, with the frame's `sp`, CFA and epilogue for a frame already
-set up. -/
+does), nor a prologue's probe loop label (`probePrefix`), nor a label of a dynamic-area part
+(`cx.dynCount`). A call to a label of the body would run the body's code as a callee's, with
+the frame's `sp`, CFA and epilogue for a frame already set up; one into a dynamic-area part
+would also enter it past its checks. -/
 def callProblem (cx : Ctx) (d : Kraken.AArch64.Directive) : Kraken.AArch64.ConstExpr →
     Option String
   | .label l =>
     if l == cx.entry then none
     else if isProbeName l then
       some s!"a call to {l}, a prologue's probe loop label: {Print.directive d}"
-    else if cx.defs.contains l then
+    else if isOkName l then
+      some s!"a call to {l}, a stack protector check's label: {Print.directive d}"
+    else if cx.defs.contains l || cx.dynCount.contains l then
       some s!"a call to {l}, a label of the function's body: {Print.directive d}"
     else none
   | _ => some s!"a call whose target is not exactly a label: {Print.directive d}"
@@ -858,6 +1003,9 @@ def directiveProblem (cx : Ctx) (br : Bool := false) : Kraken.AArch64.Directive 
     if isProbeName l then
       some s!"a definition of {l}: the prefix {probePrefix} is reserved for the prologue's probe \
         loop"
+    else if isOkName l then
+      some s!"a definition of {l}: the prefix {okPrefix} is reserved for the stack \
+        protector's checks"
     else none
   | d@(.instr i) =>
     let w := Writes.ofInstr i
@@ -874,68 +1022,7 @@ def directiveProblem (cx : Ctx) (br : Bool := false) : Kraken.AArch64.Directive 
       | some _ =>
         some s!"a branch whose target is not exactly a label of the body: {Print.directive d}"
 
-/-- The first problem of a part, if any: a directive's (`directiveProblem`), or CFI. A code part
-carries no CFI directive: the frame code's rows are the whole function's, so the row at every
-`earlyReturn` and at the final epilogue is the body's row `Geometry` predicts, which the
-generated epilogue starts from. (Body CFI that changed the row, such as
-`.cfi_def_cfa_register 29` after copying `sp` to `x29` in a frame without a frame pointer, would
-leave the epilogue's rules wrong: its reload of `x29` would then move the CFA.) -/
-def problem? (cx : Ctx) : FnPart → Option String
-  | .code f => match f.prog.findSome? (directiveProblem cx), f.cfi with
-    | some e, _ => some e
-    | none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
-    | none, [] => none
-  | .earlyReturn => none
-  | .dispatch f ts =>
-    if ts.isEmpty then some "a dispatch part with no targets"
-    else match ts.findSome? (targetProblem cx "a dispatch target"),
-        f.prog.findSome? (directiveProblem cx (br := true)), f.cfi with
-    | some e, _, _ | none, some e, _ => some e
-    | none, none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
-    | none, none, [] => none
-
-/-- The labels a body defines. -/
-def bodyLabels (parts : List FnPart) : Std.HashSet Kraken.Label :=
-  parts.foldl (fun s p => p.labels.foldl (·.insert ·) s) {}
-
-/-- The context of a body `parts` of the function `entry` in a frame `cfg`. -/
-def Ctx.of (cfg : FrameConfig) (entry : Kraken.Label) (parts : List FnPart) : Ctx :=
-  { leaf := cfg.leaf, keep := keeps (geometry cfg), entry, defs := bodyLabels parts }
-
-/-- **The body's syntactic obligations** (section 2 of the milestone-17 plan, and the unwind
-row) of the function `entry`: no part of `parts` has a problem (`problem?`) in the context
-`Ctx.of cfg entry parts` (the labels of all of `parts` as the branch targets, `keeps (geometry
-cfg)` as the registers to keep). -/
-def ok (cfg : FrameConfig) (entry : Kraken.Label) (parts : List FnPart) : Bool :=
-  let cx := Ctx.of cfg entry parts
-  parts.all fun p => (p.problem? cx).isNone
-
 end FnPart
-
-/-- A whole function as program items: `name:`, `.cfi_startproc`, the prologue, the body (each
-`earlyReturn` replaced by `epilogue c (last := false)`), the final epilogue and `ret`,
-`.cfi_endproc`. The configuration must pass `FrameConfig.check`, and the body its control-flow
-obligations (`FnPart.ok`). -/
-def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
-    Except String (List Item) := do
-  let _ ← cfg.checked
-  -- One geometry, and one early epilogue, for the whole function; the parts are flattened
-  -- into items in one pass.
-  let g := geometry cfg
-  let cx : FnPart.Ctx :=
-    { leaf := cfg.leaf, keep := FnPart.keeps g, entry := name, defs := FnPart.bodyLabels parts }
-  for p in parts do
-    if let some e := p.problem? cx then throw s!"Frame.function {name}: {e}"
-  if isProbeName name then
-    throw s!"Frame.function {name}: the prefix {probePrefix} is reserved for the prologue's \
-      probe loop"
-  let early := (g.epilogueFrag (last := false)).items
-  let body := parts.foldl (init := (#[] : Array Item)) fun acc p => match p with
-    | .code f | .dispatch f _ => f.items.foldl Array.push acc
-    | .earlyReturn => early.foldl Array.push acc
-  return [Item.kraken (A := aarch64) (.label name), .cfi .startproc] ++
-    (g.enter (probeLabel name)).items ++
-    body.toList ++ g.epilogueFrag.items ++ [.cfi .endproc]
 
 end Frame
 

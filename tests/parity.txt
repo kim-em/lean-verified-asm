@@ -96,18 +96,22 @@ type (c : Frame.CheckedFrameConfig) (last : Bool := Bool.true) : Fragment
 
 == Frame.FnPart
 x86_64   X86Asm.Frame.Code
-aarch64  AArch64Asm.Frame.Code
-differs: AArch64's body also takes a `br` dispatch with its declared in-body targets (`dispatch`, a jump table, milestone 19); x86-64's frame bodies have no `br` check
+aarch64  AArch64Asm.Frame.Function
+differs: AArch64's body also takes a `br` dispatch with its declared in-body targets (`dispatch`, a jump table, milestone 19); x86-64's frame bodies have no `br` check. AArch64's dynamic area is placed by its own parts (`dynAlloc`, `alloca`, `mark`, `release`, milestone 21), each carrying a checked fragment; x86-64's dynamic frames place theirs in `code`
 type : Type
 ctor@x86_64 code (f : Fragment) : Frame.FnPart
 ctor@x86_64 earlyReturn : Frame.FnPart
 ctor@aarch64 code (f : Fragment) : Frame.FnPart
 ctor@aarch64 earlyReturn : Frame.FnPart
 ctor@aarch64 dispatch (f : Fragment) (targets : List Kraken.Label) : Frame.FnPart
+ctor@aarch64 dynAlloc (size : Frame.DynSize) (dst : Kraken.XReg) (lbl : String) (log2Align : Nat) (f : Fragment) : Frame.FnPart
+ctor@aarch64 alloca (size : Frame.DynSize) (dst : Kraken.XReg) (lbl : String) (log2Align : Nat) (f : Fragment) : Frame.FnPart
+ctor@aarch64 mark (slot : Nat) (f : Fragment) : Frame.FnPart
+ctor@aarch64 release (slot : Nat) (lbl : String) (f : Fragment) : Frame.FnPart
 
 == Frame.function
 x86_64   X86Asm.Frame.Code
-aarch64  AArch64Asm.Frame.Code
+aarch64  AArch64Asm.Frame.Function
 type (cfg : Frame.FrameConfig) (name : String) (parts : List Frame.FnPart) : Except String (List Item)
 
 == Frame.functionWith
@@ -122,7 +126,7 @@ type : Type
 ctor mk (endbr : Bool) (codeModel : VerifiedAsm.CodeModel) (failLabel : Option Kraken.Label) : Frame.FnOptions
 
 == Frame.FnPart.ok
-aarch64  AArch64Asm.Frame.Code
+aarch64  AArch64Asm.Frame.Function
 only aarch64: the body's control-flow obligations, which AArch64's `Frame.function` checks; x86-64 gets no new control-flow checks in milestone 17
 type (cfg : Frame.FrameConfig) (entry : Kraken.Label) (parts : List Frame.FnPart) : Bool
 
@@ -162,7 +166,7 @@ type (c : Frame.CheckedFrameConfig) : Prop
 
 == Frame.FunctionContract
 aarch64  AArch64Asm.Frame.Spec
-only aarch64: stated in milestone 17, proved in milestone 19 for every configuration and every body by `Frame.function_correct` (see `Frame.EnterContract`)
+only aarch64: stated in milestone 17, proved in milestone 19 for every configuration and every body by `Frame.function_correct` (see `Frame.EnterContract`); restricted to frames without a stack protector in milestone 21, whose protected functions have the two-outcome `Frame.function_correct_sp`
 type (c : Frame.CheckedFrameConfig) (parts : List Frame.FnPart) : Prop
 
 == Frame.CallRule
@@ -172,7 +176,7 @@ type (cfg : Frame.FrameConfig) : Prop
 
 == Frame.FunctionContractP
 aarch64  AArch64Asm.Frame.Trace
-only aarch64: `Frame.FunctionContract` over raw runs (a guarantee: safety at every prefix, liveness under the rely `FinFail`, with the activation's trace decomposition), stated and proved in milestone 20 for every configuration and every body by `Frame.functionP_correct`; x86-64 has no raw-run frame contract
+only aarch64: `Frame.FunctionContract` over raw runs (a guarantee: safety at every prefix, liveness under the rely `FinFail`, with the activation's trace decomposition), stated and proved in milestone 20 for every configuration and every body by `Frame.functionP_correct` (frames without a stack protector, as `Frame.FunctionContract`); x86-64 has no raw-run frame contract
 type (c : Frame.CheckedFrameConfig) (parts : List Frame.FnPart) : Prop
 
 == Frame.CallRuleP

@@ -454,7 +454,7 @@ def FnSegments (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout
 
 /-- **The function's trace-level contract** (proved for every frame and body:
 `functionP_correct`, in `AArch64Asm.Frame.Proof.FunctionP`): `FunctionContract`, over raw runs.
-The premises are `FunctionContract`'s, with
+The premises are `FunctionContract`'s (an unprotected frame among them), with
 * **`ReturnsOnce`** (`ReturnsOnce.of_frame` discharges it from the code's addresses);
 * **the body premise** a raw-run guarantee from every body start in `FrameInv` with the
   arguments, to its first exit with `sp = B` (`atExit`) **or the activation's return**
@@ -487,6 +487,7 @@ def FunctionContractP (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
     let I := BodyInvP c.cfg ra t X inBody own ValidEntry targets
     let bodyStop : MachineState → Prop := fun st => atExit st ∨ Returned ra E st
+    c.cfg.stackProtector = false →
     (∃ items, Frame.function c.cfg name parts = .ok items) →
     LinkedAs (fnProg c name parts) fl →
     (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →
@@ -538,6 +539,7 @@ def FunctionContractPK (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
     let I := BodyInvP c.cfg ra t X inBody own ValidEntry targets
     let bodyStop : MachineState → Prop := fun st => atExit st ∨ Returned ra E st
+    c.cfg.stackProtector = false →
     (∃ items, Frame.function c.cfg name parts = .ok items) →
     LinkedAs (fnProg c name parts) fl →
     (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →

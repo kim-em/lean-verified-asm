@@ -5,7 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 import AArch64Asm.Builtin.Spec
 import AArch64Asm.Select.Spec
 import AArch64Asm.Const.MovImm
-import AArch64Asm.Frame.Code
+import AArch64Asm.Frame.Function
 import AArch64Asm.Interface
 
 /-!

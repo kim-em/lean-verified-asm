@@ -8,7 +8,7 @@ public import AArch64Asm.Step
 public import AArch64Asm.Result
 public import AArch64Asm.Aligned
 public import AArch64Asm.Link.Lowering
-public import AArch64Asm.Frame.Code
+public import AArch64Asm.Frame.Function
 public import AArch64Asm.Program.LandingPads
 public import AArch64Asm.Jump.Code
 public import AArch64Asm.Feasibility.JumpTable

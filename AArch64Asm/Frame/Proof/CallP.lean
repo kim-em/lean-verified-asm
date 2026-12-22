@@ -246,10 +246,16 @@ theorem callSeq_chain (M : LinkModel) (cm : CodeModel) (nullable : Bool)
 
 /-! ## The call rule -/
 
-/-- **The call rule, at trace level** (`CallRuleP`, stated in `AArch64Asm.Frame.Trace`), for every
-frame with a record. As in `callRule_correct`, `null sym = nullable`, `M.addrValue null sym` and
-the `M.Call26At` half of the direct-path premise are requirements of the contract that running
-the linked sequence does not need.
+/-- **The call rule's run, at trace level**, for any frame: `callRuleP_correct`'s proof with the
+frame abstracted. From the call-site state `s` (aligned, at the call site's `C`, its memory
+`CallReady` over some rest), with the routing's invariant `Ir` (at the call sequence's own
+states, the skipped call's continuation and, from the callee's invariant `CI`, its entry; the
+veneer avoiding `Halt` and the states without it), the callee's guarantee from each entry the
+routing reaches (invariant `CI`, postcondition `Q`), its segments' invariant `Kc` (from `CI`),
+and the return's facts from `CI` and `Q` (`K`, the frame `F` back and `Mres`): the
+continuation premise's guarantee and the call's trace, with the routing's segments in `Ir` and
+the callee's in `Kc`. `callRuleP_correct` (`CallRuleP`) and `callRuleP_dyn_correct`
+(`CallRulePD`) are this with their frames' invariants.
 
 The run is the call sequence's chain of determined steps (`callSeq_chain`, `Guarantee.chain_then`),
 then from its end the routing's guarded derivation (the veneer's on the direct path; none on the
@@ -258,64 +264,80 @@ GOT path, whose `blr` or `cbz` ends at the routing's end), cut at its first fina
 continuation (skipped) or the callee's guarantee sequenced at its first `Halt` with the
 continuation (`Guarantee.seq`). The call's trace decomposition (`CallTrace`) is the same cuts on
 traces: `Reach.chain`, `Reach.split_always_src`, `Reach.split`. -/
-theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallRuleP cfg := by
-  intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra t Stop Own K
-    Pre Mres Jk Qk U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach Keep Back Seq n
-    seqEnd Routed _ hlen hPre hK hKskip h4 _hnull _hval halign hne hStop hbr hgot hcallee hcont
-    s hs
-  have hF := hPre s hs
-  have hsa := hF.sp_aligned
-  have hmem : s.dmem =⋆ LinkModel.CallReady acc slot a
-      (Fr ⋆ g.BodyArea E S ⋆ Reserve e B ⋆ R₀) :=
-    callReady_frame hF.2.2.2.2.2.2
-  have hcells : ∀ u : MachineData, u.dmem = s.dmem → UnwindCells cfg ra t u :=
-    fun u hu => unwindCells_of_dmem hF.unwindCells hu
-  -- The routing's invariant (`CallSegInv` without the alignment).
-  let Ir : MachineState → Prop := fun u =>
-    UnwindCells cfg ra t u.data ∧ K u ∧ CallStaysOut Own cm nullable P a slot ret B s u
+theorem callRuleP_run (M : LinkModel) (cm : CodeModel) (nullable : Bool)
+    (sym skip : Kraken.Label) (off : Int64) (before rest : Code)
+    [WellFormedLayout (callUnit before cm nullable sym skip off rest)] (a slot : Int64)
+    (C : BitVec 64) (Stop K Ir Kc CI : MachineState → Prop) (Pv F : MachineData → Prop)
+    (Mres : MachineData → MachineData → Prop) (Q : MachineState → MachineState → Prop)
+    (Jk Qk : MachineData → MachineState → MachineState → MachineState → Prop) (s : MachineData) :
+    let U := callUnit before cm nullable sym skip off rest
+    let X := Executable.withResolver U.toExecutable M.resolver
+    let P := U.toExecutable.addrOf before.length
+    let ret := P + callBytes cm nullable
+    let acc := CodeModel.callAccess cm nullable
+    let skipped := nullable = true ∧ a = 0
+    let Halt : MachineState → Prop := fun st => Returned ret C st ∨ Stop st
+    let Reach : MachineData → MachineData → Prop := fun s t' =>
+      acc = .gotCall → t'.regs.X16 = a.toUInt64 ∧ t'.regs.X17 = s.regs.X17 ∧ t'.status = s.status
+    let Back := CallBack skipped K ret C Mres F
+    let Seq := CallSeqState cm nullable P a slot
+    let n := callSeqLen nullable a
+    let seqEnd := fun s => callChain nullable P a slot ret off s n
+    let Routed := fun s => CallRouted X Stop (Seq s) n (seqEnd s) (CallEntry skipped a ret Reach s)
+      ⟨s, P⟩
+    A64Layout U → (¬skipped → a.toBitVec.toNat % 4 = 0) → (¬skipped → a ≠ ret) →
+    (acc = .gotCall → M.got sym = some slot) →
+    (∀ u, CallSeqState cm nullable P a slot s u → ¬Stop u) →
+    (acc = .branch → AlignedVeneerAvoiding X (P + off) a (fun st => Halt st ∨ ¬Ir st) Pv) →
+    (acc = .branch → Pv { s with regs := s.regs.setXReg .X30 ret.toUInt64 }) →
+    SpAligned s → (∃ Rest, s.dmem =⋆ LinkModel.CallReady acc slot a Rest) →
+    (∀ u, CallSeqState cm nullable P a slot s u → Ir u) →
+    (skipped → Ir (skipState s ret)) → (skipped → K (skipState s ret)) →
+    (¬skipped → ∀ en, Routed s en →
+      Guarantee machine X Halt (fun u => CI u ∧ SpAligned u.data)
+        (fun st => Returned ret C st ∧ SpAligned st.data ∧ Q en st) en) →
+    (∀ u, CI u → Ir u) → (∀ u, CI u → Kc u) →
+    (¬skipped → ∀ en st, Routed s en → CI st → Returned ret C st → SpAligned st.data →
+      Q en st → K st ∧ F st.data ∧ Mres en.data st.data) →
+    (∀ en, Routed s en → ∀ m, Back en m → Guarantee machine X Stop (Jk s en m) (Qk s en m) m) →
+    Guarantee machine X Stop
+        (fun u => ((SpAligned u.data ∧ Ir u) ∧ ¬Halt u) ∨
+          (¬skipped ∧ (SpAligned u.data ∧ Kc u) ∧ ¬Halt u) ∨
+          ∃ en m, Routed s en ∧ Back en m ∧ Jk s en m u)
+        (fun st => ∃ en m, Routed s en ∧ Back en m ∧ Qk s en m st)
+        ⟨s, P⟩ ∧
+      CallTrace X Stop skipped (Seq s) n (seqEnd s) (fun u => SpAligned u.data ∧ Ir u)
+        (fun u => SpAligned u.data ∧ Kc u) (CallEntry skipped a ret Reach s) Back (Jk s) Halt
+        ⟨s, P⟩ := by
+  intro U X P ret acc skipped Halt Reach Back Seq n seqEnd Routed h4 halign hne hgot hStop hbr hPv
+    hsa hmem hIrSeq hIrSkip hKskip hG hCIr hCKc hBack hcont
+  obtain ⟨Rest, hmem⟩ := hmem
   -- A routed entry of a taken call is a `Called` one, with `Reach`.
   have hcalled_of : ¬skipped → ∀ m, Routed s m → Called a ret s m ∧ Reach s m.data :=
     fun hsk _ ⟨_, _, _, _, _, _, _, hE⟩ => hE.2 hsk
-  -- The callee's guarantee from an entry the routing reaches.
-  have hG : ¬skipped → ∀ m : MachineState, Routed s m →
-      Guarantee machine X Halt (fun u => Keep u ∧ StaysOut Own ret B u ∧ SpAligned u.data)
-        (fun st => Returned ret B st ∧ SpAligned st.data ∧
-          AAPCS64.RetArgs e args (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R') ret m.data st.data ∧
-          Mres m.data st.data) m := by
-    intro hsk m hro
-    have hcall := (hcalled_of hsk m hro).1
-    exact hcallee hsk s hs m hro (FrameInvS.callArgs hlen hF hcall.2.2.2 hcall.2.2.1)
   -- The callee's routed entry is in the routing's invariant, and not a `Halt` state: not the
   -- return (`a ≠ ret`), so not a stop of the callee's guarantee either.
   have hentry : ¬skipped → ∀ m : MachineState, Routed s m → Ir m ∧ ¬Halt m := by
     intro hsk m hro
     have h0 := (hG hsk m hro).safe.inv [] m .refl
-    refine ⟨⟨h0.1.1, h0.1.2, fun hsp hown => .inl (h0.2.1 hsp hown)⟩, fun hh => ?_⟩
-    have hr : Returned ret B m := by
+    refine ⟨hCIr m h0.1, fun hh => ?_⟩
+    have hr : Returned ret C m := by
       rcases hh with hh | hh
       · exact hh
       · exact ((hG hsk m hro).safe.post [] m .refl (.inr hh)).1
     exact Called.not_returned (hne hsk) (hcalled_of hsk m hro).1 hr
-  -- The skipped call's continuation is in the routing's invariant.
-  have hIrSkip : skipped → Ir (skipState s ret) := fun hsk =>
-    ⟨hcells _ rfl, hKskip hsk s hs, fun _ _ => .inl ⟨rfl, by
-      show (s.regs.setXReg .X16 0).SP.toBitVec = B
-      rw [SP_setXReg]
-      exact hF.2.2.1⟩⟩
   -- A return of the callee entered at `m` is a state the call returns to from `m` (a fact about
   -- `Back`, used only at routed entries).
-  have hback : ¬skipped → ∀ m : MachineState, Called a ret s m → Reach s m.data →
-      ∀ st, Keep st → Returned ret B st → SpAligned st.data →
-        AAPCS64.RetArgs e args (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R') ret m.data st.data →
-        Mres m.data st.data → Back m st := by
-    intro hsk m hcall _ st hk hr hsa' hra hmres
-    exact ⟨hk.2, fun h => absurd h hsk, fun _ => ⟨hr, hsa',
-      FrameInvS.of_retArgs hrec hlen hF hcall.2.2.2 hra, hmres⟩⟩
+  have hback : ¬skipped → ∀ m : MachineState, Routed s m →
+      ∀ st, CI st → Returned ret C st → SpAligned st.data → Q m st → Back m st := by
+    intro hsk m hro st hk hr hsa' hq
+    obtain ⟨hK, hF, hmres⟩ := hBack hsk m st hro hk hr hsa' hq
+    exact ⟨hK, fun h => absurd h hsk, fun _ => ⟨hr, hsa', hF, hmres⟩⟩
   -- The call sequence's own states are the routing's, not `Halt` states.
   have hseq : ∀ u, Seq s u → (SpAligned u.data ∧ Ir u) ∧ ¬Halt u := by
     intro u hu
     have hk := hu.keeps
-    refine ⟨⟨?_, hcells _ hk.1.dmem, hK s hs u hu, fun _ _ => .inr hu⟩, fun hh => ?_⟩
+    refine ⟨⟨?_, hIrSeq u hu⟩, fun hh => ?_⟩
     · show u.data.regs.SP.toBitVec.toNat % 16 = 0
       rw [hk.1.sp]
       exact hsa
@@ -323,13 +345,12 @@ theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallR
       · have hm := hk.2.2
         rw [hh.1] at hm
         exact Frame.ret_not_mem_callAddrs cm nullable P hm
-      · exact hStop s hs u hu hh
+      · exact hStop u hu hh
   -- The call sequence, a chain of determined steps.
   let c := callChain nullable P a slot ret off s
-  have hch := callSeq_chain M cm nullable sym skip off before rest a slot
-    (Fr ⋆ g.BodyArea E S ⋆ Reserve e B ⋆ R₀) s h4 hgot hmem
+  have hch := callSeq_chain M cm nullable sym skip off before rest a slot Rest s h4 hgot hmem
   have hc : ∀ i < n, ¬Stop (c i) ∧ machine.step X (c i) (· = c (i + 1)) :=
-    fun i hi => ⟨hStop s hs _ (hch i hi).2, (hch i hi).1⟩
+    fun i hi => ⟨hStop _ (hch i hi).2, (hch i hi).1⟩
   have hcseq : ∀ p : MachineState × List Bool, (∃ i < n, p.1 = c i) → Seq s p.1 :=
     fun _ ⟨i, hi, he⟩ => he ▸ (hch i hi).2
   -- The routing's end.
@@ -380,17 +401,11 @@ theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallR
         simp only [getXReg_setXReg_self]; rfl
       have hreach : ∀ st : MachineState, Reach s st.data := fun _ h => by
         simp [acc, CodeModel.callAccess] at h
-      have hV := ((hbr rfl).2.mono fun st h => by
+      have hV := ((hbr rfl).mono fun st h => by
         rcases h with h | h
         · exact .inl h
-        · have h : ¬Ir st := fun hi => h (.inl hi)
-          by_cases hc : UnwindCells cfg ra t st.data
-          · by_cases hk : K st
-            · refine .inr (.inr (Classical.byContradiction fun hn => h ⟨hc, hk, fun hsp hown => ?_⟩))
-              exact absurd ⟨hsp, hown⟩ hn
-            · exact .inr (.inl fun h => hk h.2)
-          · exact .inr (.inl fun h => hc h.1)).always (I := fun u => Ir u ∨ Fin u) (Halt := Halt)
-            ⟨s, hs, rfl⟩ hs1
+        · exact .inr fun hi => h (.inl hi)).always (I := fun u => Ir u ∨ Fin u) (Halt := Halt)
+            (hPv rfl) hs1
         fun st hpc hk' hsa' => .inr ⟨hsa', by
           rw [ite_eq_right hsk]
           exact ⟨hcalled st hpc hk', hreach st⟩⟩
@@ -445,7 +460,7 @@ theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallR
   have hG' : ∀ st P, (¬Fin st ∧ gstepUntil alignedMachine SpAligned X Halt st P) →
       ¬Halt st ∧ ¬Fin st := fun _ _ h => ⟨h.2.1, h.1⟩
   -- A routing state before its end is in the routing's invariant.
-  have hseg : ∀ p, Iv p → ¬Fin p → CallSegInv cfg ra t K Own cm nullable P a slot ret B s p :=
+  have hseg : ∀ p, Iv p → ¬Fin p → SpAligned p.data ∧ Ir p :=
     fun _ h hn => ⟨h.1.1, h.1.2.resolve_right hn⟩
   -- An entry the routing reaches, after the call sequence, is a routed one.
   have hnent : ∀ p : MachineState, SpAligned p.data → ¬Fin p →
@@ -460,31 +475,30 @@ theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallR
   have hk : ∀ tr m, VerifiedAsm.Reach machine X Stop (c n) tr m →
       (∀ p ∈ tr, Iv p.1 ∧ ¬Halt p.1 ∧ ¬Fin p.1) → Iv m → Fin m →
       Guarantee machine X Stop
-        (fun u => Routed s m ∧ ((¬skipped ∧ CalleeSegInv cfg ra t K Own ret B u ∧ ¬Halt u) ∨
+        (fun u => Routed s m ∧ ((¬skipped ∧ (SpAligned u.data ∧ Kc u) ∧ ¬Halt u) ∨
           ∃ m', Back m m' ∧ Jk s m m' u))
         (fun u => Routed s m ∧ ∃ m', Back m m' ∧ Qk s m m' u) m := by
     intro tr m hr hsrc hIm hFm
     have hro := hrouted tr m hr hsrc hFm
     have hce := hend m hFm
     by_cases hsk : skipped
-    · have hb : Back m m := ⟨by rw [hce.1 hsk]; exact (hIrSkip hsk).2.1, fun _ => rfl,
+    · have hb : Back m m := ⟨by rw [hce.1 hsk]; exact hKskip hsk, fun _ => rfl,
         fun h => absurd hsk h⟩
-      exact (hcont s hs m hro m hb).weaken (fun _ h => ⟨hro, .inr ⟨m, hb, h⟩⟩)
+      exact (hcont m hro m hb).weaken (fun _ h => ⟨hro, .inr ⟨m, hb, h⟩⟩)
         (fun _ _ h => ⟨hro, m, hb, h⟩)
-    · obtain ⟨hcall, hreach⟩ := hce.2 hsk
-      have h2 := Guarantee.seq (S₂ := Stop) (hG hsk m hro).withPost
+    · have h2 := Guarantee.seq (S₂ := Stop) (hG hsk m hro).withPost
         (J := fun m' u => Back m m' ∧ Jk s m m' u) (Q₂ := fun m' u => Back m m' ∧ Qk s m m' u)
         (fun m' _ hI hQ => by
-          have hb := hback hsk m hcall hreach m' hI.1.1 hQ.1 hQ.2.1 hQ.2.2.1 hQ.2.2.2
-          exact (hcont s hs m hro m' hb).weaken (fun _ h => ⟨hb, h⟩) (fun _ _ h => ⟨hb, h⟩))
+          have hb := hback hsk m hro m' hI.1.1 hQ.1 hQ.2.1 hQ.2.2
+          exact (hcont m hro m' hb).weaken (fun _ h => ⟨hb, h⟩) (fun _ _ h => ⟨hb, h⟩))
         (fun _ _ hh hs => hh (.inr hs))
       refine h2.weaken (fun u h => ⟨hro, ?_⟩) (fun _ _ ⟨m', _, _, h⟩ => ⟨hro, m', h⟩)
       rcases h with ⟨hI, hQ⟩ | ⟨m', _, _, h⟩
       · by_cases hh : Halt u
         · have hQ := hQ hh
-          have hb := hback hsk m hcall hreach u hI.1 hQ.1 hQ.2.1 hQ.2.2.1 hQ.2.2.2
-          exact .inr ⟨u, hb, (hcont s hs m hro u hb).safe.inv [] u .refl⟩
-        · exact .inl ⟨hsk, ⟨hI.2.2, hI.1.1, hI.1.2, hI.2.1⟩, hh⟩
+          have hb := hback hsk m hro u hI.1 hQ.1 hQ.2.1 hQ.2.2
+          exact .inr ⟨u, hb, (hcont m hro u hb).safe.inv [] u .refl⟩
+        · exact .inl ⟨hsk, ⟨hI.2, hCKc u hI.1⟩, hh⟩
       · exact .inr ⟨m', h⟩
   have hmain := Guarantee.chain_then hc
     (Guarantee.always_then_reach (M := machine) (e := X) (stop := Stop) hT' hG' hD hk)
@@ -507,7 +521,7 @@ theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallR
       have hu := hseq _ (hch _ hlt).2
       exact .inl ⟨hlt, fun p hp => ⟨hcseq p (hsrc p hp), hseq _ (hcseq p (hsrc p hp))⟩,
         (hch _ hlt).2, hu.1, hu.2⟩
-    have hsrcS' : ∀ p ∈ trS, Seq s p.1 ∧ CallSegInv cfg ra t K Own cm nullable P a slot ret B s p.1 ∧
+    have hsrcS' : ∀ p ∈ trS, Seq s p.1 ∧ (SpAligned p.1.data ∧ Ir p.1) ∧
         ¬Halt p.1 := fun p hp => ⟨hcseq p (hsrcS p hp), hseq _ (hcseq p (hsrcS p hp))⟩
     -- After the call sequence: the routing strictly before its end, or to its first end.
     have hsplit : ((∀ p ∈ trR, Iv p.1 ∧ ¬Halt p.1 ∧ ¬Fin p.1) ∧ Iv u ∧ ¬Fin u) ∨
@@ -548,20 +562,20 @@ theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallR
     -- The continuation's states, from a state the call returns to.
     have hcont' : ∀ m', Back m m' → ∀ tr' u', VerifiedAsm.Reach machine X Stop m' tr' u' →
         (∀ p ∈ tr', Jk s m m' p.1) ∧ Jk s m m' u' := fun m' hb tr' u' h => by
-      refine ⟨fun p hp => ?_, (hcont s hs m hro m' hb).safe.inv _ _ h⟩
+      refine ⟨fun p hp => ?_, (hcont m hro m' hb).safe.inv _ _ h⟩
       obtain ⟨_, hr', -⟩ := h.mem_src p hp
-      exact (hcont s hs m hro m' hb).safe.inv _ _ hr'
+      exact (hcont m hro m' hb).safe.inv _ _ hr'
     by_cases hsk : skipped
-    · have hb : Back m m := ⟨hIrm.2.1, fun _ => rfl, fun h => absurd hsk h⟩
+    · have hb : Back m m := ⟨by rw [hce.1 hsk]; exact hKskip hsk, fun _ => rfl,
+        fun h => absurd hsk h⟩
       exact .inl ⟨hsk, hb, h₂, hcont' m hb _ _ h₂⟩
-    · obtain ⟨hcall, hreach⟩ := hce.2 hsk
-      have hGm := hG hsk m hro
+    · have hGm := hG hsk m hro
       have hcal : ∀ tr' u', VerifiedAsm.Reach machine X Halt m tr' u' →
-          CalleeSegInv cfg ra t K Own ret B u' := fun tr' u' h => by
+          SpAligned u'.data ∧ Kc u' := fun tr' u' h => by
         have hI := hGm.safe.inv tr' u' h
-        exact ⟨hI.2.2, hI.1.1, hI.1.2, hI.2.1⟩
+        exact ⟨hI.2, hCKc u' hI.1⟩
       have hcsrc : ∀ tr' u', VerifiedAsm.Reach machine X Halt m tr' u' →
-          ∀ p ∈ tr', CalleeSegInv cfg ra t K Own ret B p.1 ∧ ¬Halt p.1 := fun tr' u' h p hp => by
+          ∀ p ∈ tr', (SpAligned p.1.data ∧ Kc p.1) ∧ ¬Halt p.1 := fun tr' u' h p hp => by
         obtain ⟨tr'', hr'', hn⟩ := h.mem_src p hp
         exact ⟨hcal _ _ hr'', hn⟩
       rcases h₂.split (S₁ := Halt) with h | ⟨tr₂', m', tr₃, rfl, h₂', hm', h₃⟩
@@ -569,15 +583,66 @@ theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallR
         · -- The prefix ends at the callee's first `Halt`.
           have hI := hGm.safe.inv _ _ h
           have hQ := hGm.safe.post _ _ h hhu
-          have hb := hback hsk m hcall hreach u hI.1 hQ.1 hQ.2.1 hQ.2.2.1 hQ.2.2.2
+          have hb := hback hsk m hro u hI.1 hQ.1 hQ.2.1 hQ.2.2
           exact .inr (.inr ⟨hsk, tr₂, u, [], (List.append_nil _).symm, h, hcsrc _ _ h,
             hcal _ _ h, hhu, hb, .refl, hcont' u hb [] u .refl⟩)
         · exact .inr (.inl ⟨hsk, h, hcsrc _ _ h, hcal _ _ h, hhu⟩)
       · have hI := hGm.safe.inv _ _ h₂'
         have hQ := hGm.safe.post _ _ h₂' hm'
-        have hb := hback hsk m hcall hreach m' hI.1 hQ.1 hQ.2.1 hQ.2.2.1 hQ.2.2.2
+        have hb := hback hsk m hro m' hI.1 hQ.1 hQ.2.1 hQ.2.2
         exact .inr (.inr ⟨hsk, tr₂', m', tr₃, rfl, h₂', hcsrc _ _ h₂', hcal _ _ h₂', hm', hb, h₃,
           hcont' m' hb _ _ h₃⟩)
+
+
+/-- **The call rule, at trace level** (`CallRuleP`, stated in `AArch64Asm.Frame.Trace`), for every
+frame with a record: `callRuleP_run` at the body's `B`, with the unwind cells, `K` and
+`CallStaysOut` as the routing's invariant (`CallSegInv`), and the callee's `CalleeAt` from the
+frame (`FrameInvS.callArgs`) and back (`FrameInvS.of_retArgs`). As in `callRule_correct`,
+`null sym = nullable`, `M.addrValue null sym` and the `M.Call26At` half of the direct-path
+premise are requirements of the contract that running the linked sequence does not need. -/
+theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallRuleP cfg := by
+  intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra t Stop Own K
+    Pre Mres Jk Qk U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach Keep Back Seq n
+    seqEnd Routed _ hlen hPre hK hKskip h4 _hnull _hval halign hne hStop hbr hgot hcallee hcont
+    s hs
+  have hF := hPre s hs
+  have hcells : ∀ u : MachineData, u.dmem = s.dmem → UnwindCells cfg ra t u :=
+    fun u hu => unwindCells_of_dmem hF.unwindCells hu
+  have hcalled_of : ¬skipped → ∀ m, Routed s m → Called a ret s m ∧ Reach s m.data :=
+    fun hsk _ ⟨_, _, _, _, _, _, _, hE⟩ => hE.2 hsk
+  refine callRuleP_run M cm nullable sym skip off before rest a slot B Stop K
+    (fun u => UnwindCells cfg ra t u.data ∧ K u ∧ CallStaysOut Own cm nullable P a slot ret B s u)
+    (fun u => UnwindCells cfg ra t u.data ∧ K u ∧ StaysOut Own ret B u)
+    (fun u => Keep u ∧ StaysOut Own ret B u)
+    (fun s' => ∃ s, Pre s ∧ s' = { s with regs := s.regs.setXReg .X30 ret.toUInt64 })
+    (FrameInvS cfg e (Owned g.out base ⋆ L') R' ra t) Mres
+    (fun en st => AAPCS64.RetArgs e args (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R') ret en.data
+      st.data ∧ Mres en.data st.data) Jk Qk s h4 halign hne hgot (hStop s hs)
+    (fun hb => (hbr hb).2.mono fun st h => by
+      rcases h with h | h
+      · exact .inl h
+      · by_cases hc : UnwindCells cfg ra t st.data
+        · by_cases hk : K st
+          · refine .inr (.inr (Classical.byContradiction fun hn => h ⟨hc, hk, fun hsp hown => ?_⟩))
+            exact absurd ⟨hsp, hown⟩ hn
+          · exact .inr (.inl fun h => hk h.2)
+        · exact .inr (.inl fun h => hc h.1))
+    (fun _ => ⟨s, hs, rfl⟩) hF.sp_aligned ⟨_, callReady_frame hF.2.2.2.2.2.2⟩
+    (fun u hu => ⟨hcells _ hu.keeps.1.dmem, hK s hs u hu, fun _ _ => .inr hu⟩)
+    (fun hsk => ⟨hcells _ rfl, hKskip hsk s hs, fun _ _ => .inl ⟨rfl, by
+      show (s.regs.setXReg .X16 0).SP.toBitVec = B
+      rw [SP_setXReg]
+      exact hF.2.2.1⟩⟩)
+    (fun hsk => hKskip hsk s hs)
+    (fun hsk m hro => by
+      have hcall := (hcalled_of hsk m hro).1
+      refine (hcallee hsk s hs m hro (FrameInvS.callArgs hlen hF hcall.2.2.2 hcall.2.2.1)).weaken
+        (fun _ h => ⟨⟨h.1, h.2.1⟩, h.2.2⟩) fun _ _ h => h)
+    (fun _ h => ⟨h.1.1, h.1.2, fun hsp hown => .inl (h.2 hsp hown)⟩)
+    (fun _ h => ⟨h.1.1, h.1.2, h.2⟩)
+    (fun hsk en st hro hk _ _ hq => ⟨hk.1.2, FrameInvS.of_retArgs hrec hlen hF
+      (hcalled_of hsk en hro).1.2.2.2 hq.1, hq.2⟩)
+    (fun en hro m hb => hcont s hs en hro m hb)
 
 /-! ## The callee's registers and the caller's own states -/
 

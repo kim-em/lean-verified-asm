@@ -119,8 +119,8 @@ theorem exitsFrom_mem (c : CheckedFrameConfig) (parts : List FnPart) : ∀ {k j 
       · exact .inl (by simp [h, Nat.add_assoc])
       · exact .inr ⟨f ++ pre, post, by simp [he], by simp [hj, Nat.add_assoc]⟩
     cases p with
-    | code f => exact step f.prog rfl h
-    | dispatch f _ => exact step f.prog rfl h
+    | code f | dispatch f _ | dynAlloc _ _ _ _ f | alloca _ _ _ _ f | mark _ f | release _ _ f =>
+      exact step f.prog rfl h
     | earlyReturn =>
       simp only [exitsFrom, List.mem_cons] at h
       rcases h with rfl | h
@@ -256,7 +256,7 @@ for every checked configuration and every body. -/
 theorem function_correct (c : CheckedFrameConfig) (parts : List FnPart) :
     FunctionContract c parts := by
   intro before fl after _ Rs e R R' ra Q d t name ValidEntry W X base B atExit inBody own targets I
-    _hok hlink _hvalid hd hQ hroom hbody hcall
+    _hsp _hok hlink _hvalid hd hQ hroom hbody hcall
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
   -- The prologue, at `before.length`.
   obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before) (p := (enter c (probeLabel name)).prog)
