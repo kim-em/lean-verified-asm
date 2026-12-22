@@ -11,7 +11,8 @@ public import AArch64Asm.Builtin.Spec
 # Select: the contracts (AArch64)
 
 For every condition code (`al` and `nv` included), both widths and any registers (no case
-analysis on any of them), at every layout, linked against any resolver:
+analysis on any of them) and at every layout, as fragment specifications of the unlinked machine
+(`machine.step`; `csel_run` is the run against any resolver):
 
 * `csel_spec`: `csel dst, a, b, cc` leaves in `dst` the low `w` bits of `a` if `cc` holds on NZCV
   before, else those of `b`, zero-extended (`Result`): a W `csel` clears bits 63:32 whichever is
@@ -43,6 +44,10 @@ abbrev gprValue (cc : CondCode) (w : RegWidth) (dst src : XReg) (s : MachineData
     BitVec w.bits :=
   cselValue cc w src dst s
 
+section
+
+variable [PACFunction]
+
 theorem csel_run (R : SymbolResolver) (cc : CondCode) (w : RegWidth) (dst a b : XReg)
     [WellFormedLayout (cselProg cc w dst a b)] (s : MachineData) :
     Step.Run R (cselProg cc w dst a b)
@@ -57,15 +62,17 @@ theorem csel_run (R : SymbolResolver) (cc : CondCode) (w : RegWidth) (dst a b : 
 
 theorem csel_spec (cc : CondCode) (w : RegWidth) (dst a b : XReg)
     [WellFormedLayout (cselProg cc w dst a b)] :
-    Kraken.FragmentSpec step1 (cselProg cc w dst a b) (fun _ => True)
+    Kraken.FragmentSpec machine.step (cselProg cc w dst a b) (fun _ => True)
       (fun s s' => Result dst (cselValue cc w a b s) s s' ∧ (dstClobbers dst).Agree s s') :=
   spec_of_run fun s _ => csel_run _ cc w dst a b s
 
 theorem gpr_spec (cc : CondCode) (w : RegWidth) (dst src : XReg)
     [l : WellFormedLayout (gprProg cc w dst src)] :
-    Kraken.FragmentSpec step1 (gprProg cc w dst src) (fun _ => True)
+    Kraken.FragmentSpec machine.step (gprProg cc w dst src) (fun _ => True)
       (fun s s' => Result dst (gprValue cc w dst src s) s s' ∧ (dstClobbers dst).Agree s s') :=
-  @csel_spec cc w dst src dst l
+  @csel_spec _ cc w dst src dst l
+
+end
 
 theorem csel_resolverFree (cc : CondCode) (w : RegWidth) (dst a b : XReg) :
     resolverFreeB (cselProg cc w dst a b) = true := rfl
@@ -78,6 +85,10 @@ theorem csel_keepsSp (cc : CondCode) (w : RegWidth) (dst a b : XReg) :
 
 /-! ## As `Verified` fragments -/
 
+section
+
+variable [PACFunction]
+
 /-- `dst := cc ? a : b` between general-purpose registers, at width `w`. -/
 def csel (cc : CondCode) (w : RegWidth) (dst a b : XReg) : Verified Unit where
   prog := cselProg cc w dst a b
@@ -85,7 +96,7 @@ def csel (cc : CondCode) (w : RegWidth) (dst a b : XReg) : Verified Unit where
   pre _ _ _ := True
   post _ _ s s' := Result dst (cselValue cc w a b s) s s'
   closed := closed_of_nil rfl
-  spec l _ := @csel_spec cc w dst a b l
+  spec l _ := @csel_spec _ cc w dst a b l
 
 /-- `dst := cc ? src : dst` between general-purpose registers, at width `w`. -/
 def gpr (cc : CondCode) (w : RegWidth) (dst src : XReg) : Verified Unit where
@@ -94,6 +105,8 @@ def gpr (cc : CondCode) (w : RegWidth) (dst src : XReg) : Verified Unit where
   pre _ _ _ := True
   post _ _ s s' := Result dst (gprValue cc w dst src s) s s'
   closed := closed_of_nil rfl
-  spec l _ := @gpr_spec cc w dst src l
+  spec l _ := @gpr_spec _ cc w dst src l
+
+end
 
 end AArch64Asm.Select

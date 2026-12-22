@@ -145,6 +145,10 @@ abbrev InlineBlock.named (b : InlineBlock) : NamedSpec := b.spec.named
 
 /-! ## The route -/
 
+section
+
+variable [PACFunction]
+
 /-- **A block's contract**: `Verified`, or `Progressing` with the rely `FinFail`, on the
 block's fragment (`hf`), with the named precondition and postcondition at every layout. A
 `Progressing` contract's postcondition is the named one of the final state's data, its first
@@ -159,9 +163,11 @@ inductive BlockContract (b : InlineBlock) : Type where
       (hstop : ∀ l g, P.stop l g = atEnd (M := machine) P.prog l)
       (hreq : ∀ R, P.req R)
 
+end
+
 namespace BlockContract
 
-variable {b : InlineBlock}
+variable [PACFunction] {b : InlineBlock}
 
 /-- The contract is `Progressing`. -/
 def isProgressing : BlockContract b → Bool
@@ -169,7 +175,7 @@ def isProgressing : BlockContract b → Bool
   | .progressing .. => true
 
 /-- The contract's fragment. -/
-def toFragment : BlockContract b → VerifiedAsm.Fragment machine.A machine.Clob
+def toFragment : BlockContract b → VerifiedAsm.Fragment aarch64 Clobbers
   | .verified V .. => V.toFragment
   | .progressing P .. => P.toFragment
 
@@ -187,6 +193,10 @@ theorem not_lse_nand {p : Path} {op : RmwOp} (h : ¬(p.lse = true ∧ op ≠ .na
   cases hl : p.lse
   · exact .inl rfl
   · exact .inr (Classical.not_not.mp fun hn => h ⟨hl, hn⟩)
+
+section
+
+variable [PACFunction]
 
 /-- **The route**: every block's contract, built from the block's own validity: the contracts
 of `Atomic.Spec` (`loadV`, `storeV`, `fenceV`, `exchangeV`, `fetchOpV`, `casV`, `casWeakV`),
@@ -298,6 +308,8 @@ theorem contract_kind (b : InlineBlock) :
     cases lse <;> cases rcpc <;> cases op <;> rfl
   | _ => cases lse <;> cases rcpc <;> rfl
 
+end
+
 /-- **The kind agrees with the shape table's back edges on every narrow roster row**: a narrow
 block retries exactly when its code branches back. The weak exclusive compare-exchange has
 neither: its failed store-exclusive exits through `fail`. -/
@@ -321,6 +333,10 @@ theorem kind16_backEdge :
 
 /-- A request with a guess: a 16-byte request whose key has one (`Key16.guess`). -/
 def guessOf (p : Path) (s : InlineSpec) : Bool := !s.narrow && (key16Of p s).guess
+
+section
+
+variable [PACFunction]
 
 /-- **A block's contract is `Progressing` exactly when its shape has a back edge, except on the
 guess rows**, where it is `Verified` and the shape has one. So a narrow block's contract is
@@ -347,11 +363,17 @@ theorem contract_prog (b : InlineBlock) :
   rw [b.contract.toFragment_eq]
   exact Mapping.prog_eq b.ordersOk
 
+end
+
 /-- The block's role registers are the shape's (`Mapping.roles_eq`). -/
 theorem contract_roles (b : InlineBlock) :
     ∀ x : XReg, x ∈ b.roles ↔
       x ∈ (Mapping.shapeOf b.path b.spec).roles.map (Mapping.rolesOf b.spec).get :=
   Mapping.roles_eq _ _
+
+section
+
+variable [PACFunction]
 
 /-- **The contract's clobbers are the shape's** (`Mapping.clobbers_eq`): the registers it
 writes, the flags and the exclusive monitor exactly when the shape sets them, never `sp` or the
@@ -390,6 +412,8 @@ def cellState (w : MemWidth) (a : XReg) (v : BitVec w.bits) : MachineData :=
 def casState (w : MemWidth) (a e : XReg) (cur exp : BitVec w.bits) : MachineData :=
   { regs := (({} : Reg64s).setXReg a objAddr).setXReg e slotAddr,
     dmem := (cellMem w objAddr cur).union (cellMem w slotAddr exp) }
+
+end
 
 theorem objOk_obj (w : MemWidth) (s : MachineData) (hu : s.unknownMem = ∅) :
     ObjOk w objAddr s :=
@@ -540,6 +564,10 @@ def After (rt : LibRuntime) (pd : Mem 64) (A : Nat) : (sp : LibSpec) → sp.Ghos
 
 end LibSpec
 
+section
+
+variable [PACFunction]
+
 /-- **The libatomic route.** In the unit `c.unit pre off rest`, linked against `M`, with the
 call's site resolved (`hsite`) and routed (`hV`) to `sym`'s binding `a`, from the state `s`
 before the setup whose buffers, stack and memory are the named ones (`BuffersOk` of `Before`),
@@ -557,12 +585,12 @@ theorem libRoute (c : LibCall) (pre rest : Code) (off : Int64)
     (rt : LibRuntime) (pd : Mem 64) {lim A : Nat} (g : c.spec.Ghost) (hlen : c.spec.Lengths g)
     (s : MachineData) (hb : c.spec.BuffersOk s lim A (c.spec.Before rt pd g s))
     (hrd : c.spec.Ready rt A pd s) (hap : MemApart s)
-    (hV : Veneer (Executable.withResolver (c.unit pre off rest).toExecutable M.resolver)
+    (hV : Veneer M.resolver (c.unit pre off rest).toExecutable
       ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length + off) a
       (Reserve A s.regs.SP.toBitVec ⋆ c.spec.Before rt pd g s)) :
     let U := c.unit pre off rest
     let ra := U.toExecutable.addrOf (pre ++ setupProg c.args).length + 4
-    Eventually (step1 (Executable.withResolver U.toExecutable M.resolver))
+    Eventually (@step1 _ M.resolver U.toExecutable)
       (fun st => LibEntry c A (c.spec.Before rt pd g s) a ra s st ∧
         (∃ t', c.spec.Callee rt pd A g ra st t') ∧
         ∀ t', c.spec.Callee rt pd A g ra st t' →
@@ -596,5 +624,7 @@ theorem libRoute (c : LibCall) (pre rest : Code) (off : Int64)
         g.1 g.2.1 g.2.2.1 hlen.1 hlen.2.1 hlen.2.2 g.2.2.2 s hb hrd hap hV)
     rintro st ⟨he, -, hrd', hback⟩
     exact ⟨he, casRet_exists rfl hlen.1 hlen.2.1 hlen.2.2 he hrd', hback⟩
+
+end
 
 end AArch64Asm.Atomic

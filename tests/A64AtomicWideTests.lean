@@ -532,6 +532,10 @@ theorem holds_seed2 (cur exp : BitVec 128) :
 
 /-! ### The `lse` values -/
 
+section
+
+variable [PACFunction]
+
 abbrev Runs {G : Type} (f : AArch64Asm.Verified G) (l : Kraken.WellFormedLayout f.prog) (g : G)
     (s : MachineData) : Prop :=
   Eventually (machine.step f.prog.toExecutable)
@@ -555,6 +559,8 @@ theorem cas_seed_eq (l) : Runs casV l (g2 vA vA) (seed2 vA vA) :=
 theorem cas_seed_ne (l) : Runs casV l (g2 vA vS) (seed2 vA vS) :=
   casV.spec l _ _ (holds_seed2 vA vS)
 
+end
+
 /-! ### The baseline values, at a concrete layout -/
 
 /-- A layout at `0x1000`, four bytes per instruction. -/
@@ -568,6 +574,22 @@ def lay (prog : Kraken.AArch64.Program) (hl : (Kraken.Program.labels prog).Nodup
   no_overflow := hov
   unique_labels := hl
 
+/-- The layouts, of the requests' programs (the values' `prog`s). -/
+@[instance_reducible] def lL := lay ((A64AtomicTests.load16 .acquire).prog base) (by decide)
+  (by decide)
+@[instance_reducible] def sL := lay ((A64AtomicTests.store16 .seqCst).prog base) (by decide)
+  (by decide)
+@[instance_reducible] def xL := lay ((A64AtomicTests.exchange16 .acqRel).prog base) (by decide)
+  (by decide)
+@[instance_reducible] def fL := lay ((A64AtomicTests.fetchOp16 .add .relaxed).prog base)
+  (by decide) (by decide)
+@[instance_reducible] def cL := lay ((A64AtomicTests.cas16 true .acqRel .acquire).prog base)
+  (by decide) (by decide)
+
+section
+
+variable [PACFunction]
+
 def loadP := load16P base rfl .acquire .X20 p0 .X5 lr (by decide +kernel)
 def storeP := store16P base rfl .seqCst .X20 p2 p0 p6 .X5 lr (by decide +kernel)
 def exchangeP := exchange16P base rfl .acqRel .X20 p2 p0 p6 .X5 lr (by decide +kernel)
@@ -575,50 +597,45 @@ def fetchOpP := fetchOp16P base rfl .add .relaxed .X20 p2 p0 p8 p6 .X5 lr (by de
 def casP := compareExchange16P base rfl true .acqRel .acquire .X20 .X21 p2 p14 p0 p8 .X5 .X12
   lr ld (by decide +kernel)
 
-@[instance_reducible] def lL := lay loadP.prog (by decide) (by decide)
-@[instance_reducible] def sL := lay storeP.prog (by decide) (by decide)
-@[instance_reducible] def xL := lay exchangeP.prog (by decide) (by decide)
-@[instance_reducible] def fL := lay fetchOpP.prog (by decide) (by decide)
-@[instance_reducible] def cL := lay casP.prog (by decide) (by decide)
 
 theorem loadP_safe (R : SymbolResolver) :
-    Safe machine (loadP.exe lL R) (loadP.stop lL g1) (loadP.inv lL g1 seed1)
+    Safe machine R (loadP.exe lL) (loadP.stop lL g1) (loadP.inv lL g1 seed1)
       (fun t => Load16Post g1 p0 seed1 t.data ∧ machine.Agree loadP.clobbers seed1 t.data)
       ⟨seed1, addrIn loadP.prog lL 0⟩ :=
   loadP.safe (R := R) trivial lL _ holdsX_seed1
 theorem loadP_live (R : SymbolResolver) :
-    Live machine (loadP.exe lL R) (loadP.stop lL g1) ⟨seed1, addrIn loadP.prog lL 0⟩ :=
+    Live machine R (loadP.exe lL) (loadP.stop lL g1) ⟨seed1, addrIn loadP.prog lL 0⟩ :=
   loadP.live (R := R) trivial lL _ holdsX_seed1
 
 theorem storeP_safe (R : SymbolResolver) :
-    Safe machine (storeP.exe sL R) (storeP.stop sL g1) (storeP.inv sL g1 seed1)
+    Safe machine R (storeP.exe sL) (storeP.stop sL g1) (storeP.inv sL g1 seed1)
       (fun t => Store16Post g1 .X20 p2 seed1 t.data ∧ machine.Agree storeP.clobbers seed1 t.data)
       ⟨seed1, addrIn storeP.prog sL 0⟩ :=
   storeP.safe (R := R) trivial sL _ holdsX_seed1
 theorem storeP_live (R : SymbolResolver) :
-    Live machine (storeP.exe sL R) (storeP.stop sL g1) ⟨seed1, addrIn storeP.prog sL 0⟩ :=
+    Live machine R (storeP.exe sL) (storeP.stop sL g1) ⟨seed1, addrIn storeP.prog sL 0⟩ :=
   storeP.live (R := R) trivial sL _ holdsX_seed1
 
 theorem exchangeP_safe (R : SymbolResolver) :
-    Safe machine (exchangeP.exe xL R) (exchangeP.stop xL g1) (exchangeP.inv xL g1 seed1)
+    Safe machine R (exchangeP.exe xL) (exchangeP.stop xL g1) (exchangeP.inv xL g1 seed1)
       (fun t => Exchange16Post g1 .X20 p2 p0 seed1 t.data ∧
         machine.Agree exchangeP.clobbers seed1 t.data) ⟨seed1, addrIn exchangeP.prog xL 0⟩ :=
   exchangeP.safe (R := R) trivial xL _ holdsX_seed1
 theorem exchangeP_live (R : SymbolResolver) :
-    Live machine (exchangeP.exe xL R) (exchangeP.stop xL g1) ⟨seed1, addrIn exchangeP.prog xL 0⟩ :=
+    Live machine R (exchangeP.exe xL) (exchangeP.stop xL g1) ⟨seed1, addrIn exchangeP.prog xL 0⟩ :=
   exchangeP.live (R := R) trivial xL _ holdsX_seed1
 
 theorem fetchOpP_safe (R : SymbolResolver) :
-    Safe machine (fetchOpP.exe fL R) (fetchOpP.stop fL g1) (fetchOpP.inv fL g1 seed1)
+    Safe machine R (fetchOpP.exe fL) (fetchOpP.stop fL g1) (fetchOpP.inv fL g1 seed1)
       (fun t => FetchOp16Post .add g1 .X20 p2 p0 seed1 t.data ∧
         machine.Agree fetchOpP.clobbers seed1 t.data) ⟨seed1, addrIn fetchOpP.prog fL 0⟩ :=
   fetchOpP.safe (R := R) trivial fL _ holdsX_seed1
 theorem fetchOpP_live (R : SymbolResolver) :
-    Live machine (fetchOpP.exe fL R) (fetchOpP.stop fL g1) ⟨seed1, addrIn fetchOpP.prog fL 0⟩ :=
+    Live machine R (fetchOpP.exe fL) (fetchOpP.stop fL g1) ⟨seed1, addrIn fetchOpP.prog fL 0⟩ :=
   fetchOpP.live (R := R) trivial fL _ holdsX_seed1
 
 theorem casP_safe (R : SymbolResolver) (cur exp : BitVec 128) :
-    Safe machine (casP.exe cL R) (casP.stop cL (g2 cur exp))
+    Safe machine R (casP.exe cL) (casP.stop cL (g2 cur exp))
       (casP.inv cL (g2 cur exp) (seed2 cur exp))
       (fun t => Cas16Post (g2 cur exp) .X20 .X21 p2 p0 .X12 (seed2 cur exp) t.data ∧
         machine.Agree casP.clobbers (seed2 cur exp) t.data)
@@ -627,11 +644,13 @@ theorem casP_safe (R : SymbolResolver) (cur exp : BitVec 128) :
 
 /-- Equal values and unequal ones. -/
 theorem casP_live_eq (R : SymbolResolver) :
-    Live machine (casP.exe cL R) (casP.stop cL (g2 vA vA)) ⟨seed2 vA vA, addrIn casP.prog cL 0⟩ :=
+    Live machine R (casP.exe cL) (casP.stop cL (g2 vA vA)) ⟨seed2 vA vA, addrIn casP.prog cL 0⟩ :=
   casP.live (R := R) trivial cL _ (holds_seed2 vA vA)
 theorem casP_live_ne (R : SymbolResolver) :
-    Live machine (casP.exe cL R) (casP.stop cL (g2 vA vS)) ⟨seed2 vA vS, addrIn casP.prog cL 0⟩ :=
+    Live machine R (casP.exe cL) (casP.stop cL (g2 vA vS)) ⟨seed2 vA vS, addrIn casP.prog cL 0⟩ :=
   casP.live (R := R) trivial cL _ (holds_seed2 vA vS)
+
+end
 
 /-! ### The untagged slot, through both values' preconditions
 
@@ -644,9 +663,9 @@ def slotTop : BitVec 64 := BitVec.ofNat 64 (2 ^ 56 - 16)
 def slotCross : BitVec 64 := BitVec.ofNat 64 (2 ^ 56 - 15)
 def slotTagged : BitVec 64 := slotW + BitVec.ofNat 64 (2 ^ 56)
 
-theorem casP_pre_top : casP.pre cL (g2 vA vS) (seedE vA vS slotTop) :=
+theorem casP_pre_top [PACFunction] : casP.pre cL (g2 vA vS) (seedE vA vS slotTop) :=
   holds_seedE vA vS (by decide) (by decide)
-theorem casV_pre_top (l) : casV.pre l (g2 vA vS) (seedE vA vS slotTop) :=
+theorem casV_pre_top [PACFunction] (l) : casV.pre l (g2 vA vS) (seedE vA vS slotTop) :=
   holds_seedE vA vS (by decide) (by decide)
 
 /-- `CasG.Holds` at a slot that is not untagged fails. -/
@@ -659,13 +678,13 @@ theorem not_holds {E : BitVec 64} (hE : ¬ SlotUntagged E 16) :
 example := cells_seedE vA vS (E := slotTagged) (by decide) (by decide)
 example := cells_seedE vA vS (E := slotCross) (by decide) (by decide)
 
-theorem casP_pre_tagged : ¬ casP.pre cL (g2 vA vS) (seedE vA vS slotTagged) :=
+theorem casP_pre_tagged [PACFunction] : ¬ casP.pre cL (g2 vA vS) (seedE vA vS slotTagged) :=
   not_holds (by decide)
-theorem casV_pre_tagged (l) : ¬ casV.pre l (g2 vA vS) (seedE vA vS slotTagged) :=
+theorem casV_pre_tagged [PACFunction] (l) : ¬ casV.pre l (g2 vA vS) (seedE vA vS slotTagged) :=
   not_holds (by decide)
-theorem casP_pre_cross : ¬ casP.pre cL (g2 vA vS) (seedE vA vS slotCross) :=
+theorem casP_pre_cross [PACFunction] : ¬ casP.pre cL (g2 vA vS) (seedE vA vS slotCross) :=
   not_holds (by decide)
-theorem casV_pre_cross (l) : ¬ casV.pre l (g2 vA vS) (seedE vA vS slotCross) :=
+theorem casV_pre_cross [PACFunction] (l) : ¬ casV.pre l (g2 vA vS) (seedE vA vS slotCross) :=
   not_holds (by decide)
 
 /-! ## The ties
@@ -677,6 +696,10 @@ def blk (p : Path) (s : InlineSpec) (h : s.Valid p) : InlineBlock := ⟨p, s, h�
 
 theorem ok {p : Path} {s : InlineSpec} (h : s.Valid p) : inlineBlock p s = .ok (blk p s h) :=
   inlineBlock_eq_ok_iff.mpr ⟨rfl, rfl⟩
+
+section
+
+variable [PACFunction]
 
 example := load16V_eq_ok rfl (ok (p := lse) (s := A64AtomicTests.load16 .acquire)
   (by decide +kernel))
@@ -698,5 +721,7 @@ example := compareExchange16V_eq_ok rfl
   (ok (p := lse) (s := A64AtomicTests.cas16 false .seqCst .acquire) (by decide +kernel))
 example := compareExchange16P_eq_ok rfl
   (ok (p := base) (s := A64AtomicTests.cas16 true .acqRel .acquire) (by decide +kernel))
+
+end
 
 end A64AtomicWideTests

@@ -432,6 +432,8 @@ theorem tls_imageMatch_decoded (M : LinkModel) (L G : Kraken.Label → Option In
     rw [pcOf_decoded] at hr
     exact decoded_get _ P (by rw [hc j hj, hcj]) (h4 _ _ (by rw [hc j hj, hcj])) he hr
 
+variable [PACFunction]
+
 /-- **`Tls.address`, static models, on the decoded unit**: `address_linked_correct_of_relocs`
 with the unit the decode of the access's own unit `P` (`decoded`), so the image premise holds
 by construction. What is left are the range theorem's per-fixup premises (`hsite`, the link's

@@ -196,6 +196,7 @@ def item {A : Arch} (s : SectionName) (it : Item A)
   | .cfi c => [cfi c]
   | .comment t => [comment A.commentPrefix t]
   | .comm l => comm l
+  | .tlsdescCall l => [s!"\t.tlsdesccall {quote l}"]
 
 /-- The lines of a section fragment (`comm` as for `item`). -/
 def «section» {A : Arch} (s : Section A) (comm : Kraken.Label → List String := fun _ => []) :
@@ -236,11 +237,11 @@ def symbolDefs (s : Symbol) : List String :=
   | some (.common size align) => [s!"\t.comm {n}, {size}, {align}"]
 
 /-- The names an item mentions, in order: the label it defines, the common symbol a `.comm`
-item defines, or the names an instruction or a data word refers to (`Arch.instrRefs`, the
-labels of `Arch.wordShape`). -/
+item defines, the symbol a TLS-descriptor call marker names, or the names an instruction or a
+data word refers to (`Arch.instrRefs`, the labels of `Arch.wordShape`). -/
 def mentions {A : Arch} : Item A → List Kraken.Label
   | .kraken (.label l) => [l]
-  | .comm l => [l]
+  | .comm l | .tlsdescCall l => [l]
   | .kraken (.instr i) => A.instrRefs i
   | .kraken (.word n e) => match A.wordShape n e with
     | some (.abs l _) | some (.pcRel l _) | some (.modified _ _ l _) => [l]

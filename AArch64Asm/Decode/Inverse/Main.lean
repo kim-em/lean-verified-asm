@@ -28,7 +28,7 @@ barriers, step 20.5):
 
 The per-class halves are the five `inverse` theorems of `Branch`, `DataImm`, `DataReg`,
 `LoadStore` and `Atomic`, each under its `Covers`. `encodeOp_inverse` splits on the operation,
-one case per `Operation` constructor (136; `ADD_e`, `ADDS_e`, `SUB_e` and `SUBS_e` also on the
+one case per `Operation` constructor (135; `ADD_e`, `ADDS_e`, `SUB_e` and `SUBS_e` also on the
 operand, immediate or extended register), and calls the class whose `Covers` has it. So it is
 `encodeOp`'s arms, case by case: every one of them is covered, and none twice. `Atomic` has the
 34 constructors of milestone 20's barriers and ordered, exclusive and atomic accesses.
@@ -36,9 +36,9 @@ operand, immediate or extended register), and calls the class whose `Covers` has
 Kraken's `Operation` has no floating-point constructor (milestone 18 adds them), so the theorem
 needs no integer-only premise: it covers every form `encode` accepts, the TLS forms included
 (`adrp` of `:gottprel:` and `:tlsdesc:`, `ldr` of `:gottprel_lo12:` and `:tlsdesc_lo12:`,
-`add` of `:tlsdesc_lo12:`, `:tprel_lo12_nc:` and `:tprel_hi12:`, and `blr` marked
-`.tlsdesccall`) and the atomic ones (`dmb`, `clrex`, `ldar`, `ldapr`, `stlr`, the exclusives,
-and FEAT_LSE's `ld<op>`, `swp`, `cas` and `casp`).
+`add` of `:tlsdesc_lo12:`, `:tprel_lo12_nc:` and `:tprel_hi12:`; the `.tlsdesccall` marker is
+an item, not an instruction) and the atomic ones (`dmb`, `clrex`, `ldar`, `ldapr`, `stlr`, the
+exclusives, and FEAT_LSE's `ld<op>`, `swp`, `cas` and `casp`).
 -/
 
 @[expose] public section
@@ -174,7 +174,6 @@ theorem encodeOp_inverse {w : RegWidth} {op : Operation w} {f : Fragment RelocKi
   | B_cond => exact Branch.inverse (.B_cond _ _) h hr
   | BL => exact Branch.inverse (.BL _) h hr
   | BLR => exact Branch.inverse (.BLR _) h hr
-  | BLR_tlsdesc => exact Branch.inverse (.BLR_tlsdesc _ _) h hr
   | BR => exact Branch.inverse (.BR _) h hr
   | RET => exact Branch.inverse (.RET _) h hr
   | RETA => exact Branch.inverse (.RETA _) h hr

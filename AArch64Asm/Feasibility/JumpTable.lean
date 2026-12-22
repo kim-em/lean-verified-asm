@@ -201,7 +201,7 @@ theorem prog_getElem? (body : Program) (cases : List Label) {j : Nat} (hj : j < 
   rw [prog, List.getElem?_append_left (by simp; omega), List.getElem?_append_right (by omega),
     Nat.add_sub_cancel_left]
 
-theorem dispatch_correct (body : Program) (cases : List Label)
+theorem dispatch_correct [PACFunction] [SymbolResolver] (body : Program) (cases : List Label)
     [WellFormedLayout (prog body cases)] (i : Nat) (hi : i < cases.length)
     (hcases : ∀ c ∈ cases, c ∈ Kraken.Program.labels body)
     (hentry : ∀ k, k < body.length → ∀ c ∈ cases, body[k]? = some (.label c) →
@@ -317,7 +317,8 @@ example : switch3 = ⸨prog|
   ret
 ⸩ ++ table switchLabels := rfl
 
-theorem switch3_dispatch [l : WellFormedLayout switch3] (i : Nat) (hi : i < 3)
+theorem switch3_dispatch [PACFunction] [SymbolResolver] [l : WellFormedLayout switch3] (i : Nat)
+    (hi : i < 3)
     (halign : InstrAligned switch3) (R : Mem 64 → Prop) (s : MachineData) :
     letI := switch3.toExecutable.labels
     s.regs.X0.toNat = i →
@@ -337,6 +338,6 @@ theorem switch3_dispatch [l : WellFormedLayout switch3] (i : Nat) (hi : i < 3)
           st.data.dmem = s.dmem ∧ st.data.unknownMem = s.unknownMem ∧ st.data.status = s.status ∧
           Preserves s st.data)
         ⟨s, switch3.toExecutable.startAddr⟩ :=
-  @dispatch_correct switchCases switchLabels l i hi (by decide) (by decide) halign R s
+  @dispatch_correct _ _ switchCases switchLabels l i hi (by decide) (by decide) halign R s
 
 end AArch64Asm.Feasibility.JumpTable

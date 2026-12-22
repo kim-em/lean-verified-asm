@@ -382,11 +382,11 @@ def EpiStateAt (c : CheckedFrameConfig) (W : Code) [Layout W] (start j : Nat) (r
 /-- **The activation's trace decomposition with its frame states**: `FnSegments`
 (`FnSegmentsBy` at `ProState` and `EpiState`), with each prologue state's and each epilogue
 state's description besides (`FnSegments.states`). -/
-def FnStates (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout W]
-    (start : Nat) (X : Executable) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
-    (Q : MachineData → MachineData → Prop) (t : MachineData) (I : MachineState → Prop)
-    (Jb : MachineData → MachineState → Prop) : Prop :=
-  FnSegmentsBy c parts W start X e R R' ra Q t I Jb
+def FnStates [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout W]
+    (start : Nat) (Rs : SymbolResolver) (X : Executable) (e : Nat) (R R' : Mem 64 → Prop)
+    (ra : Int64) (Q : MachineData → MachineData → Prop) (t : MachineData)
+    (I : MachineState → Prop) (Jb : MachineData → MachineState → Prop) : Prop :=
+  FnSegmentsBy c parts W start Rs X e R R' ra Q t I Jb
     (fun u => ProState c W start u ∧ ProStateAt c W start e R ra t u)
     (fun j s u => EpiState c W start j ra t.regs.SP.toBitVec u ∧
       EpiStateAt c W start j ra t s u)

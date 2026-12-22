@@ -111,8 +111,8 @@ def adrpLdr (s : String) : List AArch64Asm.Item :=
 def lo12Only (s : String) : List AArch64Asm.Item :=
   [ins (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (L s))))]
 def got (s : String) : List AArch64Asm.Item :=
-  [ins (.ADRP .X0 (.pg_hi21 (.sym .got s))),
-    ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (.sym .got s)))))]
+  [ins (.ADRP .X0 (.got_entry .got s)),
+    ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.got_entry_lo12 .got s))))]
 def call (s : String) : List AArch64Asm.Item := [ins (.BL (L s))]
 def jump (s : String) : List AArch64Asm.Item := [ins (.B (L s))]
 
@@ -527,24 +527,24 @@ def seqsOf (p : AArch64Asm.Program) : List AArch64.TlsSeq :=
   | s :: _ => AArch64.tlsSeqs s.items.toArray
   | [] => []
 
-def tp (op : SymModifier) (s : String) : ConstExpr := .sym op s
 /-- The local-exec sequence to `s` into `x0`, through `x1`. -/
 def le (s : String) (s' : String := s) : List AArch64Asm.Item :=
   [ins (.MRS .X1 .TPIDR_EL0),
-   ins (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .hi12 (tp .tprel s), shift := .S12 })),
-   ins (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (tp .tprel s'))))]
+   ins (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .tprel_hi12 s 0, shift := .S12 })),
+   ins (.ADD_e (w := .W64) .X0 .X0 (immE (.tprel_lo12_nc s' 0)))]
 /-- The initial-exec sequence to `s`: `xA` = `a`, `xT` = `t`, `xD` = `x0`. -/
 def ie (s : String) (a : XReg := .X2) (t : XReg := .X3) (ld : XReg := a) : List AArch64Asm.Item :=
-  [ins (.ADRP (.low (.reg a) .W64) (.pg_hi21 (tp .gottprel s))),
-   ins (.LDR (w := .W64) (.low (.reg ld) .W64) (.addr (offE (.low (.reg a) .W64) (.lo12 (tp .gottprel s))))),
+  [ins (.ADRP (.low (.reg a) .W64) (.got_entry .gottprel s)),
+   ins (.LDR (w := .W64) (.low (.reg ld) .W64) (.addr (offE (.low (.reg a) .W64) (.got_entry_lo12 .gottprel s)))),
    ins (.MRS (.low (.reg t) .W64) .TPIDR_EL0),
    ins (.ADD_s (w := .W64) .X0 (.low (.reg ld) .W64) { reg := .low (.reg t) .W64, amount := 0, shift := .LSL })]
 /-- The TLS descriptor sequence to `s`, calling through `x1` (or `c`). -/
 def desc (s : String) (c : XReg := .X1) : List AArch64Asm.Item :=
-  [ins (.ADRP .X0 (.pg_hi21 (tp .tlsdesc s))),
-   ins (.LDR (w := .W64) (.low (.reg c) .W64) (.addr (offE .X0 (.lo12 (tp .tlsdesc s))))),
-   ins (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (tp .tlsdesc s)))),
-   ins (.BLR_tlsdesc s (.low (.reg c) .W64)),
+  [ins (.ADRP .X0 (.got_entry .tlsdesc s)),
+   ins (.LDR (w := .W64) (.low (.reg c) .W64) (.addr (offE .X0 (.got_entry_lo12 .tlsdesc s)))),
+   ins (.ADD_e (w := .W64) .X0 .X0 (immE (.got_entry_lo12 .tlsdesc s))),
+   .tlsdescCall s,
+   ins (.BLR (.low (.reg c) .W64)),
    ins (.MRS .X1 .TPIDR_EL0),
    ins (.ADD_s (w := .W64) .X0 .X0 (RegOrZr.X1 : ShiftRegExpr .W64))]
 
@@ -563,7 +563,7 @@ def tgtIe (cm : CodeModel) : Target := { tgt cm with iePic := true }
 #guard (seqsOf (tprog (ie "tv"))).map
     (fun q => (q.model, q.sym, q.items)) == [(.initialExec, "tv", [3, 4, 5, 6])]
 #guard (seqsOf (tprog (desc "tv"))).map
-    (fun q => (q.model, q.sym, q.items)) == [(.generalDynamic, "tv", [3, 4, 5, 6, 7, 8])]
+    (fun q => (q.model, q.sym, q.items)) == [(.generalDynamic, "tv", [3, 4, 5, 6, 7, 8, 9])]
 -- Comments between the instructions do not break a sequence; a label does.
 #guard (seqsOf (tprog ((le "tv").intersperse (.comment "c")))).map
     (·.items) == [[3, 5, 7]]
@@ -587,7 +587,7 @@ def tgtIe (cm : CodeModel) : Target := { tgt cm with iePic := true }
   tlsVerdicts (tprog (desc s)) == [false, false, true]
 #guard tlsVerdicts (tprog (desc "tw")) == [false, false, false]
 #guard tlsErrs (tgt .pie) (tprog (desc "tv")) ==
-  [3, 4, 5, 6].map fun i => s!"sections[0].items[{i}]: {(["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv; blr x1"])[i - 3]!}: a TLS descriptor sequence for \"tv\" outside --pic (GNU ld relaxes a descriptor in an executable, so the linked words are not the sequence's; use the local-exec or initial-exec sequence)"
+  [3, 4, 5, 6].map fun i => s!"sections[0].items[{i}]: {(["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv"])[i - 3]!}: a TLS descriptor sequence for \"tv\" outside --pic (GNU ld relaxes a descriptor in an executable, so the linked words are not the sequence's; use the local-exec or initial-exec sequence)"
 -- The opt-in `iePic`: initial-exec under `pic`, to any name but an undefined weak one; it changes
 -- nothing else (local-exec stays refused under `pic`, the executables' verdicts are unchanged).
 #guard ["tv", "tl", "th", "twd", "te", "thx"].all fun s => ok (tgtIe .pic) (tprog (ie s))
@@ -625,13 +625,13 @@ def addSL1 (d n m : XReg) : AArch64Asm.Item :=
 /-- GCC 15's final `add` of initial-exec, `add x0, x3, x2` (thread pointer first), and of the
 descriptor, `add x0, x1, x0` (Codex's round 14). -/
 def ieGcc : List AArch64Asm.Item := withItem (ie "tv") 3 (addS .X0 .X3 .X2)
-def descGcc : List AArch64Asm.Item := withItem (desc "tv") 5 (addS .X0 .X1 .X0)
+def descGcc : List AArch64Asm.Item := withItem (desc "tv") 6 (addS .X0 .X1 .X0)
 def leWrong : List (List AArch64Asm.Item) :=
-  [withItem (le "tv") 1 (ins (.ADD_e (w := .W64) .X0 .X2 (.imm { imm := .hi12 (tp .tprel "tv"), shift := .S12 }))),
-   withItem (le "tv") 2 (ins (.ADD_e (w := .W64) .X0 .X2 (immE (.lo12 (tp .tprel "tv")))))]
+  [withItem (le "tv") 1 (ins (.ADD_e (w := .W64) .X0 .X2 (.imm { imm := .tprel_hi12 "tv" 0, shift := .S12 }))),
+   withItem (le "tv") 2 (ins (.ADD_e (w := .W64) .X0 .X2 (immE (.tprel_lo12_nc "tv" 0))))]
 def ieWrong : List (List AArch64Asm.Item) :=
   [withItem (ie "tv") 3 (addS .X0 .X2 .X4), withItem (ie "tv") 3 (addS .X0 .X5 .X3),
-   withItem (ie "tv") 1 (ins (.LDR (w := .W64) .X2 (.addr (offE .X5 (.lo12 (tp .gottprel "tv")))))),
+   withItem (ie "tv") 1 (ins (.LDR (w := .W64) .X2 (.addr (offE .X5 (.got_entry_lo12 .gottprel "tv"))))),
    -- Codex's round 12: the final `add` 32-bit, or shifted by 1, relocations and registers kept.
    withItem (ie "tv") 3 (addS32 .X0 .X2 .X3), withItem (ie "tv") 3 (addSL1 .X0 .X2 .X3),
    -- Codex's round 13: the final `add` writes `xzr`, sources kept.
@@ -642,21 +642,22 @@ def ieWrong : List (List AArch64Asm.Item) :=
    withItem (ie "tv") 3 (addS .X0 .X3 .X3), withItem (ie "tv") 3 (addS .X0 .X2 .X2),
    withItem (ie "tv") 3 (addS .X0 .X4 .X2)]
 def descWrong : List (List AArch64Asm.Item) :=
-  [withItem (desc "tv") 1 (ins (.LDR (w := .W64) .X1 (.addr (offE .X2 (.lo12 (tp .tlsdesc "tv")))))),
-   withItem (desc "tv") 2 (ins (.ADD_e (w := .W64) .X0 .X2 (immE (.lo12 (tp .tlsdesc "tv"))))),
-   withItem (desc "tv") 5 (addS .X0 .X0 .X2), withItem (desc "tv") 5 (addS .X0 .X2 .X1),
-   withItem (desc "tv") 5 (addS32 .X0 .X0 .X1), withItem (desc "tv") 5 (addSL1 .X0 .X0 .X1),
-   withItem (desc "tv") 5 (ins (.ADD_s (w := .W64) .XZR .X0 (RegOrZr.X1 : ShiftRegExpr .W64))),
-   withItem (desc "tv") 5 (addS32 .X0 .X1 .X0), withItem (desc "tv") 5 (addSL1 .X0 .X1 .X0),
-   withItem (desc "tv") 5 (ins (.ADD_s (w := .W64) .XZR .X1 (RegOrZr.X0 : ShiftRegExpr .W64))),
-   withItem (desc "tv") 5 (addS .X0 .X1 .X1), withItem (desc "tv") 5 (addS .X0 .X0 .X0),
-   withItem (desc "tv") 5 (addS .X0 .X1 .X2)]
+  [withItem (desc "tv") 1 (ins (.LDR (w := .W64) .X1 (.addr (offE .X2 (.got_entry_lo12 .tlsdesc "tv"))))),
+   withItem (desc "tv") 2 (ins (.ADD_e (w := .W64) .X0 .X2 (immE (.got_entry_lo12 .tlsdesc "tv")))),
+   withItem (desc "tv") 6 (addS .X0 .X0 .X2), withItem (desc "tv") 6 (addS .X0 .X2 .X1),
+   withItem (desc "tv") 6 (addS32 .X0 .X0 .X1), withItem (desc "tv") 6 (addSL1 .X0 .X0 .X1),
+   withItem (desc "tv") 6 (ins (.ADD_s (w := .W64) .XZR .X0 (RegOrZr.X1 : ShiftRegExpr .W64))),
+   withItem (desc "tv") 6 (addS32 .X0 .X1 .X0), withItem (desc "tv") 6 (addSL1 .X0 .X1 .X0),
+   withItem (desc "tv") 6 (ins (.ADD_s (w := .W64) .XZR .X1 (RegOrZr.X0 : ShiftRegExpr .W64))),
+   withItem (desc "tv") 6 (addS .X0 .X1 .X1), withItem (desc "tv") 6 (addS .X0 .X0 .X0),
+   withItem (desc "tv") 6 (addS .X0 .X1 .X2)]
 -- GCC's order is accepted, as the twin in the documented order is (Codex's round 14), and parsed
 -- as the same sequence.
 #guard tlsVerdicts (tprog ieGcc) == [true, true, false] && tlsVerdicts (tprog descGcc) == [false, false, true] &&
   ok (tgtIe .pic) (tprog ieGcc) &&
   (seqsOf (tprog ieGcc)).map (fun q => (q.model, q.sym, q.items)) == [(.initialExec, "tv", [3, 4, 5, 6])] &&
-  (seqsOf (tprog descGcc)).map (fun q => (q.model, q.sym, q.items)) == [(.generalDynamic, "tv", [3, 4, 5, 6, 7, 8])]
+  (seqsOf (tprog descGcc)).map (fun q => (q.model, q.sym, q.items)) ==
+    [(.generalDynamic, "tv", [3, 4, 5, 6, 7, 8, 9])]
 -- Codex's round 16: every sequence GCC 15 and Clang 15 emit to take a thread-local's address
 -- (`-O0` and `-O2`, with and without `-fPIC`/`-fPIE`, every `-ftls-model`), with the compilers'
 -- registers, accepted where the model is (local-exec and initial-exec under `nonPic` and `pie`,
@@ -664,15 +665,15 @@ def descWrong : List (List AArch64Asm.Item) :=
 def mrsR (t : XReg) : AArch64Asm.Item := ins (.MRS (.low (.reg t) .W64) .TPIDR_EL0)
 /-- Local-exec with `xT`, `xH`, `xD`. -/
 def leR (t h d : XReg) (s : String := "tv") : List AArch64Asm.Item :=
-  [mrsR t, ins (.ADD_e (w := .W64) (.low (.reg h) .W64) (.low (.reg t) .W64) (.imm { imm := .hi12 (tp .tprel s), shift := .S12 })),
-   ins (.ADD_e (w := .W64) (.low (.reg d) .W64) (.low (.reg h) .W64) (immE (.lo12 (tp .tprel s))))]
+  [mrsR t, ins (.ADD_e (w := .W64) (.low (.reg h) .W64) (.low (.reg t) .W64) (.imm { imm := .tprel_hi12 s 0, shift := .S12 })),
+   ins (.ADD_e (w := .W64) (.low (.reg d) .W64) (.low (.reg h) .W64) (immE (.tprel_lo12_nc s 0)))]
 def adrpIe (a : XReg) (s : String := "tv") : AArch64Asm.Item :=
-  ins (.ADRP (.low (.reg a) .W64) (.pg_hi21 (tp .gottprel s)))
+  ins (.ADRP (.low (.reg a) .W64) (.got_entry .gottprel s))
 def ldrIe (a : XReg) (s : String := "tv") : AArch64Asm.Item :=
-  ins (.LDR (w := .W64) (.low (.reg a) .W64) (.addr (offE (.low (.reg a) .W64) (.lo12 (tp .gottprel s)))))
+  ins (.LDR (w := .W64) (.low (.reg a) .W64) (.addr (offE (.low (.reg a) .W64) (.got_entry_lo12 .gottprel s))))
 /-- The descriptor with `mrs xT` and `add xD, n, m`. -/
 def descR (t d n m : XReg) : List AArch64Asm.Item :=
-  (desc "tv").take 4 ++ [mrsR t, addS d n m]
+  (desc "tv").take 5 ++ [mrsR t, addS d n m]
 def compilerSeqs : List (String × TlsModel × List AArch64Asm.Item) :=
   [("GCC local-exec", .localExec, leR .X0 .X0 .X0), ("GCC local-exec write", .localExec, leR .X1 .X1 .X1),
    ("Clang local-exec", .localExec, leR .X8 .X8 .X0), ("Clang -O0 local-exec write", .localExec, leR .X9 .X9 .X9),
@@ -692,8 +693,8 @@ def compilerSeqs : List (String × TlsModel × List AArch64Asm.Item) :=
 -- The equalities that remain, each broken once with the rest kept: refused under every code
 -- model (also with `iePic`), with only the sequence rule's errors.
 def dataflowWrong : List (List AArch64Asm.Item) :=
-  [leR .X8 .X8 .X0 |>.set 2 (ins (.ADD_e (w := .W64) .X0 .X9 (immE (.lo12 (tp .tprel "tv"))))),
-   leR .X8 .X8 .X0 |>.set 1 (ins (.ADD_e (w := .W64) .X8 .X9 (.imm { imm := .hi12 (tp .tprel "tv"), shift := .S12 }))),
+  [leR .X8 .X8 .X0 |>.set 2 (ins (.ADD_e (w := .W64) .X0 .X9 (immE (.tprel_lo12_nc "tv" 0)))),
+   leR .X8 .X8 .X0 |>.set 1 (ins (.ADD_e (w := .W64) .X8 .X9 (.imm { imm := .tprel_hi12 "tv" 0, shift := .S12 }))),
    -- initial-exec, the `mrs` first: `xT` = `xA` (the `adrp` overwrites it); the `add` reads `x2`.
    [mrsR .X0, adrpIe .X0, ldrIe .X0, addS .X0 .X0 .X0], [mrsR .X1, adrpIe .X0, ldrIe .X0, addS .X0 .X1 .X2],
    -- the `mrs` after the `add`; the `mrs` between, but into the `adrp`'s register.
@@ -724,14 +725,14 @@ def dataflowWrong : List (List AArch64Asm.Item) :=
 -- refused at its four TLS items with exactly the sequence rule's error.
 def descNotIn : String := "not in a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs xT, tpidr_el0; add xD, x0, xT` or `add xD, xT, x0` (consecutive but for comments, xT not x0: the resolver's convention fixes x0 and x1, and GNU ld rewrites the first four instructions)"
 def descOne : List (List AArch64Asm.Item × List String) :=
-  [(withItem (desc "tv") 0 (ins (.ADRP .X2 (.pg_hi21 (tp .tlsdesc "tv")))),
-      ["adrp x2, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv; blr x1"]),
-   (withItem (desc "tv") 1 (ins (.LDR (w := .W64) .X2 (.addr (offE .X0 (.lo12 (tp .tlsdesc "tv")))))),
-      ["adrp x0, :tlsdesc:tv", "ldr x2, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv; blr x1"]),
-   (withItem (desc "tv") 2 (ins (.ADD_e (w := .W64) .X2 .X0 (immE (.lo12 (tp .tlsdesc "tv"))))),
-      ["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x2, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv; blr x1"]),
-   (withItem (desc "tv") 3 (ins (.BLR_tlsdesc "tv" .X2)),
-      ["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv; blr x2"])]
+  [(withItem (desc "tv") 0 (ins (.ADRP .X2 (.got_entry .tlsdesc "tv"))),
+      ["adrp x2, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv"]),
+   (withItem (desc "tv") 1 (ins (.LDR (w := .W64) .X2 (.addr (offE .X0 (.got_entry_lo12 .tlsdesc "tv"))))),
+      ["adrp x0, :tlsdesc:tv", "ldr x2, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv"]),
+   (withItem (desc "tv") 2 (ins (.ADD_e (w := .W64) .X2 .X0 (immE (.got_entry_lo12 .tlsdesc "tv")))),
+      ["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x2, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv"]),
+   (withItem (desc "tv") 4 (ins (.BLR .X2)),
+      ["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv"])]
 #guard descOne.all fun (q, ts) =>
   tlsErrs (tgt .pic) (tprog q) == ts.zipIdx.map (fun (t, k) => s!"sections[0].items[{k + 3}]: {t}: {descNotIn}") &&
   tlsVerdicts (tprog q) == [false, false, false]
@@ -739,14 +740,14 @@ def descOne : List (List AArch64Asm.Item × List String) :=
 -- `:tprel_lo12_nc:` one with it, either at 32 bits; the descriptor's `mrs` before its `adrp`.
 -- Refused; the unmodified twins are accepted above.
 def leHi (sh : ImmShift) (w32 : Bool := false) : AArch64Asm.Item :=
-  if w32 then ins (.ADD_e (w := .W32) .W0 .W1 (.imm { imm := .hi12 (tp .tprel "tv"), shift := sh }))
-  else ins (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .hi12 (tp .tprel "tv"), shift := sh }))
+  if w32 then ins (.ADD_e (w := .W32) .W0 .W1 (.imm { imm := .tprel_hi12 "tv" 0, shift := sh }))
+  else ins (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .tprel_hi12 "tv" 0, shift := sh }))
 def leLo (sh : ImmShift) (w32 : Bool := false) : AArch64Asm.Item :=
-  if w32 then ins (.ADD_e (w := .W32) .W0 .W0 (.imm { imm := .lo12 (tp .tprel "tv"), shift := sh }))
-  else ins (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .lo12 (tp .tprel "tv"), shift := sh }))
+  if w32 then ins (.ADD_e (w := .W32) .W0 .W0 (.imm { imm := .tprel_lo12_nc "tv" 0, shift := sh }))
+  else ins (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .tprel_lo12_nc "tv" 0, shift := sh }))
 #guard [withItem (le "tv") 1 (leHi .S0), withItem (le "tv") 2 (leLo .S12),
     withItem (le "tv") 1 (leHi .S12 true), withItem (le "tv") 2 (leLo .S0 true),
-    mrsR .X1 :: (desc "tv").take 4 ++ [addS .X0 .X0 .X1]].all fun q =>
+    mrsR .X1 :: (desc "tv").take 5 ++ [addS .X0 .X0 .X1]].all fun q =>
   tlsVerdicts (tprog q) == [false, false, false]
 -- The compilers' fused forms are not address sequences (docs, "Compiler forms outside the
 -- sequences"): GCC 15 `-O2`'s initial-exec read, `adrp x0; ldr x0; mrs x1; ldr w0, [x1, x0]`,
@@ -755,9 +756,9 @@ def leLo (sh : ImmShift) (w32 : Bool := false) : AArch64Asm.Item :=
 def ldrFused : AArch64Asm.Item := ins (.LDR (w := .W32) .W0 (.addr (A64ProgramTests.roff .X1 RegOrZr.X0 .UXTX .E0)))
 def ldrAt0 : AArch64Asm.Item := ins (.LDR (w := .W32) .W0 (.addr (offE .X0 (.int64 0))))
 #guard tlsVerdicts (tprog [adrpIe .X0, ldrIe .X0, mrsR .X1, ldrFused]) == [false, false, false] &&
-  !ok (tgt .pic) (tprog ((desc "tv").take 4 ++ [mrsR .X1, ldrFused])) &&
+  !ok (tgt .pic) (tprog ((desc "tv").take 5 ++ [mrsR .X1, ldrFused])) &&
   tlsVerdicts (tprog [adrpIe .X0, ldrIe .X0, mrsR .X1, addS .X0 .X1 .X0, ldrAt0]) == [true, true, false] &&
-  ok (tgt .pic) (tprog ((desc "tv").take 4 ++ [mrsR .X1, addS .X0 .X1 .X0, ldrAt0]))
+  ok (tgt .pic) (tprog ((desc "tv").take 5 ++ [mrsR .X1, addS .X0 .X1 .X0, ldrAt0]))
 -- `sp` (Codex's round 21): local-exec's final `add` into `sp`, its high `add` into `sp` (with the
 -- final `add` reading `sp`, so the flow holds), and the high `add` reading `sp`, are refused at
 -- both `add`s under `nonPic` with exactly the sequence rule's error; the twins with `x0` are
@@ -765,12 +766,12 @@ def ldrAt0 : AArch64Asm.Item := ins (.LDR (w := .W32) .W0 (.addr (offE .X0 (.int
 -- cannot name `sp` (register 31 there is `xzr`, refused in `ieWrong` and `descWrong`).
 def leNotIn : String := "not in a local-exec sequence, `mrs xT, tpidr_el0; add xH, xT, :tprel_hi12:s+a, lsl #12; add xD, xH, :tprel_lo12_nc:s+a` (64-bit general-purpose registers, consecutive but for comments, with the same symbol and addend in both relocations)"
 def leSp : List (List AArch64Asm.Item × List String) :=
-  [(withItem (le "tv") 2 (ins (.ADD_e (w := .W64) .SP .X0 (immE (.lo12 (tp .tprel "tv"))))),
+  [(withItem (le "tv") 2 (ins (.ADD_e (w := .W64) .SP .X0 (immE (.tprel_lo12_nc "tv" 0)))),
       ["add x0, x1, :tprel_hi12:tv, lsl #12", "add sp, x0, :tprel_lo12_nc:tv"]),
-   ((le "tv").set 1 (ins (.ADD_e (w := .W64) .SP .X1 (.imm { imm := .hi12 (tp .tprel "tv"), shift := .S12 })))
-      |>.set 2 (ins (.ADD_e (w := .W64) .X0 .SP (immE (.lo12 (tp .tprel "tv"))))),
+   ((le "tv").set 1 (ins (.ADD_e (w := .W64) .SP .X1 (.imm { imm := .tprel_hi12 "tv" 0, shift := .S12 })))
+      |>.set 2 (ins (.ADD_e (w := .W64) .X0 .SP (immE (.tprel_lo12_nc "tv" 0)))),
       ["add sp, x1, :tprel_hi12:tv, lsl #12", "add x0, sp, :tprel_lo12_nc:tv"]),
-   (withItem (le "tv") 1 (ins (.ADD_e (w := .W64) .X0 .SP (.imm { imm := .hi12 (tp .tprel "tv"), shift := .S12 }))),
+   (withItem (le "tv") 1 (ins (.ADD_e (w := .W64) .X0 .SP (.imm { imm := .tprel_hi12 "tv" 0, shift := .S12 }))),
       ["add x0, sp, :tprel_hi12:tv, lsl #12", "add x0, x0, :tprel_lo12_nc:tv"])]
 #guard leSp.all (fun (q, ts) =>
     tlsErrs (tgt .nonPic) (tprog q) == ts.zipIdx.map (fun (t, k) => s!"sections[0].items[{k + 4}]: {t}: {leNotIn}") &&
@@ -778,7 +779,7 @@ def leSp : List (List AArch64Asm.Item × List String) :=
   tlsVerdicts (tprog (le "tv")) == [true, true, false]
 -- Their clean twins: `addS` with the same registers is the sequence's own `add`.
 #guard tlsVerdicts (tprog (withItem (ie "tv") 3 (addS .X0 .X2 .X3))) == [true, true, false] &&
-  ok (tgt .pic) (tprog (withItem (desc "tv") 5 (addS .X0 .X0 .X1)))
+  ok (tgt .pic) (tprog (withItem (desc "tv") 6 (addS .X0 .X0 .X1)))
 #guard (leWrong ++ ieWrong ++ descWrong).all fun q =>
   tlsVerdicts (tprog q) == [false, false, false] && !ok (tgtIe .pic) (tprog q)
 -- For the sequence rule's reason: every error is "not in a … sequence" (under `nonPic` for
@@ -797,8 +798,7 @@ def leSp : List (List AArch64Asm.Item × List String) :=
 #guard (tlsErrs (tgt .pic) (tprog (ie "tv"))) ==
   ["sections[0].items[3]: adrp x2, :gottprel:tv: an initial-exec TLS reference to \"tv\" under --pic, without the initial-exec opt-in (`Target.iePic`, an API field): it needs static TLS space in every process that loads the library (use the TLS descriptor sequence)",
    "sections[0].items[4]: ldr x2, [x2, :gottprel_lo12:tv]: an initial-exec TLS reference to \"tv\" under --pic, without the initial-exec opt-in (`Target.iePic`, an API field): it needs static TLS space in every process that loads the library (use the TLS descriptor sequence)"]
--- Both local-exec relocations carry the same symbol (and addend, which the printer refuses for
--- now): the error names both.
+-- Both local-exec relocations carry the same symbol (and addend): the error names both.
 #guard tlsErrs (tgt .nonPic) (tprog (le "tv" "tl")) ==
   ["sections[0].items[4]: add x0, x1, :tprel_hi12:tv, lsl #12: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\" and \"tl\": both relocations must carry the same symbol and addend",
    "sections[0].items[5]: add x0, x0, :tprel_lo12_nc:tl: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\" and \"tl\": both relocations must carry the same symbol and addend"]
@@ -807,8 +807,8 @@ def leSp : List (List AArch64Asm.Item × List String) :=
 -- one is (step 20.3b's printer writes `tv+4`).
 def leK (k k' : Int64) : List AArch64Asm.Item :=
   [ins (.MRS .X1 .TPIDR_EL0),
-   ins (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .hi12 (.add (tp .tprel "tv") (.int64 k)), shift := .S12 })),
-   ins (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.add (tp .tprel "tv") (.int64 k')))))]
+   ins (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .tprel_hi12 "tv" k, shift := .S12 })),
+   ins (.ADD_e (w := .W64) .X0 .X0 (immE (.tprel_lo12_nc "tv" k')))]
 #guard seqsOf (tprog (leK 4 8)) == [] &&
   (seqsOf (tprog (leK 4 4))).map (fun q => (q.model, q.sym, q.addend, q.items)) ==
     [(.localExec, "tv", 4, [3, 4, 5])]
@@ -816,19 +816,14 @@ def leK (k k' : Int64) : List AArch64Asm.Item :=
   ["sections[0].items[4]: add x0, x1, :tprel_hi12:tv+4, lsl #12: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\"+4 and \"tv\"+8: both relocations must carry the same symbol and addend",
    "sections[0].items[5]: add x0, x0, :tprel_lo12_nc:tv+8: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\"+4 and \"tv\"+8: both relocations must carry the same symbol and addend"] &&
   !(tlsErrs (tgt .nonPic) (tprog (leK 4 4))).any (·.endsWith "both relocations must carry the same symbol and addend")
--- An explicit zero addend is the bare symbol's (Codex's round 9): `tv+0` (or `tv-0`) in both
--- local-exec relocations, or in one beside a bare `tv`, is accepted under `nonPic` and `pie`,
--- one sequence with addend 0, printed as written, which GNU `as` reads as `tv`.
-def leZero : List AArch64Asm.Item :=
-  [ins (.MRS .X1 .TPIDR_EL0),
-   ins (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .hi12 (.sub (tp .tprel "tv") (.int64 0)), shift := .S12 })),
-   ins (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (tp .tprel "tv"))))]
-#guard [leK 0 0, leZero].all fun q =>
+-- A zero addend is the bare symbol's (Codex's round 9): accepted under `nonPic` and `pie`, one
+-- sequence with addend 0, printed as `tv`.
+#guard [leK 0 0].all fun q =>
   tlsVerdicts (tprog q) == [true, true, false] &&
   (seqsOf (tprog q)).map (fun q => (q.model, q.sym, q.addend)) == [(.localExec, "tv", 0)] &&
   ((printed (tgt .nonPic) (tprog q)).map fun t =>
-    t.contains "add x0, x1, :tprel_hi12:tv" && t.contains "add x0, x0, :tprel_lo12_nc:tv" &&
-      !t.contains "@tprel") == some true
+    t.contains "add x0, x1, :tprel_hi12:tv, lsl #12\n" &&
+      t.contains "add x0, x0, :tprel_lo12_nc:tv\n" && !t.contains "@tprel") == some true
 -- A nonzero addend: accepted when both relocations carry it, printed `tv+4` and `tv-4`.
 #guard tlsVerdicts (tprog (leK 0 4)) == [false, false, false] && tlsVerdicts (tprog (leK 4 4)) == [true, true, false] &&
   tlsVerdicts (tprog (leK (-4) (-4))) == [true, true, false] &&
@@ -879,7 +874,7 @@ def locSplit (q : List AArch64Asm.Item) (n : Nat) (mid : List AArch64Asm.Item) :
 def ieLdr (s s' : String) : List AArch64Asm.Item :=
   (ie s).take 1 ++ ((ie s').drop 1).take 1 ++ (ie s).drop 2
 def descCall (s s' : String) : List AArch64Asm.Item :=
-  (desc s).take 3 ++ [ins (.BLR_tlsdesc s' .X1)] ++ (desc s).drop 4
+  (desc s).take 3 ++ [.tlsdescCall s'] ++ (desc s).drop 4
 #guard [CodeModel.nonPic, .pie].all fun cm =>
   ok (tgt cm) (tprog (ieLdr "tv" "tv")) && !ok (tgt cm) (tprog (ieLdr "tv" "tl")) &&
   tlsErrs (tgt cm) (tprog (ieLdr "tv" "tl")) ==
@@ -897,7 +892,7 @@ def descAt (k : Nat) (s s' : String) : List AArch64Asm.Item :=
 #guard ok (tgt .pic) (tprog (descCall "tv" "tv")) &&
   tlsErrs (tgt .pic) (tprog (descCall "tv" "tl")) ==
     ["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv",
-      ".tlsdesccall tl; blr x1"].zipIdx.map fun (t, k) =>
+      ".tlsdesccall tl"].zipIdx.map fun (t, k) =>
       s!"sections[0].items[{k + 3}]: {t}: not in {Interface.tlsSeqText .generalDynamic}"
 -- No linker-created entry from a non-allocated section (Codex's round 5): GNU ld makes GOT
 -- slots, initial-exec slots and descriptors only for allocated sections' relocations (black
@@ -909,7 +904,7 @@ def nxs (items : List AArch64Asm.Item) (alloc : Bool := false) : AArch64Asm.Sect
   { name := .custom (if alloc then ".text.x" else ".nx") { alloc, exec := true }, items }
 #guard tlsErrs (tgt .pic) (tprog [] [nxs (desc "tv")]) ==
   ["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv",
-    ".tlsdesccall tv; blr x1"].zipIdx.map fun (t, k) =>
+    ".tlsdesccall tv"].zipIdx.map fun (t, k) =>
     s!"sections[3].items[{k}]: {t}: a TLS descriptor reference to \"tv\" from the non-allocated section .nx: GNU ld creates GOT slots and TLS descriptors only for allocated sections' relocations, so it links only if an allocated reference creates the same entry (code there is never loaded, so it never runs; keep the access in an allocated section)"
 #guard tlsVerdicts (tprog [] [nxs (desc "tv")]) == [false, false, false] &&
   tlsVerdicts (tprog [] [nxs (desc "tv") true]) == [false, false, true] &&
@@ -1031,8 +1026,9 @@ def seqLabel (q : List AArch64Asm.Item) : List AArch64Asm.Item := Item.label ".L
 -- itself (`.Lq + 4n`, the section's end here) keeps the sequence's verdicts.
 #guard ["ie", "le", "desc"].all fun m =>
   let q := if m == "ie" then ie "tv" else if m == "le" then le "tv" else desc "tv"
-  let n := ((seqsOf (tprog q)).head?.map (·.items.length)).getD 0
-  n ≥ 3 && (List.range (4 * n - 4)).all (fun d =>
+  -- Its instructions (the descriptor's `.tlsdesccall` marker takes no bytes).
+  let n := q.countP fun | .kraken (.instr _) => true | _ => false
+  n ≥ 3 && (seqsOf (tprog q)).length == 1 && (List.range (4 * n - 4)).all (fun d =>
     tlsVerdicts (tprog (ins (.ADR .X5 (A64ProgramTests.plus ".Lq" (4 + d).toInt64)) :: seqLabel q)) ==
       [false, false, false]) &&
   tlsVerdicts (tprog (ins (.ADR .X5 (A64ProgramTests.plus ".Lq" (4 * n).toInt64)) :: seqLabel q)) ==
@@ -1318,7 +1314,7 @@ def wleProg (b : Binding) (a : Int64) : AArch64Asm.Program :=
 -- with --no-relax), so the descriptor's items are refused; for two names, or either alone, accepted.
 #guard tlsErrs (tgtIe .pic) (tprog (ie "tv" ++ desc "tv")) ==
   ["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv",
-    ".tlsdesccall tv; blr x1"].zipIdx.map fun (t, k) =>
+    ".tlsdesccall tv"].zipIdx.map fun (t, k) =>
     s!"sections[0].items[{k + 7}]: {t}: a TLS descriptor sequence for \"tv\", which this unit also reaches by initial-exec: GNU ld -shared then relaxes the descriptor to initial-exec (even with --no-relax), so the linked words are not the sequence's; use one model for \"tv\""
 #guard ok (tgtIe .pic) (tprog (ie "tv" ++ desc "tl")) && ok (tgtIe .pic) (tprog (desc "tv")) &&
   ok (tgtIe .pic) (tprog (ie "tv"))
@@ -1329,7 +1325,7 @@ def wleProg (b : Binding) (a : Int64) : AArch64Asm.Program :=
 -- `16 + offset + A`: `tv` at 0 and `tl` at 8 of `.tdata`; nothing for the other sequences.
 #guard (Interface.tprelRefs (tprog (le "tv" ++ ie "tv" ++ desc "tv" ++ le "tl"))).map
     (fun r => (r.pos.describe, r.sym, r.bound)) ==
-  [("sections[0].items[4]", "tv", some 16), ("sections[0].items[17]", "tl", some 24)]
+  [("sections[0].items[4]", "tv", some 16), ("sections[0].items[18]", "tl", some 24)]
 #guard Interface.tprelNote (tprog (ie "tv" ++ desc "tv")) == []
 #guard Interface.tprelNote (tprog (le "tv")) ==
   ["note: 1 local-exec TLS reference(s), not checked for range: TPREL(S + A) must be in [0, 2^24), which depends on the whole link (GNU ld refuses an offset out of range); the lower bounds the unit shows, max(16, the section's alignment) + the symbol's offset in its section + A, are exact only when its section starts the TLS segment:",
@@ -2030,11 +2026,12 @@ descriptor at `0x30010`; `sampleThread`: thread pointer `0x7000`, every block at
 
 open Link.LinkModel (sampleModel sampleThread) in
 -- The resolver's TLS lookups, each from its own table, and none for a name without one.
-#guard sampleModel.resolver.symbol? .tprel "t" == some 16 &&
-  sampleModel.resolver.symbol? .gottprel "t" == some 0x30000 &&
-  sampleModel.resolver.symbol? .tlsdesc "t" == some 0x30010 &&
-  sampleModel.resolver.symbol? .got "t" == none &&
-  [SymModifier.tprel, .gottprel, .tlsdesc].all (sampleModel.resolver.symbol? · "u" == none)
+#guard @symbol? sampleModel.resolver .tprel "t" == some 16 &&
+  @symbol? sampleModel.resolver (.gotEntry .gottprel) "t" == some 0x30000 &&
+  @symbol? sampleModel.resolver (.gotEntry .tlsdesc) "t" == some 0x30010 &&
+  @symbol? sampleModel.resolver (.gotEntry .got) "t" == none &&
+  [SymModifier.tprel, .gotEntry .gottprel, .gotEntry .tlsdesc].all
+    (@symbol? sampleModel.resolver · "u" == none)
 
 open Link.LinkModel (sampleModel sampleThread) in
 -- The thread's address of `t`: its block plus its offset, which is the thread pointer plus
@@ -2217,7 +2214,7 @@ theorem ready : dynModel.TlsDescReady bareThread "d" fnD argD 0 Std.ExtHashMap.e
   · intro a ha
     simp [sD] at ha
 
-theorem req : AgreesOn (M := machine) dynModel.resolver dynModel.resolver
+theorem req [PACFunction] : AgreesOn (M := machine) dynModel.resolver dynModel.resolver
     (progRefs (M := machine) (Emit.descriptorSeq "d" .X2)) :=
   AgreesOn.of_eq rfl fun k hk => by
     rw [Link.refs_descriptorSeq] at hk
@@ -2246,7 +2243,7 @@ descriptor sequence for `d` at `i` (into `x2`), from the ready state `sD` (which
 `ready`), the run reaches the resolver with the call's entry premise holding, and the resolver
 can return (it allocates `d`'s module's block at `0x9000`); from that return the sequence ends with
 `d`'s address in the new thread, `0x9008`, in `x2`. -/
-theorem roundTrip (W : Code) [Kraken.WellFormedLayout W] (i : Nat)
+theorem roundTrip [PACFunction] (W : Code) [Kraken.WellFormedLayout W] (i : Nat)
     (hk : Frame.CodeAt W i (Emit.descriptorSeq "d" .X2))
     (hal : ∀ j ins, W[j]? = some (.instr ins) → (W.toExecutable.addrOf j).toBitVec.toNat % 4 = 0) :
     Step.Run dynModel.resolver W (fun st =>
@@ -2276,7 +2273,8 @@ theorem roundTrip (W : Code) [Kraken.WellFormedLayout W] (i : Nat)
 /-- **The same on the linked image** (`generalDynamic_linked_runs`): wherever the image, in the
 AArch64 layout, holds the descriptor sequence resolved under `dynModel`'s symbol map, under any
 resolver, with the return address the sequence's start plus 16 and its end the start plus 24. -/
-theorem roundTrip_linked (L G : Kraken.Label → Option Int) (W : Code) [Kraken.WellFormedLayout W]
+theorem roundTrip_linked [PACFunction] (L G : Kraken.Label → Option Int) (W : Code)
+    [Kraken.WellFormedLayout W]
     (h4 : Link.A64Layout W) (i : Nat)
     (hW : Link.Resolved (dynModel.symMap L G) W i (Emit.descriptorSeq "d" .X2)) (R : SymbolResolver) :
     Step.Run R W (fun st =>
@@ -2460,7 +2458,7 @@ theorem descResolved : Link.Resolved symD descImage 0 (Emit.descriptorSeq "d" .X
 `generalDynamic_linked_runs_of_image`, with the image-byte match `descMatch` against the image's
 bytes `descImg`. The resolver is called with the return address `0x10010`, and the sequence ends
 at `0x10018` with `d`'s address in the new thread, `0x9008`, in `x2`. -/
-theorem roundTrip_image (R : SymbolResolver) :
+theorem roundTrip_image [PACFunction] (R : SymbolResolver) :
     Step.Run R descImage (fun st =>
         dynModel.TlsDescEntry bareThread "d" fnD argD 0x10010 0 Std.ExtHashMap.emp LpD st ∧
         ∃ th' t', dynModel.TlsDescRet bareThread th' "d" fnD argD 0x10010 0 Std.ExtHashMap.emp
@@ -2490,9 +2488,9 @@ theorem roundTrip_image (R : SymbolResolver) :
 
 /-! ### A missing entry
 
-`dynModel` without `d`'s descriptor: the descriptor's three relocations and the `blr`'s marker
-find no target. An image with `nop`s in their place, and `W` holding those `nop`s, is not an
-image-byte match, although no successful resolution disagrees with it: the match asks that each
+`dynModel` without `d`'s descriptor: the descriptor's three relocations find no target. An image
+with `nop`s in their place, and `W` holding those `nop`s, is not an image-byte match, although no
+successful resolution disagrees with it: the match asks that each
 fragment resolve. -/
 
 /-- `dynModel` with no descriptor. -/
@@ -2501,9 +2499,10 @@ def noDescModel : Link.LinkModel := { dynModel with tlsdesc := fun _ => none }
 abbrev symNoDesc : AArch64Asm.Decode.SymMap :=
   Link.LinkModel.symMap noDescModel (fun _ => none) (fun _ => none)
 
-/-- `nop`s for the four instructions with a descriptor fixup, then `mrs` and `add` as resolved. -/
+/-- `nop`s for the three instructions with a descriptor fixup, then the plain `blr x1`, `mrs` and
+`add` as resolved. -/
 def nopImage : Code :=
-  [.instr ⟨.W64, .NOP⟩, .instr ⟨.W64, .NOP⟩, .instr ⟨.W64, .NOP⟩, .instr ⟨.W64, .NOP⟩,
+  [.instr ⟨.W64, .NOP⟩, .instr ⟨.W64, .NOP⟩, .instr ⟨.W64, .NOP⟩, .instr ⟨.W64, .BLR .X1⟩,
    .instr ⟨.W64, .MRS .X1 .TPIDR_EL0⟩,
    .instr ⟨.W64, .ADD_s .X2 .X0 { reg := .X1, amount := 0, shift := .LSL }⟩]
 
@@ -2518,14 +2517,15 @@ def nopLayout : Kraken.WellFormedLayout nopImage where
 
 attribute [local instance] nopLayout
 
-/-- The image's bytes: four `nop`s (`0xd503201f`), then the `mrs` and the `add`. -/
+/-- The image's bytes: three `nop`s (`0xd503201f`), then the `blr x1` (`0xd63f0020`), the `mrs`
+and the `add`. -/
 def nopBytesL : List UInt8 :=
   [0x1f, 0x20, 0x03, 0xd5, 0x1f, 0x20, 0x03, 0xd5, 0x1f, 0x20, 0x03, 0xd5,
-   0x1f, 0x20, 0x03, 0xd5, 0x41, 0xd0, 0x3b, 0xd5, 0x02, 0x00, 0x01, 0x8b]
+   0x20, 0x00, 0x3f, 0xd6, 0x41, 0xd0, 0x3b, 0xd5, 0x02, 0x00, 0x01, 0x8b]
 def nopImg (a : Int) : UInt8 := if 0x10000 ≤ a then nopBytesL.getD (a - 0x10000).toNat 0 else 0
 
--- The image's words decode to `nopImage`, and under `symNoDesc` the four descriptor fragments
--- do not resolve, while the last two resolve to the image's words: the old, conditional match
+-- The image's words decode to `nopImage`, and under `symNoDesc` the three descriptor fragments
+-- do not resolve, while the last three resolve to the image's words: the old, conditional match
 -- (every successful resolution is the image's word) holds.
 #guard ((List.range 6).map fun (j : Nat) =>
     (Decode.decodeBytes (Link.imageWord nopImg (0x10000 + 4 * (j : Int)))).map
@@ -2536,7 +2536,7 @@ def nopImg (a : Int) : UInt8 := if 0x10000 ≤ a then nopBytesL.getD (a - 0x1000
         | .ok bs => some (bs == Link.imageWord nopImg (0x10000 + 4 * j))
         | .error _ => none
       | .error _ => none
-    | _ => none) == [none, none, none, none, some true, some true]
+    | _ => none) == [none, none, none, some true, some true, some true]
 
 /-- The `adrp`'s fragment does not resolve under `symNoDesc`, as a check. -/
 def adrpFails : Bool :=
@@ -2562,47 +2562,54 @@ theorem nop_not_match :
 
 end DescRoundTrip
 
-/-- The eight TLS forms against `t`, each with its fixup's expected value at a place at
+/-- The eight TLS kinds against `t`, each with its fixup's expected value at a place at
 `0x10000` (offset 0): computed by hand from `sampleModel`, not by `RelocKind.value`. The
 local-exec values are `TPREL(t) + A` (16, and with the addends 16 and 4096); the page kinds
 `Page(slot) - Page(0x10000)`, `0x20000` for both the slot at `0x30000` and the descriptor at
-`0x30010`; the `lo12` and marker kinds the slot or descriptor itself. -/
+`0x30010`; the `lo12` and marker kinds the slot or descriptor itself. The instruction forms are
+`tlsForms`; the marker's fixup (`Encode.tlsdescCallFixup`, at the following `blr`) is
+`tlsdescCallFixup`'s row. -/
 def tlsForms : List (Instr × RelocKind × Int) :=
-  [(⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.hi12 (.sym .tprel "t"), .S12⟩)⟩, .tlsleAddTprelHi12, 16),
-   (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.lo12 (.sym .tprel "t"), .S0⟩)⟩, .tlsleAddTprelLo12Nc, 16),
-   (⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.lo12 (.add (.sym .tprel "t") (.int64 16)), .S0⟩)⟩,
+  [(⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.tprel_hi12 "t" 0, .S12⟩)⟩, .tlsleAddTprelHi12, 16),
+   (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.tprel_lo12_nc "t" 0, .S0⟩)⟩, .tlsleAddTprelLo12Nc, 16),
+   (⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.tprel_lo12_nc "t" 16, .S0⟩)⟩,
      .tlsleAddTprelLo12Nc, 32),
-   (⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.hi12 (.add (.sym .tprel "t") (.int64 4096)), .S12⟩)⟩,
+   (⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.tprel_hi12 "t" 4096, .S12⟩)⟩,
      .tlsleAddTprelHi12, 4112),
-   (⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .gottprel "t"))⟩, .tlsieAdrGottprelPage21, 0x20000),
-   (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .gottprel "t"), none⟩⟩)⟩,
+   (⟨.W64, .ADRP .X0 (.got_entry .gottprel "t")⟩, .tlsieAdrGottprelPage21, 0x20000),
+   (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .gottprel "t", none⟩⟩)⟩,
      .tlsieLd64GottprelLo12Nc, 0x30000),
-   (⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .tlsdesc "t"))⟩, .tlsdescAdrPage21, 0x20000),
-   (⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .tlsdesc "t"), none⟩⟩)⟩,
+   (⟨.W64, .ADRP .X0 (.got_entry .tlsdesc "t")⟩, .tlsdescAdrPage21, 0x20000),
+   (⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .tlsdesc "t", none⟩⟩)⟩,
      .tlsdescLd64Lo12, 0x30010),
-   (⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.lo12 (.sym .tlsdesc "t"), .S0⟩)⟩, .tlsdescAddLo12, 0x30010),
-   (⟨.W64, .BLR_tlsdesc "t" .X1⟩, .tlsdescCall, 0x30010)]
+   (⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.got_entry_lo12 .tlsdesc "t", .S0⟩)⟩, .tlsdescAddLo12, 0x30010)]
 
--- Ten rows, every TLS kind among them, each form's one fixup of the expected kind against `t`;
--- its value through `relocSym` is the expected one, in range, and the word takes it.
-#guard tlsForms.length == 10 &&
+/-- Whether the fixup `f` is of kind `k` against `t` at offset 0, and its value through
+`relocSym` is `v`, in range, and the word takes it. -/
+def tlsFixupOk (f : VerifiedAsm.Encode.Fixup RelocKind) (k : RelocKind) (v : Int) : Bool :=
+  f.kind == k && f.symbol == "t" && f.offset == 0 &&
+    okVal (f.valueWith (Link.LinkModel.sampleModel.relocSym noNull noT f.addend 0x10000) 0x10000)
+      == some v &&
+    (match Link.LinkModel.sampleModel.relocSym noNull noT f.addend 0x10000 f.kind f.symbol with
+      | some S => decide (f.kind.InRange (S + f.addend) 0x10000) &&
+        (match f.kind.apply v (List.replicate f.kind.bytes 0) with
+          | .ok _ => true
+          | .error _ => false)
+      | none => false)
+
+-- Nine instruction rows and the marker's, every TLS kind among them, each form's one fixup of
+-- the expected kind against `t` (`tlsFixupOk`).
+#guard tlsForms.length == 9 &&
   [Encode.RelocKind.tlsleAddTprelHi12, .tlsleAddTprelLo12Nc, .tlsieAdrGottprelPage21,
-    .tlsieLd64GottprelLo12Nc, .tlsdescAdrPage21, .tlsdescLd64Lo12, .tlsdescAddLo12,
-    .tlsdescCall].all fun k => tlsForms.any (·.2.1 == k)
+    .tlsieLd64GottprelLo12Nc, .tlsdescAdrPage21, .tlsdescLd64Lo12, .tlsdescAddLo12].all
+    fun k => tlsForms.any (·.2.1 == k)
 #guard tlsForms.all fun (i, k, v) =>
   match Encode.encode i with
   | .ok frag => match frag.fixups with
-    | [f] => f.kind == k && f.symbol == "t" && f.offset == 0 &&
-      okVal (f.valueWith (Link.LinkModel.sampleModel.relocSym noNull noT f.addend 0x10000) 0x10000)
-        == some v &&
-      (match Link.LinkModel.sampleModel.relocSym noNull noT f.addend 0x10000 f.kind f.symbol with
-        | some S => decide (f.kind.InRange (S + f.addend) 0x10000) &&
-          (match f.kind.apply v (List.replicate f.kind.bytes 0) with
-            | .ok _ => true
-            | .error _ => false)
-        | none => false)
+    | [f] => tlsFixupOk f k v
     | _ => false
   | .error _ => false
+#guard tlsFixupOk (Encode.tlsdescCallFixup "t") .tlsdescCall 0x30010
 
 -- The local-exec bound includes the addend: `TPREL(t) + A` reaches `2 ^ 24` with `A = 2 ^ 24 - 16`,
 -- which `TLSLE_ADD_TPREL_HI12` refuses, and one less fits.
@@ -2629,15 +2636,16 @@ private theorem tls_range_instances :
 def tlsT : Symbol :=
   { name := "t", type := .tlsObject, definition := some (.atLabel (.bytes 8)) }
 def ieItems : List AArch64Asm.Item :=
-  [ins (.ADRP .X0 (.pg_hi21 (.sym .gottprel "t"))),
-   ins (.LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .gottprel "t"), none⟩⟩))]
+  [ins (.ADRP .X0 (.got_entry .gottprel "t")),
+   ins (.LDR .X0 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .gottprel "t", none⟩⟩))]
 def leItems : List AArch64Asm.Item :=
-  [ins (.ADD_e .X0 .X1 (.imm ⟨.hi12 (.sym .tprel "t"), .S12⟩)),
-   ins (.ADD_e .X0 .X0 (.imm ⟨.lo12 (.sym .tprel "t"), .S0⟩))]
+  [ins (.ADD_e .X0 .X1 (.imm ⟨.tprel_hi12 "t" 0, .S12⟩)),
+   ins (.ADD_e .X0 .X0 (.imm ⟨.tprel_lo12_nc "t" 0, .S0⟩))]
 def descItems : List AArch64Asm.Item :=
-  [ins (.ADRP .X0 (.pg_hi21 (.sym .tlsdesc "t"))),
-   ins (.LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .tlsdesc "t"), none⟩⟩)),
-   ins (.ADD_e .X0 .X0 (.imm ⟨.lo12 (.sym .tlsdesc "t"), .S0⟩)), ins (.BLR_tlsdesc "t" .X1)]
+  [ins (.ADRP .X0 (.got_entry .tlsdesc "t")),
+   ins (.LDR .X1 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .tlsdesc "t", none⟩⟩)),
+   ins (.ADD_e .X0 .X0 (.imm ⟨.got_entry_lo12 .tlsdesc "t", .S0⟩)), .tlsdescCall "t",
+   ins (.BLR .X1)]
 /-- `t` defined in `.tdata` (not preemptible in an executable, preemptible under `pic`). -/
 def tdataT : AArch64Asm.Section := { name := .tdata, items := [Item.label "t", Item.int 8 0] }
 
@@ -3235,7 +3243,7 @@ example (c : CheckedProgram) (hc : check (tgt .nonPic) (tlsRangeProg (le "t")) =
       RelocKind.tlsleAddTprelLo12Nc.apply (RelocKind.tlsleAddTprelLo12Nc.value 16 0x10008) w = .ok w' ∧
       w'.length = 4 ∧ RelocKind.tlsleAddTprelLo12Nc.Writes (RelocKind.tlsleAddTprelLo12Nc.value 16 0x10008) w' := by
   obtain ⟨ht, hp⟩ := check_ok hc
-  let add : Instr := ⟨.W64, .ADD_e .X0 .X0 (immE (.lo12 (tp .tprel "t")))⟩
+  let add : Instr := ⟨.W64, .ADD_e .X0 .X0 (immE (.tprel_lo12_nc "t" 0))⟩
   have hi : Item.kraken (.instr add) ∈ ((tlsRangeProg (le "t")).sections[0]'(by decide)).items :=
     List.getElem_mem (l := ((tlsRangeProg (le "t")).sections[0]'(by decide)).items) (n := 2) (by decide)
   obtain ⟨s, hs, hsn, hit⟩ :=
@@ -3269,7 +3277,7 @@ example (c : CheckedProgram) (hc : check (tgt .nonPic) (tlsRangeProg (le "t")) =
       RelocKind.tlsleAddTprelHi12.apply (RelocKind.tlsleAddTprelHi12.value 16 0x10004) w = .ok w' ∧
       w'.length = 4 ∧ RelocKind.tlsleAddTprelHi12.Writes (RelocKind.tlsleAddTprelHi12.value 16 0x10004) w' := by
   obtain ⟨ht, hp⟩ := check_ok hc
-  let add : Instr := ⟨.W64, .ADD_e .X0 .X1 (.imm { imm := .hi12 (tp .tprel "t"), shift := .S12 })⟩
+  let add : Instr := ⟨.W64, .ADD_e .X0 .X1 (.imm { imm := .tprel_hi12 "t" 0, shift := .S12 })⟩
   have hi : Item.kraken (.instr add) ∈ ((tlsRangeProg (le "t")).sections[0]'(by decide)).items :=
     List.getElem_mem (l := ((tlsRangeProg (le "t")).sections[0]'(by decide)).items) (n := 1) (by decide)
   obtain ⟨s, hs, hsn, hit⟩ :=
@@ -3303,7 +3311,7 @@ example (c : CheckedProgram) (hc : check (tgt .pic) (tlsRangeProg (desc "t")) = 
       RelocKind.tlsdescAddLo12.apply (RelocKind.tlsdescAddLo12.value 0x30010 0x10008) w = .ok w' ∧
       w'.length = 4 ∧ RelocKind.tlsdescAddLo12.Writes (RelocKind.tlsdescAddLo12.value 0x30010 0x10008) w' := by
   obtain ⟨ht, hp⟩ := check_ok hc
-  let add : Instr := ⟨.W64, .ADD_e .X0 .X0 (immE (.lo12 (tp .tlsdesc "t")))⟩
+  let add : Instr := ⟨.W64, .ADD_e .X0 .X0 (immE (.got_entry_lo12 .tlsdesc "t"))⟩
   have hi : Item.kraken (.instr add) ∈ ((tlsRangeProg (desc "t")).sections[0]'(by decide)).items :=
     List.getElem_mem (l := ((tlsRangeProg (desc "t")).sections[0]'(by decide)).items) (n := 2) (by decide)
   obtain ⟨s, hs, hsn, hit⟩ :=
@@ -3333,7 +3341,7 @@ example (c : CheckedProgram) (hc : check (tgtIe .pic) (tlsRangeProg (ie "t")) = 
       RelocKind.tlsieAdrGottprelPage21.apply (RelocKind.tlsieAdrGottprelPage21.value 0x30000 0x10000) w = .ok w' ∧
       w'.length = 4 ∧ RelocKind.tlsieAdrGottprelPage21.Writes (RelocKind.tlsieAdrGottprelPage21.value 0x30000 0x10000) w' := by
   obtain ⟨ht, hp⟩ := check_ok hc
-  let add : Instr := ⟨.W64, .ADRP .X2 (.pg_hi21 (tp .gottprel "t"))⟩
+  let add : Instr := ⟨.W64, .ADRP .X2 (.got_entry .gottprel "t")⟩
   have hi : Item.kraken (.instr add) ∈ ((tlsRangeProg (ie "t")).sections[0]'(by decide)).items :=
     List.getElem_mem (l := ((tlsRangeProg (ie "t")).sections[0]'(by decide)).items) (n := 0) (by decide)
   obtain ⟨s, hs, hsn, hit⟩ :=
@@ -3395,7 +3403,7 @@ example (c : CheckedProgram) (hc : check (tgtIe .pic) (tlsRangeProg (ie "t") tdO
       RelocKind.tlsieLd64GottprelLo12Nc.apply (RelocKind.tlsieLd64GottprelLo12Nc.value 0x30000 0x10004) w = .ok w' ∧
       w'.length = 4 ∧ RelocKind.tlsieLd64GottprelLo12Nc.Writes (RelocKind.tlsieLd64GottprelLo12Nc.value 0x30000 0x10004) w' := by
   obtain ⟨ht, hp⟩ := check_ok hc
-  let ld : Instr := ⟨.W64, .LDR (.low (.reg .X2) .W64) (.addr (offE (.low (.reg .X2) .W64) (.lo12 (tp .gottprel "t"))))⟩
+  let ld : Instr := ⟨.W64, .LDR (.low (.reg .X2) .W64) (.addr (offE (.low (.reg .X2) .W64) (.got_entry_lo12 .gottprel "t")))⟩
   have hi : Item.kraken (.instr ld) ∈ ((tlsRangeProg (ie "t") tdOff4).sections[0]'(by decide)).items :=
     List.getElem_mem (l := ((tlsRangeProg (ie "t") tdOff4).sections[0]'(by decide)).items) (n := 1) (by decide)
   obtain ⟨s, hs, hsn, hit⟩ :=
@@ -3430,7 +3438,7 @@ example (c : CheckedProgram) (hc : check (tgt .pic) (tlsRangeProg (desc "t") tdO
       RelocKind.tlsdescLd64Lo12.apply (RelocKind.tlsdescLd64Lo12.value 0x30010 0x10004) w = .ok w' ∧
       w'.length = 4 ∧ RelocKind.tlsdescLd64Lo12.Writes (RelocKind.tlsdescLd64Lo12.value 0x30010 0x10004) w' := by
   obtain ⟨ht, hp⟩ := check_ok hc
-  let ld : Instr := ⟨.W64, .LDR (.low (.reg .X1) .W64) (.addr (offE .X0 (.lo12 (tp .tlsdesc "t"))))⟩
+  let ld : Instr := ⟨.W64, .LDR (.low (.reg .X1) .W64) (.addr (offE .X0 (.got_entry_lo12 .tlsdesc "t")))⟩
   have hi : Item.kraken (.instr ld) ∈ ((tlsRangeProg (desc "t") tdOff4).sections[0]'(by decide)).items :=
     List.getElem_mem (l := ((tlsRangeProg (desc "t") tdOff4).sections[0]'(by decide)).items) (n := 1) (by decide)
   obtain ⟨s, hs, hsn, hit⟩ :=
@@ -3470,63 +3478,69 @@ end Range
 
 section Resolver
 
+-- The `#guard`s below evaluate over the machine at Kraken's placeholder PAC algorithm; no PAC
+-- instruction runs. The examples hold at every one.
+attribute [local instance] PACFunction.unimplemented
+
 -- The syntactic resolver check: a `:got:` operand (in `adrp` and in the `ldr` offset) or a
 -- data word with a modifier fails it; `bl` to a label or a resolved displacement passes.
 #guard !resolverFreeB (Link.Seq.gotCall "f" ".Lskip")
-#guard !resolverFreeB [.word 8 (.sym .got "f")]
+#guard !resolverFreeB [.word 8 (.got_entry .got "f")]
 #guard resolverFreeB (Link.Seq.blRel 8)
 #guard resolverFreeB (Link.Seq.blRel (-4))
 #guard resolverFreeB (Link.Seq.bl "f")
 #guard resolverFreeB (Feasibility.Frame.prologue 16)
 
 -- It is sound: the feasibility prologue, at a concrete size, is resolver-free.
-example : ResolverFree machine (Feasibility.Frame.prologue 16) :=
+example [PACFunction] : ResolverFree machine (Feasibility.Frame.prologue 16) :=
   resolverFree_of_resolverFreeB (by decide)
 
-example : ResolverFree machine (Link.Seq.blRel 8) := resolverFree_of_resolverFreeB (by decide)
+example [PACFunction] : ResolverFree machine (Link.Seq.blRel 8) :=
+  resolverFree_of_resolverFreeB (by decide)
 
 -- The lookup interface (`ResolverMachine.Key`, `refs`): a directive's keys are the modifier and
--- symbol of each `ConstExpr.sym` in it, so a page and a low-12 reference of one symbol share a
--- key; a `BLR_tlsdesc` marker gives its descriptor's key; labels, plain constants and a plain
--- `blr` give none.
-#guard (directiveRefs (.instr ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .gottprel "t"))⟩)) ==
-    [(.gottprel, "t")] &&
-  (directiveRefs (.instr ⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .gottprel "t"), none⟩⟩)⟩))
-    == [(.gottprel, "t")] &&
-  (directiveRefs (.instr ⟨.W64, .ADD_e .X2 .X3
-    (.imm ⟨.lo12 (.add (.sym .tprel "t") (.int64 16)), .S0⟩)⟩)) == [(.tprel, "t")] &&
-  directiveRefs (.word 8 (.sym .got "f")) == [(.got, "f")] &&
-  directiveRefs (.instr ⟨.W64, .BL (.label "f")⟩) == [] && directiveRefs (.label "f") == [] &&
-  directiveRefs (.instr ⟨.W64, .BLR_tlsdesc "t" .X1⟩) == [(.tlsdesc, "t")] &&
-  directiveRefs (.instr ⟨.W64, .BLR .X1⟩) == []
--- A descriptor sequence's four references, the marker's included, are all one key.
-#guard (([.instr ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .tlsdesc "t"))⟩,
-    .instr ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .tlsdesc "t"), none⟩⟩)⟩,
-    .instr ⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.lo12 (.sym .tlsdesc "t"), .S0⟩)⟩,
-    .instr ⟨.W64, .BLR_tlsdesc "t" .X1⟩] : List Kraken.AArch64.Directive).flatMap directiveRefs) ==
-  [(.tlsdesc, "t"), (.tlsdesc, "t"), (.tlsdesc, "t"), (.tlsdesc, "t")]
-example : progRefs (M := machine) (Link.Seq.gotCall "f" ".Lskip") =
-    (Link.Seq.gotCall "f" ".Lskip").flatMap directiveRefs := rfl
-#guard (Link.Seq.gotCall "f" ".Lskip").flatMap directiveRefs == [(.got, "f"), (.got, "f")]
+-- symbol of each relocation operator in it, so a page and a low-12 reference of one symbol share
+-- a key; labels, plain constants and a plain `blr` (the descriptor call's too) give none.
+#guard (Directive.usedSymbols (.instr ⟨.W64, .ADRP .X0 (.got_entry .gottprel "t")⟩)) ==
+    [(.gotEntry .gottprel, "t")] &&
+  (Directive.usedSymbols
+    (.instr ⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .gottprel "t", none⟩⟩)⟩))
+    == [(.gotEntry .gottprel, "t")] &&
+  (Directive.usedSymbols (.instr ⟨.W64, .ADD_e .X2 .X3
+    (.imm ⟨.tprel_lo12_nc "t" 16, .S0⟩)⟩)) == [(.tprel, "t")] &&
+  Directive.usedSymbols (.word 8 (.got_entry .got "f")) == [(.gotEntry .got, "f")] &&
+  Directive.usedSymbols (.instr ⟨.W64, .BL (.label "f")⟩) == [] &&
+  Directive.usedSymbols (.label "f") == [] &&
+  Directive.usedSymbols (.instr ⟨.W64, .BLR .X1⟩) == []
+-- A descriptor sequence's three references are all one key; its `blr` adds none.
+#guard (([.instr ⟨.W64, .ADRP .X0 (.got_entry .tlsdesc "t")⟩,
+    .instr ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .tlsdesc "t", none⟩⟩)⟩,
+    .instr ⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.got_entry_lo12 .tlsdesc "t", .S0⟩)⟩,
+    .instr ⟨.W64, .BLR .X1⟩] : List Kraken.AArch64.Directive).flatMap Directive.usedSymbols) ==
+  [(.gotEntry .tlsdesc, "t"), (.gotEntry .tlsdesc, "t"), (.gotEntry .tlsdesc, "t")]
+example [PACFunction] : progRefs (M := machine) (Link.Seq.gotCall "f" ".Lskip") =
+    (Link.Seq.gotCall "f" ".Lskip").flatMap Directive.usedSymbols := rfl
+#guard (Link.Seq.gotCall "f" ".Lskip").flatMap Directive.usedSymbols ==
+  [(.gotEntry .got, "f"), (.gotEntry .got, "f")]
 
 -- Agreement (`AgreesOn`) needs present lookups: `sampleModel`'s resolver agrees with itself on
 -- `t`'s three TLS keys, which it has, and on nothing that it lacks.
-example : AgreesOn (M := machine) Link.LinkModel.sampleModel.resolver
-    Link.LinkModel.sampleModel.resolver [(.tprel, "t"), (.gottprel, "t"), (.tlsdesc, "t")] :=
+example [PACFunction] : AgreesOn (M := machine) Link.LinkModel.sampleModel.resolver
+    Link.LinkModel.sampleModel.resolver
+    [(.tprel, "t"), (.gotEntry .gottprel, "t"), (.gotEntry .tlsdesc, "t")] :=
   AgreesOn.of_eq rfl fun k hk => by
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hk
     rcases hk with rfl | rfl | rfl <;> rfl
-example (R : Kraken.AArch64.SymbolResolver) :
+example [PACFunction] (R : Kraken.AArch64.SymbolResolver) :
     ¬ AgreesOn (M := machine) R Link.LinkModel.sampleModel.resolver [(.tprel, "u")] :=
   fun h => by
     have := (h _ List.mem_cons_self).1
     change (Link.LinkModel.sampleModel.tprel "u").isSome = true at this
     simp [Link.LinkModel.tprel, VerifiedAsm.Link.LinkCore.tpoff, Link.LinkModel.sampleModel] at this
 
--- Calls are `BL`, `BLR` and `BLR_tlsdesc`; not `B`, `BR` or `RET`.
+-- Calls are `BL` and `BLR` (a TLS-descriptor call is a plain `blr`); not `B`, `BR` or `RET`.
 #guard isCall (.instr ⟨.W64, .BL (.label "f")⟩)
 #guard isCall (.instr ⟨.W64, .BLR (.low (.reg .X16) .W64)⟩)
-#guard isCall (.instr ⟨.W64, .BLR_tlsdesc "x" (.low (.reg .X1) .W64)⟩)
 #guard !isCall (.instr ⟨.W64, .B (.label "f")⟩)
 #guard !isCall (.instr ⟨.W64, .BR (.low (.reg .X16) .W64)⟩)
 #guard !isCall (.instr ⟨.W64, .RET (.low (.reg .X30) .W64)⟩)
@@ -3538,13 +3552,14 @@ example (R : Kraken.AArch64.SymbolResolver) :
 
 -- A verified fragment (the empty one of `A64ProgramTests`) as a linked one: no externs, and it
 -- falls through.
-def emptyL : AArch64Asm.Linked Unit := A64ProgramTests.emptyV.toLinked fun _ h => by cases h
+def emptyL [PACFunction] : AArch64Asm.Linked Unit :=
+  A64ProgramTests.emptyV.toLinked fun _ h => by cases h
 
-example : emptyL.externs = [] ∧ emptyL.prog = [] := ⟨rfl, rfl⟩
-example : emptyL.FallsThrough := A64ProgramTests.emptyV.toLinked_fallsThrough _
+example [PACFunction] : emptyL.externs = [] ∧ emptyL.prog = [] := ⟨rfl, rfl⟩
+example [PACFunction] : emptyL.FallsThrough := A64ProgramTests.emptyV.toLinked_fallsThrough _
 
 -- A call-free specification is a guarded one, for any guard.
-example [l : Kraken.WellFormedLayout ([] : Kraken.AArch64.Program)] :
+example [PACFunction] [l : Kraken.WellFormedLayout ([] : Kraken.AArch64.Program)] :
     GSpec machine (fun s => s.regs.SP % 16 = 0) [] (fun _ => True) (fun s s' => s' = s) :=
   GSpec.of_noCalls rfl _ (FragmentSpec.nil machine (l := l) _)
 

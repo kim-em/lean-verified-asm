@@ -65,11 +65,13 @@ def model (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label) (iePic : Bo
   if nullableName syms sym then .generalDynamic
   else CodeModel.tlsModel cm (CodeModel.preemptibleName cm syms sym) iePic
 
-/-- A thread-local access: the model, the code, the register the address ends up in (`dst`), and
+/-- A thread-local access: the model, the code and its TLS-descriptor call markers (at their
+directives, as in `Fragment.tlsdescCalls`), the register the address ends up in (`dst`), and
 what the code may change. -/
 structure Access where
   model : TlsModel
   code : Code
+  tlsdescCalls : List (Nat × Kraken.Label)
   result : XReg
   clobbers : Clobbers
 
@@ -106,6 +108,7 @@ def access (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label) (dst tmp :
   let m := model cm syms sym iePic
   { model := m
     code := Emit.tlsAddrSeq m sym dst tmp
+    tlsdescCalls := Emit.tlsAddrCalls m sym
     result := dst
     clobbers := clobbersOf m dst tmp }
 
@@ -132,8 +135,19 @@ theorem address_ok {cm : CodeModel} {syms : List Symbol} {sym : Kraken.Label} {d
     · cases h
       exact ⟨Bool.eq_false_iff.mpr ‹_›, ‹_›, rfl⟩
 
-/-- The access's code as program items. -/
-def Access.items (a : Access) : List Item := Emit.items a.code
+/-- The access as a fragment: its code, call markers and clobbers. -/
+def Access.fragment (a : Access) : VerifiedAsm.Fragment aarch64 Clobbers :=
+  { prog := a.code, tlsdescCalls := a.tlsdescCalls, clobbers := a.clobbers }
+
+/-- The access's code as program items, with the descriptor's call marker before its `blr`. -/
+def Access.items (a : Access) : List Item := a.fragment.items
+
+/-- The access's items are `Emit.tlsAddrItems` of its model (`AArch64.items_tlsAddr`). -/
+theorem access_items (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label) (dst tmp : XReg)
+    (iePic : Bool) :
+    (access cm syms sym dst tmp iePic).items =
+      Emit.tlsAddrItems (model cm syms sym iePic) sym dst tmp :=
+  AArch64.items_tlsAddr _ sym dst tmp _
 
 /-- In an executable, the static models: local-exec for a name that is not preemptible,
 initial-exec otherwise. -/
@@ -157,14 +171,15 @@ theorem access_code (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label) (
       CodeModel.tlsAddr cm (CodeModel.preemptibleName cm syms sym) sym dst tmp iePic := by
   simp [access, model, hn, CodeModel.tlsAddr]
 
-/-- The access's code is the checker's TLS sequence of its model wherever it is placed
+/-- The access's items are the checker's TLS sequence of its model wherever they are placed
 (`AArch64.tlsSeqAt_tlsAddrSeq`), for a `tmp` other than `dst`. -/
 theorem access_tlsSeqAt (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label)
     (dst tmp : XReg) (iePic : Bool) (h : tmp ≠ dst) (pre rest : List Item) :
     AArch64.tlsSeqAt (pre ++ (access cm syms sym dst tmp iePic).items ++ rest).toArray
         pre.length =
       some { model := AArch64.tlsSeqModel (model cm syms sym iePic), sym, addend := 0,
-             items := List.range' pre.length (access cm syms sym dst tmp iePic).code.length } :=
-  AArch64.tlsSeqAt_tlsAddrSeq _ sym dst tmp (fun _ => h) pre rest
+             items := List.range' pre.length (access cm syms sym dst tmp iePic).items.length } := by
+  rw [access_items]
+  exact AArch64.tlsSeqAt_tlsAddrSeq _ sym dst tmp (fun _ => h) pre rest
 
 end AArch64Asm.Tls

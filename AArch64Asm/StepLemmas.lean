@@ -171,7 +171,7 @@ theorem ofInt_ofNat_toNat (x : BitVec 64) : BitVec.ofInt 64 (Int64.ofNat x.toNat
   simp
 
 /-- The page of `a` plus its offset within the page is `a` (`adrp Xd, s` for a label `s`, then
-`:lo12:s`). -/
+`:lo12:s`; or `adrp Xd, :got:s`, then `:got_lo12:s`, with `a` the GOT slot). -/
 theorem page_add_lo12 (a : Int64) :
     (BitVec.ofInt 64 a.toInt &&& 18446744073709547520#64) +
       BitVec.ofInt 64 (Int64.ofNat (BitVec.ofInt 64 a.toInt &&& 4095#64).toNat).toInt =
@@ -185,15 +185,6 @@ theorem page_add_lo12 (a : Int64) :
   ext i hi
   simp only [BitVec.getElem_and, BitVec.getElem_not, BitVec.getElem_zero]
   cases (4095#64)[i] <;> simp
-
-/-- The same through a modifier (`adrp Xd, :got:s`, whose target Kraken evaluates as
-`pg_hi21`, the page, before `adrp` clears bits 11:0 again; then `:got_lo12:s`). -/
-theorem page_add_lo12' (a : Int64) :
-    (BitVec.ofInt 64 (Int64.ofNat (BitVec.ofInt 64 a.toInt &&& 18446744073709547520#64).toNat).toInt
-        &&& 18446744073709547520#64) +
-      BitVec.ofInt 64 (Int64.ofNat (BitVec.ofInt 64 a.toInt &&& 4095#64).toNat).toInt =
-        a.toBitVec := by
-  rw [ofInt_ofNat_toNat, BitVec.and_assoc, BitVec.and_self, page_add_lo12]
 
 /-- A 64-bit load of the 8 little-endian bytes of `a` gives `a`. -/
 theorem load_bytes (a : Int64) :

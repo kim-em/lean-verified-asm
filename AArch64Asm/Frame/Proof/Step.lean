@@ -16,8 +16,8 @@ Milestone 19, step 19.10: the stepping layer of the proofs of the frame contract
 `alignedStep` (Kraken's `step1` from states whose `sp` is 16-byte aligned).
 
 **Runs at an index.** `ARun R p` is an aligned run of the program `p` linked against the resolver
-`R`; with `R` the program's own resolver it is the run a `FragmentSpec alignedStep` speaks of
-(`alignedStep_withResolver_resolver`, `fragmentSpec_of_run`). `CodeAt p k c` says the code `c` is
+`R`; with `R` empty (unlinked) it is the run a `FragmentSpec (alignedStep SymbolResolver.empty)`
+speaks of (`fragmentSpec_of_run`). `CodeAt p k c` says the code `c` is
 at index `k` of `p`, so a lemma about `c` serves a prologue on its own, the same prologue inside
 a function, and an epilogue in the middle of a linked unit alike. Every lemma is in continuation
 style: it reduces a run from `addrOf k` to a run from the state the code leaves at
@@ -63,28 +63,28 @@ namespace AArch64Asm.Frame
 
 /-! ## Aligned runs at an index -/
 
+section
+
+variable [PACFunction]
+
 /-- An aligned run of `p` linked against `R`. -/
 abbrev ARun (R : SymbolResolver) (p : Kraken.AArch64.Program) [Layout p] :=
-  Eventually (alignedStep (Executable.withResolver p.toExecutable R))
+  Eventually (alignedStep R p.toExecutable)
 
-theorem alignedStep_withResolver_resolver (e : Executable) :
-    alignedStep (Executable.withResolver e (Executable.resolver e)) = alignedStep e := by
-  funext st post
-  unfold alignedStep
-  rw [step1_withResolver_resolver]
-
-/-- **A `FragmentSpec` from runs**: the aligned runs of `p` against its own resolver, from the
-start to the end. -/
+/-- **A `FragmentSpec` from runs**: the aligned runs of the unlinked `p` (`SymbolResolver.empty`),
+from the start to the end. -/
 theorem fragmentSpec_of_run {p : Kraken.AArch64.Program} [WellFormedLayout p]
     {pre : MachineData → Prop} {post : MachineData → MachineData → Prop}
-    (h : ∀ s, pre s → ARun (Executable.resolver p.toExecutable) p
+    (h : ∀ s, pre s → ARun SymbolResolver.empty p
       (fun st => st.pc = p.toExecutable.addrOf p.length ∧ post s st.data)
       ⟨s, p.toExecutable.addrOf 0⟩) :
-    Kraken.FragmentSpec alignedStep p pre post := by
+    Kraken.FragmentSpec (alignedStep SymbolResolver.empty) p pre post := by
   intro s hs
   have := h s hs
-  simp only [ARun, alignedStep_withResolver_resolver, Kraken.Executable.addrOf_zero] at this
+  simp only [ARun, Kraken.Executable.addrOf_zero] at this
   exact this
+
+end
 
 /-- The code `c` is at index `k` of `p`. -/
 def CodeAt (p : Kraken.AArch64.Program) (k : Nat) (c : Code) : Prop :=
@@ -146,7 +146,8 @@ end CodeAt
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat}
   {post : MachineState → Prop} {s : MachineData}
 
 /-- **An aligned step at an instruction**: from an aligned state, the instruction at `k` taking
@@ -155,7 +156,7 @@ theorem alignedStep_at {i : Instr} (hk : p[k]? = some (.instr i)) (ha : SpAligne
     {s' : MachineData}
     (hd : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
       (P : MachineState → Prop),
-      (@Directive.interp p.toExecutable.labels R (.instr i) s (Step.range p k) next jmp).All P =
+      (@Directive.interp p.toExecutable.labels _ R (.instr i) s (Step.range p k) next jmp).All P =
         (next s').All P)
     (h : ARun R p post ⟨s', p.toExecutable.addrOf (k + 1)⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ :=
@@ -209,7 +210,8 @@ theorem immValue_imm12 {n : Nat} (hn : n < 2 ^ 12) (hi : Bool) :
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat}
   {post : MachineState → Prop} {s : MachineData} {Rest : Mem 64 → Prop}
 
 /-- `stp a, b, [sp, …]` (offset, pre- or post-index) over two owned cells: the cells then hold
@@ -315,6 +317,7 @@ theorem subImm_run {d src : RegOrSp .W64} {n : Nat} {hi : Bool} (hn : n < 2 ^ 12
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ :=
   alignedStep_at hk ha (fun _ _ _ => Interp.sub_imm ..) (by rw [immValue_imm12 hn]; exact h)
 
+omit [PACFunction] in
 theorem apply_extend_uxtx (v : BitVec 64) :
     BitVec.ofInt 64 (v.apply_extend ⟨.UXTX, .E0⟩) = v := by
   simp [BitVec.apply_extend, BitVec.unsigned]
@@ -435,7 +438,8 @@ theorem aligned_add {x : BitVec 64} {n : Nat} (hx : x.toNat % 16 = 0) (hn : n % 
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat}
   {post : MachineState → Prop} {s : MachineData}
 
 /-- The `movk` of the halfword of `n` at `sh` (16, 32 or 48), if it is not zero, after the low
@@ -539,7 +543,8 @@ theorem Adjust.xregs_ne {a : Adjust} {rs : Reg64s} {r : XReg} (h : r ≠ .X16) :
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat}
   {post : MachineState → Prop} {s : MachineData}
 
 /-- **`sub sp, sp, …`** by an encodable adjustment `a` (`subSp a`: nothing, one 12-bit
@@ -641,7 +646,8 @@ end
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat}
   {post : MachineState → Prop} {s : MachineData} {Rest : Mem 64 → Prop}
 
 /-- **`Step.down d`** (`allocProg d`, for `d < 2^64`): `sp` down by `d`, `x16 = d` in the
@@ -694,9 +700,11 @@ theorem andSp_run {kk : Nat}
         UInt64.toBitVec_ofBitVec]
       exact congrArg (_ &&& ·) (ofInt_neg_pow kk)) (fun r => by simp [spReg])))
 
+omit [PACFunction] in
 theorem RegsOut.of_with {s s' : MachineData} {rs : Reg64s} {sp' : BitVec 64}
     {x : XReg → UInt64} (h : RegsOut { s with regs := rs } sp' x s') : RegsOut s sp' x s' := h
 
+omit [PACFunction] in
 theorem RegsOut.congr {s s' : MachineData} {sp₁ sp₂ : BitVec 64} {x₁ x₂ : XReg → UInt64}
     (h : RegsOut s sp₁ x₁ s') (hsp : sp₁ = sp₂) (hx : ∀ r, x₁ r = x₂ r) : RegsOut s sp₂ x₂ s' :=
   ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, hsp ▸ h.2.2.2.2.2.1,
@@ -994,46 +1002,57 @@ theorem resolverFreeB_of_safe {p : Kraken.AArch64.Program} (h : p.all frameSafe 
     simp only [frameSafe, Bool.and_eq_true] at this
     exact this.1.2
 
-theorem noCalls_of_safe {p : Kraken.AArch64.Program} (h : p.all frameSafe = true) :
+theorem noCalls_of_safe [PACFunction] {p : Kraken.AArch64.Program} (h : p.all frameSafe = true) :
     noCalls machine p = true :=
   List.all_eq_true.mpr fun x hx => by
     have := List.all_eq_true.mp h x hx
     simp only [frameSafe, Bool.and_eq_true, Bool.not_eq_true'] at this
     simp [GuardedMachine.isCall, this.2]
 
-theorem alignedNoCalls_of_safe {p : Kraken.AArch64.Program} (h : p.all frameSafe = true) :
-    noCalls alignedMachine p = true :=
+section
+
+variable {R : SymbolResolver}
+
+theorem alignedNoCalls_of_safe [PACFunction] {p : Kraken.AArch64.Program}
+    (h : p.all frameSafe = true) :
+    noCalls (alignedMachine R) p = true :=
   noCalls_of_safe h
 
 /-- **The prologue is label-closed, resolver-free and call-free.** -/
-theorem enter_closed (c : CheckedFrameConfig) : alignedMachine.Closed (enter c).prog :=
+theorem enter_closed [PACFunction] (c : CheckedFrameConfig) :
+    (alignedMachine R).Closed (enter c).prog :=
   closed_of_safe (geometry c.cfg).enterProg_safe
 theorem enter_resolverFree (c : CheckedFrameConfig) : resolverFreeB (enter c).prog = true :=
   resolverFreeB_of_safe (geometry c.cfg).enterProg_safe
-theorem enter_noCalls (c : CheckedFrameConfig) : noCalls alignedMachine (enter c).prog = true :=
+theorem enter_noCalls [PACFunction] (c : CheckedFrameConfig) :
+    noCalls (alignedMachine R) (enter c).prog = true :=
   alignedNoCalls_of_safe (geometry c.cfg).enterProg_safe
 
 /-- **The epilogue (without `ret`) is label-closed, resolver-free and call-free.** -/
-theorem leave_closed (c : CheckedFrameConfig) : alignedMachine.Closed (leave c).prog :=
+theorem leave_closed [PACFunction] (c : CheckedFrameConfig) :
+    (alignedMachine R).Closed (leave c).prog :=
   closed_of_safe (geometry c.cfg).leaveProg_safe
 theorem leave_resolverFree (c : CheckedFrameConfig) : resolverFreeB (leave c).prog = true :=
   resolverFreeB_of_safe (geometry c.cfg).leaveProg_safe
-theorem leave_noCalls (c : CheckedFrameConfig) : noCalls alignedMachine (leave c).prog = true :=
+theorem leave_noCalls [PACFunction] (c : CheckedFrameConfig) :
+    noCalls (alignedMachine R) (leave c).prog = true :=
   alignedNoCalls_of_safe (geometry c.cfg).leaveProg_safe
 
 /-- **The epilogue with `ret`** (final or early) is label-closed, resolver-free and call-free. -/
-theorem epilogue_closed (c : CheckedFrameConfig) (last : Bool) :
-    alignedMachine.Closed (epilogue c last).prog :=
+theorem epilogue_closed [PACFunction] (c : CheckedFrameConfig) (last : Bool) :
+    (alignedMachine R).Closed (epilogue c last).prog :=
   closed_of_safe ((geometry c.cfg).epilogueFrag_safe last)
 theorem epilogue_resolverFree (c : CheckedFrameConfig) (last : Bool) :
     resolverFreeB (epilogue c last).prog = true :=
   resolverFreeB_of_safe ((geometry c.cfg).epilogueFrag_safe last)
-theorem epilogue_noCalls (c : CheckedFrameConfig) (last : Bool) :
-    noCalls alignedMachine (epilogue c last).prog = true :=
+theorem epilogue_noCalls [PACFunction] (c : CheckedFrameConfig) (last : Bool) :
+    noCalls (alignedMachine R) (epilogue c last).prog = true :=
   alignedNoCalls_of_safe ((geometry c.cfg).epilogueFrag_safe last)
 
 theorem epilogue_prog (c : CheckedFrameConfig) (last : Bool) :
     (epilogue c last).prog = (leave c).prog ++ [retInstr] :=
   (geometry c.cfg).epilogueFrag_prog last
+
+end
 
 end AArch64Asm.Frame

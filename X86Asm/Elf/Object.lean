@@ -394,7 +394,7 @@ def shape (a : Asm) (si : Nat) (it : Item) : Except String Shape := do
       match encodeAs i (fixedBranchSize i) with
       | .ok f => return .fixed f.size
       | .error e => throw (cannotEncode i e)
-  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ => return .fixed 0
+  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ | .tlsdescCall _ => return .fixed 0
   | .kraken (.byteArray b) => return .fixed b.size
   | .kraken (.word n _) => return .fixed n
   | .zero n => return .fixed n
@@ -629,7 +629,7 @@ def jumpTableEntries (items : Array Item) (sh : Array Shape) :
       table := match it with
         | .kraken (.label t) => some (t, 0)
         -- A comment or a `.comm` adds no bytes: the run goes on after it.
-        | .comment _ | .comm _ => table
+        | .comment _ | .comm _ | .tlsdescCall _ => table
         | _ => none
   return out
 
@@ -782,7 +782,7 @@ def assemble (a : Asm) (p : Program) : Except String Assembled := do
       | .loc f l c => if l != 0 then locs := locs.push (f, l, c)
       -- A comment is only text: nothing in the object. A `.comm` adds nothing to the section it
       -- is in (a local common symbol's place is `allocCommons`').
-      | .comment _ | .comm _ => pure ()
+      | .comment _ | .comm _ | .tlsdescCall _ => pure ()
       | .cfi .startproc => fde := some (o, [], none)
       | .cfi .endproc =>
         match fde with

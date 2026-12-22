@@ -125,10 +125,14 @@ theorem quiet_load {P : MachineState → Prop} (s : MachineData) (addr : BitVec 
 
 /-! ## Quiet directives -/
 
+section
+
+variable [PACFunction]
+
 /-- One step of the directive `d` from `s`, with the continuations of a step (L3). -/
 abbrev TT (L : Kraken.Labels) (R : SymbolResolver) (d : Directive) (s : MachineData)
     (q : Std.Rco Int64) (pc' : Int64) : Kraken.Effects MachineData :=
-  @Directive.interp L R d s q (fun s' => .done ⟨s', pc'⟩) (fun a s' => .done ⟨s', a⟩)
+  @Directive.interp L _ R d s q (fun s' => .done ⟨s', pc'⟩) (fun a s' => .done ⟨s', a⟩)
 
 /-- **A quiet instruction**: its step is quiet and keeps memory and the monitor, from every
 state, under every layout and resolver. -/
@@ -160,9 +164,8 @@ theorem quiet_adrp (dst : XReg) (t : ConstExpr) : QuietInstr (Emit.adrp dst t) :
 theorem quiet_addReg (dst n m : XReg) : QuietInstr (Emit.addReg dst n m) := by
   unfold Emit.addReg; quiet_reg
 
-theorem quiet_blrTlsdesc (sym : Kraken.Label) (r : XReg) :
-    QuietInstr (Emit.blrTlsdesc sym r) := by
-  unfold Emit.blrTlsdesc; quiet_reg
+theorem quiet_blr (r : XReg) : QuietInstr (Emit.blr r) := by
+  unfold Emit.blr; quiet_reg
 
 /-- The GOT and descriptor `ldr`: a load, from any memory. -/
 theorem quiet_ldr (dst base : XReg) (t : ConstExpr) : QuietInstr (Emit.ldr dst base t) := by
@@ -184,7 +187,7 @@ theorem quiet_tlsAddrSeq (m : TlsModel) (sym : Kraken.Label) (dst tmp : XReg) :
     rcases hd with rfl | rfl | rfl | rfl | rfl | rfl <;>
     first
     | exact quiet_mrsTp _ | exact quiet_addImm _ _ _ | exact quiet_addImmHi _ _ _
-    | exact quiet_adrp _ _ | exact quiet_addReg _ _ _ | exact quiet_blrTlsdesc _ _
+    | exact quiet_adrp _ _ | exact quiet_addReg _ _ _ | exact quiet_blr _
     | exact quiet_ldr _ _ _
 
 theorem quiet_movInto (r : XReg) (n : Nat) : ∀ d ∈ Frame.movInto r n, QuietInstr d := by
@@ -233,18 +236,24 @@ theorem quiet_blRel (off : Int64) : ∀ d ∈ Link.Seq.blRel off, QuietInstr d :
 
 /-! ## Steps in a unit -/
 
+end
+
 variable {W : Code} [WellFormedLayout W] {R : SymbolResolver} {s : MachineData}
   {ns : List Node} {o : Outcome MachineData}
+
+section
+
+variable [PACFunction]
 
 /-- **A quiet instruction's step**, at its directive of a unit under any resolver: no write
 requirement on any raw path, and the next state keeps memory and the monitor. -/
 theorem QuietInstr.step {k : Nat} {d : Directive} (hk : W[k]? = some d) (hq : QuietInstr d)
-    (hp : Writes.Path (EffectMachine.eff (M := machine) (Executable.withResolver W.toExecutable R)
+    (hp : Writes.Path (EffectMachine.eff (M := machine) R W.toExecutable
       ⟨s, W.toExecutable.addrOf k⟩) ns o) :
     required ns = [] ∧ ∀ t', o = .next t' → Kept s t' := by
   obtain ⟨i, rfl, hq⟩ := hq
-  have he := effOf_at_withResolver R hk (Atomic.size_pos_of_instr hk) s
-  change Writes.Path (effOf _ _) ns o at hp
+  have he := effOf_at R hk (Atomic.size_pos_of_instr hk) s
+  change Writes.Path (effOf _ _ _) ns o at hp
   rw [he] at hp
   exact (hq _ _ _ _ _).path hp
 
@@ -253,7 +262,7 @@ raw path, and memory and the monitor kept. -/
 theorem tlsAddrSeq_step {m : TlsModel} {sym : Kraken.Label} {dst tmp : XReg} {i j : Nat}
     (hk : Frame.CodeAt W i (Emit.tlsAddrSeq m sym dst tmp))
     (hj : j < (Emit.tlsAddrSeq m sym dst tmp).length)
-    (hp : Writes.Path (EffectMachine.eff (M := machine) (Executable.withResolver W.toExecutable R)
+    (hp : Writes.Path (EffectMachine.eff (M := machine) R W.toExecutable
       ⟨s, W.toExecutable.addrOf (i + j)⟩) ns o) :
     required ns = [] ∧ ∀ t', o = .next t' → Kept s t' :=
   QuietInstr.step (by rw [codeAt_get hk hj, List.getElem?_eq_getElem hj])
@@ -264,7 +273,7 @@ unit, under any resolver: no write requirement on any raw path, and memory and t
 kept. -/
 theorem libCall_step {c : Atomic.LibCall} {i j : Nat} (hk : Frame.CodeAt W i c.prog)
     (hj : j < c.prog.length)
-    (hp : Writes.Path (EffectMachine.eff (M := machine) (Executable.withResolver W.toExecutable R)
+    (hp : Writes.Path (EffectMachine.eff (M := machine) R W.toExecutable
       ⟨s, W.toExecutable.addrOf (i + j)⟩) ns o) :
     required ns = [] ∧ ∀ t', o = .next t' → Kept s t' := by
   refine QuietInstr.step (by rw [codeAt_get hk hj, List.getElem?_eq_getElem hj]) ?_ hp
@@ -280,7 +289,7 @@ memory and the monitor kept. -/
 theorem libCallLinked_step {c : Atomic.LibCall} {off : Int64} {i j : Nat}
     (hk : Frame.CodeAt W i (Atomic.setupProg c.args ++ Link.Seq.blRel off))
     (hj : j < (Atomic.setupProg c.args ++ Link.Seq.blRel off).length)
-    (hp : Writes.Path (EffectMachine.eff (M := machine) (Executable.withResolver W.toExecutable R)
+    (hp : Writes.Path (EffectMachine.eff (M := machine) R W.toExecutable
       ⟨s, W.toExecutable.addrOf (i + j)⟩) ns o) :
     required ns = [] ∧ ∀ t', o = .next t' → Kept s t' := by
   refine QuietInstr.step (by rw [codeAt_get hk hj, List.getElem?_eq_getElem hj]) ?_ hp
@@ -291,6 +300,8 @@ theorem libCallLinked_step {c : Atomic.LibCall} {off : Int64} {i j : Nat}
   · exact quiet_blRel off _ hm
 
 /-! ## Across the opaque calls -/
+
+end
 
 /-- **The TLSDESC resolver's frame**, at the descriptor sequence's end, from
 `generalDynamic_runs`: when memory at the resolver's entry `st` is as at the sequence's start
@@ -311,19 +322,24 @@ theorem tlsDesc_frame {M : LinkModel} {th th' : VerifiedAsm.Link.ThreadTls} {l :
   obtain ⟨hk, hu⟩ := hret.2.2.2.2.2.2.2 a ha
   exact ⟨fun hr => by rw [ho1, hk hr, hi1], by rw [ho2, hu, hi2]⟩
 
+section
+
+variable [PACFunction]
+
 /-- **A write-free veneer**: `Veneer`, and on every logged prefix from the call target `T`
 before the first arrival at `a`, the next step makes no write requirement. A linked call
 through a linker stub takes it as a premise, as it takes `Veneer`: the stub is the linker's
 code, which this model does not prove. -/
-def VeneerW (E : Kraken.AArch64.Executable) (T a : Int64) (P : DataMem → Prop) : Prop :=
-  Veneer E T a P ∧ ∀ s, P s.dmem → ∀ log st,
-    ReachW machine E (fun st => st.pc = a) ⟨s, T⟩ log st → st.pc ≠ a →
-      ∀ ns o, Writes.Path (EffectMachine.eff (M := machine) E st) ns o → required ns = []
+def VeneerW (R : SymbolResolver) (E : Kraken.AArch64.Executable) (T a : Int64)
+    (P : DataMem → Prop) : Prop :=
+  Veneer R E T a P ∧ ∀ s, P s.dmem → ∀ log st,
+    ReachW machine R E (fun st => st.pc = a) ⟨s, T⟩ log st → st.pc ≠ a →
+      ∀ ns o, Writes.Path (EffectMachine.eff (M := machine) R E st) ns o → required ns = []
 
 /-- **A direct call has no veneer**, so none that writes. -/
-theorem VeneerW.refl (E : Kraken.AArch64.Executable) (a : Int64) (P : DataMem → Prop) :
-    VeneerW E a a P := by
-  refine ⟨Veneer.refl E a P, fun s _ log st h hne => ?_⟩
+theorem VeneerW.refl (R : SymbolResolver) (E : Kraken.AArch64.Executable) (a : Int64)
+    (P : DataMem → Prop) : VeneerW R E a a P := by
+  refine ⟨Veneer.refl R E a P, fun s _ log st h hne => ?_⟩
   have : st = ⟨s, a⟩ := by
     induction h with
     | refl => rfl
@@ -331,6 +347,8 @@ theorem VeneerW.refl (E : Kraken.AArch64.Executable) (a : Int64) (P : DataMem �
   exact absurd (by rw [this]) hne
 
 /-! ## The callee: the equality-frame projection -/
+
+end
 
 /-- A memory separated into an equality part and a rest holds the part's bytes. -/
 theorem getElem?_of_eq_sep {M x : Mem 64} {K : Mem 64 → Prop} (h : M =⋆ Eq x ⋆ K)

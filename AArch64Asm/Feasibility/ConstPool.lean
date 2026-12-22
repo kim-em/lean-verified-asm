@@ -58,7 +58,7 @@ done:
 
 /-- `xN` holds the pool's 64 bits; every other general-purpose register, `sp`, the flags, the
 exclusive monitor and memory (the known and the UNKNOWN bytes) are unchanged. -/
-theorem constLoad_correct (r : XReg) (c : Int64)
+theorem constLoad_correct [PACFunction] [SymbolResolver] (r : XReg) (c : Int64)
     [WellFormedLayout (constLoad r c)] (R : DataMem → Prop) :
     FragmentSpec (constLoad r c)
       (fun s => let := (constLoad r c).toExecutable.labels

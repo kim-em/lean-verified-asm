@@ -28,23 +28,23 @@ The pieces:
   `Operation.interp_keepsSp` proves it for every instruction that does not write `sp`, given its
   continuations' states keep `sp`, and `step1_keepsSp` for one step of a program all of whose
   directives keep `sp` (at every `pc`: off the program's directives a step changes nothing).
-* `eventually_aligned`: a run of `step1` of such a program, from a state whose `sp` is aligned, is
-  an aligned run (`alignedStep`) that ends with `sp` unchanged.
+* `eventually_aligned`: a run of `step1` of such a program, linked against any resolver `R`, from
+  a state whose `sp` is aligned, is an aligned run (`alignedStep R`) that ends with `sp` unchanged.
 * the local lifts, in a unit that writes `sp` elsewhere (a prologue): `alignedStep_of_keepsSp_at`
   (one step at directives that keep `sp`), `eventually_aligned_guarded` (a run whose steps are
   from states satisfying a guard or invariant `G` that implies it, `G` kept in the aligned run)
   and `gstepUntil_aligned` (the guarded runs until a stop, for the call sequences, given a
   run-local invariant `I`, separate from the stop, that puts the pc at such directives).
 * `Verified.toAligned`: a `Verified` fragment over `machine` whose program keeps `sp` is one over
-  `alignedMachine`, with `SpAligned` added to its precondition and `sp` unchanged added to its
-  postcondition.
+  `alignedMachine SymbolResolver.empty`, with `SpAligned` added to its precondition and `sp`
+  unchanged added to its postcondition.
 * `Linked.toAligned`: the same for a `Linked` fragment, whose runs are over every link unit `W`
   that contains it, and so may execute `W`'s other instructions (a callee's prologue, say): the
   run is in the unit with every instruction that writes `sp` replaced by `udf` (`spFree`), which
   contains the fragment unchanged; the fragment's spec applies there, and a run of the replaced
   unit is one of `W`, because the replaced instructions never execute. There is no
-  `ResolverMachine alignedMachine` (its step law has no alignment premise), so the result is the
-  aligned run itself (`Linked.toAligned`), not a `Linked alignedMachine`.
+  `ResolverMachine` over `alignedMachine` (its step law has no alignment premise), so the result
+  is the aligned run itself (`alignedStep R`, `Linked.toAligned`), not a `Linked` fragment.
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -170,7 +170,7 @@ theorem load {s : MachineData} {a : BitVec 64} {w : MemWidth}
   · exact h _ _ rfl
   · split
     · exact readBytes fun _ => h _ _ rfl
-    · exact deviceView fun _ _ hk => by simpa only [Kraken.Effects.All] using hk
+    · exact deviceView fun _ _ => by simp only [Kraken.Effects.All, not_false_eq_true]
 
 /-- A store keeps `sp` if its continuation does. -/
 theorem store {s : MachineData} {a : BitVec 64} {w : MemWidth} {x : w.type}
@@ -183,7 +183,7 @@ theorem store {s : MachineData} {a : BitVec 64} {w : MemWidth} {x : w.type}
   · exact h _ rfl
   · split
     · exact h _ rfl
-    · exact deviceView fun _ _ hk => by simpa only [Kraken.Effects.All] using hk
+    · exact deviceView fun _ _ => by simp only [Kraken.Effects.All, not_false_eq_true]
 
 theorem setRegOrZr {s : MachineData} {w : RegWidth} {r : RegOrZr w} {x : w.type}
     {ret ret' : MachineData → Effects}
@@ -418,16 +418,17 @@ theorem addrOrLitLoad {m : AddrOrLit} (hm : AddrOrLit.writesSp m = false) {s : M
     {p : Std.Rco Int64} {w : MemWidth} {ret ret' : w.type → MachineData → Effects}
     (h : ∀ x s', s'.regs.SP = s.regs.SP → KeepsSp v (ret x s') (ret' x s')) :
     KeepsSp v (m.interpLoad s p ret) (m.interpLoad s p ret') := by
-  rcases m with m | (_ | _)
+  rcases m with m | (_ | _ | _)
   · exact interpLoad hm h
   · exact load h
   · exact h _ _ rfl
+  · exact load h
 
 end KeepsSp
 
 /-- **An instruction that does not write `sp` keeps it**, given its continuations keep it from
 every state with `s`'s `sp`. -/
-theorem Operation.interp_keepsSp [Kraken.Labels] [SymbolResolver] {w : RegWidth}
+theorem Operation.interp_keepsSp [Kraken.Labels] [PACFunction] [SymbolResolver] {w : RegWidth}
     (op : Operation w) (hop : Operation.writesSp op = false) (p : Std.Rco Int64)
     (s : MachineData) {next next' : MachineData → Effects}
     {jmp jmp' : Int64 → MachineData → Effects} {v : UInt64}
@@ -517,7 +518,7 @@ theorem Operation.interp_keepsSp [Kraken.Labels] [SymbolResolver] {w : RegWidth}
         | exact KeepsSp.undefined fun _ => hz _ _ rfl
 
 /-- A directive that keeps `sp` keeps it, given its continuations do. -/
-theorem Directive.interp_keepsSp [Kraken.Labels] [SymbolResolver] (d : Directive)
+theorem Directive.interp_keepsSp [Kraken.Labels] [PACFunction] [SymbolResolver] (d : Directive)
     (hd : Directive.keepsSp d = true) (s : MachineData) (p : Std.Rco Int64)
     {next next' : MachineData → Effects} {jmp jmp' : Int64 → MachineData → Effects}
     {v : UInt64}
@@ -553,7 +554,7 @@ theorem spFree_of_keepsSp {d : Directive} (h : Directive.keepsSp d = true) : spF
 
 /-- Directives keep `sp` with every instruction that may write it replaced (`spFree`): a run of
 the replaced directives is one of the originals. -/
-theorem Directives.interp_spFree [Kraken.Labels] [SymbolResolver]
+theorem Directives.interp_spFree [Kraken.Labels] [PACFunction] [SymbolResolver]
     (ds : List (Kraken.Sized Directive)) (s : MachineData) (pc : Int64)
     {ret : Int64 → MachineData → Effects} {v : UInt64}
     (hret : ∀ a s', s'.regs.SP = s.regs.SP → KeepsSp v (ret a s') (ret a s')) :
@@ -570,7 +571,7 @@ theorem Directives.interp_spFree [Kraken.Labels] [SymbolResolver]
       exact KeepsSp.fail fun _ h => h
 
 /-- Directives that keep `sp` keep it, given the final continuation does. -/
-theorem Directives.interp_keepsSp [Kraken.Labels] [SymbolResolver]
+theorem Directives.interp_keepsSp [Kraken.Labels] [PACFunction] [SymbolResolver]
     (ds : List (Kraken.Sized Directive)) (hds : ∀ c ∈ ds, Directive.keepsSp c.directive = true)
     (s : MachineData) (pc : Int64) {ret : Int64 → MachineData → Effects} {v : UInt64}
     (hret : ∀ a s', s'.regs.SP = s.regs.SP → KeepsSp v (ret a s') (ret a s')) :
@@ -622,42 +623,45 @@ theorem labels_spFreeExec (e : Executable) : (spFreeExec e).labels = e.labels :=
   funext x
   simp only [Function.comp_def, isLabel_spFree]
 
-theorem withResolver_spFreeExec (e : Executable) (R : SymbolResolver) :
-    Executable.withResolver (spFreeExec e) R = spFreeExec (Executable.withResolver e R) := rfl
+section Steps
+
+variable [PACFunction] {R : SymbolResolver}
 
 /-- **One step keeps `sp`** at a state whose directives (those at its `pc`) keep `sp`: the
 local form, for a unit that writes `sp` elsewhere. -/
 theorem step1_keepsSp_at {e : Executable} {st : MachineState}
     (he : ∀ c ∈ e.directivesAtAddress st.pc, Directive.keepsSp c.directive = true)
-    {P : MachineState → Prop} (h : step1 e st P) :
-    step1 e st (fun st' => P st' ∧ st'.data.regs.SP = st.data.regs.SP) :=
-  @Directives.interp_keepsSp e.labels e.resolver (e.directivesAtAddress st.pc) he
+    {P : MachineState → Prop} (h : @step1 _ R e st P) :
+    @step1 _ R e st (fun st' => P st' ∧ st'.data.regs.SP = st.data.regs.SP) :=
+  @Directives.interp_keepsSp e.labels _ R (e.directivesAtAddress st.pc) he
     st.data st.pc (fun pc s => .done ⟨s, pc⟩) st.data.regs.SP (fun _ _ hs => KeepsSp.done hs) P h
 
 /-- **One step keeps `sp`** at every state, if every directive at every address does (off the
 program's directives the step changes nothing). -/
 theorem step1_keepsSp {e : Executable}
     (he : ∀ pc, ∀ c ∈ e.directivesAtAddress pc, Directive.keepsSp c.directive = true)
-    (st : MachineState) {P : MachineState → Prop} (h : step1 e st P) :
-    step1 e st (fun st' => P st' ∧ st'.data.regs.SP = st.data.regs.SP) :=
+    (st : MachineState) {P : MachineState → Prop} (h : @step1 _ R e st P) :
+    @step1 _ R e st (fun st' => P st' ∧ st'.data.regs.SP = st.data.regs.SP) :=
   step1_keepsSp_at (he st.pc) h
 
 /-- **A step at directives that keep `sp`, from an aligned state, is an aligned step** that
 keeps `sp`. -/
 theorem alignedStep_of_keepsSp_at {e : Executable} {st : MachineState}
     (he : ∀ c ∈ e.directivesAtAddress st.pc, Directive.keepsSp c.directive = true)
-    (ha : SpAligned st.data) {P : MachineState → Prop} (h : step1 e st P) :
-    alignedStep e st (fun st' => P st' ∧ st'.data.regs.SP = st.data.regs.SP) :=
+    (ha : SpAligned st.data) {P : MachineState → Prop} (h : @step1 _ R e st P) :
+    alignedStep R e st (fun st' => P st' ∧ st'.data.regs.SP = st.data.regs.SP) :=
   ⟨ha, step1_keepsSp_at he h⟩
 
 /-- **A step of `spFreeExec e` is one of `e` that keeps `sp`**, at every state. -/
 theorem step1_spFree {e : Executable} (st : MachineState) {P : MachineState → Prop}
-    (h : step1 (spFreeExec e) st P) :
-    step1 e st (fun st' => P st' ∧ st'.data.regs.SP = st.data.regs.SP) := by
+    (h : @step1 _ R (spFreeExec e) st P) :
+    @step1 _ R e st (fun st' => P st' ∧ st'.data.regs.SP = st.data.regs.SP) := by
   simp only [step1, Executable.step, directivesAtAddress_spFreeExec] at h ⊢
   rw [labels_spFreeExec] at h
-  exact @Directives.interp_spFree e.labels e.resolver (e.directivesAtAddress st.pc)
+  exact @Directives.interp_spFree e.labels _ R (e.directivesAtAddress st.pc)
     st.data st.pc (fun pc s => .done ⟨s, pc⟩) st.data.regs.SP (fun _ _ hs => KeepsSp.done hs) P h
+
+end Steps
 
 /-- The directives at every address of a program that keeps `sp` keep `sp`. -/
 theorem keepsSp_directivesAtAddress {p : Kraken.AArch64.Program} [Layout p]
@@ -669,17 +673,22 @@ theorem keepsSp_directivesAtAddress {p : Kraken.AArch64.Program} [Layout p]
 
 /-! ## Aligned runs -/
 
+section Runs
+
+variable [PACFunction] {R : SymbolResolver}
+
 /-- **A run whose steps keep `sp` is aligned**: a run of `step1 e'`, each of whose steps is one of
 `e` that keeps `sp` (`e' = e` for a program that keeps `sp`; `e' = spFreeExec e` in general), from
 a state whose `sp` is aligned, is an aligned run of `e`, ending with `sp` unchanged. -/
 theorem eventually_aligned {e e' : Executable}
-    (he : ∀ st (P : MachineState → Prop), step1 e' st P →
-      step1 e st (fun st' => P st' ∧ st'.data.regs.SP = st.data.regs.SP))
-    {post : MachineState → Prop} {init : MachineState} (h : Eventually (step1 e') post init)
+    (he : ∀ st (P : MachineState → Prop), @step1 _ R e' st P →
+      @step1 _ R e st (fun st' => P st' ∧ st'.data.regs.SP = st.data.regs.SP))
+    {post : MachineState → Prop} {init : MachineState} (h : Eventually (@step1 _ R e') post init)
     (ha : SpAligned init.data) :
-    Eventually (alignedStep e) (fun st => post st ∧ st.data.regs.SP = init.data.regs.SP) init := by
+    Eventually (alignedStep R e) (fun st => post st ∧ st.data.regs.SP = init.data.regs.SP)
+      init := by
   suffices ∀ v, v.toBitVec.toNat % 16 = 0 → init.data.regs.SP = v →
-      Eventually (alignedStep e) (fun st => post st ∧ st.data.regs.SP = v) init from
+      Eventually (alignedStep R e) (fun st => post st ∧ st.data.regs.SP = v) init from
     this _ ha rfl
   intro v hv
   clear ha
@@ -698,11 +707,11 @@ avoidance of a stop, an `Always` invariant), where `G` implies that the directiv
 theorem eventually_aligned_guarded {e : Executable} (G : MachineState → Prop)
     (hloc : ∀ st, G st → ∀ c ∈ e.directivesAtAddress st.pc, Directive.keepsSp c.directive = true)
     {post : MachineState → Prop} {init : MachineState}
-    (h : Eventually (fun st P => G st ∧ step1 e st P) post init) (ha : SpAligned init.data) :
-    Eventually (fun st P => G st ∧ alignedStep e st P)
+    (h : Eventually (fun st P => G st ∧ @step1 _ R e st P) post init) (ha : SpAligned init.data) :
+    Eventually (fun st P => G st ∧ alignedStep R e st P)
       (fun st => post st ∧ st.data.regs.SP = init.data.regs.SP) init := by
   suffices ∀ v, v.toBitVec.toNat % 16 = 0 → init.data.regs.SP = v →
-      Eventually (fun st P => G st ∧ alignedStep e st P)
+      Eventually (fun st P => G st ∧ alignedStep R e st P)
         (fun st => post st ∧ st.data.regs.SP = v) init from
     this _ ha rfl
   intro v hv
@@ -715,19 +724,22 @@ theorem eventually_aligned_guarded {e : Executable} (G : MachineState → Prop)
       (by simpa only [SpAligned, hs] using hv) hstep.2⟩
       fun st ⟨hm, hsp⟩ => ih st hm (hsp.trans hs)
 
-/-- **The guarded runs until `stop`** (`gstepUntil`) of `machine` are those of `alignedMachine`,
+end Runs
+
+/-- **The guarded runs until `stop`** (`gstepUntil`) of the unlinked `machine` are those of
+`alignedMachine` at the empty resolver,
 from an aligned state, given a run-local invariant `I` that every step's state satisfies and that
 puts the pc at directives that keep `sp` (say, the call sequence's instructions). `I` is separate
 from `stop`, so the unit may write `sp` elsewhere (a prologue the run never reaches); `stop`, the
 call guard and `I` are kept in the aligned run. -/
-theorem gstepUntil_aligned {e : Executable} {A : MachineData → Prop}
+theorem gstepUntil_aligned [PACFunction] {e : Executable} {A : MachineData → Prop}
     {stop : MachineState → Prop} (I : MachineState → Prop)
     (hloc : ∀ st, I st → ∀ c ∈ e.directivesAtAddress st.pc,
       Directive.keepsSp c.directive = true)
     {post : MachineState → Prop} {init : MachineState}
     (h : Eventually (fun st P => I st ∧ gstepUntil machine A e stop st P) post init)
     (ha : SpAligned init.data) :
-    Eventually (fun st P => I st ∧ gstepUntil alignedMachine A e stop st P)
+    Eventually (fun st P => I st ∧ gstepUntil (alignedMachine SymbolResolver.empty) A e stop st P)
       (fun st => post st ∧ st.data.regs.SP = init.data.regs.SP) init :=
   Eventually.mono_trans (fun _ _ h => ⟨h.1.1, h.1.2.1, h.1.2.2, h.2⟩)
     (eventually_aligned_guarded (fun st => I st ∧ ¬ stop st ∧ CallGuard machine A e st)
@@ -737,8 +749,8 @@ theorem gstepUntil_aligned {e : Executable} {A : MachineData → Prop}
 /-- **A verified fragment that keeps `sp` runs aligned**: from an aligned state (`SpAligned` is
 added to the precondition) its runs are aligned runs, ending with `sp` unchanged (added to the
 postcondition). -/
-def Verified.toAligned {G : Type} (f : Verified G) (h : keepsSpB f.prog = true) :
-    VerifiedAsm.Verified alignedMachine G where
+def Verified.toAligned [PACFunction] {G : Type} (f : Verified G) (h : keepsSpB f.prog = true) :
+    VerifiedAsm.Verified (alignedMachine SymbolResolver.empty) G where
   toFragment := f.toFragment
   pre l g s := f.pre l g s ∧ SpAligned s
   post l g s s' := f.post l g s s' ∧ s'.regs.SP = s.regs.SP
@@ -844,14 +856,16 @@ end Linked
 
 /-- **A linked fragment that keeps `sp` runs aligned**: in every unit `W` that contains it, linked
 against every resolver that meets its requirement, from an aligned state its runs are aligned
-runs of `W`, ending with `sp` unchanged. (There is no `ResolverMachine alignedMachine`, so this is the aligned form of
-`Linked.spec`, not a `Linked alignedMachine`.) -/
-theorem Linked.toAligned {G : Type} (f : Linked G) (h : keepsSpB f.prog = true)
-    (R : SymbolResolver) (hreq : f.req R) (W : Kraken.AArch64.Program) [WellFormedLayout W] (i : Nat)
+runs of `W` linked against it, ending with `sp` unchanged. (There is no `ResolverMachine` over
+`alignedMachine`, so this is the aligned form of `Linked.spec`, not a `Linked` fragment over it.)
+-/
+theorem Linked.toAligned [PACFunction] {G : Type} (f : Linked G) (h : keepsSpB f.prog = true)
+    (R : SymbolResolver) (hreq : f.req R) (W : Kraken.AArch64.Program) [WellFormedLayout W]
+    (i : Nat)
     (lv : WellFormedLayout f.prog) (hsub : @Sub _ _ f.prog lv.toLayout W _ i)
     (A : Kraken.Label → Int64) (g : G) (hres : Resolves W f.externs A) (s : MachineData)
     (hpre : f.pre lv A g s) (ha : SpAligned s) :
-    Eventually (alignedStep (Executable.withResolver W.toExecutable R))
+    Eventually (alignedStep R W.toExecutable)
       (fun st => (f.post lv A g s st ∧ Clobbers.Agree f.clobbers s st.data) ∧
         st.data.regs.SP = s.regs.SP)
       ⟨s, W.toExecutable.addrOf i⟩ := by
@@ -860,10 +874,10 @@ theorem Linked.toAligned {G : Type} (f : Linked G) (h : keepsSpB f.prog = true)
   have hres' : Resolves (W.map spFree) f.externs A := fun l hl => by
     rw [toExecutable_spFree, labels_spFreeExec]; exact hres l hl
   have hrun := f.spec R hreq (W.map spFree) i lv (Sub.spFree h hsub) A g hres' s hpre
-  change Eventually (step1 (Executable.withResolver
-    (@Kraken.Program.toExecutable _ _ (W.map spFree) (spFreeLayout W)) R)) _
+  change Eventually (@step1 _ R
+    (@Kraken.Program.toExecutable _ _ (W.map spFree) (spFreeLayout W))) _
     ⟨s, (@Kraken.Program.toExecutable _ _ (W.map spFree) (spFreeLayout W)).addrOf i⟩ at hrun
-  rw [toExecutable_spFree, addrOf_spFreeExec, withResolver_spFreeExec] at hrun
+  rw [toExecutable_spFree, addrOf_spFreeExec] at hrun
   exact eventually_aligned (fun st _ => step1_spFree st) hrun ha
 
 end AArch64Asm

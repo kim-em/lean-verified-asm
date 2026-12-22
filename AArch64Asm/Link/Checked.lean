@@ -593,6 +593,8 @@ theorem tls_imageMatch_checked (M : LinkModel) (L G : Kraken.Label â†’ Option In
       have e : pcOf Q (q + j) = (wordAddr base off j).toInt := congrArg Int64.toInt (hq j hj).2
       rw [e]; exact hsite j hj d frag hcj he f hf)
 
+variable [PACFunction]
+
 /-- **A TLS address in a checked section entry, in the modelled link**:
 `address_linked_correct_decoded` on the code of entry `si` of a checked program (`packUnit`, the
 entry's directives that emit bytes), for the access sequence located by address at offset `off`
@@ -691,6 +693,7 @@ theorem generalDynamic_linked_runs_checked (M : LinkModel) (L G : Kraken.Label â
   rw [e] at h
   exact h
 
+omit [PACFunction] in
 /-- The image-byte match of a checked entry's modelled image, moved to a linked image `img`
 that agrees with it at the code's words (`ImageMatch.of_agree`), on a unit `W` that holds the
 code, from its own index `w`, at the access's addresses and holds the decode of `img`'s words

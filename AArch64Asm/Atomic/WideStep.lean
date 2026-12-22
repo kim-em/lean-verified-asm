@@ -183,10 +183,12 @@ namespace Interp
 
 open AArch64Asm.Interp
 
+variable [PACFunction]
+
 /-- `ld{a}xp lo, hi, [a]`: both halves of the object, and the pair reservation. -/
 theorem ldxp_eq {acq : Bool} {x y a : XReg} (htag : tagged (xval s a) = false)
     (hal : Aligned (xval s a) 16) (hm : s.dmem =⋆ Cell .W128 (xval s a) v ⋆ F) (hxy : x ≠ y) :
-    (@Directive.interp L R (ldxp acq (reg .W64 x) y a) s q next jmp).All P =
+    (@Directive.interp L _ R (ldxp acq (reg .W64 x) y a) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨xval s a, 16, true, true⟩
         regs := (s.regs.setXReg x (lo v)).setXReg y (hi v) }).All P := by
@@ -203,7 +205,7 @@ theorem ldxp_eq {acq : Bool} {x y a : XReg} (htag : tagged (xval s a) = false)
 /-- `ld{a}xp xzr, t, [a]` (the 16-byte store's): the high half only. -/
 theorem ldxpZ_eq {acq : Bool} {t a : XReg} (htag : tagged (xval s a) = false)
     (hal : Aligned (xval s a) 16) (hm : s.dmem =⋆ Cell .W128 (xval s a) v ⋆ F) :
-    (@Directive.interp L R (ldxp acq (zr .W64) t a) s q next jmp).All P =
+    (@Directive.interp L _ R (ldxp acq (zr .W64) t a) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨xval s a, 16, true, true⟩
         regs := s.regs.setXReg t (hi v) }).All P := by
@@ -218,7 +220,7 @@ theorem ldxpZ_eq {acq : Bool} {t a : XReg} (htag : tagged (xval s a) = false)
     simp [reg, zr]
 
 theorem stxp_raw_overlaps (rel : Bool) (st a : XReg) (x : Pair) :
-    @Directive.interp L R (stxp rel st x a) s q next jmp =
+    @Directive.interp L _ R (stxp rel st x a) s q next jmp =
       .require_exec_access q (fun _ => (baseOf a).interpStoreExclusiveOverlaps s (reg .W32 st)
         ((reg .W32 st).same (reg .W64 x.lo) || (reg .W32 st).same (reg .W64 x.hi)) 16 true
         (s.regs.getRegOrZr (reg .W64 x.hi) ++ s.regs.getRegOrZr (reg .W64 x.lo)) next) := by
@@ -228,7 +230,7 @@ theorem stxp_raw_overlaps (rel : Bool) (st a : XReg) (x : Pair) :
 `interpStoreExclusiveOverlaps` of the pair's value, when the status register is neither half.
 A budgeted proof needs this form, to see the labelled failure (`SegStep.storeExclusive`). -/
 theorem stxp_raw {rel : Bool} {st a : XReg} {x : Pair} (hl : st ≠ x.lo) (hh : st ≠ x.hi) :
-    @Directive.interp L R (stxp rel st x a) s q next jmp =
+    @Directive.interp L _ R (stxp rel st x a) s q next jmp =
       .require_exec_access q (fun _ => (baseOf a).interpStoreExclusiveOverlaps s (reg .W32 st)
         false 16 true (pval s x) next) := by
   rw [stxp_raw_overlaps, same_reg hl, same_reg hh]
@@ -240,7 +242,7 @@ theorem stxp_eq {rel : Bool} {st a : XReg} {x : Pair} (htag : tagged (xval s a) 
     (hal : Aligned (xval s a) 16) (hm : s.dmem =⋆ Cell .W128 (xval s a) v ⋆ F)
     (hkn : Known s (xval s a) 16) (hres : Reserved (baseOf a) 16 true s) (hl : st ≠ x.lo)
     (hh : st ≠ x.hi) (hsa : st ≠ a) :
-    (@Directive.interp L R (stxp rel st x a) s q next jmp).All P =
+    (@Directive.interp L _ R (stxp rel st x a) s q next jmp).All P =
       ((next (passSt s (reg .W32 st) (xval s a) 16 (pval s x))).All P ∧
         (next (failSt s (reg .W32 st))).All P) := by
   rw [stxp_raw hl hh]
@@ -251,7 +253,7 @@ theorem stxp_eq {rel : Bool} {st a : XReg} {x : Pair} (htag : tagged (xval s a) 
 value (the failed write-back's choice stores the value already there, so it is collapsed). -/
 theorem caspIns_eq {o : AtomicOrder} {c n : Pair} {a : XReg} (hal : Aligned (xval s a) 16)
     (hm : s.dmem =⋆ Cell .W128 (xval s a) v ⋆ F) :
-    (@Directive.interp L R (caspIns o c n a) s q next jmp).All P =
+    (@Directive.interp L _ R (caspIns o c n a) s q next jmp).All P =
       if v = pval s c then
         (next { s with
           dmem := Mem.storeInt s.dmem (xval s a) 16 (pval s n).toInt
@@ -266,7 +268,7 @@ theorem caspIns_eq {o : AtomicOrder} {c n : Pair} {a : XReg} (hal : Aligned (xva
 
 /-- `ldp q.lo, q.hi, [a]`: the object's two halves, low first. -/
 theorem ldpP_eq {x : Pair} {a : XReg} (hm : s.dmem =⋆ Cell .W128 (xval s a) v ⋆ F) :
-    (@Directive.interp L R (ldpP x a) s q next jmp).All P =
+    (@Directive.interp L _ R (ldpP x a) s q next jmp).All P =
       (next { s with regs := (s.regs.setXReg x.lo (lo v)).setXReg x.hi (hi v) }).All P := by
   have hm' : s.dmem =⋆ Cell .W64 (immAddr s.regs (.reg a) 0 none) (lo v) ⋆
       Cell .W64 (immAddr s.regs (.reg a) 0 none + BitVec.ofNat 64 8) (hi v) ⋆ F := by
@@ -279,7 +281,7 @@ theorem ldpP_eq {x : Pair} {a : XReg} (hm : s.dmem =⋆ Cell .W128 (xval s a) v 
 /-- **`stp q.lo, q.hi, [a]`, natively**: two 8-byte stores, the low half at `A`. `stp_cell`
 reassembles the 16-byte cell. -/
 theorem stpP_eq {x : Pair} {a : XReg} (hm : s.dmem =⋆ Cell .W128 (xval s a) v ⋆ F) :
-    (@Directive.interp L R (stpP x a) s q next jmp).All P =
+    (@Directive.interp L _ R (stpP x a) s q next jmp).All P =
       (next { s with
         dmem := Mem.storeInt (Mem.storeInt s.dmem (xval s a) 8 (xval s x.lo).toInt)
           (xval s a + BitVec.ofNat 64 8) 8 (xval s x.hi).toInt }).All P := by
@@ -311,6 +313,8 @@ namespace Interp
 
 open AArch64Asm.Interp
 
+variable [PACFunction]
+
 /-- `cmpP`'s first instruction, `cmp x.lo, y.lo`. -/
 abbrev cmpLo (x y : Pair) : Directive := Emit.ins (.SUBS_s (zr .W64) (reg .W64 x.lo) (sh y.lo))
 
@@ -318,10 +322,11 @@ abbrev cmpLo (x y : Pair) : Directive := Emit.ins (.SUBS_s (zr .W64) (reg .W64 x
 abbrev ccmpHi (x y : Pair) : Directive :=
   Emit.ins (.CCMP_reg (reg .W64 x.hi) (reg .W64 y.hi) 0 .EQ)
 
+omit [PACFunction] in
 theorem cmpP_cons (x y : Pair) : cmpP x y = [cmpLo x y, ccmpHi x y] := rfl
 
 theorem cmpLo_eq {x y : Pair} :
-    (@Directive.interp L R (cmpLo x y) s q next jmp).All P =
+    (@Directive.interp L _ R (cmpLo x y) s q next jmp).All P =
       (next { s with
         status := StatusFlags.subs (xval s x.lo - xval s y.lo) (xval s x.lo) (xval s y.lo) }).All
         P := by
@@ -329,13 +334,14 @@ theorem cmpLo_eq {x y : Pair} :
   simp [reg, sh, ShiftRegExpr.interp]
 
 theorem ccmpHi_eq {x y : Pair} :
-    (@Directive.interp L R (ccmpHi x y) s q next jmp).All P =
+    (@Directive.interp L _ R (ccmpHi x y) s q next jmp).All P =
       (next { s with status := if s.status.z then
         StatusFlags.subs (xval s x.hi - xval s y.hi) (xval s x.hi) (xval s y.hi)
         else StatusFlags.ofNat 0 }).All P := by
   rw [ccmpHi, Emit.ins, Interp.ccmp_reg]
   simp [reg, CondCode.interp]
 
+omit [PACFunction] in
 /-- The two instructions of `cmpP` leave `cmpPFlags`. -/
 theorem cmpP_status (s : MachineData) (x y : Pair) :
     (if (StatusFlags.subs (xval s x.lo - xval s y.lo) (xval s x.lo) (xval s y.lo)).z then
@@ -349,7 +355,7 @@ abbrev cselEq (d a b : XReg) : Directive :=
   Emit.ins (.CSEL (reg .W64 d) (reg .W64 a) (reg .W64 b) .EQ)
 
 theorem cselEq_eq {d a b : XReg} :
-    (@Directive.interp L R (cselEq d a b) s q next jmp).All P =
+    (@Directive.interp L _ R (cselEq d a b) s q next jmp).All P =
       (next { s with regs := s.regs.setXReg d (if s.status.z then xval s a else xval s b) }).All
         P := by
   rw [cselEq, Emit.ins, Interp.csel]
@@ -357,7 +363,7 @@ theorem cselEq_eq {d a b : XReg} :
 
 /-- `mov` at 64 bits. -/
 theorem movR64_eq {d x : XReg} :
-    (@Directive.interp L R (movR .W64 d x) s q next jmp).All P =
+    (@Directive.interp L _ R (movR .W64 d x) s q next jmp).All P =
       (next { s with regs := s.regs.setXReg d (xval s x) }).All P := by
   rw [movR_eq]; simp
 
@@ -378,41 +384,41 @@ def bitOp (op : RmwOp) (x y : BitVec 64) : BitVec 64 :=
   | _ => x &&& y
 
 theorem bitIns_eq {op : RmwOp} {d x y : XReg} :
-    (@Directive.interp L R (bitIns op d x y) s q next jmp).All P =
+    (@Directive.interp L _ R (bitIns op d x y) s q next jmp).All P =
       (next { s with regs := s.regs.setXReg d (bitOp op (xval s x) (xval s y)) }).All P := by
   cases op <;> simp [bitIns, bitOp, Emit.ins, Interp.and_reg, Interp.orr_reg, Interp.eor_reg, reg,
     sh, ShiftRegExpr.interp]
 
 theorem adds64_eq {d x y : XReg} :
-    (@Directive.interp L R (Emit.ins (.ADDS_s (reg .W64 d) (reg .W64 x) (sh y))) s q next jmp).All
+    (@Directive.interp L _ R (Emit.ins (.ADDS_s (reg .W64 d) (reg .W64 x) (sh y))) s q next jmp).All
       P = (next { s with
         regs := s.regs.setXReg d (xval s x + xval s y)
         status := StatusFlags.adds (xval s x + xval s y) (xval s x) (xval s y) }).All P := by
   rw [Emit.ins, Interp.adds_reg]; simp [reg, sh, ShiftRegExpr.interp]
 
 theorem subs64_eq {d x y : XReg} :
-    (@Directive.interp L R (Emit.ins (.SUBS_s (reg .W64 d) (reg .W64 x) (sh y))) s q next jmp).All
+    (@Directive.interp L _ R (Emit.ins (.SUBS_s (reg .W64 d) (reg .W64 x) (sh y))) s q next jmp).All
       P = (next { s with
         regs := s.regs.setXReg d (xval s x - xval s y)
         status := StatusFlags.subs (xval s x - xval s y) (xval s x) (xval s y) }).All P := by
   rw [Emit.ins, Interp.subs_reg]; simp [reg, sh, ShiftRegExpr.interp]
 
 theorem adc64_eq {d x y : XReg} :
-    (@Directive.interp L R (Emit.ins (.ADC (reg .W64 d) (reg .W64 x) (reg .W64 y))) s q next
+    (@Directive.interp L _ R (Emit.ins (.ADC (reg .W64 d) (reg .W64 x) (reg .W64 y))) s q next
       jmp).All P = (next { s with
         regs := s.regs.setXReg d (xval s x + xval s y + BitVec.ofNat 64 s.status.c.toNat) }).All
         P := by
   rw [Emit.ins, Interp.adc]; simp [reg]
 
 theorem sbc64_eq {d x y : XReg} :
-    (@Directive.interp L R (Emit.ins (.SBC (reg .W64 d) (reg .W64 x) (reg .W64 y))) s q next
+    (@Directive.interp L _ R (Emit.ins (.SBC (reg .W64 d) (reg .W64 x) (reg .W64 y))) s q next
       jmp).All P = (next { s with
         regs := s.regs.setXReg d (xval s x - xval s y - BitVec.ofNat 64 (!s.status.c).toNat) }).All
         P := by
   rw [Emit.ins, Interp.sbc]; simp [reg]
 
 theorem mvn64_eq {d x : XReg} :
-    (@Directive.interp L R (mvnR .W64 d x) s q next jmp).All P =
+    (@Directive.interp L _ R (mvnR .W64 d x) s q next jmp).All P =
       (next { s with regs := s.regs.setXReg d (~~~(xval s x)) }).All P := by
   rw [mvnR_eq]; simp
 
@@ -465,8 +471,8 @@ namespace Step
 
 open AArch64Asm.Step (Run)
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
-  {post : MachineState → Prop} {s : MachineData}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat} {post : MachineState → Prop} {s : MachineData}
 
 /-- **`op16` as a sequence of a plain run** at `k`: `tmp` gets `op` of `res` and `src`, no other
 register changes, and the flags are `op16Flags`. -/
@@ -570,7 +576,7 @@ theorem casp16 {o : AtomicOrder} {c n : Pair} {a : XReg} {v : BitVec 128} {F : D
     (hne : v ≠ pval s c → Run R p post ⟨{ s with
       regs := (s.regs.setXReg c.lo (lo v)).setXReg c.hi (hi v) }, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by
+  step_at hk (by
     rw [Interp.caspIns_eq hal hm]
     split
     · exact heq ‹_›
@@ -601,8 +607,9 @@ end Step
 
 namespace SegStep
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [l : WellFormedLayout p] {k : Nat}
-  {I : MachineState → Prop} {Φ : MachineState × Nat → Prop} {s : MachineData} {n : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program}
+  [l : WellFormedLayout p] {k : Nat} {I : MachineState → Prop} {Φ : MachineState × Nat → Prop}
+  {s : MachineData} {n : Nat}
 
 /-- **`op16` under a budget**, with the program's end as the stop: as `Step.op16`, with the
 invariant at each intermediate state (`hmid`: the registers other than `tmp` as at `s`, the
@@ -695,10 +702,12 @@ theorem op16 {op : RmwOp} {tmp res src : Pair} (hr : Op16Regs tmp res src) (hΦ 
       xval_setXReg_ne _ _ hr.lo_res.symm, xval_setXReg_ne _ _ hr.lo_src.symm]
     exact hv
 
+omit [PACFunction] in
 theorem _root_.AArch64Asm.Atomic.stxp_instr (rel : Bool) (st : XReg) (x : Pair) (a : XReg) :
     ∃ i, Atomic.stxp rel st x a = .instr i := by
   cases rel <;> exact ⟨_, rfl⟩
 
+omit [PACFunction] in
 theorem _root_.AArch64Asm.Atomic.ldxp_instr (acq : Bool) (lo : RegOrZr .W64) (hi a : XReg) :
     ∃ i, Atomic.ldxp acq lo hi a = .instr i := by
   cases acq <;> exact ⟨_, rfl⟩

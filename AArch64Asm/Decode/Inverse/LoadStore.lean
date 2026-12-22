@@ -23,10 +23,10 @@ The arms share three encoders, and each is proved once, for any descriptor:
   (hypothesis `hop`, which each arm proves by unfolding `singleOp` at its `size` and `opc`):
   - *unsigned offset* (`single_unsigned`, `decodeNat_singleUnsigned`): a literal multiple of
     the access size (`toNat_div_mul`), `:lo12:sym + k` at all four access sizes
-    (`apply_ldstLo12`, `ldstLo12_pcrel`), or a modifier's low 12 bits (`:got_lo12:s`,
+    (`apply_ldstLo12`, `ldstLo12_pcrel`), or a GOT entry's low 12 bits (`:got_lo12:s`,
     `:gottprel_lo12:s`, `:tlsdesc_lo12:s`), which the encoder takes only in a 64-bit `ldr`
     (`size` 3 and `opc` 1; not in `str` or `prfm`, though their `size` is 3 too;
-    `apply_modLd64`);
+    `apply_gotLd64`);
   - *pre- and post-index* (`single_index`, `decodeNat_singleOther`): the 9-bit signed offset,
     and the writeback check: the encoder's `checkWriteback` passing gives the decoder's
     `writebackOk` (`writebackOk_of_check`), and `prfm`, which the decoder refuses with
@@ -132,8 +132,8 @@ theorem sBitOf_bind {size : Nat} {amount : MemExtendAmount} {e : EncodeError}
 
 /-! ## The encoders, for any descriptor -/
 
-/-- `single` with an unsigned offset: a literal, `:lo12:`, or a modifier's low 12 bits
-(`:got_lo12:`, `:gottprel_lo12:`, `:tlsdesc_lo12:`, `RelocKind.modLd64`). -/
+/-- `single` with an unsigned offset: a literal, `:lo12:`, or a GOT entry's low 12 bits
+(`:got_lo12:`, `:gottprel_lo12:`, `:tlsdesc_lo12:`, `RelocKind.gotLd64`). -/
 theorem single_unsigned {s : Single} {b : RegOrSp .W64} {e : ConstExpr} {wb : Bool}
     {mk : AddrExpr → Instr} {f : Fragment RelocKind} {S : SymMap}
     {pc : Int} {bs : List UInt8}
@@ -145,24 +145,19 @@ theorem single_unsigned {s : Single} {b : RegOrSp .W64} {e : ConstExpr} {wb : Bo
   have hb := spNum_lt b
   simp only [single] at h
   split at h
-  · rename_i m l
-    cases hmk : RelocKind.modLd64 m with
-    | none => simp [hmk, throw, throwThe, MonadExceptOf.throw] at h
-    | some k =>
-    simp only [hmk, ↓require_bind_ok, pure_eq_ok] at h
+  · rename_i g l
+    simp only [↓require_bind_ok, pure_eq_ok] at h
     obtain ⟨hs, rfl⟩ := h
     simp only [Bool.and_eq_true, beq_iff_eq] at hs
     obtain ⟨hs3, -⟩ := hs
     obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
     simp only [Int.add_zero] at hap
-    have hpc : k.pcrel = false := by
-      cases m <;> simp only [RelocKind.modLd64, Option.some.injEq, reduceCtorEq] at hmk <;>
-        subst hmk <;> rfl
-    obtain ⟨rfl, hm⟩ := apply_modLd64 hmk
+    have hpc : (RelocKind.gotLd64 g).pcrel = false := by cases g <;> rfl
+    obtain ⟨rfl, hm⟩ := apply_gotLd64 g
       (by simp only [Single.base]; word_lt) (by simp only [Single.base]; word_fields) hap
     rw [decodeBytes_le (by simp only [Single.base]; word_lt),
       decodeNat_singleUnsigned (by simp only [Single.base]; word_fields)]
-    simp only [AArch64Asm.Decode.singleUnsigned, Single.base, normAddr, lo12Field_mod hmk hx]
+    simp only [AArch64Asm.Decode.singleUnsigned, Single.base, normAddr, lo12Field_got hx]
     word_fields
     rw [hs3, lo12_mul hm, value_of_not_pcrel hpc _ pc 0, sp_spNum, ← hs3, hop]
   · rename_i e' hn

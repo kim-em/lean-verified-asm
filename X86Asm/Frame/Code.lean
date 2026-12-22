@@ -503,12 +503,13 @@ def frag (early : Fragment) : FnPart → Fragment
   | .code f => f
   | .earlyReturn => early
 
-/-- What `expand` accumulates: a fragment's directives, CFI entries and clobbers in arrays, so
-that adding a part costs the part's size, not the prefix's (`Fragment.append` copies its left
-operand). -/
+/-- What `expand` accumulates: a fragment's directives, CFI entries, TLS-descriptor call markers
+and clobbers in arrays, so that adding a part costs the part's size, not the prefix's
+(`Fragment.append` copies its left operand). -/
 structure Acc where
   prog : Array (Kraken.Directive _root_.Instr _root_.ConstExpr) := #[]
   cfi : Array (Nat × CfiDirective) := #[]
+  tlsdescCalls : Array (Nat × Kraken.Label) := #[]
   gprs : Array Reg64 := #[]
   vecs : Array RegMm := #[]
   flags : Bool := false
@@ -516,15 +517,16 @@ structure Acc where
 
 namespace Acc
 
-/-- The fragment `f` after the accumulated ones: its CFI entries shifted by the directives
-before it. `a` is taken apart first, and the CFI fold captures only the number `n`, so each
-array is pushed to while it is the only reference to it (a shared one would be copied whole on
-its first push, making `expand` quadratic). -/
+/-- The fragment `f` after the accumulated ones: its CFI entries and markers shifted by the
+directives before it. `a` is taken apart first, and the folds capture only the number `n`, so
+each array is pushed to while it is the only reference to it (a shared one would be copied whole
+on its first push, making `expand` quadratic). -/
 def push (a : Acc) (f : Fragment) : Acc :=
-  let ⟨prog, cfi, gprs, vecs, flags, df⟩ := a
+  let ⟨prog, cfi, calls, gprs, vecs, flags, df⟩ := a
   let n := prog.size
   { prog := f.prog.foldl Array.push prog
     cfi := f.cfi.foldl (fun c x => c.push (x.1 + n, x.2)) cfi
+    tlsdescCalls := f.tlsdescCalls.foldl (fun c x => c.push (x.1 + n, x.2)) calls
     gprs := f.clobbers.gprs.foldl Array.push gprs
     vecs := f.clobbers.vecs.foldl Array.push vecs
     flags := flags || f.clobbers.flags
@@ -534,6 +536,7 @@ def push (a : Acc) (f : Fragment) : Acc :=
 def toFragment (a : Acc) : Fragment where
   prog := a.prog.toList
   cfi := a.cfi.toList
+  tlsdescCalls := a.tlsdescCalls.toList
   clobbers := ⟨a.gprs.toList, a.vecs.toList, a.flags, a.df⟩
 
 /-- Pushing the images of a list's elements appends them. -/
@@ -553,9 +556,11 @@ theorem toList_foldl_push' {β : Type} (l : List β) (arr : Array β) :
 theorem toFragment_push (a : Acc) (f : Fragment) :
     (a.push f).toFragment = a.toFragment ++ f := by
   show _ = Fragment.append _ _
-  obtain ⟨prog, cfi, gprs, vecs, flags, df⟩ := a
+  obtain ⟨prog, cfi, calls, gprs, vecs, flags, df⟩ := a
   have hc := toList_foldl_push (fun (x : Nat × CfiDirective) => (x.1 + prog.size, x.2)) f.cfi cfi
-  simp only [push, toFragment, Fragment.append, toList_foldl_push', hc, Array.length_toList]
+  have ht := toList_foldl_push (fun (x : Nat × Kraken.Label) => (x.1 + prog.size, x.2))
+    f.tlsdescCalls calls
+  simp only [push, toFragment, Fragment.append, toList_foldl_push', hc, ht, Array.length_toList]
   rfl
 
 end Acc

@@ -344,6 +344,9 @@ def blocksProgram : AArch64Asm.Program := match program samples with
 
 /-! ## Runs in Kraken's executable semantics -/
 
+/- The runs execute no pointer-authentication instruction, and their code refers to no symbol. -/
+attribute [local instance] PACFunction.unimplemented SymbolResolver.empty
+
 /-- Run `p` from `s` to its end. -/
 def run (p : Code) (s : MachineData) (fuel : Nat := 200000) : Except String MachineData := do
   let e := Program.fakeLayout p

@@ -46,7 +46,7 @@ fixup. So:
   four), `apply_adr` (`ADR_PREL_LO21`), `apply_page` (the four page kinds: `ADR_PREL_PG_HI21`,
   `ADR_GOT_PAGE`, `TLSIE_ADR_GOTTPREL_PAGE21`, `TLSDESC_ADR_PAGE21`), `apply_lo12` (the five
   `:lo12:` kinds, the two TLS `add` kinds and the three 64-bit slot loads, and `apply_addLo12`,
-  `apply_modLd64` and `apply_ldstLo12`, by context, with the scale fixed), and `apply_hi12`
+  `apply_gotLd64` and `apply_ldstLo12`, by context, with the scale fixed), and `apply_hi12`
   (`TLSLE_ADD_TPREL_HI12`). `TLSDESC_CALL` leaves the word unchanged
   (`RelocKind.apply_tlsdescCall`). Each states the patched word as the word `|||` its fields
   (`setBits_eq_or`), so that `word_fields` reads them, given that the encoder left them zero. The
@@ -57,13 +57,13 @@ fixup. So:
   `normalise` is `normaliseCore` (`normalise_of_ok`), whose field rewrites (`fold`,
   `logicalConst`, `target`, `adrpTarget`, `lo12Field`, `addImm`) give the literal of what the
   encoder read (`fold_of_constOf`, `logicalConst_of_constOf`, `target_of_lit`, `target_of_sym`,
-  `adrpTarget_of_lit`, `adrpTarget_of_sym`, `adrpTarget_pg_of_sym`, `adrpTarget_mod`,
-  `lo12Field_of_constOf`, `lo12Field_sym`, `lo12Field_mod`, `addImm_of_constOf`,
-  `addImm_lo12`, `addImm_hi12`), each at the kind the encoder gave the fixup, so `S` is read
-  where the resolution read it. The side conditions that no modifier is in play come from the
-  encoder's own success (`relTarget_ok_cases`, `symOf_ok_not_sym`). A `:lo12:` kind's
-  value does not depend on the place (`value_of_not_pcrel`, with `ldstLo12_pcrel` at any access
-  size): normalisation evaluates it at 0, the fixup at `pc`.
+  `adrpTarget_of_lit`, `adrpTarget_of_sym`, `adrpTarget_pg_of_sym`, `adrpTarget_got`,
+  `lo12Field_of_constOf`, `lo12Field_sym`, `lo12Field_got`, `addImm_of_constOf`,
+  `addImm_lo12`, `addImm_tlsdesc`, `addImm_tprelLo12`, `addImm_hi12`), each at the kind the
+  encoder gave the fixup, so `S` is read where the resolution read it. The side condition that
+  no operator is in play comes from the encoder's own success (`relTarget_ok_cases`). A
+  `:lo12:` kind's value does not depend on the place (`value_of_not_pcrel`, with
+  `ldstLo12_pcrel` at any access size): normalisation evaluates it at 0, the fixup at `pc`.
 * **A PC-relative branch.** `branchRel_ok` reads the encoder's shared `branchRel` once, for
   `b`, `bl`, `b.cond`, `cbz` and `tbz`: the word is the base with the field `q`, and the
   normalised target is `q` sign-extended, times 4, for a literal and a symbol alike.
@@ -414,8 +414,8 @@ theorem apply_lo12 {k : RelocKind} {s : Nat}
     obtain ⟨h1, -, -, rfl⟩ := packField_word hw hf h
     exact ⟨rfl, h1⟩
 
-/-- The unscaled `add` kinds (`ADD_ABS_LO12_NC`, `TLSLE_ADD_TPREL_LO12_NC`, `TLSDESC_ADD_LO12`:
-`addLo12`'s): the low 12 bits of the value at bit 10. -/
+/-- The unscaled `add` kinds (`ADD_ABS_LO12_NC`, `TLSLE_ADD_TPREL_LO12_NC`, `TLSDESC_ADD_LO12`):
+the low 12 bits of the value at bit 10. -/
 theorem apply_addLo12 {k : RelocKind}
     (hk : k = .addAbsLo12Nc ∨ k = .tlsleAddTprelLo12Nc ∨ k = .tlsdescAddLo12) {v : Int}
     {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32)
@@ -430,23 +430,21 @@ theorem apply_addLo12 {k : RelocKind}
   have := (apply_lo12 hk' hw hf h).1
   simpa only [Int.pow_zero, Int.ediv_one] using this
 
-/-- A modifier's 64-bit load kind (`RelocKind.modLd64`: `LD64_GOT_LO12_NC`,
-`TLSIE_LD64_GOTTPREL_LO12_NC`, `TLSDESC_LD64_LO12`): the slot's low 12 bits, scaled by 8, at
+/-- A GOT entry's 64-bit load kind (`RelocKind.gotLd64`: `LD64_GOT_LO12_NC`,
+`TLSIE_LD64_GOTTPREL_LO12_NC`, `TLSDESC_LD64_LO12`): the entry's low 12 bits, scaled by 8, at
 bit 10. -/
-theorem apply_modLd64 {m : SymModifier} {k : RelocKind} (hk : RelocKind.modLd64 m = some k)
-    {v : Int} {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32)
-    (hf : field w 10 12 = 0) (h : k.apply v (Elf.le 4 w) = .ok bs) :
+theorem apply_gotLd64 (g : GotEntry) {v : Int} {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32)
+    (hf : field w 10 12 = 0) (h : (RelocKind.gotLd64 g).apply v (Elf.le 4 w) = .ok bs) :
     bs = Elf.le 4 (w ||| bitsOf (v % 4096 / 2 ^ 3) 12 <<< 10) ∧ v % 4096 % 2 ^ 3 = 0 := by
-  cases m <;> simp only [RelocKind.modLd64, Option.some.injEq, reduceCtorEq] at hk <;>
-    subst hk <;> exact apply_lo12 (by simp) hw hf h
+  cases g <;> exact apply_lo12 (by simp [RelocKind.gotLd64]) hw hf h
 
-/-- A modifier's page kind (`RelocKind.modPage`: `ADR_GOT_PAGE`, `TLSIE_ADR_GOTTPREL_PAGE21`,
+/-- A GOT entry's page kind (`RelocKind.gotPage`: `ADR_GOT_PAGE`, `TLSIE_ADR_GOTTPREL_PAGE21`,
 `TLSDESC_ADR_PAGE21`) is a page kind (`apply_page`). -/
-theorem modPage_page {m : SymModifier} {k : RelocKind} (hk : RelocKind.modPage m = some k) :
-    k = .adrPrelPgHi21 ∨ k = .adrGotPage ∨ k = .tlsieAdrGottprelPage21 ∨
-      k = .tlsdescAdrPage21 := by
-  cases m <;> simp only [RelocKind.modPage, Option.some.injEq, reduceCtorEq] at hk <;>
-    subst hk <;> simp
+theorem gotPage_page (g : GotEntry) :
+    RelocKind.gotPage g = .adrPrelPgHi21 ∨ RelocKind.gotPage g = .adrGotPage ∨
+      RelocKind.gotPage g = .tlsieAdrGottprelPage21 ∨
+      RelocKind.gotPage g = .tlsdescAdrPage21 := by
+  cases g <;> simp [RelocKind.gotPage]
 
 /-- `TLSLE_ADD_TPREL_HI12` (`add :tprel_hi12:`, `lsl #12`): the value is in `[0, 2 ^ 24)`, and
 its bits 23 to 12 are at bit 10. -/
@@ -572,8 +570,7 @@ offset): a constant is never `:lo12:`. -/
 theorem lo12Field_of_constOf {S : SymMap} {k : RelocKind} {e : ConstExpr}
     {v : Int} (h : constOf e = .ok v) : lo12Field S k e = imm v := by
   cases e
-  case lo12 e' =>
-    simp [constOf, Value.ofConstExpr, lin] at h
+  case lo12 | got_entry_lo12 => simp [constOf, Value.ofConstExpr, lin] at h
   all_goals simp only [lo12Field]; exact fold_of_constOf h
 
 /-- A literal target is the literal displacement it holds. -/
@@ -593,28 +590,28 @@ theorem target_of_sym {S : SymMap} {pc : Int} {k : RelocKind} {e : ConstExpr}
     target S pc k e = imm (k.value (x + a) pc) := by
   simp [target, h, hL]
 
-/-- A modifier's page (`:got:s`, `:gottprel:s`, `:tlsdesc:s`) whose table entry is `x`. -/
-theorem adrpTarget_mod {S : SymMap} {pc : Int} {m : SymModifier} {k : RelocKind}
-    {s : Kraken.Label} {x : Int} (hm : RelocKind.modPage m = some k) (hx : S k s = some x) :
-    adrpTarget S pc (.pg_hi21 (.sym m s)) = imm (k.value x pc) := by
-  simp [adrpTarget, hm, hx]
+/-- A GOT entry's page (`:got:s`, `:gottprel:s`, `:tlsdesc:s`) whose table entry is `x`. -/
+theorem adrpTarget_got {S : SymMap} {pc : Int} {g : GotEntry} {s : Kraken.Label} {x : Int}
+    (hx : S (RelocKind.gotPage g) s = some x) :
+    adrpTarget S pc (.got_entry g s) = imm ((RelocKind.gotPage g).value x pc) := by
+  simp [adrpTarget, hx]
 
 /-- What `relTarget` accepts is a literal or `sym + k`: never an operator such as `:pg_hi21:`, nor
-a modifier. -/
+a GOT entry. -/
 theorem relTarget_ok_cases {e : ConstExpr} {r : Int ⊕ (Kraken.Label × Int)}
-    (h : relTarget e = .ok r) : (∀ e', e ≠ .pg_hi21 e') ∧ ∀ m s, e ≠ .sym m s := by
+    (h : relTarget e = .ok r) : (∀ e', e ≠ .pg_hi21 e') ∧ ∀ g s, e ≠ .got_entry g s := by
   constructor
   · intro x hx; subst hx; simp [relTarget, Value.ofConstExpr, lin] at h
-  · intro m x hx; subst hx; simp [relTarget, Value.ofConstExpr, lin] at h
+  · intro g x hx; subst hx; simp [relTarget, Value.ofConstExpr, lin] at h
 
 /-- `adrp`'s literal target (`.int64 k`, a page displacement) is unchanged. -/
 theorem adrpTarget_of_lit {S : SymMap} {pc : Int} {e : ConstExpr} {d : Int}
     (h : relTarget e = .ok (.inl d)) : adrpTarget S pc e = imm d := by
-  have hn := (relTarget_ok_cases h).1
+  have hn := relTarget_ok_cases h
   unfold adrpTarget
   split
-  · exact absurd rfl (hn _)
-  · exact absurd rfl (hn _)
+  · exact absurd rfl (hn.2 _ _)
+  · exact absurd rfl (hn.1 _)
   · exact target_of_lit h
 
 /-- `adrp`'s symbolic target, bare (`sym + k`): `ADR_PREL_PG_HI21`'s value. -/
@@ -622,87 +619,67 @@ theorem adrpTarget_of_sym {S : SymMap} {pc : Int} {e : ConstExpr}
     {s : Kraken.Label} {a x : Int} (h : relTarget e = .ok (.inr (s, a)))
     (hL : S .adrPrelPgHi21 s = some x) :
     adrpTarget S pc e = imm (RelocKind.adrPrelPgHi21.value (x + a) pc) := by
-  have hn := (relTarget_ok_cases h).1
+  have hn := relTarget_ok_cases h
   unfold adrpTarget
   split
-  · exact absurd rfl (hn _)
-  · exact absurd rfl (hn _)
+  · exact absurd rfl (hn.2 _ _)
+  · exact absurd rfl (hn.1 _)
   · exact target_of_sym h hL
 
-/-- `adrp`'s symbolic target under `:pg_hi21:` (`:pg_hi21:(sym + k)`, not a modifier's page):
-`ADR_PREL_PG_HI21`'s value. -/
+/-- `adrp`'s symbolic target under `:pg_hi21:` (`:pg_hi21:(sym + k)`): `ADR_PREL_PG_HI21`'s
+value. -/
 theorem adrpTarget_pg_of_sym {S : SymMap} {pc : Int} {e : ConstExpr}
     {s : Kraken.Label} {a x : Int} (h : relTarget e = .ok (.inr (s, a)))
     (hL : S .adrPrelPgHi21 s = some x) :
-    adrpTarget S pc (.pg_hi21 e) = imm (RelocKind.adrPrelPgHi21.value (x + a) pc) := by
-  have hn := (relTarget_ok_cases h).2
-  unfold adrpTarget
-  split
-  · rename_i m s' hs; cases hs; exact absurd rfl (hn m s')
-  · rename_i e' hs; cases hs; exact target_of_sym h hL
-  · rename_i hne; exact absurd rfl (hne e)
+    adrpTarget S pc (.pg_hi21 e) = imm (RelocKind.adrPrelPgHi21.value (x + a) pc) :=
+  target_of_sym h hL
 
-/-- A modifier's low 12 bits in a load (`:got_lo12:s`, `:gottprel_lo12:s`, `:tlsdesc_lo12:s`)
+/-- A GOT entry's low 12 bits in a load (`:got_lo12:s`, `:gottprel_lo12:s`, `:tlsdesc_lo12:s`)
 whose table entry is `x`. -/
-theorem lo12Field_mod {S : SymMap} {k k' : RelocKind} {m : SymModifier} {s : Kraken.Label}
-    {x : Int} (hm : RelocKind.modLd64 m = some k') (hx : S k' s = some x) :
-    lo12Field S k (.lo12 (.sym m s)) = imm (k'.value x 0 % 4096) := by
-  simp [lo12Field, hm, hx]
-
-/-- A successful `symOf` is not of a modifier (`lin` refuses `.sym _ _`). -/
-theorem symOf_ok_not_sym {o e : ConstExpr} {p : Kraken.Label × Int} (h : symOf o e = .ok p) :
-    ∀ m l, e ≠ .sym m l := by
-  intro m l hl; subst hl
-  simp [symOf, Value.ofConstExpr, lin] at h
+theorem lo12Field_got {S : SymMap} {k : RelocKind} {g : GotEntry} {s : Kraken.Label} {x : Int}
+    (hx : S (RelocKind.gotLd64 g) s = some x) :
+    lo12Field S k (.got_entry_lo12 g s) = imm ((RelocKind.gotLd64 g).value x 0 % 4096) := by
+  simp [lo12Field, lo12Of, hx]
 
 theorem lo12Field_sym {S : SymMap} {k : RelocKind} {e : ConstExpr}
     {s : Kraken.Label} {a x : Int} (h : symOf (.lo12 e) e = .ok (s, a))
     (hL : S k s = some x) : lo12Field S k (.lo12 e) = imm (k.value (x + a) 0 % 4096) := by
-  have hn := symOf_ok_not_sym h
-  unfold lo12Field
-  split
-  · rename_i m l hl; cases hl; exact absurd rfl (hn m l)
-  · rename_i e' he; cases he; simp [h, hL]
-  · rename_i hne; exact absurd rfl (hne e)
+  simp [lo12Field, lo12Of, h, hL]
 
-/-- A constant `add` immediate folds to its literal in `addImm` too: a constant is never
-`:lo12:` or `:tprel_hi12:`. -/
+/-- A constant `add` immediate folds to its literal in `addImm` too: a constant is never a
+low-12 operand or `:tprel_hi12:`. -/
 theorem addImm_of_constOf {S : SymMap} {e : ConstExpr} {v : Int} (h : constOf e = .ok v) :
     addImm S e = imm v := by
   cases e
-  case lo12 e' => simp [constOf, Value.ofConstExpr, lin] at h
-  case hi12 e' => simp [constOf, Value.ofConstExpr, lin] at h
+  case lo12 | got_entry_lo12 | tprel_lo12_nc | tprel_hi12 =>
+    simp [constOf, Value.ofConstExpr, lin] at h
   all_goals simp only [addImm]; exact fold_of_constOf h
 
-/-- An `add` immediate `:lo12:` operand of kind `k` (`addLo12`), whose target's entry is `x`. -/
-theorem addImm_lo12 {S : SymMap} {e : ConstExpr} {k : RelocKind} {s : Kraken.Label} {a x : Int}
-    (h : addLo12 (.lo12 e) e = .ok (k, s, a)) (hx : S k s = some x) :
-    addImm S (.lo12 e) = imm (k.value (x + a) 0 % 4096) := by
-  simp [addImm, h, hx]
+/-- An `add` immediate `:lo12:(s + a)`, whose target's entry is `x`. -/
+theorem addImm_lo12 {S : SymMap} {e : ConstExpr} {s : Kraken.Label} {a x : Int}
+    (h : symOf (.lo12 e) e = .ok (s, a)) (hx : S .addAbsLo12Nc s = some x) :
+    addImm S (.lo12 e) = imm (RelocKind.addAbsLo12Nc.value (x + a) 0 % 4096) := by
+  simp [addImm, lo12Of, h, hx]
 
-/-- An `add` immediate `:tprel_hi12:(s + k)`, whose thread-pointer offset is `x`. -/
-theorem addImm_hi12 {S : SymMap} {e : ConstExpr} {s : Kraken.Label} {a x : Int}
-    (h : tprelOf (.hi12 e) e = .ok (s, a)) (hx : S .tlsleAddTprelHi12 s = some x) :
-    addImm S (.hi12 e) = imm (RelocKind.tlsleAddTprelHi12.value (x + a) 0 / 4096) := by
-  simp [addImm, h, hx]
+/-- An `add` immediate `:tlsdesc_lo12:s`, whose descriptor's entry is `x`. -/
+theorem addImm_tlsdesc {S : SymMap} {s : Kraken.Label} {x : Int}
+    (hx : S .tlsdescAddLo12 s = some x) :
+    addImm S (.got_entry_lo12 .tlsdesc s) = imm (RelocKind.tlsdescAddLo12.value x 0 % 4096) := by
+  simp [addImm, lo12Of, hx]
 
-/-- `addLo12`'s kinds are the unscaled `add` kinds, none PC-relative. -/
-theorem addLo12_kind {o e : ConstExpr} {k : RelocKind} {s : Kraken.Label} {a : Int}
-    (h : addLo12 o e = .ok (k, s, a)) :
-    k = .addAbsLo12Nc ∨ k = .tlsleAddTprelLo12Nc ∨ k = .tlsdescAddLo12 := by
-  unfold addLo12 at h
-  split at h
-  · cases h; simp
-  · split at h
-    · cases h; simp
-    · simp only [bind, Except.bind] at h
-      split at h
-      · cases h
-      · cases h; simp
+/-- An `add` immediate `:tprel_lo12_nc:s+a`, whose thread-pointer offset is `x`. -/
+theorem addImm_tprelLo12 {S : SymMap} {s : Kraken.Label} {a : Int64} {x : Int}
+    (hx : S .tlsleAddTprelLo12Nc s = some x) :
+    addImm S (.tprel_lo12_nc s a) =
+      imm (RelocKind.tlsleAddTprelLo12Nc.value (x + a.toInt) 0 % 4096) := by
+  simp [addImm, lo12Of, hx]
 
-theorem addLo12_pcrel {o e : ConstExpr} {k : RelocKind} {s : Kraken.Label} {a : Int}
-    (h : addLo12 o e = .ok (k, s, a)) : k.pcrel = false := by
-  rcases addLo12_kind h with rfl | rfl | rfl <;> rfl
+/-- An `add` immediate `:tprel_hi12:s+a`, whose thread-pointer offset is `x`. -/
+theorem addImm_hi12 {S : SymMap} {s : Kraken.Label} {a : Int64} {x : Int}
+    (hx : S .tlsleAddTprelHi12 s = some x) :
+    addImm S (.tprel_hi12 s a) =
+      imm (RelocKind.tlsleAddTprelHi12.value (x + a.toInt) 0 / 4096) := by
+  simp [addImm, hx]
 
 /-! ## A PC-relative branch -/
 

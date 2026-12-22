@@ -30,14 +30,15 @@ not by `simp` on `encodeOp`.
   (which cannot rewrite under the dependency). The immediate comes back through
   `decodeBitMask_encodeBitMask`, and the decoder's check that the fields are `encodeBitMask`'s
   is the encoder's choice itself; the fields fit by `encodeBitMask_bounds`.
-* **`:lo12:` and `:tprel_hi12:`.** Only `add` takes them: a `:lo12:` operand without
-  `lsl #12` (`addLo12`: `ADD_ABS_LO12_NC`, `TLSLE_ADD_TPREL_LO12_NC`, `TLSDESC_ADD_LO12`,
-  `apply_addLo12`), and `:tprel_hi12:` with it (`TLSLE_ADD_TPREL_HI12`, `apply_hi12`, whose
+* **The low-12 operators and `:tprel_hi12:`.** Only `add` takes them: `:lo12:`,
+  `:tprel_lo12_nc:` and `:tlsdesc_lo12:` without `lsl #12` (`ADD_ABS_LO12_NC`,
+  `TLSLE_ADD_TPREL_LO12_NC`, `TLSDESC_ADD_LO12`, `apply_addLo12`, `addSubImm_lo12_word`), and
+  `:tprel_hi12:` with it (`TLSLE_ADD_TPREL_HI12`, `apply_hi12`, whose
   range check gives the field's value back); the other arms' encoders refuse them. Their value
   does not depend on the place (`value_of_not_pcrel`).
 * **`adrp`.** Four target forms: a literal page displacement (`page_lit`), `sym + k` and
-  `:pg_hi21:(sym + k)` (`ADR_PREL_PG_HI21`, through `adrp_page`), and a modifier's page
-  (`:got:s`, `:gottprel:s`, `:tlsdesc:s`: `RelocKind.modPage`, through `adrp_page` too); a
+  `:pg_hi21:(sym + k)` (`ADR_PREL_PG_HI21`, through `adrp_page`), and a GOT entry's page
+  (`:got:s`, `:gottprel:s`, `:tlsdesc:s`: `RelocKind.gotPage`, through `adrp_page` too); a
   literal under `:pg_hi21:` is refused by the encoder.
 -/
 
@@ -253,9 +254,36 @@ theorem ands_i {w : RegWidth} {d : RegOrZr w} {s : RegOrZr w} {e : ConstExpr}
 
 /-! ## Add/subtract (immediate) -/
 
+/-- A low-12 `add` immediate (`ADD_ABS_LO12_NC`, `TLSLE_ADD_TPREL_LO12_NC`,
+`TLSDESC_ADD_LO12`), resolved: the fields of the word, with the immediate the normal form's
+(`he`, the kind's low 12 bits, which do not depend on the place). -/
+theorem addSubImm_lo12_word {w : RegWidth} {op s rd rn : Nat} (hop : op < 2) (hs : s < 2)
+    (hd : rd < 32) (hn : rn < 32) {e : ConstExpr} {k : RelocKind} {l : Kraken.Label} {a : Int}
+    (hk : k = .addAbsLo12Nc ∨ k = .tlsleAddTprelLo12Nc ∨ k = .tlsdescAddLo12) {S : SymMap}
+    (he : ∀ x, S k l = some x → addImm S e = imm (k.value (x + a) 0 % 4096))
+    {pc : Int} {bs : List UInt8}
+    (hr : (wordFix (sf w <<< 31 ||| op <<< 30 ||| s <<< 29 ||| 0x11000000 ||| 0 <<< 22 |||
+      rn <<< 5 ||| rd) k l a).resolveWith S pc = .ok bs) :
+    ∃ x, decodeBytes bs = Decode.addSubImm x ∧ field x 31 1 = sf w ∧ field x 30 1 = op ∧
+      field x 29 1 = s ∧ field x 5 5 = rn ∧ field x 0 5 = rd ∧ field x 22 1 = 0 ∧
+      imm (field x 10 12) = addImm S e := by
+  have := sf_lt w
+  obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
+  have hap := apply_addLo12 hk (by word_lt) (by word_fields) hap
+  subst hap
+  refine ⟨_, (decodeBytes_le (by word_lt)).trans (decodeNat_addSubImm (by word_fields)), ?_⟩
+  have hv0 : 0 ≤ k.value (x + a) pc % 4096 := Int.emod_nonneg _ (by decide)
+  have hv1 : k.value (x + a) pc % 4096 < 4096 := Int.emod_lt_of_pos _ (by decide)
+  have hb := bitsOf_lt (k.value (x + a) pc % 4096) 12
+  refine ⟨by word_fields, by word_fields, by word_fields, by word_fields, by word_fields,
+    by word_fields, ?_⟩
+  rw [he x hx, value_of_not_pcrel (by rcases hk with rfl | rfl | rfl <;> rfl) _ 0 pc]
+  word_fields
+  rw [bitsOf_of_lt hv0 (by simpa using hv1)]
+
 /-- The fields of an add/subtract-immediate word the encoder accepts and the fixup resolves: the
 decoder's selecting fields, the registers, the shift, and the immediate, which is the normal
-form's (`addImm`: a constant folded, or a `:lo12:` or `:tprel_hi12:` operand resolved). -/
+form's (`addImm`: a constant folded, or a low-12 or `:tprel_hi12:` operand resolved). -/
 theorem addSubImm_word {mn : String} {w : RegWidth} {op s rd rn : Nat} (hop : op < 2)
     (hs : s < 2) (hd : rd < 32) (hn : rn < 32) {e : ConstExpr} {sh : ImmShift} {lo12 : Bool}
     {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
@@ -267,58 +295,59 @@ theorem addSubImm_word {mn : String} {w : RegWidth} {op s rd rn : Nat} (hop : op
       imm (field x 10 12) = addImm S e := by
   have := sf_lt w
   have hsh : (match sh with | .S0 => 0 | .S12 => 1) < 2 := by cases sh <;> decide
-  by_cases hl : ∃ e', e = .lo12 e'
-  · obtain ⟨e', rfl⟩ := hl
-    -- `:lo12:` only in `add` (`lo12`) without `lsl #12`.
+  simp only [AArch64Asm.Encode.addSubImm] at h
+  split at h
+  -- The low-12 operators, only in `add` (`lo12`) without `lsl #12`.
+  case h_1 =>
     cases sh
-    case S12 =>
-      simp [AArch64Asm.Encode.addSubImm, bind, Except.bind, throw, throwThe,
-        MonadExceptOf.throw] at h
+    case S12 => simp [bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
     cases lo12
-    case false =>
-      simp [AArch64Asm.Encode.addSubImm, bind, Except.bind, throw, throwThe,
-        MonadExceptOf.throw] at h
-    · simp only [AArch64Asm.Encode.addSubImm, Bool.true_and, decide_true, ↓reduceIte, bind_eq_ok,
-        pure_eq_ok] at h
-      obtain ⟨⟨k, l, a⟩, hsym, rfl⟩ := h
-      obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
-      have hap := apply_addLo12 (addLo12_kind hsym) (by word_lt) (by word_fields) hap
-      subst hap
-      refine ⟨_, (decodeBytes_le (by word_lt)).trans (decodeNat_addSubImm (by word_fields)), ?_⟩
-      have hv0 : 0 ≤ k.value (x + a) pc % 4096 := Int.emod_nonneg _ (by decide)
-      have hv1 : k.value (x + a) pc % 4096 < 4096 := Int.emod_lt_of_pos _ (by decide)
-      have hb := bitsOf_lt (k.value (x + a) pc % 4096) 12
-      refine ⟨by word_fields, by word_fields, by word_fields, by word_fields, by word_fields,
-        by word_fields, ?_⟩
-      rw [addImm_lo12 hsym hx, value_of_not_pcrel (addLo12_pcrel hsym) _ 0 pc]
-      word_fields
-      rw [bitsOf_of_lt hv0 (by simpa using hv1)]
-  by_cases hh : ∃ e', e = .hi12 e'
-  · obtain ⟨e', rfl⟩ := hh
-    -- `:tprel_hi12:` only in `add` (`lo12`) with `lsl #12`.
+    case false => simp [bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+    simp only [Bool.true_and, decide_true, ↓reduceIte, bind_eq_ok, pure_eq_ok] at h
+    obtain ⟨⟨l, a⟩, hsym, rfl⟩ := h
+    obtain ⟨x, h1, h2, h3, h4, h5, h6, h7, h8⟩ :=
+      addSubImm_lo12_word hop hs hd hn (.inl rfl) (fun x hx => addImm_lo12 hsym hx) hr
+    exact ⟨x, h1, h2, h3, h4, h5, h6, h7, h8⟩
+  case h_2 =>
     cases sh
-    case S0 =>
-      simp [AArch64Asm.Encode.addSubImm, bind, Except.bind, throw, throwThe,
-        MonadExceptOf.throw] at h
+    case S12 => simp [bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
     cases lo12
-    case false =>
-      simp [AArch64Asm.Encode.addSubImm, bind, Except.bind, throw, throwThe,
-        MonadExceptOf.throw] at h
-    · simp only [AArch64Asm.Encode.addSubImm, Bool.true_and, decide_true, ↓reduceIte, bind_eq_ok,
-        pure_eq_ok] at h
-      obtain ⟨⟨l, a⟩, htp, rfl⟩ := h
-      obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
-      obtain ⟨rfl, h0, h1⟩ := apply_hi12 (by word_lt) (by word_fields) hap
-      refine ⟨_, (decodeBytes_le (by word_lt)).trans (decodeNat_addSubImm (by word_fields)), ?_⟩
-      have hb := bitsOf_lt (RelocKind.tlsleAddTprelHi12.value (x + a) pc / 4096) 12
-      refine ⟨by word_fields, by word_fields, by word_fields, by word_fields, by word_fields,
-        by word_fields, ?_⟩
-      rw [addImm_hi12 htp hx, value_of_not_pcrel rfl _ 0 pc]
-      word_fields
-      rw [bitsOf_of_lt h0 (by simpa using h1)]
-  · have hl : ∀ e', e ≠ .lo12 e' := fun e' he => hl ⟨e', he⟩
-    have hh : ∀ e', e ≠ .hi12 e' := fun e' he => hh ⟨e', he⟩
-    simp only [AArch64Asm.Encode.addSubImm, ↓inRange_bind_ok, bind_eq_ok, pure_eq_ok] at h
+    case false => simp [bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+    simp only [Bool.true_and, decide_true, ↓reduceIte, pure_eq_ok] at h
+    subst h
+    obtain ⟨x, h1, h2, h3, h4, h5, h6, h7, h8⟩ :=
+      addSubImm_lo12_word hop hs hd hn (.inr (.inr rfl)) (fun x hx => by
+        rw [addImm_tlsdesc hx, Int.add_zero]) hr
+    exact ⟨x, h1, h2, h3, h4, h5, h6, h7, h8⟩
+  case h_3 =>
+    cases sh
+    case S12 => simp [bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+    cases lo12
+    case false => simp [bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+    simp only [Bool.true_and, decide_true, ↓reduceIte, pure_eq_ok] at h
+    subst h
+    obtain ⟨x, h1, h2, h3, h4, h5, h6, h7, h8⟩ :=
+      addSubImm_lo12_word hop hs hd hn (.inr (.inl rfl)) (fun x hx => addImm_tprelLo12 hx) hr
+    exact ⟨x, h1, h2, h3, h4, h5, h6, h7, h8⟩
+  -- `:tprel_hi12:`, only in `add` with `lsl #12`.
+  case h_4 l a _ =>
+    cases sh
+    case S0 => simp [bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+    cases lo12
+    case false => simp [bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+    simp only [Bool.true_and, decide_true, ↓reduceIte, pure_eq_ok] at h
+    subst h
+    obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
+    obtain ⟨rfl, h0, h1⟩ := apply_hi12 (by word_lt) (by word_fields) hap
+    refine ⟨_, (decodeBytes_le (by word_lt)).trans (decodeNat_addSubImm (by word_fields)), ?_⟩
+    have hb := bitsOf_lt (RelocKind.tlsleAddTprelHi12.value (x + a.toInt) pc / 4096) 12
+    refine ⟨by word_fields, by word_fields, by word_fields, by word_fields, by word_fields,
+      by word_fields, ?_⟩
+    rw [addImm_hi12 hx, value_of_not_pcrel rfl _ 0 pc]
+    word_fields
+    rw [bitsOf_of_lt h0 (by simpa using h1)]
+  case h_5 =>
+    simp only [↓inRange_bind_ok, bind_eq_ok, pure_eq_ok] at h
     obtain ⟨v, hv, ⟨h0, h1⟩, rfl⟩ := h
     rw [resolveWith_word] at hr; cases hr
     have hv' : v.toNat < 4096 := by omega
@@ -330,8 +359,8 @@ theorem addSubImm_word {mn : String} {w : RegWidth} {op s rd rn : Nat} (hop : op
       word_fields
       rw [Int.toNat_of_nonneg h0]
 
-/-- `add` (immediate). A constant, a `:lo12:` operand (`:lo12:(sym + k)`,
-`:tprel_lo12_nc:(s + k)`, `:tlsdesc_lo12:s`), or `:tprel_hi12:(s + k)` with `lsl #12`. -/
+/-- `add` (immediate). A constant, a low-12 operand (`:lo12:(sym + k)`, `:tprel_lo12_nc:s+k`,
+`:tlsdesc_lo12:s`), or `:tprel_hi12:s+k` with `lsl #12`. -/
 theorem add_imm {w : RegWidth} {d : RegOrSp w} {s : RegOrSp w} {i : ImmExpr}
     {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
     (h : encode ⟨w, .ADD_e d s (.imm i)⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
@@ -436,7 +465,7 @@ theorem adrp_page {d : RegOrZr .W64} {t : ConstExpr} {k : RelocKind} {l : Kraken
   rw [page_hilo hm h1 h2, zr_zrNum]
 
 /-- `adrp`: a literal page displacement, `sym + k` and `:pg_hi21:(sym + k)`
-(`ADR_PREL_PG_HI21`), and a modifier's page (`:got:s`, `:gottprel:s`, `:tlsdesc:s`:
+(`ADR_PREL_PG_HI21`), and a GOT entry's page (`:got:s`, `:gottprel:s`, `:tlsdesc:s`:
 `ADR_GOT_PAGE`, `TLSIE_ADR_GOTTPREL_PAGE21`, `TLSDESC_ADR_PAGE21`). -/
 theorem adrp {d : RegOrZr .W64} {t : ConstExpr} {f : Fragment RelocKind}
     {S : SymMap} {pc : Int} {bs : List UInt8}
@@ -445,22 +474,17 @@ theorem adrp {d : RegOrZr .W64} {t : ConstExpr} {f : Fragment RelocKind}
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.adrp (zrNum d) t = .ok f := h
   simp only [normaliseCore, normaliseBranch]
-  by_cases hg : ∃ m s, t = .pg_hi21 (.sym m s)
-  · -- A modifier's page.
-    obtain ⟨m, s, rfl⟩ := hg
-    simp only [AArch64Asm.Encode.adrp] at h
-    cases hm : RelocKind.modPage m with
-    | none => simp [hm, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
-    | some k =>
-      simp only [hm, pure_eq_ok] at h
-      subst h
-      refine adrp_page (modPage_page hm) (fun x hx => ?_) hr
-      rw [adrpTarget_mod hm hx, Int.add_zero]
-  have hg : ∀ m s, t ≠ .pg_hi21 (.sym m s) := fun m s hs => hg ⟨m, s, hs⟩
+  by_cases hg : ∃ g s, t = .got_entry g s
+  · -- A GOT entry's page.
+    obtain ⟨g, s, rfl⟩ := hg
+    simp only [AArch64Asm.Encode.adrp, pure_eq_ok] at h
+    subst h
+    refine adrp_page (gotPage_page g) (fun x hx => ?_) hr
+    rw [adrpTarget_got hx, Int.add_zero]
+  have hg : ∀ g s, t ≠ .got_entry g s := fun g s hs => hg ⟨g, s, hs⟩
   by_cases hp : ∃ e, t = .pg_hi21 e
   · -- `:pg_hi21:(sym + k)`: a literal under `:pg_hi21:` is refused.
     obtain ⟨e, rfl⟩ := hp
-    have hg : ∀ m s, e ≠ .sym m s := fun m s hs => hg m s (by rw [hs])
     by_cases hi : ∃ k, e = .int64 k
     · obtain ⟨k, rfl⟩ := hi
       simp [AArch64Asm.Encode.adrp, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h

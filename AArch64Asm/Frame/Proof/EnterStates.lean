@@ -114,7 +114,7 @@ theorem below_add_eq (E : BitVec 64) (d n : Nat) :
 section
 
 variable {cfg : FrameConfig} {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
 
 /-- The chain's step at an op: from the invariant at `g`, one determined step to the invariant at
 `o.apply g`. -/
@@ -347,7 +347,7 @@ theorem subSpOps_ghost {n : Nat} (hn : n < 2 ^ 64) (g : ProGhost) :
 section
 
 variable {cfg : FrameConfig} {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
 
 /-- **`movInto x16 n`**: its values in `x16`, one per instruction. -/
 private theorem movInto_gsteps {g : ProGhost} {n : Nat} (hc : CodeAt W k (movInto .X16 n)) :
@@ -454,7 +454,7 @@ end
 
 section
 
-variable {R : SymbolResolver} {W : Code} [WellFormedLayout W]
+variable [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W]
 
 /-- **The stores of `storesProg D L`** from `sp = E − D`, one pair (or odd last register) per
 step, through an invariant `P q` whose memory is `storedPart` with the first `2 q` stored (the
@@ -575,8 +575,9 @@ theorem storeOps_gps_ghost {α : Type} (l : List α) (g : ProGhost) :
 section
 
 variable {cfg : FrameConfig} {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
 
+omit [PACFunction] in
 /-- **A step that writes memory only**, to a ghost with the same `sp`, `x29` and `x16`. -/
 private theorem ProInv.withMem {g g' : ProGhost} {s : MachineData} {m : Mem 64}
     (h : ProInv cfg e Rm ra t g s) (hsp : g'.sp = g.sp) (hfp : g'.fp = g.fp)
@@ -698,7 +699,7 @@ end
 section
 
 variable {cfg : FrameConfig} {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W]
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W]
 
 /-- **The realignment** (`realignProg a kk`) from `sp = E − d`: `x16 := sp − n` (its values, one
 per instruction), then `and sp, x16, #-2^kk`, where `E − d − n` rounds down to the body's `B`. -/
@@ -814,7 +815,7 @@ end
 section
 
 variable {cfg : FrameConfig} {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W]
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W]
 
 /-- **A prologue with a first step**: the first step's ops, the stores at `storeDepth`, then the
 other steps', each segment's chain given. -/
@@ -876,7 +877,7 @@ theorem le_sum_of_mem' : ∀ {L : List Nat} {x : Nat}, x ∈ L → x ≤ L.sum
 section
 
 variable {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W]
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W]
 
 /-- **A prologue without saves** (`empty`, and `noRecord` with `P = 0`): the `sub sp`s by the
 pieces of `A_b`. -/
@@ -1333,13 +1334,14 @@ any resolver, for an entry `sp` with room for the frame and the caller's reserva
 (`EnterContract`'s premises): the prefix takes at most the prologue's length in steps, and its
 last state is at the index of its length, aligned, in `ProAt` of it. Any stop holding at the
 prologue's end (`hS`) will do. -/
-theorem enter_states (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
-    {i : Nat} (hW : CodeAt W i (enter c).prog) {e : Nat} {R : Mem 64 → Prop} {ra : Int64}
+theorem enter_states [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {i : Nat} (hW : CodeAt W i (enter c).prog) {e : Nat} {R : Mem 64 → Prop}
+    {ra : Int64}
     {t : MachineData} (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t) {S : MachineState → Prop}
     (hS : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + (enter c).prog.length) → S st)
     {tr : List (MachineState × List Bool)} {u : MachineState}
-    (hr : VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs) S
+    (hr : VerifiedAsm.Reach machine Rs W.toExecutable S
       ⟨t, W.toExecutable.addrOf i⟩ tr u) :
     tr.length ≤ (enter c).prog.length ∧ u.pc = W.toExecutable.addrOf (i + tr.length) ∧
       SpAligned u.data ∧ ProAt c e R ra t tr.length u.data := by

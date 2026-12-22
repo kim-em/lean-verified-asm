@@ -29,13 +29,14 @@ address comes from the frame's `Geometry` (`AArch64Asm.Frame.Layout`); none is r
 
 **Aligned runs.** AAPCS64 ("The stack") requires `sp` to be 16-byte aligned at a public
 interface and wherever memory is accessed through `sp`. The contracts require more, an aligned
-`sp` at every instruction boundary: a restriction of these runs, not an ABI rule. `alignedStep e`
-is Kraken's AArch64 `step1 e` restricted to states with `sp % 16 = 0` (`SpAligned`); it
+`sp` at every instruction boundary: a restriction of these runs, not an ABI rule. `alignedStep R e`
+is Kraken's AArch64 `step1 e`, linked against the resolver `R`, restricted to states with
+`sp % 16 = 0` (`SpAligned`); it
 constrains the state of every step a run *leaves*, but not the state it stops in, so every run
 contract below also has `SpAligned` in its final state (`LeavePreservesMem`, a statement about
 memory only, does not), and the two together are "`sp` is aligned at every instruction boundary"
 (`aligned_run_all`, proved).
-`alignedMachine` is the `VerifiedAsm.Machine` over `alignedStep` (the clobbers of
+`alignedMachine R` is the `VerifiedAsm.Machine` over `alignedStep R` (the clobbers of
 `AArch64Asm.machine`), with its lift laws proved from the guarded machine's step laws, so
 `Verified`, `seq` and the guarded runs (`alignedGuardedMachine`) work over it unchanged.
 
@@ -71,19 +72,18 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
 * `CallRule cfg`: a call `CodeModel.call` emits, as linked in its unit, from the caller's
   call-site states `Pre` (each in `FrameInvS` with the outgoing arguments at the body area's
   bottom), given the callee's contract unless the call is skipped (`CalleeContract`: from the
-  entry `AAPCS64.CallArgs`, every guarded aligned run stops at the first return to the
-  continuation with `AAPCS64.RetArgs`, the caller's locals still in their place (`LocalArea`),
-  and the result facts `Mres t'` of the callee's entry `t'`), reaches the callee's actual entry
-  `t'` and from there the first return to the continuation in `FrameInvS` with `Mres t'`, or
-  skips the call (a null weak reference) with only `x16` changed; the callee's contract is asked
-  only of entries the call can reach (`Reach`), the veneer's only of the state the `bl` leaves;
-  both phases stop at the return
-  or the enclosing run's `Stop`, which the veneer (`AlignedVeneerAvoiding`) and the callee do not
-  cross early, and a taken call's callee is not its continuation; the veneer and the callee are
-  in none of the caller's own states `Own` at the caller's `sp` (`StaysOut`, decision 29; for a
-  function, `OwnState`: at its code, `fnCode`, unless at a CIE-row address, `cieCode`, as
-  the nested activation's boundary, `NestedAt`), so
-  every own state of the call there is the return or one of the call sequence's own
+  entry `AAPCS64.Call` with the arguments at `sp`, every guarded aligned run stops at the first
+  return to the continuation with `AAPCS64.Ret` and the argument area still owned, the
+  caller's locals still in their place (`LocalArea`), and the result facts `Mres t'` of the callee's
+  entry `t'`), reaches the callee's actual entry `t'` and from there the first return to the
+  continuation in `FrameInvS` with `Mres t'`, or skips the call (a null weak reference) with only
+  `x16` changed; the callee's contract is asked only of entries the call can reach (`Reach`), the
+  veneer's only of the state the `bl` leaves; both phases stop at the return or the enclosing run's
+  `Stop`, which the veneer (`AlignedVeneerAvoiding`) and the callee do not cross early, and a taken
+  call's callee is not its continuation; the veneer and the callee are in none of the caller's own
+  states `Own` at the caller's `sp` (`StaysOut`, decision 29; for a function, `OwnState`: at its
+  code, `fnCode`, unless at a CIE-row address, `cieCode`, as the nested activation's boundary,
+  `NestedAt`), so every own state of the call there is the return or one of the call sequence's own
   (`CallStaysOut`);
 * `CallCorrectAligned`: `call_correct` (`AArch64Asm.Link.Lowering`) for aligned runs, through
   an `AlignedVeneer` (proved: `call_correct_aligned`, in `AArch64Asm.Link.Aligned`);
@@ -124,65 +124,71 @@ open Std.ExtHashMap
 namespace AArch64Asm
 
 open VerifiedAsm
+open AArch64Asm.Link
+
+section Aligned
+
+variable [PACFunction]
 
 /-! ## Aligned runs -/
 
-/-- **A step from an aligned state**: Kraken's AArch64 `step1`, from a state whose `sp` is
-16-byte aligned. A run of it is aligned in every state it leaves; its final state is not
-constrained, so contracts state `SpAligned` there too (`aligned_run_all`). -/
-def alignedStep (e : Executable) (st : MachineState) (post : @Post MachineState) : Prop :=
-  SpAligned st.data ∧ step1 e st post
+/-- **A step from an aligned state**: Kraken's AArch64 `step1` linked against `R`, from a state
+whose `sp` is 16-byte aligned. A run of it is aligned in every state it leaves; its final state
+is not constrained, so contracts state `SpAligned` there too (`aligned_run_all`). -/
+def alignedStep (R : SymbolResolver) (e : Executable) (st : MachineState)
+    (post : @Post MachineState) : Prop :=
+  SpAligned st.data ∧ @step1 _ R e st post
 
 /-- An aligned run of a label-closed `p` is one of a program `q` that resolves `p`'s labels the
 same and has `p`'s directives, after zero-size ones, at `p`'s addresses: the guarded machine's
-step laws (`guardedMachine`), as `GEventually.mono_of_zeroSizePrefix` uses them. The guard is on
-the state, not the program, so it carries over unchanged. -/
-theorem alignedEventually_mono {p q : Kraken.AArch64.Program} [Layout p] [Layout q]
+step laws at `R` (`step1_mono`, `step1_inert`), as `GEventually.mono_of_zeroSizePrefix` uses
+them. The guard is on the state, not the program, so it carries over unchanged. -/
+theorem alignedEventually_mono (R : SymbolResolver) {p q : Kraken.AArch64.Program}
+    [Layout p] [Layout q]
     (hlabels : p.toExecutable.labels ⊆ q.toExecutable.labels) (hbound : machine.Closed p)
     (hdirs : ∀ pc, Kraken.Program.ContainsAddr p pc →
       Kraken.ZeroSizePrefix (q.toExecutable.directivesAtAddress pc)
         (p.toExecutable.directivesAtAddress pc))
     {post : MachineState → Prop} {init : MachineState}
-    (h : Eventually (alignedStep p.toExecutable) post init) :
-    Eventually (alignedStep q.toExecutable) post init := by
+    (h : Eventually (alignedStep R p.toExecutable) post init) :
+    Eventually (alignedStep R q.toExecutable) post init := by
   induction h with
   | done s hp => exact .done s hp
   | step s mid_p hstep _ ih =>
     obtain ⟨ha, hstep⟩ := hstep
     by_cases hpc : Kraken.Program.ContainsAddr p s.pc
-    · exact .step s mid_p ⟨ha, GuardedMachine.step_mono (M := machine) hlabels hbound s mid_p
-        (hdirs s.pc hpc) hstep⟩ ih
-    · exact ih s (GuardedMachine.step_inert (M := machine) s mid_p
-        (zeroSizePrefix_nil_of_not_containsAddr hpc) hstep)
+    · exact .step s mid_p ⟨ha, step1_mono R hlabels hbound s mid_p (hdirs s.pc hpc) hstep⟩ ih
+    · exact ih s (step1_inert R s mid_p (zeroSizePrefix_nil_of_not_containsAddr hpc) hstep)
 
-theorem alignedEventually_append_left (p₁ p₂ : Kraken.AArch64.Program)
+theorem alignedEventually_append_left (R : SymbolResolver) (p₁ p₂ : Kraken.AArch64.Program)
     [layout : WellFormedLayout (p₁ ++ p₂)] (hbound : machine.Closed p₁)
     (post : MachineState → Prop) (init : MachineState)
     (h : letI := layout.take p₁
-      Eventually (alignedStep p₁.toExecutable) post init) :
-    Eventually (alignedStep (p₁ ++ p₂).toExecutable) post init :=
+      Eventually (alignedStep R p₁.toExecutable) post init) :
+    Eventually (alignedStep R (p₁ ++ p₂).toExecutable) post init :=
   letI := layout.take p₁
-  alignedEventually_mono (Kraken.labels_append_left_subset p₁ p₂) hbound
+  alignedEventually_mono R (Kraken.labels_append_left_subset p₁ p₂) hbound
     (fun pc hpc => ⟨[], by rw [Kraken.Program.directivesAtAddress_append_left p₁ p₂ pc hpc]; rfl,
       by simp⟩) h
 
-theorem alignedEventually_append_right (p₁ p₂ : Kraken.AArch64.Program)
+theorem alignedEventually_append_right (R : SymbolResolver) (p₁ p₂ : Kraken.AArch64.Program)
     [layout : WellFormedLayout (p₁ ++ p₂)] (hbound : machine.Closed p₂)
     (post : MachineState → Prop) (init : MachineState)
     (h : letI := layout.drop p₁
-      Eventually (alignedStep p₂.toExecutable) post init) :
-    Eventually (alignedStep (p₁ ++ p₂).toExecutable) post init :=
+      Eventually (alignedStep R p₂.toExecutable) post init) :
+    Eventually (alignedStep R (p₁ ++ p₂).toExecutable) post init :=
   letI := layout.drop p₁
-  alignedEventually_mono (Kraken.labels_append_right_subset p₁ p₂) hbound
+  alignedEventually_mono R (Kraken.labels_append_right_subset p₁ p₂) hbound
     (Kraken.Program.directivesAtAddress_append_right p₁ p₂) h
 
-/-- **The aligned AArch64 machine**: `AArch64Asm.machine` with `alignedStep` as its step. Its lift
-laws are derived from the guarded machine's step laws (`alignedEventually_append_left`,
-`_right`); `FragmentSpec.of_eq` is the core's, for every machine. -/
-abbrev alignedMachine : Machine where
+/-- **The aligned AArch64 machine, linked against `R`**: `AArch64Asm.machine` with `alignedStep R`
+as its step (`alignedMachine SymbolResolver.empty` for unlinked code, as `machine`). Its lift laws
+are derived from the guarded machine's step laws (`alignedEventually_append_left`, `_right`);
+`FragmentSpec.of_eq` is the core's, for every machine. -/
+abbrev alignedMachine (R : SymbolResolver) : Machine where
   A := aarch64
   Data := MachineData
-  step := alignedStep
+  step := alignedStep R
   usedLabels := Directive.usedLabels
   Clob := Clobbers
   instUnion := inferInstance
@@ -194,44 +200,43 @@ abbrev alignedMachine : Machine where
   agree_trans := Clobbers.Agree.trans
   agree_mono := Clobbers.Agree.mono
   frame := Clobbers.frame
-  lift_left p₁ p₂ l hc post init h := @alignedEventually_append_left p₁ p₂ l hc post init h
-  lift_right p₁ p₂ l hc post init h := @alignedEventually_append_right p₁ p₂ l hc post init h
+  lift_left p₁ p₂ l hc post init h := @alignedEventually_append_left _ R p₁ p₂ l hc post init h
+  lift_right p₁ p₂ l hc post init h := @alignedEventually_append_right _ R p₁ p₂ l hc post init h
 
-/-- Guarded aligned runs: the calls are `guardedMachine`'s, and its step laws carry over (the
-alignment guard is on the state). -/
-instance alignedGuardedMachine : GuardedMachine alignedMachine where
+/-- Guarded aligned runs: the calls are `guardedMachine`'s, and its step laws, at `R`, carry over
+(the alignment guard is on the state). -/
+instance alignedGuardedMachine {R : SymbolResolver} : GuardedMachine (alignedMachine R) where
   isCall := isCall
   isCall_instr := GuardedMachine.isCall_instr (M := machine)
-  step_mono hlabels hbound st P hz h :=
-    ⟨h.1, GuardedMachine.step_mono (M := machine) hlabels hbound st P hz h.2⟩
-  step_inert st P hz h := GuardedMachine.step_inert (M := machine) st P hz h.2
+  step_mono hlabels hbound st P hz h := ⟨h.1, step1_mono R hlabels hbound st P hz h.2⟩
+  step_inert st P hz h := step1_inert R st P hz h.2
 
 /-- **`sp` is aligned at every instruction boundary** of an aligned run whose final states are
-aligned: every state of every run of `step1 e`, the last included, has `sp % 16 = 0`. -/
-theorem aligned_run_all {e : Executable} {post : MachineState → Prop} {init : MachineState}
-    (h : Eventually (alignedStep e) post init) (hpost : ∀ st, post st → SpAligned st.data) :
-    Always (fun st => SpAligned st.data) (step1 e) post init := by
+aligned: every state of every run of `step1 e` (linked against `R`), the last included, has
+`sp % 16 = 0`. -/
+theorem aligned_run_all {R : SymbolResolver} {e : Executable} {post : MachineState → Prop}
+    {init : MachineState} (h : Eventually (alignedStep R e) post init)
+    (hpost : ∀ st, post st → SpAligned st.data) :
+    Always (fun st => SpAligned st.data) (@step1 _ R e) post init := by
   induction h with
   | done s hp => exact .done s ⟨hpost s hp, hp⟩
   | step s mid hs _ ih => exact .step s mid ⟨hs.1, hs.2⟩ ih
 
 /-- The converse: a run aligned in every state is an aligned run. -/
-theorem Always.alignedStep {e : Executable} {post : MachineState → Prop} {init : MachineState}
-    (h : Always (fun st => SpAligned st.data) (step1 e) post init) :
-    Eventually (alignedStep e) post init := by
+theorem Always.alignedStep {R : SymbolResolver} {e : Executable} {post : MachineState → Prop}
+    {init : MachineState} (h : Always (fun st => SpAligned st.data) (@step1 _ R e) post init) :
+    Eventually (alignedStep R e) post init := by
   induction h with
   | done s hp => exact .done s hp.2
   | step s mid hs _ ih => exact .step s mid hs ih
 
 /-! ## Aligned calls -/
 
-open AArch64Asm.Link
-
 /-- An aligned step from a state whose PC is not `a`: runs of it stop at the first visit to `a`
 (`Link.stepUntil`, aligned). -/
-def alignedStepUntil (E : Executable) (a : Int64) (st : MachineState)
+def alignedStepUntil (R : SymbolResolver) (E : Executable) (a : Int64) (st : MachineState)
     (next : MachineState → Prop) : Prop :=
-  st.pc ≠ a ∧ alignedStep E st next
+  st.pc ≠ a ∧ alignedStep R E st next
 
 /-- **The call-resolution assumption, aligned**: `Link.Veneer`, for aligned runs that start
 aligned. From every state whose memory satisfies `P` and whose `sp` is 16-byte aligned, control
@@ -239,39 +244,40 @@ at `T` reaches `a` by an aligned run, at the first visit to `a`, changing only `
 the flags, with `sp` aligned there. `Veneer` checks its clobbers only on arrival, so it allows a
 stub that moves `sp` and puts it back; this does not. That the linker's PLT entries and veneers
 keep `sp` aligned is part of the assumption `Veneer` already makes. -/
-def AlignedVeneer (E : Executable) (T a : Int64) (P : DataMem → Prop) : Prop :=
+def AlignedVeneer (R : SymbolResolver) (E : Executable) (T a : Int64) (P : DataMem → Prop) :
+    Prop :=
   ∀ s, P s.dmem → SpAligned s →
-    Eventually (alignedStepUntil E a)
+    Eventually (alignedStepUntil R E a)
       (fun st => st.pc = a ∧ Keeps [.X16, .X17] s st.data ∧ SpAligned st.data) ⟨s, T⟩
 
 /-- A call to a definition reached directly: no veneer. The aligned entry is what makes it
 hold: the zero-step run's state is the entry state. -/
-theorem AlignedVeneer.refl (E : Executable) (a : Int64) (P : DataMem → Prop) :
-    AlignedVeneer E a a P :=
+theorem AlignedVeneer.refl (R : SymbolResolver) (E : Executable) (a : Int64)
+    (P : DataMem → Prop) : AlignedVeneer R E a a P :=
   fun s _ hs => .done _ ⟨rfl, Keeps.refl _ s, hs⟩
 
 /-- An `alignedStepUntil` step from a state outside `Avoid`: runs of it stop at the first visit
 to `a` and never step from an `Avoid` state. -/
-def alignedStepAvoiding (E : Executable) (a : Int64) (Avoid : MachineState → Prop)
-    (st : MachineState) (next : MachineState → Prop) : Prop :=
-  ¬Avoid st ∧ alignedStepUntil E a st next
+def alignedStepAvoiding (R : SymbolResolver) (E : Executable) (a : Int64)
+    (Avoid : MachineState → Prop) (st : MachineState) (next : MachineState → Prop) : Prop :=
+  ¬Avoid st ∧ alignedStepUntil R E a st next
 
 /-- **An aligned veneer that avoids `Avoid`**: `AlignedVeneer`, whose runs moreover never step
 from a state in `Avoid` before reaching `a`. A call uses it with `Avoid` its stop condition (the
 return to its continuation, and the enclosing run's): a stub that passed through the
 continuation would otherwise be a return before the callee ran. `P` is on the whole state the
 veneer starts from (a call states it from the state its `bl` actually produces). -/
-def AlignedVeneerAvoiding (E : Executable) (T a : Int64) (Avoid : MachineState → Prop)
-    (P : MachineData → Prop) : Prop :=
+def AlignedVeneerAvoiding (R : SymbolResolver) (E : Executable) (T a : Int64)
+    (Avoid : MachineState → Prop) (P : MachineData → Prop) : Prop :=
   ∀ s, P s → SpAligned s →
-    Eventually (alignedStepAvoiding E a Avoid)
+    Eventually (alignedStepAvoiding R E a Avoid)
       (fun st => st.pc = a ∧ Keeps [.X16, .X17] s st.data ∧ SpAligned st.data) ⟨s, T⟩
 
 /-- An avoiding veneer is a veneer. -/
-theorem AlignedVeneerAvoiding.toAlignedVeneer {E : Executable} {T a : Int64}
-    {Avoid : MachineState → Prop} {P : DataMem → Prop}
-    (h : AlignedVeneerAvoiding E T a Avoid fun s => P s.dmem) :
-    AlignedVeneer E T a P := fun s hP hs => by
+theorem AlignedVeneerAvoiding.toAlignedVeneer {R : SymbolResolver} {E : Executable}
+    {T a : Int64} {Avoid : MachineState → Prop} {P : DataMem → Prop}
+    (h : AlignedVeneerAvoiding R E T a Avoid fun s => P s.dmem) :
+    AlignedVeneer R E T a P := fun s hP hs => by
   generalize h0 : (⟨s, T⟩ : MachineState) = init
   have := h s hP hs
   rw [h0] at this
@@ -281,8 +287,9 @@ theorem AlignedVeneerAvoiding.toAlignedVeneer {E : Executable} {T a : Int64}
   | step st mid hstep _ ih => exact .step st mid hstep.2 ih
 
 /-- A direct call needs no veneer, whatever it avoids. -/
-theorem AlignedVeneerAvoiding.refl (E : Executable) (a : Int64) (Avoid : MachineState → Prop)
-    (P : MachineData → Prop) : AlignedVeneerAvoiding E a a Avoid P :=
+theorem AlignedVeneerAvoiding.refl (R : SymbolResolver) (E : Executable) (a : Int64)
+    (Avoid : MachineState → Prop) (P : MachineData → Prop) :
+    AlignedVeneerAvoiding R E a a Avoid P :=
   fun s _ hs => .done _ ⟨rfl, Keeps.refl _ s, hs⟩
 
 /-- **`call_correct`, aligned (proved: `call_correct_aligned`, in `AArch64Asm.Link.Aligned`)**: the
@@ -294,21 +301,23 @@ def CallCorrectAligned : Prop :=
     (null : Kraken.Label → Bool) (a : Int64) (T : Kraken.Label → Int → Int → Option Int)
     (slot : Int64) (Rest : DataMem → Prop) (s : MachineData),
     let U := callUnit before cm nullable sym skip off rest
-    let X := Executable.withResolver U.toExecutable M.resolver
+    let X := U.toExecutable
     let P := U.toExecutable.addrOf before.length
     let ret := P + callBytes cm nullable
     A64Layout U → null sym = nullable → M.addrValue null sym = some a →
     (¬(nullable = true ∧ a = 0) → a.toBitVec.toNat % 4 = 0) →
     (CodeModel.callAccess cm nullable = .branch → M.Call26At null T P sym off) →
     (CodeModel.callAccess cm nullable = .gotCall → M.got sym = some slot) →
-    (CodeModel.callAccess cm nullable = .branch → AlignedVeneer X (P + off) a Rest) →
+    (CodeModel.callAccess cm nullable = .branch → AlignedVeneer M.resolver X (P + off) a Rest) →
     (s.dmem =⋆ LinkModel.CallReady (CodeModel.callAccess cm nullable) slot a Rest) →
     SpAligned s →
-    Eventually (alignedStep X)
+    Eventually (alignedStep M.resolver X)
       (fun st => SpAligned st.data ∧ if nullable = true ∧ a = 0 then
           st.pc = ret ∧ st.data = { s with regs := s.regs.setXReg .X16 0 }
         else Called a ret s st)
       ⟨s, P⟩
+
+end Aligned
 
 /-! ## The frame's memory -/
 
@@ -523,12 +532,12 @@ def AfterLeave (cfg : FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
 `AAPCS64.Call (stackNeed cfg e t) R ra t` and room for the frame, the prologue runs aligned to
 its end in `FrameInv`, with the arguments unchanged (`enterClobbers` is disjoint from `x0`–`x8`),
 `sp` aligned, and only `enterClobbers` changed. -/
-def EnterContract (c : CheckedFrameConfig) : Prop :=
+def EnterContract [PACFunction] (c : CheckedFrameConfig) : Prop :=
   ∀ [WellFormedLayout (enter c).prog] (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
     (t : MachineData),
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat →
     AAPCS64.Call (stackNeed c.cfg e t) R ra t →
-    Kraken.FragmentSpec alignedStep (enter c).prog (fun s => s = t)
+    Kraken.FragmentSpec (alignedStep SymbolResolver.empty) (enter c).prog (fun s => s = t)
       (fun _ s => FrameInv c.cfg e R ra t s ∧ SameArgs t s ∧ SpAligned s ∧
         (enter c).clobbers.Agree t s)
 
@@ -537,23 +546,23 @@ memory, so the rest of memory, and a result predicate over it (an `x8` buffer), 
 does not exclude a store later undone; the block-invariants test rejects every epilogue store.
 `Clobbers` covers the UNKNOWN bytes but not the known ones, hence this separate statement
 (`memory`: the known and the UNKNOWN bytes). -/
-def LeavePreservesMem (c : CheckedFrameConfig) : Prop :=
+def LeavePreservesMem [PACFunction] (c : CheckedFrameConfig) : Prop :=
   ∀ [WellFormedLayout (leave c).prog] (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
     (t : MachineData),
-    Kraken.FragmentSpec alignedStep (leave c).prog (FrameInv c.cfg e R ra t)
+    Kraken.FragmentSpec (alignedStep SymbolResolver.empty) (leave c).prog (FrameInv c.cfg e R ra t)
       (fun s s' => memory s' = memory s)
 
 /-- **The epilogue's contract** (without `ret`; proved: `leave_correct`): from `FrameInv`, an aligned run to its
 end in `AfterLeave`, `sp` aligned, only `leaveClobbers` changed, and memory unchanged. -/
-def LeaveContract (c : CheckedFrameConfig) : Prop :=
+def LeaveContract [PACFunction] (c : CheckedFrameConfig) : Prop :=
   ∀ [WellFormedLayout (leave c).prog] (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
     (t : MachineData),
-    Kraken.FragmentSpec alignedStep (leave c).prog (FrameInv c.cfg e R ra t)
+    Kraken.FragmentSpec (alignedStep SymbolResolver.empty) (leave c).prog (FrameInv c.cfg e R ra t)
       (fun s s' => AfterLeave c.cfg e R ra t s' ∧ SpAligned s' ∧
         (leave c).clobbers.Agree s s' ∧ memory s' = memory s)
 
 /-- The memory half of `LeaveContract`. -/
-theorem LeaveContract.preservesMem {c : CheckedFrameConfig} (h : LeaveContract c) :
+theorem LeaveContract.preservesMem [PACFunction] {c : CheckedFrameConfig} (h : LeaveContract c) :
     LeavePreservesMem c := by
   intro _ e R ra t s hs
   exact eventually_weaken _ _ _ _ (fun _ ⟨hpc, _, _, _, hm⟩ => ⟨hpc, hm⟩) (h e R ra t s hs)
@@ -1027,13 +1036,14 @@ caller's own states `Own ret` at `sp = B`, for the continuation `ret` (`StaysOut
 takes `OwnState`), so no state of the callee is taken for one of the caller's activation. That is the shape of `CalleeContract`'s invariant, which `CallRule` takes. A
 target that is not a procedure, such as a label of the caller's own body or epilogue, does not
 return so. -/
-def EntersValidCallee (X : Executable) (B : BitVec 64) (ValidEntry : Int64 → Prop)
-    (Cells : MachineData → Prop) (Own : Int64 → MachineState → Prop) (st : MachineState) : Prop :=
-  alignedStep X st fun t' =>
+def EntersValidCallee [PACFunction] (R : SymbolResolver) (X : Executable) (B : BitVec 64)
+    (ValidEntry : Int64 → Prop) (Cells : MachineData → Prop) (Own : Int64 → MachineState → Prop)
+    (st : MachineState) : Prop :=
+  alignedStep R X st fun t' =>
     ValidEntry t'.pc ∧ t'.pc ≠ t'.data.regs.X30.toInt64 ∧
       Always (fun u => Cells u.data ∧
           StaysOut (Own t'.data.regs.X30.toInt64) t'.data.regs.X30.toInt64 B u)
-        (gstepUntil alignedMachine SpAligned X (Returned t'.data.regs.X30.toInt64 B))
+        (gstepUntil (alignedMachine R) SpAligned X (Returned t'.data.regs.X30.toInt64 B))
         (ReturnsFrom t' B)
         t'
 
@@ -1054,14 +1064,16 @@ and a register branch `br` there lands on one of `Targets st.pc`, the targets al
 at that address (`FunctionContract`: the addresses of the labels that the `dispatch` part
 holding it declares), the semantic counterpart of `FnPart.ok`'s rule that a `br` is only in a
 `dispatch` part, to labels of the body. -/
-def BodyInv (cfg : FrameConfig) (ra : Int64) (t : MachineData) (X : Executable)
+def BodyInv [PACFunction] (cfg : FrameConfig) (ra : Int64) (t : MachineData) (R : SymbolResolver)
+    (X : Executable)
     (InBody : Int64 → Prop) (Own : MachineData → Int64 → MachineState → Prop)
     (ValidEntry : Int64 → Prop) (Targets : Int64 → Int64 → Prop) (st : MachineState) : Prop :=
   let B := (geometry cfg).bodySp t.regs.SP.toBitVec
   InBody st.pc → st.data.regs.SP.toBitVec = B →
     UnwindOk cfg ra t st.data ∧
-      (CallAt X st → EntersValidCallee X B ValidEntry (UnwindCells cfg ra t) (Own st.data) st) ∧
-      (BrAt X st → alignedStep X st fun t' => Targets st.pc t'.pc)
+      (CallAt X st →
+        EntersValidCallee R X B ValidEntry (UnwindCells cfg ra t) (Own st.data) st) ∧
+      (BrAt X st → alignedStep R X st fun t' => Targets st.pc t'.pc)
 
 /-- **The function's contract**, the counterpart of the feasibility theorem's
 `frame_correct` (`AArch64Asm.Feasibility.Frame`). The function is linked as `fl`, the code
@@ -1095,7 +1107,7 @@ the `blr`'s included, where its
   at a `ret` after its epilogue restored `sp`, `x30`, `x29` and the saved registers;
 * **the body premise**: from every state in `FrameInv` with the arguments as on entry
   (`SameArgs`, which the prologue guarantees), at the body's start, every guarded aligned run
-  (calls at aligned states: `gstepUntil alignedMachine SpAligned`) stops at the first state at
+  (calls at aligned states: `gstepUntil (alignedMachine Rs) SpAligned`) stops at the first state at
   an epilogue's entry (the final one, or an `earlyReturn`'s) **with `sp` at this activation's
   `B`** (`atExit`; a recursive activation reaches the same addresses at a lower `sp`, as in
   `Returned`), in `FrameInv` with the rest of memory now `R'`, with `Q t`, and aligned; and
@@ -1114,13 +1126,13 @@ the `blr`'s included, where its
   of `pc`) with `sp` aligned, `AAPCS64.Ret` and `Q`.
 
 Proved for every frame and parts: `function_correct`, in `AArch64Asm.Frame.Proof.Function`. -/
-def FunctionContract (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
+def FunctionContract [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
   ∀ (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
     (Q : MachineData → MachineData → Prop) (d : Clobbers) (t : MachineData) (name : String)
     (ValidEntry : Int64 → Prop),
     let W := before ++ (fl ++ after)
-    let X := Executable.withResolver W.toExecutable Rs
+    let X := W.toExecutable
     let base := before.length + (enter c).prog.length
     let B := (geometry c.cfg).bodySp t.regs.SP.toBitVec
     let atExit : MachineState → Prop := fun st =>
@@ -1132,7 +1144,7 @@ def FunctionContract (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
-    let I := BodyInv c.cfg ra t X inBody own ValidEntry targets
+    let I := BodyInv c.cfg ra t Rs X inBody own ValidEntry targets
     (∃ items, Frame.function c.cfg name parts = .ok items) →
     LinkedAs (fnProg c parts) fl →
     (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →
@@ -1141,12 +1153,12 @@ def FunctionContract (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     (∀ s s', d.AgreeOn s s' → memory s' = memory s → Q t s → Q t s') →
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat →
     (∀ s, FrameInv c.cfg e R ra t s → SameArgs t s →
-      Always I (gstepUntil alignedMachine SpAligned X atExit)
+      Always I (gstepUntil (alignedMachine Rs) SpAligned X atExit)
         (fun st => atExit st ∧ FrameInv c.cfg e R' ra t st.data ∧ Q t st.data ∧
           SpAligned st.data)
         ⟨s, W.toExecutable.addrOf base⟩) →
     AAPCS64.Call (stackNeed c.cfg e t) R ra t →
-    Eventually (alignedStep X)
+    Eventually (alignedStep Rs X)
       (fun st => st.pc = ra ∧ SpAligned st.data ∧
         AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data)
       ⟨t, W.toExecutable.addrOf before.length⟩
@@ -1156,25 +1168,29 @@ def FunctionContract (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
 
 /-- **The callee's contract at a call**, as `CallRule` takes it: from every call-site state `s`
 satisfying `Pre` and every state `t'` the call reaches at `a` (`Called`: only `x16`, `x17` and
-`x30 = ret` changed) satisfying `AAPCS64.CallArgs e args Rc ret t'`, every guarded aligned run
-stops at the first state that is a return (`Returned ret B`) or in the enclosing run's stop
-condition `Stop`, and that state is a return: aligned, with `AAPCS64.RetArgs e args Rc' ret t'`
-and the callee's result facts `Mres t'`, indexed by the callee's entry state (so a callee
-returning its incoming `x30` gives `Mres t'`, not a fact about the caller's `x30`). So the callee
-reaches no `Stop` state before it returns, and at every state of its run (`Always`), not only on
-return, it keeps `Keep` (`CallRule`: the caller's unwind cells) and stays out of the caller's
-code `Own` at the caller's `sp` (`StaysOut`: such a state is the return). `Reach s t'` narrows
-the entries to those the call can produce (`CallRule`: on the GOT path, `x16 = a` with `x17` and
-the flags as at the call), so a stop condition is never asked of an impossible entry. -/
-def CalleeContract (X : Executable) (a ret : Int64) (B : BitVec 64) (e : Nat) (args : List UInt8)
+`x30 = ret` changed) satisfying `AAPCS64.Call` with the arguments `args` at `sp` beside `Rc`,
+every guarded aligned run (linked against `R`) stops at the first state that is a return
+(`Returned ret B`) or in the enclosing run's stop condition `Stop`, and that state is a return:
+aligned, with `AAPCS64.Ret`, the argument area still owned beside `Rc'`, and the callee's
+result facts `Mres t'`, indexed by the callee's entry state (so a callee returning its incoming
+`x30` gives `Mres t'`, not a fact about the caller's `x30`). So the callee reaches no `Stop` state
+before it returns, and at every state of its run (`Always`), not only on return, it keeps `Keep`
+(`CallRule`: the caller's unwind cells) and stays out of the caller's code `Own` at the caller's
+`sp` (`StaysOut`: such a state is the return). `Reach s t'` narrows the entries to those the call
+can produce (`CallRule`: on the GOT path, `x16 = a` with `x17` and the flags as at the call), so a
+stop condition is never asked of an impossible entry. -/
+def CalleeContract [PACFunction] (R : SymbolResolver) (X : Executable) (a ret : Int64)
+    (B : BitVec 64) (e : Nat) (args : List UInt8)
     (Rc Rc' : Mem 64 → Prop) (Stop : MachineState → Prop) (Keep : MachineData → Prop)
     (Own : MachineState → Prop) (Reach : MachineData → MachineData → Prop) (Pre : MachineData → Prop)
     (Mres : MachineData → MachineData → Prop) : Prop :=
-  ∀ s, Pre s → ∀ t', Called a ret s ⟨t', a⟩ → Reach s t' → AAPCS64.CallArgs e args Rc ret t' →
+  ∀ s, Pre s → ∀ t', Called a ret s ⟨t', a⟩ → Reach s t' →
+    AAPCS64.Call e (Eq (args.At t'.regs.SP.toBitVec) ⋆ Rc) ret t' →
     Always (fun u => Keep u.data ∧ StaysOut Own ret B u)
-      (gstepUntil alignedMachine SpAligned X (fun st => Returned ret B st ∨ Stop st))
+      (gstepUntil (alignedMachine R) SpAligned X (fun st => Returned ret B st ∨ Stop st))
       (fun st => Returned ret B st ∧ SpAligned st.data ∧
-        AAPCS64.RetArgs e args Rc' ret t' st.data ∧ Mres t' st.data)
+        AAPCS64.Ret e (Owned args.length t'.regs.SP.toBitVec ⋆ Rc') ret t' st.data ∧
+        Mres t' st.data)
       ⟨t', a⟩
 
 /-- **The callee's entry is not a return** when the callee is not the continuation (`a ≠ ret`,
@@ -1299,7 +1315,7 @@ call's stack arguments `args` at `base`:
   `gstepUntil … Stop`. At every state of the first phase the call stays out of `Own`
   (`CallStaysOut` from `s`), and at every state of the second, the callee's, it stays out
   outright (`StaysOut`). -/
-def CallRule (cfg : FrameConfig) : Prop :=
+def CallRule [PACFunction] (cfg : FrameConfig) : Prop :=
   ∀ (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label) (off : Int64)
     (before rest : Code) [WellFormedLayout (callUnit before cm nullable sym skip off rest)]
     (M : LinkModel) (null : Kraken.Label → Bool) (a slot : Int64)
@@ -1308,7 +1324,7 @@ def CallRule (cfg : FrameConfig) : Prop :=
     (Stop : MachineState → Prop) (Own : MachineState → Prop) (Pre : MachineData → Prop)
     (Mres : MachineData → MachineData → Prop),
     let U := callUnit before cm nullable sym skip off rest
-    let X := Executable.withResolver U.toExecutable M.resolver
+    let X := U.toExecutable
     let P := U.toExecutable.addrOf before.length
     let ret := P + callBytes cm nullable
     let acc := CodeModel.callAccess cm nullable
@@ -1332,22 +1348,23 @@ def CallRule (cfg : FrameConfig) : Prop :=
     (¬skipped → a ≠ ret) →
     (∀ st, Stop st → st.pc ∉ callAddrs cm nullable P) →
     (acc = .branch → M.Call26At null T P sym off ∧
-      AlignedVeneerAvoiding X (P + off) a (fun st => Halt st ∨ ¬UnwindCells cfg ra t st.data ∨
-          (st.data.regs.SP.toBitVec = B ∧ Own st))
+      AlignedVeneerAvoiding M.resolver X (P + off) a
+          (fun st => Halt st ∨ ¬UnwindCells cfg ra t st.data ∨
+            (st.data.regs.SP.toBitVec = B ∧ Own st))
         (fun s' => ∃ s, Pre s ∧ s' = { s with regs := s.regs.setXReg .X30 ret.toUInt64 })) →
     (acc = .gotCall → M.got sym = some slot) →
     (¬skipped →
-      CalleeContract X a ret B e args (Fr ⋆ g.LocalArea E L ⋆ outRest ⋆ R)
+      CalleeContract M.resolver X a ret B e args (Fr ⋆ g.LocalArea E L ⋆ outRest ⋆ R)
         (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R') Stop (UnwindCells cfg ra t) Own Reach Pre Mres) →
     ∀ s, Pre s →
       Always (fun u => UnwindCells cfg ra t u.data ∧ CallStaysOut Own cm nullable P a slot ret B s u)
-        (gstepUntil alignedMachine SpAligned X Halt)
+        (gstepUntil (alignedMachine M.resolver) SpAligned X Halt)
         (fun st => if skipped then
             Returned ret B st ∧ SpAligned st.data ∧
               st.data = { s with regs := s.regs.setXReg .X16 0 }
           else Called a ret s st ∧ Reach s st.data ∧ SpAligned st.data ∧
             Always (fun u => UnwindCells cfg ra t u.data ∧ StaysOut Own ret B u)
-              (gstepUntil alignedMachine SpAligned X Halt)
+              (gstepUntil (alignedMachine M.resolver) SpAligned X Halt)
               (fun st' => Returned ret B st' ∧ SpAligned st'.data ∧
                 FrameInvS cfg e (Owned g.out base ⋆ L') R' ra t st'.data ∧ Mres st.data st'.data)
               st)
@@ -1362,17 +1379,20 @@ theorem CallRule.callee_of_skipped {nullable : Bool} {a : Int64} {C : Prop}
 /-- With `Pre` a single call-site state, `CalleeContract` asks for the callee's run from that
 state only: the caller's register arguments (an `x8` buffer, by-reference pointers) are what
 `Pre` fixes, not arbitrary. -/
-theorem CalleeContract.of_eq {X : Executable} {a ret : Int64} {B : BitVec 64} {e : Nat}
+theorem CalleeContract.of_eq [PACFunction] {R : SymbolResolver} {X : Executable} {a ret : Int64}
+    {B : BitVec 64} {e : Nat}
     {args : List UInt8} {Rc Rc' : Mem 64 → Prop} {Stop : MachineState → Prop}
     {Keep : MachineData → Prop} {Own : MachineState → Prop} {Reach : MachineData → MachineData → Prop}
     {Mres : MachineData → MachineData → Prop} {s₀ : MachineData}
-    (h : ∀ t', Called a ret s₀ ⟨t', a⟩ → Reach s₀ t' → AAPCS64.CallArgs e args Rc ret t' →
+    (h : ∀ t', Called a ret s₀ ⟨t', a⟩ → Reach s₀ t' →
+      AAPCS64.Call e (Eq (args.At t'.regs.SP.toBitVec) ⋆ Rc) ret t' →
       Always (fun u => Keep u.data ∧ StaysOut Own ret B u)
-        (gstepUntil alignedMachine SpAligned X (fun st => Returned ret B st ∨ Stop st))
+        (gstepUntil (alignedMachine R) SpAligned X (fun st => Returned ret B st ∨ Stop st))
         (fun st => Returned ret B st ∧ SpAligned st.data ∧
-          AAPCS64.RetArgs e args Rc' ret t' st.data ∧ Mres t' st.data)
+          AAPCS64.Ret e (Owned args.length t'.regs.SP.toBitVec ⋆ Rc') ret t' st.data ∧
+          Mres t' st.data)
         ⟨t', a⟩) :
-    CalleeContract X a ret B e args Rc Rc' Stop Keep Own Reach (· = s₀) Mres := by
+    CalleeContract R X a ret B e args Rc Rc' Stop Keep Own Reach (· = s₀) Mres := by
   rintro s rfl
   exact h
 
@@ -1404,10 +1424,10 @@ what `Frame.vaOps` gives in a frame's body, `FrameInvS.vaStart_operands`), and `
 UNKNOWN byte (`Clobbers.Agree`, with no `unknown`). A `va_list` over the save area (say
 `va = save`) is excluded (`StartContract.va_ne_save`): it would overwrite saved arguments while
 still storing every field right. -/
-def StartContract (s : Start) (o : StartOps) : Prop :=
+def StartContract [PACFunction] (s : Start) (o : StartOps) : Prop :=
   ∀ [WellFormedLayout (Varargs.start s o)] (E va : Int) (gs : List UInt8) (F : Mem 64 → Prop),
     gs.length = s.gpSize →
-    Kraken.FragmentSpec alignedStep (Varargs.start s o)
+    Kraken.FragmentSpec (alignedStep SymbolResolver.empty) (Varargs.start s o)
       (fun st => o.va.value (regsOf st) = some va ∧ va % 8 = 0 ∧
         o.save.value (regsOf st) = some (E - s.gpSize) ∧ o.cfa.value (regsOf st) = some E ∧
         SpAligned st ∧
@@ -1452,7 +1472,7 @@ registers, the general-purpose save area, the padding), leaves the frame in `Fra
 those bytes the `va_list` of `StartContract`, changing only `StartOps.clobbers`. The raw store
 contract `StartContract` is the general one; in a frame its operands are
 `FrameInvS.vaStart_operands`'s. -/
-def FrameStartContract (cfg : FrameConfig) (v : VaStart (geometry cfg)) : Prop :=
+def FrameStartContract [PACFunction] (cfg : FrameConfig) (v : VaStart (geometry cfg)) : Prop :=
   ∀ [WellFormedLayout (vaStart v)] (e : Nat) (S R : Mem 64 → Prop) (ra : Int64)
     (t : MachineData) (va : Int) (inBody : Bool),
     let E : Int := t.regs.SP.toBitVec.toNat
@@ -1462,7 +1482,7 @@ def FrameStartContract (cfg : FrameConfig) (v : VaStart (geometry cfg)) : Prop :
     let pre := place (Owned 32 (.ofInt 64 va))
     let post := place (VaListCell (E + v.start.stackOffset) E
       (E - (VerifiedAsm.Frame.alignUp G 16 : Nat)) (-(G : Int)) 0 (.ofInt 64 va))
-    Kraken.FragmentSpec alignedStep (vaStart v)
+    Kraken.FragmentSpec (alignedStep SymbolResolver.empty) (vaStart v)
       (fun st => v.ops.va.value (regsOf st) = some va ∧ va % 8 = 0 ∧
         FrameInvS cfg e pre.1 pre.2 ra t st)
       (fun st st' => FrameInvS cfg e post.1 post.2 ra t st' ∧

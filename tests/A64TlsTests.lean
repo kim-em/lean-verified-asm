@@ -33,7 +33,17 @@ namespace A64TlsTests
    "add x3, x3, x9"]
 #guard text (Emit.descriptorSeq "te" .X7) ==
   ["adrp x0, :tlsdesc:te", "ldr x1, [x0, :tlsdesc_lo12:te]", "add x0, x0, :tlsdesc_lo12:te",
-   ".tlsdesccall te\nblr x1", "mrs x1, tpidr_el0", "add x7, x0, x1"]
+   "blr x1", "mrs x1, tpidr_el0", "add x7, x0, x1"]
+-- The descriptor's items carry the `.tlsdesccall` marker just before the `blr`.
+#guard (Emit.tlsAddrItems .generalDynamic "te" .X7 .X9).flatMap (VerifiedAsm.Print.item .text ·) ==
+  ["\tadrp x0, :tlsdesc:te", "\tldr x1, [x0, :tlsdesc_lo12:te]",
+   "\tadd x0, x0, :tlsdesc_lo12:te", "\t.tlsdesccall te", "\tblr x1", "\tmrs x1, tpidr_el0",
+   "\tadd x7, x0, x1"]
+-- The static models' items are their code's, with no marker.
+#guard (Emit.tlsAddrItems .localExec "tv" .X3 .X9).flatMap (VerifiedAsm.Print.item .text ·) ==
+    (text (Emit.localExecSeq "tv" .X3)).map ("\t" ++ ·) &&
+  (Emit.tlsAddrItems .initialExec "te" .X3 .X9).flatMap (VerifiedAsm.Print.item .text ·) ==
+    (text (Emit.initialExecSeq "te" .X3 .X9)).map ("\t" ++ ·)
 -- `tlsAddrSeq` by model; `localDynamic`, which `tlsModel` never picks, is the descriptor.
 #guard text (Emit.tlsAddrSeq .localExec "tv" .X3 .X9) == text (Emit.localExecSeq "tv" .X3) &&
   text (Emit.tlsAddrSeq .initialExec "tv" .X3 .X9) == text (Emit.initialExecSeq "tv" .X3 .X9) &&
@@ -98,12 +108,15 @@ def claims : TlsModel → List Bool
   | .generalDynamic | .localDynamic => [false, false, true, false, false, true]
 
 /-- Whether `check` accepts the program with the access's items in `.text`, under each target. -/
-def verdictsOf (c : Code) : List Bool := targets.map fun t => ok (target t) (tprog (Emit.items c))
+def verdictsOf (c : List AArch64Asm.Item) : List Bool :=
+  targets.map fun t => ok (target t) (tprog c)
 
-/-- The access's code, when `Tls.address` accepts. -/
-def codeOf (t : CodeModel × Bool) (sym : String) (dst tmp : XReg) : Option (TlsModel × Code) :=
+/-- The access's items (`Tls.Access.items`: its code, and the descriptor's call marker), when
+`Tls.address` accepts. -/
+def codeOf (t : CodeModel × Bool) (sym : String) (dst tmp : XReg) :
+    Option (TlsModel × List AArch64Asm.Item) :=
   match addr t sym dst tmp with
-  | .ok a => some (a.model, a.code)
+  | .ok a => some (a.model, a.items)
   | .error _ => none
 
 -- Every name, under every target it is emitted for: accepted exactly under its model's claims,
@@ -145,14 +158,14 @@ def regCases : List ((CodeModel × Bool) × String × TlsModel) :=
   ok (tgt .nonPic) (tprog (Emit.items (Emit.initialExecSeq "te" r (other r))))
 -- The other two do not use `tmp`.
 #guard xregs.all fun r =>
-  ok (tgt .nonPic) (tprog (Emit.items (Emit.tlsAddrSeq .localExec "tv" r r))) &&
-  ok (tgt .pic) (tprog (Emit.items (Emit.tlsAddrSeq .generalDynamic "tv" r r)))
+  ok (tgt .nonPic) (tprog (Emit.tlsAddrItems .localExec "tv" r r)) &&
+  ok (tgt .pic) (tprog (Emit.tlsAddrItems .generalDynamic "tv" r r))
 
 -- Two accesses in a row, each to its own name, are two sequences, and pass `check`.
 #guard match codeOf (.nonPic, false) "tv" .X2 .X3, codeOf (.nonPic, false) "te" .X4 .X2 with
   | some (_, c₁), some (_, c₂) =>
-    ok (tgt .nonPic) (tprog (Emit.items (c₁ ++ c₂))) &&
-    (seqsOf (tprog (Emit.items (c₁ ++ c₂)))).map (fun q => (q.model, q.sym, q.items)) ==
+    ok (tgt .nonPic) (tprog (c₁ ++ c₂)) &&
+    (seqsOf (tprog (c₁ ++ c₂))).map (fun q => (q.model, q.sym, q.items)) ==
       [(.localExec, "tv", [3, 4, 5]), (.initialExec, "te", [6, 7, 8, 9])]
   | _, _ => false
 
@@ -160,8 +173,7 @@ def regCases : List ((CodeModel × Bool) × String × TlsModel) :=
 #guard match codeOf (.nonPic, false) "tv" .X0 .X1, codeOf (.nonPic, false) "te" .X0 .X1,
     codeOf (.pic, false) "tv" .X0 .X1 with
   | some (_, le), some (_, ie), some (_, gd) =>
-    (notes (tprog (Emit.items le))).length == 2 && notes (tprog (Emit.items ie)) == [] &&
-    notes (tprog (Emit.items gd)) == []
+    (notes (tprog le)).length == 2 && notes (tprog ie) == [] && notes (tprog gd) == []
   | _, _, _ => false
 
 -- A local-exec addend: the emitter's sequence carries it (one sequence, addend 8). Whether the
@@ -177,14 +189,14 @@ def regCases : List ((CodeModel × Bool) × String × TlsModel) :=
 #guard (tlsSyms.map (·.name)).all fun s => targets.all fun t =>
   match codeOf t s .X0 .X1 with
   | some (m, c) =>
-    (seqsOf (tprog (Emit.items c))).map (fun q => (q.model, q.sym, q.addend, q.items)) ==
+    (seqsOf (tprog c)).map (fun q => (q.model, q.sym, q.addend, q.items)) ==
       [(AArch64.tlsSeqModel m, s, 0, List.range' 3 c.length)]
   | none => true
 
 /-! ## The declared clobbers are what the code writes -/
 
-/-- The general-purpose registers the instructions of `c` write (`Frame.Writes.ofInstr`,
-which counts `x0` and `x30` for the descriptor call), deduplicated. -/
+/-- The general-purpose registers the instructions of `c` write (`Frame.Writes.ofInstr`; the
+descriptor call's `blr` writes `x30`, and its `adrp`/`add` write `x0`), deduplicated. -/
 def written (c : Code) : List XReg :=
   (c.flatMap fun
     | .instr i => (Frame.Writes.ofInstr i).xregs

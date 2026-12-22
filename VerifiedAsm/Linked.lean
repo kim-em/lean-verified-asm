@@ -29,7 +29,7 @@ labels in the function's body; a constant load reads a pool entry in `.rodata.cs
 * the contract. The fragment runs inside a link unit `W`, at index `i`, where it sits at the
   layout `lv` the unit induces on it (`Sub prog W i`: its directives are `W`'s from `i`, at the
   same addresses), linked against any symbol resolver `R` (`LRuns M R W i`: the machine's step
-  of `M.withResolver W.toExecutable R`). The external labels' addresses are given by a function
+  `stepWith R W.toExecutable`). The external labels' addresses are given by a function
   `A`, with the hypothesis that the unit resolves them so (`Resolves`). The precondition and
   postcondition see the induced layout `lv` and `A`; the memory image (a table's or a pool
   entry's bytes at their labels) is an explicit separation-logic conjunct of the precondition.
@@ -41,10 +41,10 @@ labels in the function's body; a constant load reads a pool entry in `.rodata.cs
   address of the indexed case label instead.
 
 **Resolvers.** `ResolverMachine M` is what linked fragments need of the machine `M`: a type of
-symbol resolvers, the executable linked against one (`withResolver`, with the executable's own
-resolver `resolver`), the directives' semantics under a resolver (`interp`), and Kraken's
-lemmas about them as laws (`step_withResolver_resolver`, `step_at_withResolver`,
-`mono_withResolver`, from which `append_left_withResolver`/`append_right_withResolver` follow).
+symbol resolvers, the step of an executable linked against one (`stepWith`, with `resolver`, the
+resolver an unlinked executable runs with), the directives' semantics under a resolver
+(`interp`), and Kraken's lemmas about them as laws (`stepWith_resolver`, `stepWith_at`,
+`stepWith_mono`, from which `stepWith_append_left`/`stepWith_append_right` follow).
 The contract holds linked against every resolver `R` that satisfies the fragment's
 requirement `req` (`True` unless the fragment says otherwise), so a linked block runs in the same
 execution as code proved under a resolver (a GOT load in a PIC body). A fragment whose values come
@@ -55,13 +55,13 @@ resolvers that both lack a value do not agree on it, so equal resolvers alone do
 `AgreesOn` (`AgreesOn.of_eq` also asks for presence). A closed `Verified`
 fragment is proved under the default resolver only; it runs the same under every resolver when
 its directives' semantics do not depend on the resolver (`ResolverFree`, stated through
-`interp`), by the machine's **resolver-independence law** `step_withResolver_of_free`, which
-`Verified.toLinked` uses. Kraken's `step1_withResolver_resolver` is not enough for that: it
-only reinstalls an executable's own resolver.
+`interp`), by the machine's **resolver-independence law** `stepWith_of_free`, which
+`Verified.toLinked` uses. `stepWith_resolver` is not enough for that: it is about the resolver an
+unlinked executable runs with only.
 
 **Running in the middle of a unit.** The lifting lemmas need label-closed parts, so a
 non-closed fragment at an arbitrary position is proved by stepping each instruction
-(`step_at_withResolver` at index `i + k` of `W`), which works at any position; that is why the
+(`stepWith_at` at index `i + k` of `W`), which works at any position; that is why the
 contract quantifies over `W` and `i`. `spec_mid` is the contract in a unit
 `pfx ++ (prog ++ rest)` and `spec_start` at the start of `prog ++ rest`.
 
@@ -100,75 +100,77 @@ class ResolverMachine (M : Machine) where
   semantics, and nothing needs to: a fragment whose proof needs a lookup the list misses cannot
   use its requirement for it. -/
   refs : Kraken.Directive M.A.Instr M.A.Const → List Key
-  /-- The executable's own resolver (Kraken's `Executable.resolver`); `Program.toExecutable`'s
-  resolves nothing. -/
+  /-- The resolver an unlinked executable runs with: `M.step e` is the step of `e` linked
+  against it (`stepWith_resolver`). `Program.toExecutable`'s resolves nothing. -/
   resolver : Kraken.Executable M.A.Instr M.A.Const → Resolver
-  /-- The executable linked against `R` (Kraken's `Executable.withResolver`). -/
-  withResolver : Kraken.Executable M.A.Instr M.A.Const → Resolver →
-    Kraken.Executable M.A.Instr M.A.Const
+  /-- One step of `e` linked against `R`: on x86-64 the step of Kraken's
+  `Executable.withResolver e R`, on AArch64 Kraken's `step1 e` with `R` as its `SymbolResolver`
+  instance. -/
+  stepWith : Resolver → Kraken.Executable M.A.Instr M.A.Const → Kraken.MachineState M.Data →
+    @Post (Kraken.MachineState M.Data) → Prop
   /-- A directive's semantics with labels `L` and resolver `R` (Kraken's `Directive.interp`):
   from the data, the directive's address range, and the continuations for falling through and
   for a jump. -/
   interp : Labels → Resolver → Kraken.Directive M.A.Instr M.A.Const → M.Data → Std.Rco Int64 →
     (M.Data → Kraken.Effects M.Data) → (Int64 → M.Data → Kraken.Effects M.Data) →
     Kraken.Effects M.Data
-  /-- Reinstalling the executable's own resolver changes nothing. -/
-  step_withResolver_resolver : ∀ e, M.step (withResolver e (resolver e)) = M.step e
+  /-- Linked against the resolver it runs with unlinked, an executable steps as unlinked. -/
+  stepWith_resolver : ∀ e, stepWith (resolver e) e = M.step e
   /-- **Resolver independence.** A program whose directives' semantics do not depend on the
   resolver (`ResolverFree`) steps the same linked against every resolver. -/
-  step_withResolver_of_free : ∀ (R : Resolver) (p : M.Prog) [Layout p],
+  stepWith_of_free : ∀ (R : Resolver) (p : M.Prog) [Layout p],
     (∀ d ∈ p, ∀ (L : Labels) (R₁ R₂ : Resolver), interp L R₁ d = interp L R₂ d) →
-    M.step (withResolver p.toExecutable R) = M.step p.toExecutable
+    stepWith R p.toExecutable = M.step p.toExecutable
   /-- One step at index `k` of a program linked against `R`, by the directive's semantics
-  (Kraken's `step_at_withResolver`). -/
-  step_at_withResolver : ∀ (R : Resolver) {p : M.Prog} [WellFormedLayout p] {k : Nat}
+  (Kraken's `step_at`: on x86-64 `step_at_withResolver`). -/
+  stepWith_at : ∀ (R : Resolver) {p : M.Prog} [WellFormedLayout p] {k : Nat}
     {d : Kraken.Directive M.A.Instr M.A.Const}, p[k]? = some d →
     ∀ {post : Kraken.MachineState M.Data → Prop} {s : M.Data},
       (interp p.toExecutable.labels R d s
         ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩
         (fun s' => .done ⟨s', p.toExecutable.addrOf (k + 1)⟩)
         (fun a s' => .done ⟨s', a⟩)).All
-          (Eventually (M.step (withResolver p.toExecutable R)) post) →
-      Eventually (M.step (withResolver p.toExecutable R)) post ⟨s, p.toExecutable.addrOf k⟩
+          (Eventually (stepWith R p.toExecutable) post) →
+      Eventually (stepWith R p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩
   /-- A run of a label-closed `p` linked against `R` is one of a program `q` that resolves
   `p`'s labels the same and has `p`'s directives, after zero-size ones, at `p`'s addresses
   (Kraken's `Eventually.mono_of_zeroSizePrefix`). -/
-  mono_withResolver : ∀ (R : Resolver) {p q : M.Prog} [Layout p] [Layout q],
+  stepWith_mono : ∀ (R : Resolver) {p q : M.Prog} [Layout p] [Layout q],
     p.toExecutable.labels ⊆ q.toExecutable.labels → M.Closed p →
     (∀ pc, Kraken.Program.ContainsAddr p pc →
       Kraken.ZeroSizePrefix (q.toExecutable.directivesAtAddress pc)
         (p.toExecutable.directivesAtAddress pc)) →
     ∀ {post : Kraken.MachineState M.Data → Prop} {init : Kraken.MachineState M.Data},
-      Eventually (M.step (withResolver p.toExecutable R)) post init →
-      Eventually (M.step (withResolver q.toExecutable R)) post init
+      Eventually (stepWith R p.toExecutable) post init →
+      Eventually (stepWith R q.toExecutable) post init
 
 namespace ResolverMachine
 
 variable {M : Machine} [ResolverMachine M]
 
-/-- Kraken's `Eventually.append_left_withResolver`: a run of a label-closed `p₁` (at the induced
+/-- Kraken's `Eventually.append_left`, linked: a run of a label-closed `p₁` (at the induced
 layout) linked against `R` is one of `p₁ ++ p₂`. -/
-theorem append_left_withResolver (R : Resolver M) (p₁ p₂ : M.Prog)
+theorem stepWith_append_left (R : Resolver M) (p₁ p₂ : M.Prog)
     [layout : WellFormedLayout (p₁ ++ p₂)] (hbound : M.Closed p₁)
     (post : Kraken.MachineState M.Data → Prop) (init : Kraken.MachineState M.Data)
     (h : letI := layout.take p₁
-      Eventually (M.step (withResolver p₁.toExecutable R)) post init) :
-    Eventually (M.step (withResolver (p₁ ++ p₂).toExecutable R)) post init :=
+      Eventually (stepWith R p₁.toExecutable) post init) :
+    Eventually (stepWith R (p₁ ++ p₂).toExecutable) post init :=
   letI := layout.take p₁
-  mono_withResolver R (Kraken.labels_append_left_subset p₁ p₂) hbound
+  stepWith_mono R (Kraken.labels_append_left_subset p₁ p₂) hbound
     (fun pc hpc => ⟨[], by rw [Kraken.Program.directivesAtAddress_append_left p₁ p₂ pc hpc]; rfl,
       by simp⟩) h
 
-/-- Kraken's `Eventually.append_right_withResolver`: a run of a label-closed `p₂` (at the
+/-- Kraken's `Eventually.append_right`, linked: a run of a label-closed `p₂` (at the
 induced layout) linked against `R` is one of `p₁ ++ p₂`. -/
-theorem append_right_withResolver (R : Resolver M) (p₁ p₂ : M.Prog)
+theorem stepWith_append_right (R : Resolver M) (p₁ p₂ : M.Prog)
     [layout : WellFormedLayout (p₁ ++ p₂)] (hbound : M.Closed p₂)
     (post : Kraken.MachineState M.Data → Prop) (init : Kraken.MachineState M.Data)
     (h : letI := layout.drop p₁
-      Eventually (M.step (withResolver p₂.toExecutable R)) post init) :
-    Eventually (M.step (withResolver (p₁ ++ p₂).toExecutable R)) post init :=
+      Eventually (stepWith R p₂.toExecutable) post init) :
+    Eventually (stepWith R (p₁ ++ p₂).toExecutable) post init :=
   letI := layout.drop p₁
-  mono_withResolver R (Kraken.labels_append_right_subset p₁ p₂) hbound
+  stepWith_mono R (Kraken.labels_append_right_subset p₁ p₂) hbound
     (Kraken.Program.directivesAtAddress_append_right p₁ p₂) h
 
 end ResolverMachine
@@ -273,7 +275,7 @@ theorem Resolves.right {Instr Const : Type} {W : Kraken.Program Instr Const} [La
 `P` to a state `st` with `Q s st`. -/
 def LRuns (M : Machine) [ResolverMachine M] (R : Resolver M) (W : M.Prog) [WellFormedLayout W]
     (i : Nat) (P : M.Data → Prop) (Q : M.Data → Kraken.MachineState M.Data → Prop) : Prop :=
-  ∀ s, P s → Eventually (M.step (withResolver W.toExecutable R)) (Q s)
+  ∀ s, P s → Eventually (stepWith R W.toExecutable) (Q s)
     ⟨s, W.toExecutable.addrOf i⟩
 
 /-- The middle part `b` of `a ++ (b ++ rest)`, at the layout the unit induces on it. -/
@@ -327,7 +329,7 @@ theorem spec_mid (a : Linked M G) (R : Resolver M) (hreq : a.req R) (pfx rest : 
     [WellFormedLayout (pfx ++ (a.prog ++ rest))] (A : Kraken.Label → Int64) (g : G)
     (hres : Resolves (pfx ++ (a.prog ++ rest)) a.externs A) (s : M.Data)
     (hs : a.pre (midLayout pfx a.prog rest) A g s) :
-    Eventually (M.step (withResolver (pfx ++ (a.prog ++ rest)).toExecutable R))
+    Eventually (stepWith R (pfx ++ (a.prog ++ rest)).toExecutable)
       (fun st => a.post (midLayout pfx a.prog rest) A g s st ∧ M.Agree a.clobbers s st.data)
       ⟨s, (pfx ++ (a.prog ++ rest)).toExecutable.addrOf pfx.length⟩ :=
   a.spec R hreq _ pfx.length _ (Sub.middle pfx a.prog rest) A g hres s hs
@@ -337,7 +339,7 @@ theorem spec_start (a : Linked M G) (R : Resolver M) (hreq : a.req R) (rest : M.
     [l : WellFormedLayout (a.prog ++ rest)] (A : Kraken.Label → Int64) (g : G)
     (hres : Resolves (a.prog ++ rest) a.externs A) (s : M.Data)
     (hs : a.pre (layoutLeft l) A g s) :
-    Eventually (M.step (withResolver (a.prog ++ rest).toExecutable R))
+    Eventually (stepWith R (a.prog ++ rest).toExecutable)
       (fun st => a.post (layoutLeft l) A g s st ∧ M.Agree a.clobbers s st.data)
       ⟨s, (a.prog ++ rest).toExecutable.startAddr⟩ := by
   have := a.spec R hreq _ 0 _ (Sub.left a.prog rest) A g hres s hs
@@ -354,7 +356,7 @@ theorem spec_default (a : Linked M G) (W : M.Prog) [WellFormedLayout W]
       (fun st => a.post lv A g s st ∧ M.Agree a.clobbers s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ := by
   have := a.spec (resolver W.toExecutable) hreq W i lv hsub A g hres s hs
-  rwa [step_withResolver_resolver] at this
+  rwa [stepWith_resolver] at this
 
 /-- The code items (CFI interleaved), for the code section. -/
 def items (a : Linked M G) : List (Item M.A) := a.toFragment.items
@@ -384,6 +386,7 @@ def weaken (a : Linked M G)
     (hc : M.Sub a.clobbers c) : Linked M G where
   prog := a.prog
   cfi := a.cfi
+  tlsdescCalls := a.tlsdescCalls
   clobbers := c
   data := a.data
   externs := a.externs
@@ -428,6 +431,7 @@ def seqWith (a b : Linked M G)
       M.Agree a.clobbers s s' → b.pre (layoutRight lv) A g s') : Linked M G where
   prog := a.prog ++ b.prog
   cfi := (a.toFragment ++ b.toFragment).cfi
+  tlsdescCalls := (a.toFragment ++ b.toFragment).tlsdescCalls
   clobbers := a.clobbers ∪ b.clobbers
   data := a.data ++ b.data
   externs := a.externs ++ b.externs
@@ -506,9 +510,9 @@ theorem Eventually.of_sub {p W : M.Prog} {_ : Layout p} {_ : Layout W} {i : Nat}
     (R : Resolver M) (hsub : Sub p W i) (hcl : M.Closed p) (hrf : ResolverFree M p)
     {post : Kraken.MachineState M.Data → Prop} {init : Kraken.MachineState M.Data}
     (h : Eventually (M.step p.toExecutable) post init) :
-    Eventually (M.step (withResolver W.toExecutable R)) post init := by
-  rw [← step_withResolver_of_free R p hrf] at h
-  exact mono_withResolver R hsub.labels hcl hsub.dirs h
+    Eventually (stepWith R W.toExecutable) post init := by
+  rw [← stepWith_of_free R p hrf] at h
+  exact stepWith_mono R hsub.labels hcl hsub.dirs h
 
 namespace Verified
 

@@ -251,6 +251,10 @@ theorem add4_aligned {P : Int64} (h : P.toBitVec.toNat % 4 = 0) :
   rw [this]
   omega
 
+section
+
+variable [PACFunction]
+
 /-- **A libatomic call, at the call boundary.** In the unit `c.unit pre off rest` (the code
 `pre`, the setup, the linked `bl` by `off`, and `rest`) linked against `M`, the call to `sym`
 (not nullable) is resolved at its site to `off` (`hsite`), and from there reaches `sym`'s binding
@@ -271,13 +275,13 @@ theorem libCall_through (c : LibCall) (pre rest : Code) (off : Int64)
       ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length) c.op.symbol off)
     {lim A : Nat} {R : Mem 64 → Prop} (s : MachineData) (hb : c.spec.BuffersOk s lim A R)
     (hap : MemApart s)
-    (hV : Veneer (Executable.withResolver (c.unit pre off rest).toExecutable M.resolver)
+    (hV : Veneer M.resolver (c.unit pre off rest).toExecutable
       ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length + off) a
       (Reserve A s.regs.SP.toBitVec ⋆ R)) :
     let U := c.unit pre off rest
     let P := U.toExecutable.addrOf (pre ++ setupProg c.args).length
     let ra := P + 4
-    Eventually (step1 (Executable.withResolver U.toExecutable M.resolver))
+    Eventually (@step1 _ M.resolver U.toExecutable)
       (fun st => LibEntry c A R a ra s st ∧
         ∀ R' t', LibRet A R' ra st t' →
           LibBack A R' (U.toExecutable.addrOf ((pre ++ setupProg c.args).length + 1)) s t')
@@ -351,6 +355,8 @@ theorem libCall_through (c : LibCall) (pre rest : Code) (off : Int64)
         rcases hr with rfl | rfl | rfl <;> simp [libClobbers, callerSaved]
       · exact hr
     · rw [← hspst]; exact hm'
+
+end
 
 /-! ## The libatomic runtime's readiness -/
 
@@ -729,6 +735,8 @@ variable (c : LibCall) (pre rest : Code) (off : Int64) [l : WellFormedLayout (c.
   (rt : LibRuntime) (pd : Mem 64) {lim A : Nat}
 include h4 hnull hf halign hsite
 
+variable [PACFunction]
+
 /-- **Generic load through libatomic** (`c.spec = .load n obj ret o`, the object holding the `n`
 bytes `bs`): the entry has the size in `x0` and the runtime ready, and every return satisfying
 `LoadRet` has `ret` holding `bs`, with the caller's frame back. -/
@@ -737,13 +745,13 @@ theorem load_through (n : Nat) (obj ret : Addr) (o : Order) (hc : c.spec = .load
     (hb : c.spec.BuffersOk s lim A
       (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆ (Eq pd ⋆ (rt.state ⋆ F))))
     (hrd : LibReady rt .load A (obj.val s) [ret.val s] n pd s) (hap : MemApart s)
-    (hV : Veneer (Executable.withResolver (c.unit pre off rest).toExecutable M.resolver)
+    (hV : Veneer M.resolver (c.unit pre off rest).toExecutable
       ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length + off) a
       (Reserve A s.regs.SP.toBitVec ⋆
         (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆ (Eq pd ⋆ (rt.state ⋆ F))))) :
     let U := c.unit pre off rest
     let ra := U.toExecutable.addrOf (pre ++ setupProg c.args).length + 4
-    Eventually (step1 (Executable.withResolver U.toExecutable M.resolver))
+    Eventually (@step1 _ M.resolver U.toExecutable)
       (fun st => LibEntry c A
           (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
           a ra s st ∧
@@ -771,13 +779,13 @@ theorem store_through (n : Nat) (obj val : Addr) (o : Order) (hc : c.spec = .sto
     (hb : c.spec.BuffersOk s lim A
       (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F))))
     (hrd : LibReady rt .store A (obj.val s) [val.val s] n pd s) (hap : MemApart s)
-    (hV : Veneer (Executable.withResolver (c.unit pre off rest).toExecutable M.resolver)
+    (hV : Veneer M.resolver (c.unit pre off rest).toExecutable
       ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length + off) a
       (Reserve A s.regs.SP.toBitVec ⋆
         (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F))))) :
     let U := c.unit pre off rest
     let ra := U.toExecutable.addrOf (pre ++ setupProg c.args).length + 4
-    Eventually (step1 (Executable.withResolver U.toExecutable M.resolver))
+    Eventually (@step1 _ M.resolver U.toExecutable)
       (fun st => LibEntry c A
           (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
           a ra s st ∧
@@ -808,13 +816,13 @@ theorem exchange_through (n : Nat) (obj val ret : Addr) (o : Order)
       (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆ Owned n (ret.val s) ⋆
         (Eq pd ⋆ (rt.state ⋆ F))))
     (hrd : LibReady rt .exchange A (obj.val s) [val.val s, ret.val s] n pd s) (hap : MemApart s)
-    (hV : Veneer (Executable.withResolver (c.unit pre off rest).toExecutable M.resolver)
+    (hV : Veneer M.resolver (c.unit pre off rest).toExecutable
       ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length + off) a
       (Reserve A s.regs.SP.toBitVec ⋆ (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆
         Owned n (ret.val s) ⋆ (Eq pd ⋆ (rt.state ⋆ F))))) :
     let U := c.unit pre off rest
     let ra := U.toExecutable.addrOf (pre ++ setupProg c.args).length + 4
-    Eventually (step1 (Executable.withResolver U.toExecutable M.resolver))
+    Eventually (@step1 _ M.resolver U.toExecutable)
       (fun st => LibEntry c A (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆
           Owned n (ret.val s) ⋆ (Eq pd ⋆ (rt.state ⋆ F))) a ra s st ∧
         GenericPre st.data [old, new] ∧
@@ -849,13 +857,13 @@ theorem cas_through (n : Nat) (obj exp des : Addr) (o fo : Order)
         (Eq pd ⋆ (rt.state ⋆ F))))
     (hrd : LibReady rt .compareExchange A (obj.val s) [exp.val s, des.val s] n pd s)
     (hap : MemApart s)
-    (hV : Veneer (Executable.withResolver (c.unit pre off rest).toExecutable M.resolver)
+    (hV : Veneer M.resolver (c.unit pre off rest).toExecutable
       ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length + off) a
       (Reserve A s.regs.SP.toBitVec ⋆ (Eq (cur.At (obj.val s)) ⋆ Eq (ex.At (exp.val s)) ⋆
         Eq (de.At (des.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F))))) :
     let U := c.unit pre off rest
     let ra := U.toExecutable.addrOf (pre ++ setupProg c.args).length + 4
-    Eventually (step1 (Executable.withResolver U.toExecutable M.resolver))
+    Eventually (@step1 _ M.resolver U.toExecutable)
       (fun st => LibEntry c A (Eq (cur.At (obj.val s)) ⋆ Eq (ex.At (exp.val s)) ⋆
           Eq (de.At (des.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F))) a ra s st ∧
         GenericPre st.data [cur, ex, de] ∧

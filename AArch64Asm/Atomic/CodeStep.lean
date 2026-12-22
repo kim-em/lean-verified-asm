@@ -222,10 +222,11 @@ namespace Interp
 
 open AArch64Asm.Interp
 
-variable {L : Kraken.Labels} {R : SymbolResolver} {q : Std.Rco Int64} {s : MachineData}
-  {next : MachineData → Effects} {jmp : Int64 → MachineData → Effects}
+variable [PACFunction] {L : Kraken.Labels} {R : SymbolResolver} {q : Std.Rco Int64}
+  {s : MachineData} {next : MachineData → Effects} {jmp : Int64 → MachineData → Effects}
   {P : MachineState → Prop} {w : Width} {v : BitVec w.mem.bits} {F : DataMem → Prop}
 
+omit [PACFunction] in
 theorem immAddr_at0 (regs : Reg64s) (a : XReg) :
     immAddr regs (.reg a) (0 : Int64) none = (regs.getXReg a).toBitVec := by
   simp [immAddr]
@@ -244,7 +245,7 @@ macro "width_simp" : tactic => `(tactic| simp [reg, BitVec.take, extractLsb'_zer
   BitVec.setWidth_setWidth_of_le])
 
 theorem ldrW_eq {d a : XReg} (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F) :
-    (@Directive.interp L R (ldrW w d a) s q next jmp).All P =
+    (@Directive.interp L _ R (ldrW w d a) s q next jmp).All P =
       (next { s with regs := s.regs.setXReg d (v.setWidth 64) }).All P := by
   have hm' : s.dmem =⋆ Cell w.mem (immAddr s.regs (.reg a) 0 none) v ⋆ F := by
     rw [immAddr_at0]; exact hm
@@ -264,7 +265,7 @@ theorem ldrW_eq {d a : XReg} (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F) :
     width_simp
 
 theorem strW_eq {x a : XReg} (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F) :
-    (@Directive.interp L R (strW w x a) s q next jmp).All P =
+    (@Directive.interp L _ R (strW w x a) s q next jmp).All P =
       (next { s with
         dmem := Mem.storeInt s.dmem (xval s a) w.mem.bytes (low w (xval s x)).toInt }).All P := by
   have hm' : s.dmem =⋆ Cell w.mem (immAddr s.regs (.reg a) 0 none) v ⋆ F := by
@@ -286,7 +287,7 @@ theorem strW_eq {x a : XReg} (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F) :
 
 theorem ldarW_eq {d a : XReg} (hal : Aligned (xval s a) w.mem.bytes)
     (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F) :
-    (@Directive.interp L R (ldarW w d a) s q next jmp).All P =
+    (@Directive.interp L _ R (ldarW w d a) s q next jmp).All P =
       (next { s with regs := s.regs.setXReg d (v.setWidth 64) }).All P := by
   cases w
   · fix_width v 8
@@ -306,7 +307,7 @@ theorem ldarW_eq {d a : XReg} (hal : Aligned (xval s a) w.mem.bytes)
 
 theorem ldaprW_eq {d a : XReg} (hal : Aligned (xval s a) w.mem.bytes)
     (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F) :
-    (@Directive.interp L R (ldaprW w d a) s q next jmp).All P =
+    (@Directive.interp L _ R (ldaprW w d a) s q next jmp).All P =
       (next { s with regs := s.regs.setXReg d (v.setWidth 64) }).All P := by
   cases w
   · fix_width v 8
@@ -326,7 +327,7 @@ theorem ldaprW_eq {d a : XReg} (hal : Aligned (xval s a) w.mem.bytes)
 
 theorem stlrW_eq {x a : XReg} (hal : Aligned (xval s a) w.mem.bytes)
     (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F) :
-    (@Directive.interp L R (stlrW w x a) s q next jmp).All P =
+    (@Directive.interp L _ R (stlrW w x a) s q next jmp).All P =
       (next { s with
         dmem := Mem.storeInt s.dmem (xval s a) w.mem.bytes (low w (xval s x)).toInt }).All P := by
   cases w
@@ -347,7 +348,7 @@ theorem stlrW_eq {x a : XReg} (hal : Aligned (xval s a) w.mem.bytes)
 
 theorem lseW_eq {op : AtomicOp} {o : AtomicOrder} {x d a : XReg}
     (hal : Aligned (xval s a) w.mem.bytes) (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F) :
-    (@Directive.interp L R (lseW w op o x d a) s q next jmp).All P =
+    (@Directive.interp L _ R (lseW w op o x d a) s q next jmp).All P =
       (next { s with
         dmem := Mem.storeInt s.dmem (xval s a) w.mem.bytes (op.apply v (low w (xval s x))).toInt
         regs := s.regs.setXReg d (v.setWidth 64) }).All P := by
@@ -371,7 +372,7 @@ theorem lseW_eq {op : AtomicOp} {o : AtomicOrder} {x d a : XReg}
 
 theorem casW_eq {o : AtomicOrder} {c n a : XReg}
     (hal : Aligned (xval s a) w.mem.bytes) (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F) :
-    (@Directive.interp L R (casW w o c n a) s q next jmp).All P =
+    (@Directive.interp L _ R (casW w o c n a) s q next jmp).All P =
       if v = low w (xval s c) then
         (next { s with
           dmem := Mem.storeInt s.dmem (xval s a) w.mem.bytes (low w (xval s n)).toInt
@@ -395,7 +396,7 @@ theorem casW_eq {o : AtomicOrder} {c n a : XReg}
 
 theorem ldxW_eq {acq : Bool} {d a : XReg} (htag : tagged (xval s a) = false)
     (hal : Aligned (xval s a) w.mem.bytes) (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F) :
-    (@Directive.interp L R (ldxW w acq d a) s q next jmp).All P =
+    (@Directive.interp L _ R (ldxW w acq d a) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨xval s a, w.mem.bytes, false, true⟩
         regs := s.regs.setXReg d (v.setWidth 64) }).All P := by
@@ -438,7 +439,7 @@ theorem ldxW_eq {acq : Bool} {d a : XReg} (htag : tagged (xval s a) = false)
 the labelled failure (`SegStep.storeExclusive`). -/
 theorem stxW_raw_overlaps (w : Width) (rel : Bool) (st x a : XReg) (s : MachineData)
     (q : Std.Rco Int64) (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects) :
-    @Directive.interp L R (stxW w rel st x a) s q next jmp =
+    @Directive.interp L _ R (stxW w rel st x a) s q next jmp =
       .require_exec_access q (fun _ => (baseOf a).interpStoreExclusiveOverlaps s (reg .W32 st)
         ((reg .W32 st).same (reg w.reg x)) w.mem.bytes false (stxVal w s x) next) := by
   cases w <;> cases rel <;> rfl
@@ -446,7 +447,7 @@ theorem stxW_raw_overlaps (w : Width) (rel : Bool) (st x a : XReg) (s : MachineD
 /-- The raw store-exclusive with its status register not its data register: no overlap, the
 low `w` bits stored. -/
 theorem stxW_raw {rel : Bool} {st x a : XReg} (hsx : st ≠ x) :
-    @Directive.interp L R (stxW w rel st x a) s q next jmp =
+    @Directive.interp L _ R (stxW w rel st x a) s q next jmp =
       .require_exec_access q (fun _ => (baseOf a).interpStoreExclusiveOverlaps s (reg .W32 st)
         false w.mem.bytes false (low w (xval s x)) next) := by
   rw [stxW_raw_overlaps, same_reg hsx, stxVal_eq]
@@ -457,7 +458,7 @@ theorem stxW_eq {rel : Bool} {st x a : XReg} (htag : tagged (xval s a) = false)
     (hal : Aligned (xval s a) w.mem.bytes) (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F)
     (hkn : Known s (xval s a) w.mem.bytes) (hres : Reserved (baseOf a) w.mem.bytes false s)
     (hsx : st ≠ x) (hsa : st ≠ a) :
-    (@Directive.interp L R (stxW w rel st x a) s q next jmp).All P =
+    (@Directive.interp L _ R (stxW w rel st x a) s q next jmp).All P =
       ((next (passSt s (reg .W32 st) (xval s a) w.mem.bytes (low w (xval s x)))).All P ∧
         (next (failSt s (reg .W32 st))).All P) := by
   rw [stxW_raw hsx]
@@ -466,6 +467,7 @@ theorem stxW_eq {rel : Bool} {st x a : XReg} (htag : tagged (xval s a) = false)
 
 /-! ### Compares, moves and arithmetic -/
 
+omit [PACFunction] in
 /-- `uxtb` (C7): the extended operand of `cmp w, w, uxtb` is the low byte, zero-extended. -/
 theorem ofInt_apply_extend_uxtb (v : BitVec 64) :
     BitVec.ofInt 32 (v.apply_extend ⟨.UXTB, .E0⟩) = (v.setWidth 8).setWidth 32 := by
@@ -474,6 +476,7 @@ theorem ofInt_apply_extend_uxtb (v : BitVec 64) :
   rw [show (((v.setWidth 8).toNat : Nat) : Int) = (((v.setWidth 8).toNat : Nat) : Int) from rfl,
     BitVec.ofInt_natCast, BitVec.ofNat_toNat]
 
+omit [PACFunction] in
 /-- `uxth` (C7): the low halfword, zero-extended. -/
 theorem ofInt_apply_extend_uxth (v : BitVec 64) :
     BitVec.ofInt 32 (v.apply_extend ⟨.UXTH, .E0⟩) = (v.setWidth 16).setWidth 32 := by
@@ -483,7 +486,7 @@ theorem ofInt_apply_extend_uxth (v : BitVec 64) :
     BitVec.ofInt_natCast, BitVec.ofNat_toNat]
 
 theorem cmpW_eq {x y : XReg} :
-    (@Directive.interp L R (cmpW w x y) s q next jmp).All P =
+    (@Directive.interp L _ R (cmpW w x y) s q next jmp).All P =
       (next { s with status := cmpFlags w s x y }).All P := by
   cases w
   · rw [cmpW, Emit.ins, zr, Interp.cmp_ext]
@@ -496,21 +499,21 @@ theorem cmpW_eq {x y : XReg} :
     simp [cmpFlags, reg, sh, ShiftRegExpr.interp]
 
 theorem movR_eq {rw : RegWidth} {d x : XReg} :
-    (@Directive.interp L R (movR rw d x) s q next jmp).All P =
+    (@Directive.interp L _ R (movR rw d x) s q next jmp).All P =
       (next { s with
         regs := s.regs.setXReg d (((xval s x).setWidth rw.bits).setWidth 64) }).All P := by
   rw [movR, Emit.ins, Interp.orr_reg]
   simp [reg, zr, sh, ShiftRegExpr.interp]
 
 theorem mvnR_eq {rw : RegWidth} {d x : XReg} :
-    (@Directive.interp L R (mvnR rw d x) s q next jmp).All P =
+    (@Directive.interp L _ R (mvnR rw d x) s q next jmp).All P =
       (next { s with
         regs := s.regs.setXReg d ((~~~(xval s x).setWidth rw.bits).setWidth 64) }).All P := by
   rw [mvnR, Emit.ins, Interp.orn_reg]
   simp [reg, zr, sh, ShiftRegExpr.interp]
 
 theorem negR_eq {rw : RegWidth} {d x : XReg} :
-    (@Directive.interp L R (negR rw d x) s q next jmp).All P =
+    (@Directive.interp L _ R (negR rw d x) s q next jmp).All P =
       (next { s with
         regs := s.regs.setXReg d ((-(xval s x).setWidth rw.bits).setWidth 64) }).All P := by
   rw [negR, Emit.ins, Interp.sub_reg]
@@ -518,7 +521,7 @@ theorem negR_eq {rw : RegWidth} {d x : XReg} :
 
 /-- `mov wd, #k` keeps the low 16 bits of `k` (`movz`'s immediate field). -/
 theorem movImm_eq {d : XReg} {k : Nat} :
-    (@Directive.interp L R (movImm d k) s q next jmp).All P =
+    (@Directive.interp L _ R (movImm d k) s q next jmp).All P =
       (next { s with regs := s.regs.setXReg d (BitVec.ofNat 64 (k % 65536)) }).All P := by
   have h1 : BitVec.ofInt 32 (Int64.ofNat k).toInt = BitVec.ofNat 32 k := by
     rw [show BitVec.ofInt 32 (Int64.ofNat k).toInt = (BitVec.ofNat 64 k).signExtend 32 from rfl,
@@ -538,18 +541,18 @@ theorem movImm_eq {d : XReg} {k : Nat} :
 
 /-- `movImm` of a 16-bit immediate. -/
 theorem movImm_eq_of_lt {d : XReg} {k : Nat} (hk : k < 2 ^ 16) :
-    (@Directive.interp L R (movImm d k) s q next jmp).All P =
+    (@Directive.interp L _ R (movImm d k) s q next jmp).All P =
       (next { s with regs := s.regs.setXReg d (BitVec.ofNat 64 k) }).All P := by
   rw [movImm_eq, Nat.mod_eq_of_lt hk]
 
 theorem csetEq_eq {d : XReg} :
-    (@Directive.interp L R (csetEq d) s q next jmp).All P =
+    (@Directive.interp L _ R (csetEq d) s q next jmp).All P =
       (next { s with regs := s.regs.setXReg d (BitVec.ofNat 64 s.status.z.toNat) }).All P := by
   rw [csetEq, Emit.ins, Interp.csinc]
   cases hz : s.status.z <;> simp [reg, zr, CondCode.interp, hz]
 
 theorem aluIns_eq {op : RmwOp} {tmp res src : XReg} :
-    (@Directive.interp L R (aluIns w op tmp res src) s q next jmp).All P =
+    (@Directive.interp L _ R (aluIns w op tmp res src) s q next jmp).All P =
       (next { s with
         regs := s.regs.setXReg tmp (opVal w (aluOp op) (xval s res) (xval s src)) }).All P := by
   cases op <;>
@@ -559,28 +562,28 @@ theorem aluIns_eq {op : RmwOp} {tmp res src : XReg} :
 /-! ### Branches -/
 
 theorem cbnzW_eq {st : XReg} {l : Kraken.Label} :
-    (@Directive.interp L R (cbnzW st l) s q next jmp).All P =
+    (@Directive.interp L _ R (cbnzW st l) s q next jmp).All P =
       if (xval s st).setWidth 32 ≠ 0 then (jmp (@Kraken.Labels.label! L l) s).All P
       else (next s).All P := by
   rw [cbnzW, Emit.ins, Interp.cbnz]
   simp [reg]
 
 theorem bcond_eq {c : CondCode} {l : Kraken.Label} :
-    (@Directive.interp L R (bcond c l) s q next jmp).All P =
+    (@Directive.interp L _ R (bcond c l) s q next jmp).All P =
       if c.interp s.status then (jmp (@Kraken.Labels.label! L l) s).All P
       else (next s).All P := by
   rw [bcond, Emit.ins, Interp.b_cond]
   simp
 
 theorem bAlways_eq {l : Kraken.Label} :
-    (@Directive.interp L R (bAlways l) s q next jmp).All P =
+    (@Directive.interp L _ R (bAlways l) s q next jmp).All P =
       (jmp (@Kraken.Labels.label! L l) s).All P := by
   rw [bAlways, Emit.ins, Interp.b]
   simp
 
 /-- `b.ne`, on the zero flag. -/
 theorem bcondNE_eq {l : Kraken.Label} :
-    (@Directive.interp L R (bcond .NE l) s q next jmp).All P =
+    (@Directive.interp L _ R (bcond .NE l) s q next jmp).All P =
       if s.status.z = false then (jmp (@Kraken.Labels.label! L l) s).All P
       else (next s).All P := by
   rw [bcond_eq]
@@ -709,8 +712,8 @@ namespace Step
 
 open AArch64Asm.Step (Run)
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
-  {post : MachineState → Prop} {s : MachineData} {w : Width} {v : BitVec w.mem.bits}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat} {post : MachineState → Prop} {s : MachineData} {w : Width} {v : BitVec w.mem.bits}
   {F : DataMem → Prop}
 
 theorem ldrW {d a : XReg} (hk : p[k]? = some (Atomic.ldrW w d a))
@@ -768,7 +771,7 @@ theorem casW {o : AtomicOrder} {c n a : XReg} (hk : p[k]? = some (Atomic.casW w 
     (hne : v ≠ low w (xval s c) → Run R p post ⟨{ s with
       regs := s.regs.setXReg c (v.setWidth 64) }, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by
+  step_at hk (by
     rw [Interp.casW_eq hal hm]
     split
     · exact heq ‹_›
@@ -792,7 +795,7 @@ theorem stxW {rel : Bool} {st x a : XReg} (hk : p[k]? = some (Atomic.stxW w rel 
       p.toExecutable.addrOf (k + 1)⟩)
     (hfail : Run R p post ⟨failSt s (reg .W32 st), p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by
+  step_at hk (by
     rw [Interp.stxW_eq htag hal hm hkn hres hsx hsa]
     exact ⟨hpass, hfail⟩)
 
@@ -860,7 +863,7 @@ theorem cbnzW {st : XReg} {l : Kraken.Label} {j : Nat} (hk : p[k]? = some (Atomi
     (htaken : (xval s st).setWidth 32 ≠ 0 → Run R p post ⟨s, p.toExecutable.addrOf j⟩)
     (hnot : (xval s st).setWidth 32 = 0 → Run R p post ⟨s, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by
+  step_at hk (by
     rw [Interp.cbnzW_eq, label!_eq_addrOf hj]
     split <;> rename_i hc
     · exact htaken hc
@@ -872,7 +875,7 @@ theorem bcond {c : CondCode} {l : Kraken.Label} {j : Nat} (hk : p[k]? = some (At
     (htaken : c.interp s.status = true → Run R p post ⟨s, p.toExecutable.addrOf j⟩)
     (hnot : c.interp s.status = false → Run R p post ⟨s, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by
+  step_at hk (by
     rw [Interp.bcond_eq, label!_eq_addrOf hj]
     split <;> rename_i hc
     · exact htaken hc
@@ -882,7 +885,7 @@ theorem bcond {c : CondCode} {l : Kraken.Label} {j : Nat} (hk : p[k]? = some (At
 theorem bAlways {l : Kraken.Label} {j : Nat} (hk : p[k]? = some (Atomic.bAlways l))
     (hj : p[j]? = some (.label l)) (h : Run R p post ⟨s, p.toExecutable.addrOf j⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by rw [Interp.bAlways_eq, label!_eq_addrOf hj]; exact h)
+  step_at hk (by rw [Interp.bAlways_eq, label!_eq_addrOf hj]; exact h)
 
 end Step
 
@@ -893,7 +896,8 @@ instruction (`*_instr`), so the builders' width-indexed equations apply as they 
 
 namespace SegStep
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [l : WellFormedLayout p] {k : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program}
+  [l : WellFormedLayout p] {k : Nat}
   {stop I : MachineState → Prop} {Φ : MachineState × Nat → Prop} {s : MachineData} {n : Nat}
   {w : Width} {v : BitVec w.mem.bits} {F : DataMem → Prop}
 
@@ -901,7 +905,7 @@ theorem dnext {d : Directive} (hk : p[k]? = some d) (hi : ∃ i, d = .instr i) (
     {s' : MachineData}
     (hd : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
       (P : MachineState → Prop),
-      (@Directive.interp p.toExecutable.labels R d s (AArch64Asm.Step.range p k) next jmp).All P =
+      (@Directive.interp p.toExecutable.labels _ R d s (AArch64Asm.Step.range p k) next jmp).All P =
         (next s').All P)
     (hI : I ⟨s, p.toExecutable.addrOf k⟩) (hns : ¬ stop ⟨s, p.toExecutable.addrOf k⟩)
     (h : Seg R p stop I Φ (⟨s', p.toExecutable.addrOf (k + 1)⟩, n)) :
@@ -913,7 +917,7 @@ theorem djump {d : Directive} (hk : p[k]? = some d) (hi : ∃ i, d = .instr i) (
     {s' : MachineData} {a : Int64}
     (hd : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
       (P : MachineState → Prop),
-      (@Directive.interp p.toExecutable.labels R d s (AArch64Asm.Step.range p k) next jmp).All P =
+      (@Directive.interp p.toExecutable.labels _ R d s (AArch64Asm.Step.range p k) next jmp).All P =
         (jmp a s').All P)
     (hI : I ⟨s, p.toExecutable.addrOf k⟩) (hns : ¬ stop ⟨s, p.toExecutable.addrOf k⟩)
     (h : Seg R p stop I Φ (⟨s', a⟩, n)) : Seg R p stop I Φ (⟨s, p.toExecutable.addrOf k⟩, n) := by
@@ -924,7 +928,7 @@ theorem dcond {d : Directive} (hk : p[k]? = some d) (hi : ∃ i, d = .instr i) (
     {c : Prop} [Decidable c] {t : Int64}
     (hd : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
       (P : MachineState → Prop),
-      (@Directive.interp p.toExecutable.labels R d s (AArch64Asm.Step.range p k) next jmp).All P =
+      (@Directive.interp p.toExecutable.labels _ R d s (AArch64Asm.Step.range p k) next jmp).All P =
         if c then (jmp t s).All P else (next s).All P)
     (hI : I ⟨s, p.toExecutable.addrOf k⟩) (hns : ¬ stop ⟨s, p.toExecutable.addrOf k⟩)
     (htaken : c → Seg R p stop I Φ (⟨s, t⟩, n))
@@ -1132,9 +1136,10 @@ end Closure
 namespace InlineSpec
 
 /-- **Every block is closed**: each label its code branches to is one it defines. -/
-theorem closed (p : Path) (s : InlineSpec) : machine.Closed (s.prog p) := by
+theorem closed (p : Path) (s : InlineSpec) :
+    Program.usedLabels (s.prog p) ⊆ Kraken.Program.labels (s.prog p) := by
   intro x hx
-  simp only [machine] at hx
+  simp only [Program.usedLabels] at hx
   rw [mem_labels]
   cases s <;> simp only [prog] at hx ⊢ <;> (repeat' split at hx) <;>
     simp_all [loadProg, storeProg, swpProg, swapLoop, rmwLoop, casLoop, casLse, load16Loop,
@@ -1147,6 +1152,8 @@ theorem closed (p : Path) (s : InlineSpec) : machine.Closed (s.prog p) := by
     · split at h <;> subst h <;> simp
     · simp
   case compareExchange16.isFalse => rcases hx with rfl | rfl <;> simp
+
+variable [PACFunction]
 
 /-- The baseline exchange loop is closed. -/
 theorem closed_swapLoop (w : Width) (o : Order) (a src res st : XReg) (retry : Kraken.Label) :

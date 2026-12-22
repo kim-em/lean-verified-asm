@@ -587,7 +587,7 @@ def succs (c : Code) (is : Array Instr) (i : Nat) : List Nat :=
 def unresolved (c : Code) (is : Array Instr) (k : Nat) : Bool :=
   match is[k]? with
   | some ⟨_, .BR _⟩ | some ⟨_, .RET _⟩ | some ⟨_, .RETA _⟩ | some ⟨_, .BLR _⟩
-  | some ⟨_, .BLR_tlsdesc _ _⟩ | some ⟨_, .BL _⟩ => true
+  | some ⟨_, .BL _⟩ => true
   | some ins => match target? ins with
     | some (.label l) => (labelIdx c l).isNone
     | some _ => true

@@ -282,7 +282,7 @@ def fallsOut (referenced : Std.HashSet Label) (fall : Bool) (items : List Item) 
     | .kraken (.byteArray b) => f || b.size != 0
     | .kraken (.word n _) => f || n != 0
     | .zero n => f || n != 0
-    | .align .. | .loc .. | .cfi _ | .comment _ | .comm _ => f
+    | .align .. | .loc .. | .cfi _ | .comment _ | .comm _ | .tlsdescCall _ => f
 
 /-- The regions of every section (`none` for a data section), numbered in program order.
 Whether execution can fall into a region is carried from one entry of a section to the next of
@@ -451,7 +451,7 @@ def itemRange : Item → Int × Int
   | .kraken (.byteArray b) => (b.size, b.size)
   | .kraken (.word n _) => (n, n)
   | .kraken (.instr _) => (1, 15)
-  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ => (0, 0)
+  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ | .tlsdescCall _ => (0, 0)
   | .zero n => (n, n)
   | .align k _ => (0, 2 ^ k - 1)
 

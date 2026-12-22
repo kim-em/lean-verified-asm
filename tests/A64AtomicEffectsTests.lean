@@ -110,10 +110,10 @@ def mutant16 (k? : Option Key16) (fm : List AExit → List AExit) (fs : Shape �
 
 /-! The block theorems, for every valid request and layout. -/
 
-example {p : Path} {s : InlineSpec} (hv : s.Valid p) [Kraken.WellFormedLayout (s.prog p)]
-    {R : SymbolResolver} {F : DataMem → Prop} {s₀ : MachineData} (hpre : Effects.RowPre p s F s₀)
-    {log st}
-    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+example [PACFunction] {p : Path} {s : InlineSpec} (hv : s.Valid p)
+    [Kraken.WellFormedLayout (s.prog p)] {R : SymbolResolver} {F : DataMem → Prop}
+    {s₀ : MachineData} (hpre : Effects.RowPre p s F s₀) {log st}
+    (hr : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
       ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
     (hend : st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) :
@@ -226,13 +226,14 @@ section Branches
 
 open Effects
 
-variable {p : Path} {s : InlineSpec} [Kraken.WellFormedLayout (s.prog p)] {R : SymbolResolver}
+variable [PACFunction] {p : Path} {s : InlineSpec} [Kraken.WellFormedLayout (s.prog p)]
+  {R : SymbolResolver}
   {F : DataMem → Prop} {s₀ : MachineData} {log : List Writes.Span} {st : MachineState}
 
 /-- A logged prefix ending at an `lse` compare-exchange's compare-and-swap, with no step from
 there and no run to the end, has written nothing. -/
 example (hv : s.Valid p) (hpre : RowPre p s F s₀) (hk : keyLseCas p s = true)
-    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
       ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
     (hpc : st.pc = (s.prog p).toExecutable.addrOf ((shapeOf p s).findIdx Line.isCas)) :
@@ -244,7 +245,7 @@ example {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res : XReg}
     {retry fail done : Kraken.Label}
     (hs : s = .compareExchange w true sOrd fOrd a e des exp obs sr res retry fail done)
     (hl : p.lse = false) (hv : s.Valid p) (hpre : RowPre p s F s₀)
-    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
       ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
     (hpc : st.pc = (s.prog p).toExecutable.addrOf ((shapeOf p s).findIdx Line.isStx)) :
@@ -253,14 +254,14 @@ example {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res : XReg}
 
 /-- On a mismatch, the rest of an `lse` compare-exchange's run writes exactly the slot. -/
 example (hv : s.Valid p) (hpre : RowPre p s F s₀) (hk : keyLseCas p s = true)
-    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
       ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
     (hpc : st.pc = (s.prog p).toExecutable.addrOf ((shapeOf p s).findIdx Line.isCas))
     {ns st₁} (hp : Writes.Path (EffectMachine.eff (M := machine)
-      (Executable.withResolver (s.prog p).toExecutable R) st) ns (.next st₁))
+      R (s.prog p).toExecutable st) ns (.next st₁))
     (hch : Writes.Node.choice ∈ ns) {log' st₂}
-    (hr' : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr' : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) st₁ log' st₂)
     (hend : st₂.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) :
     log' = (slotWrs (cfgOfSpec p s)).map (ctxOf p s F s₀).span :=
@@ -274,14 +275,14 @@ example {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res : XReg}
     (hs : s = .compareExchange w true sOrd fOrd a e des exp obs sr res retry fail done)
     (hl : p.lse = false) (hv : s.Valid p) {g : CasG w.mem}
     (hg : g.Holds (xval s₀ a) (xval s₀ e) s₀) (hce : g.exp = g.cur)
-    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
       ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
     (hpc : st.pc = (s.prog p).toExecutable.addrOf ((shapeOf p s).findIdx Line.isStx))
     {ns st₁} (hp : Writes.Path (EffectMachine.eff (M := machine)
-      (Executable.withResolver (s.prog p).toExecutable R) st) ns (.next st₁))
+      R (s.prog p).toExecutable st) ns (.next st₁))
     (hf : Writes.Node.pass false ∈ ns) {log' st₂}
-    (hr' : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr' : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) st₁ log' st₂)
     (hend : st₂.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) :
     Writes.performed ns = [] ∧
@@ -294,7 +295,7 @@ example {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res : XReg}
 ways, with its raw node list; the other two paths write the object. -/
 example (hv : s.Valid p) (hpre : RowPre p s F s₀) (hn : s.narrow = false)
     (hop : (key16Of p s).op = .load) (hlse : (key16Of p s).path.lse = true)
-    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
       ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
     (hend : st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) :

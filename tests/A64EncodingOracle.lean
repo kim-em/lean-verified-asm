@@ -164,12 +164,14 @@ instance : Inhabited Tgt := ⟨lit 0⟩
 
 /-! ## Samples -/
 
-/-- A generated instruction of encoding class `cls`, given its index (for its labels), and its
-spelling if it is not Kraken's printing. -/
+/-- A generated instruction of encoding class `cls`, given its index (for its labels), its
+spelling if it is not Kraken's printing, and the symbol of the `.tlsdesccall` marker before it,
+if it is a TLS-descriptor call. -/
 structure Sample where
   cls : String
   instr : Nat → Instr
   spelling : Option String := none
+  tlsdescCall : Option (Nat → Kraken.Label) := none
 
 abbrev Gen := StateT (Array Sample) G
 
@@ -177,6 +179,10 @@ def emit (cls : String) (i : Nat → Instr) (spelling : Option String := none) :
   modify (·.push { cls, instr := i, spelling })
 
 def emit' (cls : String) (i : Instr) : Gen Unit := emit cls fun _ => i
+
+/-- A TLS-descriptor call: `i` after the marker `.tlsdesccall sym`. -/
+def emitCall (cls : String) (i : Nat → Instr) (sym : Nat → Kraken.Label) : Gen Unit :=
+  modify (·.push { cls, instr := i, tlsdescCall := some sym })
 
 def liftG {α} (x : G α) : Gen α := StateT.lift x
 
@@ -707,29 +713,35 @@ def genBranches (m : Mode) : Gen Unit := do
   emit' "unconditional branch (register)" ⟨.W64, .RETA .A⟩
   emit' "unconditional branch (register)" ⟨.W64, .RETA .B⟩
   -- Hints and exceptions.
-  for i in [(⟨.W64, .NOP⟩ : Instr), ⟨.W32, .NOP⟩, ⟨.W64, .BTI .C⟩, ⟨.W64, .BTI .J⟩, ⟨.W64, .BTI .JC⟩,
+  for i in [(⟨.W64, .NOP⟩ : Instr), ⟨.W32, .NOP⟩, ⟨.W64, .BTI none⟩,
+      ⟨.W64, .BTI (some .C)⟩, ⟨.W64, .BTI (some .J)⟩, ⟨.W64, .BTI (some .JC)⟩,
       ⟨.W64, .PACISP .A⟩, ⟨.W64, .PACISP .B⟩, ⟨.W64, .AUTISP .A⟩, ⟨.W64, .AUTISP .B⟩] do
     emit' "hints" i
-  for v in [0, 1, 65535, 65536] do
+  -- The immediates are `BitVec 16`: every value is in range.
+  for v in [0, 1, 65535] do
     emit' "exception generation" ⟨.W64, .BRK v⟩
     emit' "exception generation" ⟨.W64, .UDF v⟩
   for _ in [0:count m 8] do
-    emit' "exception generation" ⟨.W64, .BRK (← liftG (below 65536))⟩
-    emit' "exception generation" ⟨.W64, .UDF (← liftG (below 65536))⟩
+    emit' "exception generation" ⟨.W64, .BRK (.ofNat 16 (← liftG (below 65536)))⟩
+    emit' "exception generation" ⟨.W64, .UDF (.ofNat 16 (← liftG (below 65536)))⟩
 
 /-! ### The GOT forms (milestone 16) -/
 
-/-- `:got:` (an `adrp` target) and `:got_lo12:` of a sample's label. -/
-def gotPage (r : Ref) : Tgt := fun k => .pg_hi21 (.sym .got (r.label k))
-def gotLo12 (r : Ref) : Tgt := fun k => .lo12 (.sym .got (r.label k))
+/-- A GOT entry's address `:got:s` (`:gottprel:s`, `:tlsdesc:s`; an `adrp` target) and its low
+12 bits `:got_lo12:s` (`:gottprel_lo12:s`, `:tlsdesc_lo12:s`), of a sample's label. -/
+def gotEntry (e : GotEntry) (r : Ref) : Tgt := fun k => .got_entry e (r.label k)
+def gotEntryLo12 (e : GotEntry) (r : Ref) : Tgt := fun k => .got_entry_lo12 e (r.label k)
+
+def gotPage (r : Ref) : Tgt := gotEntry .got r
+def gotLo12 (r : Ref) : Tgt := gotEntryLo12 .got r
 
 /-- `adrp Xd, :got:s` and `ldr Xt, [Xn, :got_lo12:s]` (`ADR_GOT_PAGE`, `LD64_GOT_LO12_NC`) of
 the global symbols `ext` and `ext2`, with random registers (not of local labels: `as` writes
 their relocation against the section symbol plus an offset, and `ld` drops the offset, so the
-slot would hold the section's start; the code-model checker refuses them); and the GOT modifier everywhere else
-a `:lo12:` or an `adrp` target goes (GNU `as` assembles `:got_lo12:` in a store, a narrower or
-signed load and `prfm` with `LD64_GOT_LO12_NC` all the same, scaled by 8: a documented
-refusal), with an addend, and in the other operator. -/
+slot would hold the section's start; the code-model checker refuses them); and the GOT
+operators everywhere else a `:lo12:` or an `adrp` target goes (GNU `as` assembles `:got_lo12:`
+in a store, a narrower or signed load and `prfm` with `LD64_GOT_LO12_NC` all the same, scaled
+by 8: a documented refusal), with an addend, swapped, and under `:pg_hi21:`. -/
 def genGot (m : Mode) : Gen Unit := do
   let cls := "GOT (adrp, ldr)"
   let refs := [Ref.ext, .ext2]
@@ -754,49 +766,43 @@ def genGot (m : Mode) : Gen Unit := do
     emit cls fun i => mk 1 ⟨rs .W64 2, .imm ⟨gotLo12 .ext i, none⟩⟩
   emit cls fun i => addSubE 0 .W64 1 2 (.imm ⟨gotLo12 .ext i, .S0⟩)
   emit cls fun i => addSubE 0 .W64 1 2 (.imm ⟨gotLo12 .ext i, .S12⟩)
-  -- Writeback, a pair, an unscaled access; the operators swapped; addends; `s@got` alone.
+  -- Writeback, a pair, an unscaled access; the operators swapped; addends; the page of the
+  -- entry's address; `movz`.
   emit cls fun i => ldr 1 2 (gotLo12 .ext i) (some .Pre)
   emit cls fun i => ldr 1 2 (gotLo12 .ext i) (some .Post)
   emit cls fun i => ⟨.W64, .LDP .X0 .X1 ⟨.X2, .imm ⟨gotLo12 .ext i, none⟩⟩⟩
   emit cls fun i => ⟨.W64, .LDUR .X0 ⟨.X1, gotLo12 .ext i⟩⟩
   emit cls fun i => ⟨.W64, .ADRP .X0 (gotLo12 .ext i)⟩
   emit cls fun i => ldr 0 1 (gotPage .ext i)
-  emit cls fun _ => ⟨.W64, .ADRP .X0 (.pg_hi21 (.add (.sym .got "ext") (ci 8)))⟩
-  emit cls fun _ => ldr 0 1 (.lo12 (.add (.sym .got "ext") (ci 8)))
-  emit cls fun _ => ⟨.W64, .ADRP .X0 (.sym .got "ext")⟩
-  emit cls fun _ => ⟨.W64, .MOVZ .X0 (.sym .got "ext") .LSL0⟩
+  emit cls fun _ => ⟨.W64, .ADRP .X0 (.add (.got_entry .got "ext") (ci 8))⟩
+  emit cls fun _ => ldr 0 1 (.add (.got_entry_lo12 .got "ext") (ci 8))
+  emit cls fun _ => ⟨.W64, .ADRP .X0 (.pg_hi21 (.got_entry .got "ext"))⟩
+  emit cls fun _ => ⟨.W64, .MOVZ .X0 (.got_entry .got "ext") .LSL0⟩
 
 /-! ### The TLS forms (milestone 20, step 20.7) -/
 
-/-- A TLS modifier of a sample's label. -/
-def tlsSym (m : SymModifier) (r : Ref) : Tgt := fun k => .sym m (r.label k)
+/-- `:tprel_hi12:s+a` and `:tprel_lo12_nc:s+a` of a sample's label. -/
+def tprelHi (r : Ref) (a : Int := 0) : Tgt := fun k => .tprel_hi12 (r.label k) (Int64.ofInt a)
+def tprelLo (r : Ref) (a : Int := 0) : Tgt := fun k => .tprel_lo12_nc (r.label k) (Int64.ofInt a)
 
-/-- `i` printed with its operand `op` (Kraken's printing of a bare TLS operand) given the addend
-`a`, in GNU's syntax (`:gottprel_lo12:ext+8`): Kraken's printer renders an addend only under the
-local-exec operators (step 20.3b), so the initial-exec and descriptor samples with one, which
-the checker refuses, are written by hand. -/
+/-- `i`, whose operand is the GOT-entry operator `op` plus `a`, in GNU's syntax
+(`:gottprel_lo12:ext+8`): those operators take no addend, so Kraken prints the sum around the
+operator (`(:gottprel_lo12:ext + 8)`), and the initial-exec and descriptor samples with one,
+which the checker refuses, are written by hand. -/
 def withAddend (i : Instr) (op : String) (a : Int) : String :=
-  let t := if a < 0 then s!"{op}-{-a}" else s!"{op}+{a}"
-  (Print.instr i).replace op t
-
-/-- `i`, of the TP-relative operators of `ext`, in GNU's syntax (`:tprel_hi12:ext`,
-`:tprel_lo12_nc:ext`): Kraken's printer renders those only in `add`'s two forms
-(`:tprel_hi12:` with `lsl #12`, an unshifted `:tprel_lo12_nc:`, `Print.addSrc`), and elsewhere
-prints `:hi12:`/`:lo12:` of `ext@tprel`, which `as` rejects; so the misplaced ones are written by
-hand, and `as` still decides what it makes of each. -/
-def gnuTprel (i : Instr) : String :=
-  ((Print.instr i).replace ":lo12:ext@tprel" ":tprel_lo12_nc:ext").replace ":hi12:ext@tprel"
-    ":tprel_hi12:ext"
+  (Print.instr i).replace s!"({op} + {a})" s!"{op}+{a}"
 
 /-- AAELF64's TLS forms (`TLSLE_ADD_TPREL_HI12` and `_LO12_NC`, `TLSIE_ADR_GOTTPREL_PAGE21`
 and `_LD64_GOTTPREL_LO12_NC`, `TLSDESC_ADR_PAGE21`, `_LD64_LO12`, `_ADD_LO12` and `_CALL`) of
 the global symbols `ext` and `ext2` (not of local labels, as the GOT forms), with random
-registers, at both widths where the `add` has them; the local-exec ones with addends of both
-signs, as Kraken prints them (`s+a`, `s-a`, `s+-a`). Then each modifier where its relocation does not go: GNU `as` assembles many of
-these (a `:lo12:` with `lsl #12`, keeping the shift; a `:tprel_hi12:` without, adding it; the
-GOT-indirect and descriptor `:lo12:` in any load or store, with the 64-bit relocation; their
-addends, which the relocations don't take; a TP-relative load, `TLSLE_LDST64_TPREL_LO12_NC`),
-documented refusals; it rejects the others (`adds` and `sub`, writeback, `adrp` of a TPREL). -/
+registers, at both widths where the `add` has them; the descriptor call as a `blr` after its
+`.tlsdesccall` marker (`Sample.tlsdescCall`); the local-exec ones with addends of both signs,
+as Kraken prints them (`s+a`, `s-a`). Then each operator where its relocation does not go: GNU
+`as` assembles many of these (a low-12 operator with `lsl #12`, keeping the shift; a
+`:tprel_hi12:` without, adding it; the GOT-indirect and descriptor low-12 operators in any load
+or store, with the 64-bit relocation; their addends, which the relocations don't take; a
+TP-relative load, `TLSLE_LDST64_TPREL_LO12_NC`), documented refusals; it rejects the others
+(`adds` and `sub`, writeback, `adrp` of a TPREL). -/
 def genTls (m : Mode) : Gen Unit := do
   let cls := "TLS (add, adrp, ldr, blr)"
   let refs := [Ref.ext, .ext2]
@@ -807,66 +813,60 @@ def genTls (m : Mode) : Gen Unit := do
   for _ in [0:count m 4] do
     for r in refs do
       let (d, t, b) := (← liftG reg, ← liftG reg, ← liftG reg)
-      emit cls fun i => ⟨.W64, .ADRP (rz .W64 d) (.pg_hi21 (tlsSym .gottprel r i))⟩
-      emit cls fun i => ldr t b (.lo12 (tlsSym .gottprel r i))
+      emit cls fun i => ⟨.W64, .ADRP (rz .W64 d) (gotEntry .gottprel r i)⟩
+      emit cls fun i => ldr t b (gotEntryLo12 .gottprel r i)
       let (d, t, b, c) := (← liftG reg, ← liftG reg, ← liftG reg, ← liftG reg)
-      emit cls fun i => ⟨.W64, .ADRP (rz .W64 d) (.pg_hi21 (tlsSym .tlsdesc r i))⟩
-      emit cls fun i => ldr t b (.lo12 (tlsSym .tlsdesc r i))
-      emit cls fun i => ⟨.W64, .BLR_tlsdesc (r.label i) (rz .W64 c)⟩
+      emit cls fun i => ⟨.W64, .ADRP (rz .W64 d) (gotEntry .tlsdesc r i)⟩
+      emit cls fun i => ldr t b (gotEntryLo12 .tlsdesc r i)
+      emitCall cls (fun _ => ⟨.W64, .BLR (rz .W64 c)⟩) r.label
       for w in widths do
-        for (e, sh) in [(tlsSym .tprel r, ImmShift.S12), (tlsSym .tprel r, .S0), (tlsSym .tlsdesc r, .S0)] do
+        for (e, sh) in
+            [(tprelHi r, ImmShift.S12), (tprelLo r, .S0), (gotEntryLo12 .tlsdesc r, .S0)] do
           let d ← liftG reg; let n ← liftG reg
-          emit cls fun i => add w d n (if sh == .S12 then .hi12 (e i) else .lo12 (e i)) sh
-  -- The local-exec addends, of both signs and both shapes (`ext+a` and `ext-a`, so a negative
-  -- one prints as `ext+-8` or `ext--8`), and an explicit zero, as Kraken prints them.
+          emit cls fun i => add w d n (e i) sh
+  -- The local-exec addends, of both signs and both shapes, and an explicit zero, as Kraken
+  -- prints them (`ext+16`, `ext-8`, `ext`).
   for a in [16, -8, 4096, 0xfff, -0x1000, 0] do
     let d ← liftG reg; let n ← liftG reg
-    let e := ConstExpr.sym .tprel "ext"
-    for withA in [ConstExpr.add e (ci a), .sub e (ci (-a))] do
-      emit' cls (add .W64 d n (.lo12 withA) .S0)
-      emit' cls (add .W64 d n (.hi12 withA) .S12)
-  -- A misplaced TP-relative operator of `ext`, in GNU's spelling (`gnuTprel`).
-  let tp := ConstExpr.sym .tprel "ext"
-  let emitTp (i : Instr) : Gen Unit := emit cls (fun _ => i) (some (gnuTprel i))
-  -- Misplaced: the shifts.
-  emitTp (add .W64 1 2 (.lo12 tp) .S12)
-  emit cls fun i => add .W64 1 2 (.lo12 (tlsSym .tlsdesc .ext i)) .S12
-  emitTp (add .W64 1 2 (.hi12 tp) .S0)
+    emit cls fun i => add .W64 d n (tprelLo .ext a i) .S0
+    emit cls fun i => add .W64 d n (tprelHi .ext a i) .S12
+  -- Misplaced: the shifts. Kraken prints `:tprel_hi12:` with `lsl #12` whatever the shift, so
+  -- the unshifted one is spelt by hand.
+  emit cls fun i => add .W64 1 2 (tprelLo .ext 0 i) .S12
+  emit cls fun i => add .W64 1 2 (gotEntryLo12 .tlsdesc .ext i) .S12
+  let hiS0 := add .W64 1 2 (tprelHi .ext 0 0) .S0
+  emit cls (fun _ => hiS0) (some ((Print.instr hiS0).replace ", lsl #12" ""))
   -- In the other instructions: every single load and store but the 64-bit `ldr`, `adds`, `sub`,
-  -- `subs`, writeback, a pair, an unscaled access, the other operator, the other modifier.
+  -- `subs`, writeback, a pair, an unscaled access, the other operator, the other entry.
   for (_, _, mk) in singles.drop 1 do
-    emit cls fun i => mk 1 ⟨rs .W64 2, .imm ⟨.lo12 (tlsSym .gottprel .ext i), none⟩⟩
-    emit cls fun i => mk 1 ⟨rs .W64 2, .imm ⟨.lo12 (tlsSym .tlsdesc .ext i), none⟩⟩
+    emit cls fun i => mk 1 ⟨rs .W64 2, .imm ⟨gotEntryLo12 .gottprel .ext i, none⟩⟩
+    emit cls fun i => mk 1 ⟨rs .W64 2, .imm ⟨gotEntryLo12 .tlsdesc .ext i, none⟩⟩
   for k in [1, 2, 3] do
-    emitTp (addSubE k .W64 1 2 (.imm ⟨.lo12 tp, .S0⟩))
-    emitTp (addSubE k .W64 1 2 (.imm ⟨.hi12 tp, .S12⟩))
-    emit cls fun i => addSubE k .W64 1 2 (.imm ⟨.lo12 (tlsSym .tlsdesc .ext i), .S0⟩)
-  emit cls fun i => ldr 1 2 (.lo12 (tlsSym .gottprel .ext i)) (some .Pre)
-  emit cls fun i => ldr 1 2 (.lo12 (tlsSym .tlsdesc .ext i)) (some .Post)
-  emit cls fun i => ⟨.W64, .LDP .X0 .X1 ⟨.X2, .imm ⟨.lo12 (tlsSym .gottprel .ext i), none⟩⟩⟩
-  emit cls fun i => ⟨.W64, .LDUR .X0 ⟨.X1, .lo12 (tlsSym .tlsdesc .ext i)⟩⟩
-  emitTp (ldr 0 1 (.lo12 tp))
-  emitTp (ldr 0 1 (.hi12 tp))
-  emit cls fun i => ldr 0 1 (.pg_hi21 (tlsSym .gottprel .ext i))
-  emit cls fun i => ⟨.W64, .ADRP .X0 (.pg_hi21 (tlsSym .tprel .ext i))⟩
-  emit cls fun i => ⟨.W64, .ADRP .X0 (.lo12 (tlsSym .gottprel .ext i))⟩
-  emitTp ⟨.W64, .ADRP .X0 (.hi12 tp)⟩
-  emit cls fun i => add .W64 1 2 (.lo12 (tlsSym .gottprel .ext i)) .S0
-  emit cls fun i => add .W64 1 2 (.hi12 (tlsSym .tlsdesc .ext i)) .S12
-  emit cls fun i => add .W64 1 2 (.hi12 (lbl .ext i)) .S12
-  emit cls fun i => ⟨.W64, .MOVZ .X0 (tlsSym .tprel .ext i) .LSL0⟩
+    emit cls fun i => addSubE k .W64 1 2 (.imm ⟨tprelLo .ext 0 i, .S0⟩)
+    emit cls fun i => addSubE k .W64 1 2 (.imm ⟨tprelHi .ext 0 i, .S12⟩)
+    emit cls fun i => addSubE k .W64 1 2 (.imm ⟨gotEntryLo12 .tlsdesc .ext i, .S0⟩)
+  emit cls fun i => ldr 1 2 (gotEntryLo12 .gottprel .ext i) (some .Pre)
+  emit cls fun i => ldr 1 2 (gotEntryLo12 .tlsdesc .ext i) (some .Post)
+  emit cls fun i => ⟨.W64, .LDP .X0 .X1 ⟨.X2, .imm ⟨gotEntryLo12 .gottprel .ext i, none⟩⟩⟩
+  emit cls fun i => ⟨.W64, .LDUR .X0 ⟨.X1, gotEntryLo12 .tlsdesc .ext i⟩⟩
+  emit cls fun i => ldr 0 1 (tprelLo .ext 0 i)
+  emit cls fun i => ldr 0 1 (tprelHi .ext 0 i)
+  emit cls fun i => ldr 0 1 (gotEntry .gottprel .ext i)
+  emit cls fun i => ⟨.W64, .ADRP .X0 (.pg_hi21 (tprelLo .ext 0 i))⟩
+  emit cls fun i => ⟨.W64, .ADRP .X0 (gotEntryLo12 .gottprel .ext i)⟩
+  emit cls fun i => ⟨.W64, .ADRP .X0 (tprelHi .ext 0 i)⟩
+  emit cls fun i => add .W64 1 2 (gotEntryLo12 .gottprel .ext i) .S0
+  emit cls fun i => add .W64 1 2 (gotEntry .tlsdesc .ext i) .S12
+  emit cls fun i => ⟨.W64, .MOVZ .X0 (tprelLo .ext 0 i) .LSL0⟩
   -- The GOT-indirect and descriptor forms with an addend, by hand.
-  let adrpG := (⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .gottprel "ext"))⟩ : Instr)
-  let adrpD := (⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .tlsdesc "ext"))⟩ : Instr)
-  let addD := add .W64 0 0 (.lo12 (.sym .tlsdesc "ext")) .S0
-  for (bare, mk, op) in [
-      (adrpG, fun e => (⟨.W64, .ADRP .X0 (.pg_hi21 e)⟩ : Instr), ":gottprel:ext"),
-      (ldr 0 0 (.lo12 (.sym .gottprel "ext")), fun e => ldr 0 0 (.lo12 e), ":gottprel_lo12:ext"),
-      (adrpD, fun e => ⟨.W64, .ADRP .X0 (.pg_hi21 e)⟩, ":tlsdesc:ext"),
-      (ldr 1 0 (.lo12 (.sym .tlsdesc "ext")), fun e => ldr 1 0 (.lo12 e), ":tlsdesc_lo12:ext"),
-      (addD, fun e => add .W64 0 0 (.lo12 e) .S0, ":tlsdesc_lo12:ext")] do
-    let m : SymModifier := if (op.splitOn "gottprel").length > 1 then .gottprel else .tlsdesc
-    emit cls (fun _ => mk (.add (.sym m "ext") (ci 8))) (some (withAddend bare op 8))
+  for (x, mk) in [
+      (ConstExpr.got_entry .gottprel "ext", fun e => (⟨.W64, .ADRP .X0 e⟩ : Instr)),
+      (.got_entry_lo12 .gottprel "ext", fun e => ldr 0 0 e),
+      (.got_entry .tlsdesc "ext", fun e => ⟨.W64, .ADRP .X0 e⟩),
+      (.got_entry_lo12 .tlsdesc "ext", fun e => ldr 1 0 e),
+      (.got_entry_lo12 .tlsdesc "ext", fun e => add .W64 0 0 e .S0)] do
+    let i := mk (.add x (ci 8))
+    emit cls (fun _ => i) (some (withAddend i (Print.constRaw x) 8))
 
 /-- Forms outside the encoder (the checker says `unsupported`), most of which GNU `as`
 accepts. -/
@@ -893,7 +893,8 @@ def gated : List Instr := [⟨.W64, .RETA .A⟩, ⟨.W64, .RETA .B⟩]
 /-- Every feature. -/
 def allFeatures : FeatureSet := [.pauth]
 
-/-- A sample at index `k`: its class, instruction, text, and the checker's verdict. -/
+/-- A sample at index `k`: its class, instruction, text, and the checker's verdict (with the
+marker's relocation, for a descriptor call). -/
 structure Inst where
   k : Nat
   cls : String
@@ -904,9 +905,15 @@ structure Inst where
 def insts (m : Mode) (seed : Nat) : Array Inst :=
   (samples m seed).mapIdx fun k s =>
     let i := s.instr k
-    -- One line: `.tlsdesccall sym` and its `blr` are separated by `;`.
-    let text := "; ".intercalate ((s.spelling.getD (Print.instr i)).splitOn "\n")
-    { k, cls := s.cls, instr := i, text, check := checkInstr allFeatures i }
+    let line := s.spelling.getD (Print.instr i)
+    match s.tlsdescCall with
+    | none => { k, cls := s.cls, instr := i, text := line, check := checkInstr allFeatures i }
+    | some sym =>
+      -- One line: the marker and its `blr` are separated by `;`. The marker's relocation is at
+      -- its own offset, the `blr`'s (`Encode.tlsdescCallFixup`).
+      { k, cls := s.cls, instr := i, text := s!".tlsdesccall {sym k}; {line}",
+        check := (checkInstr allFeatures i).map fun f =>
+          { f with fixups := tlsdescCallFixup (sym k) :: f.fixups } }
 
 def Inst.accepted (i : Inst) : Bool := i.check matches .ok _
 
@@ -988,61 +995,59 @@ def litValue (e : ConstExpr) : Option Int :=
   | some (v, []) => some v
   | _ => none
 
-/-- Whether an expression has a relocation modifier (`:got:`, `:tprel:`, …). -/
+/-- Whether an expression has a relocation operator (`:got:`, `:tprel_lo12_nc:`, …). -/
 def hasSym : ConstExpr → Bool
-  | .sym .. => true
+  | .got_entry .. | .got_entry_lo12 .. | .tprel_hi12 .. | .tprel_lo12_nc .. => true
   | .add a b | .sub a b => hasSym a || hasSym b
-  | .pg_hi21 a | .lo12 a | .hi12 a => hasSym a
+  | .pg_hi21 a | .lo12 a => hasSym a
   | _ => false
 
-/-- Whether an expression has a TLS relocation modifier (`:gottprel:`, `:tlsdesc:`, `:tprel:`). -/
+/-- Whether an expression has a TLS relocation operator (`:gottprel:`, `:tlsdesc:`, their
+low-12 forms, `:tprel_hi12:`, `:tprel_lo12_nc:`). -/
 def hasTls : ConstExpr → Bool
-  | .sym m _ => m != .got
+  | .got_entry e _ | .got_entry_lo12 e _ => e != .got
+  | .tprel_hi12 .. | .tprel_lo12_nc .. => true
   | .add a b | .sub a b => hasTls a || hasTls b
-  | .pg_hi21 a | .lo12 a | .hi12 a => hasTls a
+  | .pg_hi21 a | .lo12 a => hasTls a
   | _ => false
 
 /-- The two GOT forms of milestone 16, from AAELF64's `ADR_GOT_PAGE` and `LD64_GOT_LO12_NC`
 (an `adrp` and a 64-bit `ldr` with an unsigned offset, of a bare symbol: `GDAT(S + A)` with
 `A = 0`), independently of the checker. -/
 def gotForm : Instr → Bool
-  | ⟨.W64, .ADRP _ (.pg_hi21 (.sym .got _))⟩ => true
-  | ⟨.W64, .LDR _ (.addr { off := .imm { imm := .lo12 (.sym .got _), index := none }, .. })⟩ => true
+  | ⟨.W64, .ADRP _ (.got_entry .got _)⟩ => true
+  | ⟨.W64, .LDR _ (.addr { off := .imm { imm := .got_entry_lo12 .got _, index := none }, .. })⟩ =>
+    true
   | _ => false
-
-/-- A modifier's operand `:m:l + a`: the modifier, the label and the constant added to it
-(`sym m l` with integers added or subtracted), independently of the encoder. -/
-def modOperand : ConstExpr → Option (SymModifier × Kraken.Label × Int)
-  | .sym m l => some (m, l, 0)
-  | .add a (.int64 k) => (modOperand a).map fun (m, l, c) => (m, l, c + k.toInt)
-  | .sub a (.int64 k) => (modOperand a).map fun (m, l, c) => (m, l, c - k.toInt)
-  | _ => none
 
 /-- The TLS forms of milestone 20, from AAELF64's TLS relocation table: an `adrp` of a
 GOT-indirect or descriptor page and a 64-bit `ldr` of its low 12 bits (`TLSIE_ADR_GOTTPREL_PAGE21`
-and `_LD64_GOTTPREL_LO12_NC`, `TLSDESC_ADR_PAGE21` and `_LD64_LO12`), of a bare symbol (`GTPREL`
-and `GTLSDESC` take no addend); an `add` of `:tprel_hi12:` with `lsl #12` and of
-`:tprel_lo12_nc:` without (`TLSLE_ADD_TPREL_HI12` and `_LO12_NC`, `TPREL(S + A)`), and of a
-bare `:tlsdesc_lo12:` (`TLSDESC_ADD_LO12`); and the `.tlsdesccall` marker (`TLSDESC_CALL`),
-independently of the checker. -/
+and `_LD64_GOTTPREL_LO12_NC`, `TLSDESC_ADR_PAGE21` and `_LD64_LO12`); an `add` of `:tprel_hi12:`
+with `lsl #12` and of `:tprel_lo12_nc:` without (`TLSLE_ADD_TPREL_HI12` and `_LO12_NC`,
+`TPREL(S + A)`), and of `:tlsdesc_lo12:` (`TLSDESC_ADD_LO12`), independently of the checker.
+(The descriptor call, `TLSDESC_CALL`, is the `.tlsdesccall` marker's, before a plain `blr`.) -/
 def tlsForm : Instr → Bool
-  | ⟨.W64, .ADRP _ (.pg_hi21 (.sym .gottprel _))⟩ | ⟨.W64, .ADRP _ (.pg_hi21 (.sym .tlsdesc _))⟩ =>
-    true
-  | ⟨.W64, .LDR _ (.addr { off := .imm { imm := .lo12 (.sym .gottprel _), index := none }, .. })⟩ =>
-    true
-  | ⟨.W64, .LDR _ (.addr { off := .imm { imm := .lo12 (.sym .tlsdesc _), index := none }, .. })⟩ =>
-    true
-  | ⟨_, .ADD_e _ _ (.imm ⟨.hi12 e, .S12⟩)⟩ => (modOperand e matches some (.tprel, _, _))
-  | ⟨_, .ADD_e _ _ (.imm ⟨.lo12 e, .S0⟩)⟩ =>
-    (modOperand e matches some (.tprel, _, _)) || (e matches .sym .tlsdesc _)
-  | ⟨_, .BLR_tlsdesc ..⟩ => true
+  | ⟨.W64, .ADRP _ (.got_entry .gottprel _)⟩ | ⟨.W64, .ADRP _ (.got_entry .tlsdesc _)⟩ => true
+  | ⟨.W64, .LDR _ (.addr { off := .imm { imm := .got_entry_lo12 .gottprel _, index := none },
+      .. })⟩ => true
+  | ⟨.W64, .LDR _ (.addr { off := .imm { imm := .got_entry_lo12 .tlsdesc _, index := none },
+      .. })⟩ => true
+  | ⟨_, .ADD_e _ _ (.imm ⟨.tprel_hi12 .., .S12⟩)⟩ => true
+  | ⟨_, .ADD_e _ _ (.imm ⟨.tprel_lo12_nc .., .S0⟩)⟩ => true
+  | ⟨_, .ADD_e _ _ (.imm ⟨.got_entry_lo12 .tlsdesc _, .S0⟩)⟩ => true
   | _ => false
 
-/-- The operator around a modifier (`pg_hi21`, `lo12` or `hi12`) and its operand. -/
+/-- A relocation operator and its operand: the operator's place (`page` for a GOT entry's
+address, `lo12` for the low-12 operators, `hi12` for `:tprel_hi12:`), its modifier, its label
+and the addend (`:tprel_…:`'s own, or integers added or subtracted around a GOT-entry operator),
+independently of the encoder. -/
 def modifierAt : ConstExpr → Option (String × SymModifier × Kraken.Label × Int)
-  | .pg_hi21 o => (modOperand o).map ("pg_hi21", ·)
-  | .lo12 o => (modOperand o).map ("lo12", ·)
-  | .hi12 o => (modOperand o).map ("hi12", ·)
+  | .got_entry e l => some ("page", .gotEntry e, l, 0)
+  | .got_entry_lo12 e l => some ("lo12", .gotEntry e, l, 0)
+  | .tprel_hi12 l a => some ("hi12", .tprel, l, a.toInt)
+  | .tprel_lo12_nc l a => some ("lo12", .tprel, l, a.toInt)
+  | .add a (.int64 k) => (modifierAt a).map fun (op, m, l, c) => (op, m, l, c + k.toInt)
+  | .sub a (.int64 k) => (modifierAt a).map fun (op, m, l, c) => (op, m, l, c - k.toInt)
   | _ => none
 
 /-- Whether `i` is an `add` (not `adds` or `sub`) of an immediate with shift `sh`. -/
@@ -1068,11 +1073,13 @@ def modifierWhy (i : Instr) (e : ConstExpr) : String :=
   match modifierAt e with
   | none => tlsOther
   | some (op, m, _, a) =>
-    let indirect := m == .gottprel || m == .tlsdesc
-    if op == "lo12" && isAddImm i .S12 && (m == .tprel || (m == .tlsdesc && a == 0)) then tlsShift
+    let indirect := m == .gotEntry .gottprel || m == .gotEntry .tlsdesc
+    if op == "lo12" && isAddImm i .S12 && (m == .tprel || (m == .gotEntry .tlsdesc && a == 0))
+    then tlsShift
     else if op == "hi12" && isAddImm i .S0 && m == .tprel then tlsNoShift
-    else if indirect && a ≠ 0 && ((op == "pg_hi21" && i matches ⟨.W64, .ADRP ..⟩) ||
-        (op == "lo12" && isLdr64 i) || (op == "lo12" && m == .tlsdesc && isAddImm i .S0)) then
+    else if indirect && a ≠ 0 && ((op == "page" && i matches ⟨.W64, .ADRP ..⟩) ||
+        (op == "lo12" && isLdr64 i) || (op == "lo12" && m == .gotEntry .tlsdesc && isAddImm i .S0))
+    then
       tlsAddend
     else if indirect && a == 0 && op == "lo12" && isUnsignedAccess i && !isLdr64 i then tlsNarrow
     else if m == .tprel && a == 0 && op == "lo12" && isLdr64 i then tlsLdst
@@ -1178,17 +1185,19 @@ not consulted, so a checker that wrongly refuses a good form is a gap). -/
 def expectedRefusal (i : Instr) (_e : InstrCheckError) : Option (String × List String) :=
   documented i
 
-/-- The relocation GNU `as` emits for a modifier, by where it is (`adrp`'s page, a `:lo12:` in
-a load or store or elsewhere, an `add`'s `:…_hi12:`), with its symbol and addend. -/
+/-- The relocation GNU `as` emits for a relocation operator, by what it is (a GOT entry's
+address, a low-12 operator in a load or store or elsewhere, `:tprel_hi12:`), with its symbol and
+addend. -/
 def modifierReloc (inLoad : Bool) (e : ConstExpr) : Option (String × Kraken.Label × Int) := do
   let (op, m, l, a) ← modifierAt e
   let ty ← match op, m with
-    | "pg_hi21", .got => some "R_AARCH64_ADR_GOT_PAGE"
-    | "lo12", .got => some "R_AARCH64_LD64_GOT_LO12_NC"
-    | "pg_hi21", .gottprel => some "R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21"
-    | "lo12", .gottprel => some "R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC"
-    | "pg_hi21", .tlsdesc => some "R_AARCH64_TLSDESC_ADR_PAGE21"
-    | "lo12", .tlsdesc => some (if inLoad then "R_AARCH64_TLSDESC_LD64_LO12" else "R_AARCH64_TLSDESC_ADD_LO12")
+    | "page", .gotEntry .got => some "R_AARCH64_ADR_GOT_PAGE"
+    | "lo12", .gotEntry .got => some "R_AARCH64_LD64_GOT_LO12_NC"
+    | "page", .gotEntry .gottprel => some "R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21"
+    | "lo12", .gotEntry .gottprel => some "R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC"
+    | "page", .gotEntry .tlsdesc => some "R_AARCH64_TLSDESC_ADR_PAGE21"
+    | "lo12", .gotEntry .tlsdesc =>
+      some (if inLoad then "R_AARCH64_TLSDESC_LD64_LO12" else "R_AARCH64_TLSDESC_ADD_LO12")
     | "hi12", .tprel => some "R_AARCH64_TLSLE_ADD_TPREL_HI12"
     | "lo12", .tprel =>
       some (if inLoad then "R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC" else "R_AARCH64_TLSLE_ADD_TPREL_LO12_NC")
@@ -1203,22 +1212,21 @@ def relocText (ty : String) (l : Kraken.Label) (a : Int) : String :=
   s!"{ty}\t{t}$"
 
 /-- What `objdump` must also show (in its line with `$` appended) for a documented refusal:
-`:lo12:` with `lsl #12` keeps the shift, with `ADD_ABS_LO12_NC` (or the TLS modifier's
-relocation) filling the (shifted) immediate field, and `:tprel_hi12:` without it gets it; a
-modifier or literal load, its relocation, with the symbol and addend. -/
+`:lo12:` (or a TLS low-12 operator) with `lsl #12` keeps the shift, with `ADD_ABS_LO12_NC` (or
+the TLS operator's relocation) filling the (shifted) immediate field, and `:tprel_hi12:` without
+it gets it; a relocation operator or literal load, its relocation, with the symbol and
+addend. -/
 def requiredText (i : Instr) : List String :=
   match i with
   | ⟨_, .ADD_e _ _ (.imm ⟨.lo12 t, .S12⟩)⟩ =>
-    if hasTls t then
-      match modifierReloc false (.lo12 t) with
-      | some (ty, l, a) => ["lsl #12", relocText ty l a]
-      | none => ["(an unknown modifier's relocation)"]
-    else if hasSym t then ["(a modifier with lsl #12)"] else
+    if hasSym t then ["(a modifier with lsl #12)"] else
     match lin t with
     | some (c, [(l, 1)]) => ["lsl #12", relocText "R_AARCH64_ADD_ABS_LO12_NC" l c]
     | _ => ["(an unexpected :lo12: target)"]
-  | ⟨_, .ADD_e _ _ (.imm ⟨.hi12 t, .S0⟩)⟩ =>
-    match modifierReloc false (.hi12 t) with
+  | ⟨_, .ADD_e _ _ (.imm ⟨t@(.tprel_lo12_nc ..), .S12⟩)⟩
+  | ⟨_, .ADD_e _ _ (.imm ⟨t@(.got_entry_lo12 ..), .S12⟩)⟩
+  | ⟨_, .ADD_e _ _ (.imm ⟨t@(.tprel_hi12 ..), .S0⟩)⟩ =>
+    match modifierReloc false t with
     | some (ty, l, a) => ["lsl #12", relocText ty l a]
     | none => ["(an unknown modifier's relocation)"]
   | ⟨_, .LDR _ (.lit (.addr { label }))⟩ | ⟨_, .LDRSW _ (.lit (.addr { label }))⟩ =>
@@ -1235,12 +1243,12 @@ symbol, as the unsigned offset of any single load or store other than the 64-bit
 `as` assembles with `LD64_GOT_LO12_NC`, scaled by 8 whatever the access size). -/
 def gotMisuseAssembles (i : Instr) : Bool :=
   !gotForm i && match singleAccess i with
-    | some (_, { off := .imm { imm := .lo12 (.sym .got _), index := none }, .. }) => true
+    | some (_, { off := .imm { imm := .got_entry_lo12 .got _, index := none }, .. }) => true
     | _ => false
 
 /-- The documented refusals GNU `as` must accept (2.46): the literal loads, the misplaced GOT
 modifiers it accepts (`gotMisuseAssembles`), and the misplaced TLS modifiers `modifierWhy`
-names (the TP-relative ones in GNU's spelling, `gnuTprel`), so that a broken fixture or printing
+names, so that a broken fixture or printing
 (`:gto:`) is not taken for an expected rejection. (`as` rejects the other misplaced GOT
 modifiers, in `add`, with writeback, in pairs, with an addend, and the TLS ones
 `modifierWhy.tlsOther` names: those may go either way.) -/
@@ -1311,9 +1319,10 @@ def farGotSections : List (String × Int) :=
 a symbol of their own (`fg_j`, absolute: `ld --defsym`, at `farGotValue j`). -/
 def farGotSamples : List (Nat × (Kraken.Label → Instr)) :=
   [0, 1].flatMap fun sec =>
-    [(sec, fun l => ⟨.W64, .ADRP (rz .W64 6) (.pg_hi21 (.sym .got l))⟩),
-     (sec, fun l => ⟨.W64, .LDR (rz .W64 7) (.addr ⟨rs .W64 8, .imm ⟨.lo12 (.sym .got l), none⟩⟩)⟩),
-     (sec, fun l => ⟨.W64, .ADRP (rz .W64 30) (.pg_hi21 (.sym .got l))⟩)]
+    [(sec, fun l => ⟨.W64, .ADRP (rz .W64 6) (.got_entry .got l)⟩),
+     (sec, fun l =>
+       ⟨.W64, .LDR (rz .W64 7) (.addr ⟨rs .W64 8, .imm ⟨.got_entry_lo12 .got l, none⟩⟩)⟩),
+     (sec, fun l => ⟨.W64, .ADRP (rz .W64 30) (.got_entry .got l)⟩)]
 
 /-- The value of `fg_j`: distinct from every other symbol's, so that its slot is the only one
 holding it. -/

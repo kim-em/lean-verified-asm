@@ -511,7 +511,7 @@
     `Frame/Proof/Function.lean`, the aligned `bl` in `Link/Aligned.lean` and the jump dispatch's
     `adrp`/`add` through `Link.pageAddr_at`),
     `AArch64Asm/Result.lean` (`Result`, `AtBrk`, `Terminal`, `Terminal.run_in`,
-    `run_in_withResolver`, `Verified.seqTerminal`) and `AArch64Asm/Aligned.lean`
+    `run_in_linked`, `Verified.seqTerminal`) and `AArch64Asm/Aligned.lean`
     (`Operation.writesSp`, `keepsSpB`, `KeepsSp`, `eventually_aligned`, `gstepUntil_aligned`,
     `Verified.toAligned`, `Linked.toAligned`). `AArch64Asm.Linked` gains `wordValue`,
     `DataImage`, the PC-relative table entry and `relTable`, `AdrpFits` and `Prel32Fits` with
@@ -2667,7 +2667,11 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes
 
-- Kraken is pinned to the `prep/v4.38.0-rc2` branch (`385120a3e`: `m20-integration` `ac6419f05` plus one commit, toolchain `v4.38.0-rc2` and lean-hardware-float at `780e83b78`, its toolchain-only rc2 bump; `m20-integration` is `ac6419f05`: `prep/hwfloat-value-types`
+- Kraken is pinned to the `prep/a64-reviewed` branch (`5e3ca8735`: `prep/v4.38.0-rc2`
+  `385120a3e` with the reviewed AArch64 groundwork and relocation operators of upstream #415
+  and #416 (`491390fde`: the `GotEntry` operators, `SymbolResolver` and `PACFunction` as
+  instance arguments of `step1`, no AArch64 `Executable.withResolver`, no `BLR_tlsdesc`) and
+  `a64-mem-untagged` merged; `prep/v4.38.0-rc2` is `m20-integration` `ac6419f05` plus one commit, toolchain `v4.38.0-rc2` and lean-hardware-float at `780e83b78`, its toolchain-only rc2 bump; `m20-integration` is `ac6419f05`: `prep/hwfloat-value-types`
   `ced3a53db` with milestone 20's `a64-ordered`, `a64-fuzz-readback`, `a64-exclusive`, `a64-lse`
   and `a64-tls-addend` merged: `dmb`, the load-acquires and store-releases, the exclusive monitor
   `MachineData.excl` with the exclusives and `clrex`, FEAT_LSE's atomics and compare and swaps,

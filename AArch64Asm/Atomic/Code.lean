@@ -867,7 +867,7 @@ def items : List Item := Emit.items b.prog
 
 /-- The block as a fragment: its code and clobbers. A contract for the request on the path
 (`Atomic/Spec.lean`, `Atomic/Loop.lean`) has this fragment. -/
-def toFragment : VerifiedAsm.Fragment machine.A machine.Clob :=
+def toFragment : VerifiedAsm.Fragment aarch64 Clobbers :=
   { prog := b.prog, clobbers := b.clobbers }
 
 theorem ordersOk : b.spec.ordersOk = true := b.valid.1

@@ -191,6 +191,10 @@ theorem xchg2_at (hc : check tgt prog2 = .ok c)
 
 /-! ## The contracts, on the checked programs -/
 
+section
+
+variable [PACFunction]
+
 /-- The retry loop's contract: safe, and live under the rely. -/
 def xchgP : Progressing machine (CellG Width.b8.mem) :=
   exchangeP .baseline rfl .b8 .relaxed .X0 .X1 .X2 .X3 ".Lretry" xchg.valid
@@ -212,7 +216,7 @@ theorem xchg_progressing (hc : check tgt prog = .ok c)
     ∃ lv : Kraken.WellFormedLayout xchgP.prog, Link.A64Layout xchgP.prog ∧
       (∀ j ≤ xchgP.prog.length, xchgP.prog.toExecutable.addrOf j = blockPc A xchgP.prog j) ∧
       ∀ R, xchgP.req R → ∀ g s₀, xchgP.pre lv g s₀ →
-        Guarantee machine (Executable.withResolver (decoded S (packUnit c.program 0 text)).toExecutable R)
+        Guarantee machine R (decoded S (packUnit c.program 0 text)).toExecutable
           (xchgP.stop lv g) (xchgP.inv lv g s₀)
           (fun st => xchgP.post lv g s₀ st ∧ Clobbers.Agree xchgP.clobbers s₀ st.data) ⟨s₀, A⟩ :=
   block_runs_progressing_checked (hsec hc hrel) (fun _ => base) hb noTab noTab noTab noTab xchg
@@ -230,8 +234,7 @@ theorem xchg2_progressing (hc : check tgt prog2 = .ok c)
     ∃ lv : Kraken.WellFormedLayout xchgP.prog, Link.A64Layout xchgP.prog ∧
       (∀ j ≤ xchgP.prog.length, xchgP.prog.toExecutable.addrOf j = blockPc A xchgP.prog j) ∧
       ∀ R, xchgP.req R → ∀ g s₀, xchgP.pre lv g s₀ →
-        Guarantee machine
-          (Executable.withResolver (decoded S (packUnit c.program 0 text2)).toExecutable R)
+        Guarantee machine R (decoded S (packUnit c.program 0 text2)).toExecutable
           (xchgP.stop lv g) (xchgP.inv lv g s₀)
           (fun st => xchgP.post lv g s₀ st ∧ Clobbers.Agree xchgP.clobbers s₀ st.data) ⟨s₀, A⟩ :=
   block_runs_progressing_checked (hsec2 hc hrel) (fun _ => base) hb noTab noTab noTab noTab xchg
@@ -274,7 +277,7 @@ theorem xchg_agree (hc : check tgt prog = .ok c)
     ∃ lv : Kraken.WellFormedLayout xchgP.prog, Link.A64Layout xchgP.prog ∧
       (∀ j ≤ xchgP.prog.length, xchgP.prog.toExecutable.addrOf j = blockPc A xchgP.prog j) ∧
       ∀ R, xchgP.req R → ∀ g s₀, xchgP.pre lv g s₀ →
-        Guarantee machine (Executable.withResolver (decoded S (packUnit c.program 0 text)).toExecutable R)
+        Guarantee machine R (decoded S (packUnit c.program 0 text)).toExecutable
           (xchgP.stop lv g) (xchgP.inv lv g s₀)
           (fun st => xchgP.post lv g s₀ st ∧ Clobbers.Agree xchgP.clobbers s₀ st.data) ⟨s₀, A⟩ := by
   intro S A
@@ -286,6 +289,8 @@ theorem xchg_agree (hc : check tgt prog = .ok c)
     (@image S (packUnit c.program 0 text) (packLayout c 0 text base)) (fun _ _ _ => rfl)
     (decoded_words (hsec hc hrel) (fun _ => base) noTab noTab noTab noTab (BlockCode.of_block xchg)
       (xchg_at hc hrel))
+
+end
 
 /-- The five linked words decoded on their own: what a disassembler of the stripped output
 sees, with no `.Lretry`. -/
@@ -344,7 +349,7 @@ theorem linked_words : ∀ j ins, xchg.prog[j]? = some (.instr ins) → ∀ d',
 offset 0 (`hoff`, guarded above) and the linked words the modelled image's at the loop's
 instructions (`hagree`, guarded above), the raw runs of `linked`, which holds no label, are safe
 and live under the rely from `0x400000`. -/
-theorem xchg_linked (hc : check tgt prog = .ok c)
+theorem xchg_linked [PACFunction] (hc : check tgt prog = .ok c)
     (hrel : (Layout.relaxFlags prog).all (!·.2) = true)
     (hoff : entryOffset c.program 0 text + sizeTo (sectionUnit c.program 0 text) 1 = 0)
     (hagree : ∀ j ins, xchg.prog[j]? = some (.instr ins) →
@@ -356,7 +361,7 @@ theorem xchg_linked (hc : check tgt prog = .ok c)
       (∀ j ≤ xchgP.prog.length, xchgP.prog.toExecutable.addrOf j =
         blockPc (0x400000 + Int64.ofNat 0) xchgP.prog j) ∧
       ∀ R, xchgP.req R → ∀ g s₀, xchgP.pre lv g s₀ →
-        Guarantee machine (Executable.withResolver linked.toExecutable R)
+        Guarantee machine R linked.toExecutable
           (xchgP.stop lv g) (xchgP.inv lv g s₀)
           (fun st => xchgP.post lv g s₀ st ∧ Clobbers.Agree xchgP.clobbers s₀ st.data)
           ⟨s₀, 0x400000 + Int64.ofNat 0⟩ := by

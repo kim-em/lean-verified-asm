@@ -31,15 +31,16 @@ proved for every form the encoder accepts and every `S` (`encode_resolveWith_dec
   64-bit arithmetic);
 * a `:lo12:(sym + k)` field (`add`, and a load's, store's or `prfm`'s unsigned offset) becomes
   the low 12 bits of `S + A`: the immediate of `add`, the byte offset of a load or store;
-* the modifier forms likewise, with their table's entry for `S` (and no addend): an `adrp`
-  target `:got:s`, `:gottprel:s` or `:tlsdesc:s` becomes `Page(S) - Page(P)` (`ADR_GOT_PAGE`,
-  `TLSIE_ADR_GOTTPREL_PAGE21`, `TLSDESC_ADR_PAGE21`: `RelocKind.modPage`), and a 64-bit load's
-  `:got_lo12:s`, `:gottprel_lo12:s` or `:tlsdesc_lo12:s` the low 12 bits of `S`
-  (`RelocKind.modLd64`); `add`'s `:tlsdesc_lo12:s` the low 12 bits of the descriptor's address,
-  and `:tprel_lo12_nc:(s + k)` and `:tprel_hi12:(s + k)` bits 11 to 0 and 23 to 12 of
-  `TPREL(s) + k` (`addImm`, after the encoder's `addLo12` and `tprelOf`);
-* `blr` marked `.tlsdesccall s` becomes `blr`: the marker writes nothing. The decoder needs
-  nothing new: the words are an ordinary `adrp`, `ldr`, `add` and `blr`.
+* the relocation operators likewise, with their table's entry for `S` (and no addend): an
+  `adrp` target `:got:s`, `:gottprel:s` or `:tlsdesc:s` becomes `Page(S) - Page(P)`
+  (`ADR_GOT_PAGE`, `TLSIE_ADR_GOTTPREL_PAGE21`, `TLSDESC_ADR_PAGE21`: `RelocKind.gotPage`), and a
+  64-bit load's `:got_lo12:s`, `:gottprel_lo12:s` or `:tlsdesc_lo12:s` the low 12 bits of `S`
+  (`RelocKind.gotLd64`); `add`'s `:tlsdesc_lo12:s` the low 12 bits of the descriptor's address,
+  and `:tprel_lo12_nc:s+k` and `:tprel_hi12:s+k` bits 11 to 0 and 23 to 12 of `TPREL(s) + k`
+  (`addImm`).
+
+The TLS-descriptor call marker (`.tlsdesccall s`) is an item, not part of an instruction, so the
+descriptor call is an ordinary `blr` here.
 
 **What the encoding loses**, each made canonical here (the decoder produces the canonical
 choice):
@@ -53,7 +54,6 @@ choice):
 4. *Logical immediates.* The word holds the `w`-bit pattern: a 32-bit immediate may be written
    negative (`-2` is `0xfffffffe`), and becomes its value in `[0, 2^32)`; a 64-bit one is its
    `Int64` already.
-5. *The `.tlsdesccall` marker*, a relocation only: the normal form is the plain `blr`.
 
 Nothing else is lost. Every other field is a distinct bit pattern (registers, including `sp`
 and the zero register in their positions; shift and extend types and amounts; widths of
@@ -103,61 +103,53 @@ def target (S : SymMap) (pc : Int) (k : RelocKind) (e : ConstExpr) : ConstExpr :
   | _ => e
 
 /-- An `adrp` target: `sym + k` or `:pg_hi21:(sym + k)`, resolved to the page displacement;
-a modifier's page of `s` (`:got:s`, `:gottprel:s`, `:tlsdesc:s`), to the page displacement of
-its table's entry. -/
+a GOT entry of `s` (`:got:s`, `:gottprel:s`, `:tlsdesc:s`), to the page displacement of its
+table's entry. -/
 def adrpTarget (S : SymMap) (pc : Int) (e : ConstExpr) : ConstExpr :=
   match e with
-  | .pg_hi21 (.sym m s) =>
-    match RelocKind.modPage m with
-    | some k =>
-      match S k s with
-      | some x => imm (RelocKind.value k x pc)
-      | none => e
+  | .got_entry g s =>
+    match S (RelocKind.gotPage g) s with
+    | some x => imm (RelocKind.value (RelocKind.gotPage g) x pc)
     | none => e
   | .pg_hi21 e' => target S pc .adrPrelPgHi21 e'
   | e => target S pc .adrPrelPgHi21 e
 
+/-- The low 12 bits of a fixup of kind `k` against `s + a`, at `S`'s entry for `s`, as an
+immediate (a byte offset or an `add` immediate); `e` itself if `S` has no entry. -/
+def lo12Of (S : SymMap) (k : RelocKind) (s : Kraken.Label) (a : Int) (e : ConstExpr) :
+    ConstExpr :=
+  match S k s with
+  | some x => imm (RelocKind.value k (x + a) 0 % 4096)
+  | none => e
+
 /-- A load's or store's unsigned offset, which takes `:lo12:` with relocation kind `k`:
-`:lo12:(sym + k)` resolved to the low 12 bits of `S + A`, and a modifier's low 12 bits of `s`
+`:lo12:(sym + k)` resolved to the low 12 bits of `S + A`, and a GOT entry's low 12 bits of `s`
 (`:got_lo12:s`, `:gottprel_lo12:s`, `:tlsdesc_lo12:s`; the encoder takes them only in a 64-bit
 `ldr`) to the low 12 bits of its table's entry; a constant folded. -/
 def lo12Field (S : SymMap) (k : RelocKind) (e : ConstExpr) : ConstExpr :=
   match e with
-  | .lo12 (.sym m s) =>
-    match RelocKind.modLd64 m with
-    | some k' =>
-      match S k' s with
-      | some x => imm (RelocKind.value k' x 0 % 4096)
-      | none => e
-    | none => e
+  | .got_entry_lo12 g s => lo12Of S (RelocKind.gotLd64 g) s 0 e
   | .lo12 e' =>
     match symOf e e' with
-    | .ok (s, a) =>
-      match S k s with
-      | some x => imm (RelocKind.value k (x + a) 0 % 4096)
-      | none => e
+    | .ok (s, a) => lo12Of S k s a e
     | .error _ => e
   | e => fold e
 
-/-- An `add` immediate: a `:lo12:` operand (`addLo12`: `:lo12:(sym + k)`, `:tprel_lo12_nc:`,
-`:tlsdesc_lo12:`) resolved to the low 12 bits of its kind's target, `:tprel_hi12:(s + k)`
-(`tprelOf`) to bits 23 to 12 of `TPREL(s) + k`; a constant folded. -/
+/-- An `add` immediate: `:lo12:(sym + k)`, `:tprel_lo12_nc:s+k` and `:tlsdesc_lo12:s` resolved to
+the low 12 bits of their kinds' targets, `:tprel_hi12:s+k` to bits 23 to 12 of `TPREL(s) + k`; a
+constant folded. -/
 def addImm (S : SymMap) (e : ConstExpr) : ConstExpr :=
   match e with
   | .lo12 e' =>
-    match addLo12 e e' with
-    | .ok (k, s, a) =>
-      match S k s with
-      | some x => imm (RelocKind.value k (x + a) 0 % 4096)
-      | none => e
+    match symOf e e' with
+    | .ok (s, a) => lo12Of S .addAbsLo12Nc s a e
     | .error _ => e
-  | .hi12 e' =>
-    match tprelOf e e' with
-    | .ok (s, a) =>
-      match S .tlsleAddTprelHi12 s with
-      | some x => imm (RelocKind.value .tlsleAddTprelHi12 (x + a) 0 / 4096)
-      | none => e
-    | .error _ => e
+  | .got_entry_lo12 .tlsdesc s => lo12Of S .tlsdescAddLo12 s 0 e
+  | .tprel_lo12_nc s a => lo12Of S .tlsleAddTprelLo12Nc s a.toInt e
+  | .tprel_hi12 s a =>
+    match S .tlsleAddTprelHi12 s with
+    | some x => imm (RelocKind.value .tlsleAddTprelHi12 (x + a.toInt) 0 / 4096)
+    | none => e
   | e => fold e
 
 /-- An arithmetic immediate operand (`add` takes `:lo12:` and `:tprel_hi12:`). -/
@@ -227,8 +219,8 @@ def normaliseData (S : SymMap) : {w : RegWidth} → Operation w → Operation w
   | _, .MOVN d i sh => .MOVN d (fold i) sh
   | _, op => op
 
-/-- `normalise` of the PC-relative instructions, at `pc`, of `nop` and `tbz`/`tbnz`, whose
-widths change, and of `blr` marked `.tlsdesccall`, which loses its marker. -/
+/-- `normalise` of the PC-relative instructions, at `pc`, and of `nop` and `tbz`/`tbnz`, whose
+widths change. -/
 def normaliseBranch (S : SymMap) (pc : Int) : {w : RegWidth} → Operation w → Instr
   | _, .ADR d t => ⟨.W64, .ADR d (target S pc .adrPrelLo21 t)⟩
   | _, .ADRP d t => ⟨.W64, .ADRP d (adrpTarget S pc t)⟩
@@ -244,7 +236,6 @@ def normaliseBranch (S : SymMap) (pc : Int) : {w : RegWidth} → Operation w →
     if bit < 32 then ⟨.W32, .TBNZ (.low r .W32) bit (target S pc .tstbr14 t)⟩
     else ⟨w, .TBNZ (.low r w) bit (target S pc .tstbr14 t)⟩
   | _, .NOP => ⟨.W64, .NOP⟩
-  | _, .BLR_tlsdesc _ r => ⟨.W64, .BLR r⟩
   | w, op => ⟨w, normaliseData S (normaliseMem S op)⟩
 
 /-- The canonical form of an instruction, by the rules of the module docstring, whether or not

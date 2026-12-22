@@ -267,11 +267,12 @@ def reg (i : Nat) : XReg := regs.getD (i % regs.length) .X0
 def leafCfg : FrameConfig := { leaf := true }
 def callCfg : FrameConfig := {}
 
-/-- The function `name`, a `Frame.function` in the frame `cfg` with body `body`, then the label
-that ends its symbol (`fnSym`). -/
-def frameFn (cfg : FrameConfig) (name : String) (body : Code) :
-    Except String (List AArch64Asm.Item) := do
-  let items ← Frame.function cfg name [.code { prog := body }]
+/-- The function `name`, a `Frame.function` in the frame `cfg` with body `body` (and its
+TLS-descriptor call markers `calls`, as in `Fragment.tlsdescCalls`), then the label that ends
+its symbol (`fnSym`). -/
+def frameFn (cfg : FrameConfig) (name : String) (body : Code)
+    (calls : List (Nat × Kraken.Label) := []) : Except String (List AArch64Asm.Item) := do
+  let items ← Frame.function cfg name [.code { prog := body, tlsdescCalls := calls }]
   return items ++ [Item.label s!".Lend_{name}"]
 
 /-- `body`, whose result is in `r`, then `mov x0, r`. -/
@@ -316,7 +317,7 @@ def text (v : Variant) : Except String (List AArch64Asm.Item) := do
         | .tls, _ => do
           let acc ← Tls.address cm syms n r (if r == .X1 then .X2 else .X1)
           unless acc.model == .generalDynamic do throw s!"{name}: not the descriptor sequence"
-          frameFn callCfg name (into0 r acc.code)
+          frameFn callCfg name (into0 r acc.code) acc.tlsdescCalls
       out := out ++ f
   out := out ++ (← frameFn callCfg "lx_strlen_call"
     (CodeModel.dataAddr cm (pre strLabel) strLabel .X0 ++
