@@ -774,9 +774,11 @@ and, if `v = G`, in `FrameInvS` with `Q`. Then for some such `v`:
   (`CanaryExit`). Nothing else of the frame need be intact.
 
 The body premise is a plain aligned run (a `FunctionContract`-shaped `Always` run is one,
-`Always.toAligned`). The guard's value `G` is fixed for the whole run (the body keeps
-`GuardCells`); that the link gives a guard that stays fixed, and a `__stack_chk_fail` that does
-not return, is assumption A7 of milestone 21, not established here: the run stops at the call. -/
+`Always.toAligned`). The body premise asks for `GuardCells` with the same `G` only at body entry
+and at the chosen exit, not at the states between (an `Eventually` run). That the guard stays
+fixed for the whole run, and that `__stack_chk_fail` does not return, is the link's
+responsibility (assumption A7 of milestone 21), not established here: the run stops at the
+call. -/
 theorem function_correct_sp (c : CheckedFrameConfig) (hsp : c.cfg.stackProtector = true)
     (parts : List FnPart) (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (slot g : Int64) (G : UInt64) (e : Nat) (R R' : Mem 64 → Prop)

@@ -2712,8 +2712,10 @@ this library at `076f3f98` (the milestone-13 split):
     prefix `.Lssp_ok` as a function name, a body's label and a call target. Beyond the scaled range (`co > 32760`) the canary is addressed
     through `x16`. Unprotected frames are unchanged.
   - A protected function's program must declare `__stack_chk_guard` an imported global object
-    and `__stack_chk_fail` an imported function, neither weak (`check` refuses it otherwise),
-    and the link must give a guard that stays fixed and a handler that does not return
+    and `__stack_chk_fail` an imported function, neither weak. `check` refuses a missing symbol
+    and a weak `__stack_chk_fail`, but it accepts a weak guard import: callers must keep the
+    guard non-weak themselves, since a successful `check` does not make the guard load safe.
+    The link must give a guard that stays fixed and a handler that does not return
     (milestone 21's assumption A7, not proved: the contract stops at the call).
   - Changed statements: `FunctionContract`, `FunctionContractP` and `FunctionContractPK` gain
     the premise `c.cfg.stackProtector = false` (`fnProg` is the unprotected code). A protected

@@ -3797,10 +3797,12 @@ declare the two symbols its code references; the program must, for glibc:
 type := .object }`: not weak, since its address is loaded from its GOT slot and used without a
 null check) and `__stack_chk_fail` as an imported function that is not weak
 (`{ name := "__stack_chk_fail", type := .function }`). Without them `check` refuses the
-program, even with an empty body. The link must then provide a guard whose value stays the same
-while the function runs and a `__stack_chk_fail` that does not return (assumption A7 of
-milestone 21). Neither is proved: `function_correct_sp` takes the guard's value `G` as fixed
-for the run, and stops at the call.
+program, even with an empty body, and it refuses a weak `__stack_chk_fail`; it accepts a weak
+guard import, so keeping the guard non-weak is the caller's job (a successful `check` does not
+make the guard load safe). The link must then provide a guard whose value stays the same while
+the function runs and a `__stack_chk_fail` that does not return (assumption A7 of milestone 21).
+Neither is proved: `function_correct_sp` asks for the guard's cells with value `G` only at body
+entry and at the chosen exit, and stops at the call.
 
 The public fragments' clobbers are what they *may* change, a conservative summary: the
 prologue's are `sp`, `x16` and, with a record, `x29` (`enterClobbers`), and the epilogue's

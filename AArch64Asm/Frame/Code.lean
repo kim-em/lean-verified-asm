@@ -568,10 +568,11 @@ reached through its GOT slot in every code model (no copy relocation):
   (`CodeModel.callAccess`), which the linker may route through a veneer.
 
 The program must declare `__stack_chk_guard` an imported object (global, not weak: its address
-is loaded from its GOT slot unchecked) and `__stack_chk_fail` an imported function (not weak);
-`Frame.function` does not declare them. The link must provide a guard that keeps its value while
-the function runs and a handler that does not return (assumption A7 of milestone 21): the
-contract (`function_correct_sp`) stops at the call.
+is loaded from its GOT slot unchecked; `check` does not refuse a weak guard import, so this is
+the caller's to keep) and `__stack_chk_fail` an imported function (not weak; `check` refuses a
+weak one); `Frame.function` does not declare them. The link must provide a guard that keeps
+its value while the function runs and a handler that does not return (assumption A7 of
+milestone 21): the contract (`function_correct_sp`) stops at the call.
 
 Beyond `ldr`/`str`'s scaled range (`co > 32760`) the canary's address is put in `x16` first
 (`canaryAddrProg`: `movz`/`movk x16, #co; add x16, sp, x16, uxtx`), and accessed as `[x16]`. -/
