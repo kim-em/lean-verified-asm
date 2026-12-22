@@ -955,7 +955,7 @@ theorem enter_realigned_gen {c : CheckedFrameConfig} {lbl : Kraken.Label}
     ARun R p post ⟨t, p.toExecutable.addrOf 0⟩ := by
   have hre := c.cfg.shape_realigned hsh
   have hrec : c.cfg.record = true := c.cfg.fp_record (c.cfg.realign_fp hre)
-  have hk : c.cfg.maxLog2Align < 64 := by have := (c.cfg.check_static.1 c.valid).2.2.1; omega
+  have hk : c.cfg.maxLog2Align < 64 := by have := (c.cfg.check_spec.1 c.valid).2.1; omega
   obtain ⟨hbody, hbase, hrecE, hdepth, hfpE, -⟩ :=
     (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.2.2.2 hsh
   simp only [geometry_recordFromE, geometry_storeDepth, geometry_fpToCfa, geometry_P,
@@ -1211,9 +1211,14 @@ namespace FrameConfig
 
 variable (cfg : FrameConfig)
 
-theorem epilogue_twoStep (h : cfg.shape = .twoStep) : cfg.epilogue =
+theorem epilogue_twoStep (h : cfg.shape = .twoStep) (hd : cfg.dynamic = false) : cfg.epilogue =
     (Adjust.of cfg.A_b).pieces.reverse.map .up ++ [.popRecord cfg.P] := by
-  simp [epilogue, epilogueOf, h]
+  simp [epilogue, epilogueOf, h, hd]
+
+/-- A dynamic frame's epilogue starts from the frame pointer. -/
+theorem epilogue_dyn (hd : cfg.dynamic = true) (h : cfg.shape = .twoStep) :
+    cfg.epilogue = [Step.fromFp] ++ [.popRecord cfg.P] := by
+  simp [epilogue, epilogueOf, h, hd]
 
 theorem epilogue_onePush (h : cfg.shape = .onePush) : cfg.epilogue =
     ([] : List Nat).map .up ++ [.popRecord cfg.N] := by
@@ -1450,21 +1455,19 @@ theorem leave_pop_run {c : CheckedFrameConfig} (hre : c.cfg.realign = false) {n 
   rw [List.length_append] at this
   simpa only [Nat.zero_add] using this
 
-/-- **The `realigned` epilogue**: `add sp, x29, #0` (`sp` back at the record, `E − P`), the
-reloads, then `ldp x29, x30, [sp], #P`. The gap is never walked: `x29` gives the record's
-address whatever the realignment took. -/
-theorem leave_realigned_run {c : CheckedFrameConfig} (hsh : c.cfg.shape = .realigned)
+/-- **An epilogue that starts from the frame pointer** (`realigned`, and `twoStep` with a dynamic
+area): `add sp, x29, #0` (`sp` back at the record, `E − P`), the reloads, then
+`ldp x29, x30, [sp], #P`. The body's `sp` is never used: `x29` gives the record's address whatever
+the realignment or the body's blocks took. -/
+theorem leave_fromFp_run {c : CheckedFrameConfig}
+    (hepi : c.cfg.epilogue = [Step.fromFp] ++ [.popRecord c.cfg.P])
     {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
+    (hrecE : c.cfg.recordFromE = some c.cfg.P)
+    (hdepth : c.cfg.storeDepth = c.cfg.P) (hfpE : c.cfg.fpToCfa = some c.cfg.P)
     (hinv : FrameInv c.cfg e Rm ra t s) (hc : CodeAt p 0 (leave c).prog)
     (h : ∀ s', LeaveOut c.cfg ra t s s' →
       ARun R p post ⟨s', p.toExecutable.addrOf (leave c).prog.length⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf 0⟩ := by
-  obtain ⟨-, -, hrecE, hdepth, hfpE, -⟩ :=
-    (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.2.2.2 hsh
-  simp only [geometry_recordFromE, geometry_storeDepth, geometry_fpToCfa, geometry_P]
-    at hrecE hdepth hfpE
-  have hepi : c.cfg.epilogue = [Step.fromFp] ++ [.popRecord c.cfg.P] := by
-    simp [FrameConfig.epilogue, epilogueOf, hsh]
   have hprog : (leave c).prog = stepProg defaultProbeLabel .fromFp ++
       ((geometry c.cfg).reloadProg.prog ++ popProg c.cfg.P) := by
     show (geometry c.cfg).leaveProg = _
@@ -1481,6 +1484,35 @@ theorem leave_realigned_run {c : CheckedFrameConfig} (hsh : c.cfg.shape = .reali
   have := h s' hs'
   rw [List.length_append] at this
   exact this
+
+/-- **The `realigned` epilogue** starts from the frame pointer (`leave_fromFp_run`). -/
+theorem leave_realigned_run {c : CheckedFrameConfig} (hsh : c.cfg.shape = .realigned)
+    {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
+    (hinv : FrameInv c.cfg e Rm ra t s) (hc : CodeAt p 0 (leave c).prog)
+    (h : ∀ s', LeaveOut c.cfg ra t s s' →
+      ARun R p post ⟨s', p.toExecutable.addrOf (leave c).prog.length⟩) :
+    ARun R p post ⟨s, p.toExecutable.addrOf 0⟩ := by
+  obtain ⟨-, -, hrecE, hdepth, hfpE, -⟩ :=
+    (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.2.2.2 hsh
+  simp only [geometry_recordFromE, geometry_storeDepth, geometry_fpToCfa, geometry_P]
+    at hrecE hdepth hfpE
+  exact leave_fromFp_run (by simp [FrameConfig.epilogue, epilogueOf, hsh]) hrecE hdepth hfpE
+    hinv hc h
+
+/-- **The `twoStep` epilogue of a dynamic frame** starts from the frame pointer
+(`leave_fromFp_run`): the body's blocks leave `sp` anywhere below `B`. -/
+theorem leave_dyn_run {c : CheckedFrameConfig} (hsh : c.cfg.shape = .twoStep)
+    (hd : c.cfg.dynamic = true)
+    {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
+    (hinv : FrameInv c.cfg e Rm ra t s) (hc : CodeAt p 0 (leave c).prog)
+    (h : ∀ s', LeaveOut c.cfg ra t s s' →
+      ARun R p post ⟨s', p.toExecutable.addrOf (leave c).prog.length⟩) :
+    ARun R p post ⟨s, p.toExecutable.addrOf 0⟩ := by
+  obtain ⟨-, -, hrecE, hdepth, hfpE, -⟩ :=
+    (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.2.2.1 hsh
+  simp only [geometry_recordFromE, geometry_storeDepth, geometry_fpToCfa, geometry_P,
+    c.cfg.dynamic_fp hd, ↓reduceIte] at hrecE hdepth hfpE
+  exact leave_fromFp_run (c.cfg.epilogue_dyn hd hsh) hrecE hdepth hfpE hinv hc h
 
 /-- **The `noRecord` epilogue with saves** (`P ≠ 0`): `add sp`s by the pieces of `A_b`, the
 reloads, then `add sp, sp, #P`. -/
@@ -1613,10 +1645,12 @@ theorem leave_run {c : CheckedFrameConfig} {e : Nat}
       (by simp) (by simp)
       hinv hc h
   | twoStep =>
+    cases hd : c.cfg.dynamic
+    case true => exact leave_dyn_run hsh hd hinv hc h
     obtain ⟨-, -, hrecE, hdepth, -, -⟩ :=
       (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.2.2.1 hsh
     simp only [geometry_recordFromE, geometry_storeDepth, geometry_P] at hrecE hdepth
-    exact leave_pop_run (c.cfg.shape_twoStep hsh).2.1 (c.cfg.epilogue_twoStep hsh) hrecE hdepth
+    exact leave_pop_run (c.cfg.shape_twoStep hsh).2.1 (c.cfg.epilogue_twoStep hsh hd) hrecE hdepth
       (fun d hd => Adjust.pieces_mod16 c.cfg.A_b_mod16 d (List.mem_reverse.mp hd))
       (by rw [List.sum_reverse, Adjust.pieces_sum]; rfl) hinv hc h
   | realigned => exact leave_realigned_run hsh hinv hc h

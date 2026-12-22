@@ -222,7 +222,7 @@ theorem epilogue_isEpi : ∀ s ∈ cfg.epilogue, s.IsEpi := by
     | trivial
     | (exfalso
        simp only [FrameConfig.epilogue, epilogueOf] at hs
-       split at hs <;> simp at hs)
+       split at hs <;> (try split at hs) <;> simp at hs)
 
 end FrameConfig
 

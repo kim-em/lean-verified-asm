@@ -291,7 +291,8 @@ def vaStack (off : Nat) : FrameConfig := { start := some ⟨8, off⟩ }
 
 /-! ## `FrameConfig.check` -/
 
-#guard !({ dynamic := true } : FrameConfig).valid
+#guard ({ dynamic := true } : FrameConfig).valid
+#guard ({ dynamic := true, alloca := true } : FrameConfig).valid
 #guard !({ alloca := true } : FrameConfig).valid
 #guard ({ stackProtector := true } : FrameConfig).valid
 #guard !({ dynamic := true, stackProtector := true } : FrameConfig).valid
@@ -309,10 +310,11 @@ def vaStack (off : Nat) : FrameConfig := { start := some ⟨8, off⟩ }
 #guard ({ slots := [{ size := 2 ^ 31 - 4096 }] } : FrameConfig).valid
 #guard !({ slots := [{ size := 2 ^ 31 - 4096, log2Align := 12 }] } : FrameConfig).valid
 #guard (FrameConfig.checked { slots := [{ size := 8 }] }).toBool
-#guard !(FrameConfig.checked { dynamic := true }).toBool
+#guard (FrameConfig.checked { dynamic := true }).toBool
+#guard !(FrameConfig.checked { dynamic := true, stackProtector := true }).toBool
 -- The layout's own rules (`checkLayout`) accept a dynamic area, `alloca` with one and the
--- stack protector, whose code `check` still refuses; they refuse `alloca` without a dynamic area
--- and a dynamic area with over-aligned slots.
+-- stack protector, all three at once, which `check` refuses (no protected dynamic frame yet);
+-- they refuse `alloca` without a dynamic area and a dynamic area with over-aligned slots.
 #guard ({ dynamic := true, alloca := true, stackProtector := true } : FrameConfig).layoutValid
 #guard !({ alloca := true } : FrameConfig).layoutValid
 #guard !({ dynamic := true, slots := [{ size := 32, log2Align := 5 }] } : FrameConfig).layoutValid
@@ -592,7 +594,8 @@ def shapeCfgs : List FrameConfig :=
 #guard shapeCfgs.all fun cfg => accepted cfg fun _ => []
 
 -- A configuration `FrameConfig.check` refuses is refused.
-#guard refused { leaf := true, dynamic := true } []
+#guard refused { leaf := true, dynamic := true, stackProtector := true } []
+#guard refused { leaf := true, alloca := true } []
 
 /-! ### `FnPart.ok`: the refusals -/
 

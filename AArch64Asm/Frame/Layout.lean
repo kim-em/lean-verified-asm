@@ -86,7 +86,7 @@ Proved here, for every configuration:
   `noOnePush_shape`, `protected_shape`, `dynamic_shape`; the canary: `canary_top`,
   `slot_below_canary`, `outPad_le_canary`, `canary_aligned`, `canary_addr_aligned`,
   `canary_below_record`, `canary_between`, `canary_fp`, `canary_dyn`, `geometry_canaryOff`;
-* the checks: `checkLayout_spec`, `check_static`, `valid_layoutValid`.
+* the checks: `checkLayout_spec`, `check_spec`, `valid_layoutValid`.
 
 There is no stack-clash probing (milestone 21): a static frame of 4 KiB or more is allocated
 without probes.
@@ -831,13 +831,17 @@ def prologueOf (shape : Shape) (fp : Bool) (P N A_b k pad : Nat) : List Step :=
       [.pushRecord P, .setFp] ++ probedDescent A_b ++ [.realign (Adjust.fromSp 0) k, .probe]
     else [.pushRecord P, .setFp, .realign (Adjust.fromSp A_b) k, .probe]
 
-/-- The epilogue's steps for a shape, `P`, `N` and `A_b`. -/
-def epilogueOf (shape : Shape) (P N A_b : Nat) : List Step :=
+/-- The epilogue's steps for a shape, `P`, `N` and `A_b`. With `fromFp` (a dynamic area,
+whose body moves `sp`) a `twoStep` epilogue restores `sp` from the frame pointer first
+(`add sp, x29, #0`), as a realigned one does, so it starts from whatever `sp` the body left. -/
+def epilogueOf (shape : Shape) (fromFp : Bool) (P N A_b : Nat) : List Step :=
   match shape with
   | .empty => []
   | .noRecord => (Adjust.of A_b).pieces.reverse.map .up ++ (if P = 0 then [] else [.up P])
   | .onePush => [.popRecord N]
-  | .twoStep => (Adjust.of A_b).pieces.reverse.map .up ++ [.popRecord P]
+  | .twoStep =>
+    if fromFp then [.fromFp, .popRecord P]
+    else (Adjust.of A_b).pieces.reverse.map .up ++ [.popRecord P]
   | .realigned => [.fromFp, .popRecord P]
 
 namespace FrameConfig
@@ -1006,8 +1010,9 @@ def prologue : List Step :=
   prologueOf cfg.shape cfg.fp cfg.P cfg.N cfg.A_b cfg.maxLog2Align
     (cfg.P - cfg.recordSize - cfg.Sv - cfg.G)
 
-/-- The epilogue's steps (the `ret` aside). The saved registers are reloaded before the last. -/
-def epilogue : List Step := epilogueOf cfg.shape cfg.P cfg.N cfg.A_b
+/-- The epilogue's steps (the `ret` aside). The saved registers are reloaded before the last. A
+dynamic frame's starts with `add sp, x29, #0` (`fromFp`). -/
+def epilogue : List Step := epilogueOf cfg.shape cfg.dynamic cfg.P cfg.N cfg.A_b
 
 /-- The state in the body. -/
 def bodyTrack : Track := Step.run cfg.prologue .entry
@@ -1059,13 +1064,13 @@ def layoutValid : Bool := match cfg.checkLayout with
   | .ok _ => true
   | .error _ => false
 
-/-- The configurations the frame code supports: the layout's rules (`checkLayout`), and no
-dynamic area, whose code is not there yet. The layout of a dynamic frame is defined and proved
-here (step 21.2); its code comes in step 21.5a, which removes the refusal. A stack protector is
-supported in static frames (step 21.7). -/
+/-- The configurations the frame code supports: the layout's rules (`checkLayout`), with a
+dynamic area (and `alloca`, steps 21.4 and 21.5a) or a stack protector (step 21.7), but not
+both: the protector's check addresses the canary from `sp`, which a dynamic body moves, and its
+dynamic form (from `x29`) is step 21.5b's. -/
 def check : Except String Unit :=
-  if cfg.dynamic then .error "FrameConfig: a dynamic area is not supported on AArch64 yet"
-  else if cfg.alloca then .error "FrameConfig: alloca is not supported on AArch64 yet"
+  if cfg.dynamic && cfg.stackProtector then
+    .error "FrameConfig: a stack protector with a dynamic area is not supported on AArch64 yet"
   else cfg.checkLayout
 
 /-- `check` passes. -/
@@ -1557,6 +1562,16 @@ theorem bodyTrack_spec :
     · simp only [hpr, Bool.false_eq_true, ↓reduceIte]
       simp [Step.run, Step.apply, Track.entry]
 
+/-- **When there is a frame pointer**: requested, or forced by over-aligned slots or a dynamic
+area. -/
+theorem fp_spec : cfg.fp = true ↔
+    cfg.framePointer = true ∨ cfg.overAligned = true ∨ cfg.dynamic = true ∨ loopMin ≤ cfg.A_b := by
+  simp [fp, Bool.or_eq_true, or_assoc]
+
+/-- **A dynamic area forces a frame pointer.** -/
+theorem dynamic_fp (h : cfg.dynamic = true) : cfg.fp = true :=
+  cfg.fp_spec.2 (.inr (.inr (.inl h)))
+
 theorem dwarfFp_ne : ¬dwarfFp = dwarfSp := by decide
 
 theorem epilogue_run : Step.run cfg.epilogue cfg.bodyTrack = .entry := by
@@ -1575,13 +1590,16 @@ theorem epilogue_run : Step.run cfg.epilogue cfg.bodyTrack = .entry := by
   · dsimp only
     split <;> simp [Step.run, Step.apply, Track.entry]
   · dsimp only
-    split
-    · rw [Step.run_append, Step.run_up_fp]
-      simp only [Step.run_cons, Step.run_nil, Step.apply, Track.entry, List.sum_reverse, hA]
-      congr 2 <;> omega
-    · rw [Step.run_append, Step.run_up_sp]
-      simp only [Step.run_cons, Step.run_nil, Step.apply, Track.entry, List.sum_reverse, hA]
-      congr 2 <;> omega
+    cases hd : cfg.dynamic
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      split
+      · rw [Step.run_append, Step.run_up_fp]
+        simp only [Step.run_cons, Step.run_nil, Step.apply, Track.entry, List.sum_reverse, hA]
+        congr 2 <;> omega
+      · rw [Step.run_append, Step.run_up_sp]
+        simp only [Step.run_cons, Step.run_nil, Step.apply, Track.entry, List.sum_reverse, hA]
+        congr 2 <;> omega
+    · simp [cfg.dynamic_fp hd, Step.run, Step.apply, Track.entry]
   · simp [Step.run, Step.apply, Track.entry]
 
 /-- Every step of the epilogue fits: no upward move passes `E`, and `add sp, x29, #0` runs while
@@ -1601,13 +1619,17 @@ theorem epilogue_fits : Step.RunFits cfg.epilogue cfg.bodyTrack := by
     · exact ⟨show cfg.P ≤ cfg.N - cfg.A_b by omega, trivial⟩
   · exact ⟨Nat.le_refl _, trivial⟩
   · dsimp only
-    split
-    · rw [Step.runFits_append, Step.run_up_fp, List.sum_reverse, hA]
-      exact ⟨Step.runFits_up_fp _ _ _ (by rw [List.sum_reverse, hA]; omega),
-        show cfg.P ≤ cfg.N - cfg.A_b by omega, trivial⟩
-    · rw [Step.runFits_append, Step.run_up_sp, List.sum_reverse, hA]
-      exact ⟨Step.runFits_up_sp _ _ (by rw [List.sum_reverse, hA]; omega),
-        show cfg.P ≤ cfg.N - cfg.A_b by omega, trivial⟩
+    cases hd : cfg.dynamic
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      split
+      · rw [Step.runFits_append, Step.run_up_fp, List.sum_reverse, hA]
+        exact ⟨Step.runFits_up_fp _ _ _ (by rw [List.sum_reverse, hA]; omega),
+          show cfg.P ≤ cfg.N - cfg.A_b by omega, trivial⟩
+      · rw [Step.runFits_append, Step.run_up_sp, List.sum_reverse, hA]
+        exact ⟨Step.runFits_up_sp _ _ (by rw [List.sum_reverse, hA]; omega),
+          show cfg.P ≤ cfg.N - cfg.A_b by omega, trivial⟩
+    · simp only [cfg.dynamic_fp hd, ↓reduceIte]
+      exact ⟨rfl, Nat.le_refl _, trivial⟩
   · exact ⟨rfl, Nat.le_refl _, trivial⟩
 
 /-- **The epilogue undoes the prologue, exactly**: from the body's state, every step fits (no
@@ -1668,6 +1690,7 @@ theorem push_imm_ok :
   unfold prologue prologueOf epilogue epilogueOf at hn
   cases hsh : cfg.shape <;> rw [hsh] at hn <;> dsimp only at hn <;>
     (try replace hn := hn.imp_left (hite _ _ _ _)) <;>
+    (try replace hn := hn.imp_right (hite _ _ _ _)) <;>
     simp only [List.mem_append, List.mem_cons, List.mem_map, List.mem_reverse, hd, hpd, hh,
       List.mem_ite_nil_left, List.mem_ite_nil_right, List.not_mem_nil, reduceCtorEq,
       Step.pushRecord.injEq, Step.popRecord.injEq, and_false, exists_false, or_false,
@@ -1755,23 +1778,24 @@ theorem areas_disjoint {E : Nat} (hN : cfg.N ≤ E) :
 
 /-! ### The check -/
 
-/-- **The check**: a valid configuration has no dynamic area and no `alloca`, slot alignments up
-to a page, at most 8 named general-purpose argument registers, named stack arguments of a
-multiple of 8 bytes, and a frame below 2 GiB with its realignment gap; and every such
-configuration is valid, with a stack protector or without. -/
-theorem check_static :
+/-- **The check**: a valid configuration has no stack protector with a dynamic area, slot
+alignments up to a page, at most 8 named general-purpose argument registers, named stack
+arguments of a multiple of 8 bytes, no dynamic area with over-aligned slots, `alloca` only with a
+dynamic area, and a frame below 2 GiB with its realignment gap; and every such configuration is
+valid. -/
+theorem check_spec :
     cfg.valid = true ↔
-      (cfg.dynamic = false ∧ cfg.alloca = false ∧
+      (¬(cfg.dynamic = true ∧ cfg.stackProtector = true) ∧
         cfg.maxLog2Align ≤ 12 ∧ cfg.ngrn ≤ 8 ∧ cfg.namedStack % 8 = 0 ∧
+        ¬(cfg.dynamic = true ∧ cfg.overAligned = true) ∧ (cfg.alloca = true → cfg.dynamic = true) ∧
         cfg.N + cfg.realignMax < 2 ^ 31) := by
   unfold valid check checkLayout
-  by_cases h1 : cfg.dynamic <;> simp only [h1, ↓reduceIte, Bool.false_eq_true, true_and,
-    false_and, reduceCtorEq, Bool.false_and, Bool.not_false, Bool.and_true] <;>
-  by_cases h2 : cfg.alloca <;> simp only [h2, ↓reduceIte, Bool.false_eq_true, true_and,
-    false_and, reduceCtorEq] <;>
+  by_cases h0 : cfg.stackProtector <;>
   by_cases h4 : cfg.maxLog2Align > 12 <;> by_cases h5 : cfg.ngrn > 8 <;>
     by_cases h6 : cfg.namedStack % 8 ≠ 0 <;>
-    by_cases h7 : cfg.N + cfg.realignMax < 2 ^ 31 <;> simp [h4, h5, h6, h7] <;> omega
+    by_cases h1 : cfg.dynamic <;> by_cases h2 : cfg.overAligned <;> by_cases h3 : cfg.alloca <;>
+    by_cases h7 : cfg.N + cfg.realignMax < 2 ^ 31 <;> simp [h0, h1, h2, h3, h4, h5, h6, h7] <;>
+    omega
 
 /-- **The layout's check**: `checkLayout` passes exactly when slot alignments are at most a page,
 there are at most 8 named general-purpose argument registers, the named stack arguments take a
@@ -1789,24 +1813,24 @@ theorem checkLayout_spec :
     by_cases h7 : cfg.N + cfg.realignMax < 2 ^ 31 <;> simp [h1, h2, h3, h4, h5, h6, h7] <;> omega
 
 /-- **A valid configuration passes the layout's check** (`check` is `checkLayout` behind the
-refusals of the features whose code is not there yet). -/
+refusal of a protected dynamic frame). -/
 theorem valid_layoutValid (h : cfg.valid = true) : cfg.layoutValid = true := by
   unfold valid at h; unfold layoutValid
   cases hc : cfg.checkLayout with
   | ok => rfl
   | error e =>
     revert h; unfold check; rw [hc]
-    by_cases h1 : cfg.dynamic <;> by_cases h2 : cfg.alloca <;> simp [h1, h2]
+    by_cases h1 : cfg.dynamic <;> by_cases h2 : cfg.stackProtector <;> simp [h1, h2]
 
 /-- **A valid frame fits the bounds every adjustment needs**: `N < 2^31`, so every `alloc` and
 `dealloc` is encodable (`Adjust.alloc_encodable`). -/
 theorem valid_N (h : cfg.valid = true) : cfg.N < 2 ^ 31 := by
-  have := (cfg.check_static.1 h).2.2.2.2.2; omega
+  have := (cfg.check_spec.1 h).2.2.2.2.2.2; omega
 
 /-- A valid configuration's named stack arguments take a multiple of 8 bytes, so `va_start`'s
 `__stack` is on an 8-byte stack-argument boundary. -/
 theorem valid_namedStack (h : cfg.valid = true) : cfg.namedStack % 8 = 0 :=
-  (cfg.check_static.1 h).2.2.2.2.1
+  (cfg.check_spec.1 h).2.2.2.1
 
 
 /-- The mask of `and sp, x16, #-2^k`: 64 − `k` ones, then `k` zeros. -/
@@ -1845,8 +1869,8 @@ theorem realign_step (h : cfg.shape = .realigned)
     simp only [realign, FrameDesc.overAligned, decide_eq_true_eq] at hre; omega
   refine ⟨by simp [prologue, prologueOf, h, hp], Adjust.fromSp_ne_none _,
     Adjust.fromSp_pieces_sum _, Adjust.fromSp_encodable, h5,
-    fun hv => (cfg.check_static.1 hv).2.2.1,
-    fun hv => realignMask_encodable h5 (cfg.check_static.1 hv).2.2.1⟩
+    fun hv => (cfg.check_spec.1 hv).2.1,
+    fun hv => realignMask_encodable h5 (cfg.check_spec.1 hv).2.1⟩
 
 /-- **The probed realignment's steps**: with `realignProbed`, the record's push and
 `add x29, sp, #0`, the probed descent by `A_b`, then `x16 := sp` (`Adjust.fromSp 0`, `mov x16,
@@ -1936,7 +1960,7 @@ def geometry (cfg : FrameConfig) : Geometry :=
   let align := 2 ^ k
   let recordFromE := if record then some (if shape = .onePush then N else P) else none
   let pro := prologueOf shape fp P N A_b k (P - (if record then 16 else 0) - Sv - G)
-  let epi := epilogueOf shape P N A_b
+  let epi := epilogueOf shape cfg.dynamic P N A_b
   let body := Step.run pro .entry
   { shape := shape
     N := N
@@ -2085,19 +2109,9 @@ theorem onePush_record_below_slots (h : cfg.shape = .onePush) (i : Nat) :
 
 /-! ### The derived flags, the canary and the outgoing area's room (milestone 21)
 
-The layout of protected and dynamic frames (step 21.2). `check` still refuses the dynamic
-area and `alloca`, whose code comes in step 21.5a, and accepts the stack protector (step 21.7);
-these theorems hold for every configuration (or every one that passes `checkLayout`). -/
-
-/-- **When there is a frame pointer**: requested, or forced by over-aligned slots or a dynamic
-area. -/
-theorem fp_spec : cfg.fp = true ↔
-    cfg.framePointer = true ∨ cfg.overAligned = true ∨ cfg.dynamic = true ∨ loopMin ≤ cfg.A_b := by
-  simp [fp, Bool.or_eq_true, or_assoc]
-
-/-- **A dynamic area forces a frame pointer.** -/
-theorem dynamic_fp (h : cfg.dynamic = true) : cfg.fp = true :=
-  cfg.fp_spec.2 (.inr (.inr (.inl h)))
+The layout of protected and dynamic frames (step 21.2). `check` accepts the dynamic area and
+`alloca` (step 21.5a) and the stack protector (step 21.7), but not both a protector and a dynamic
+area; these theorems hold for every configuration (or every one that passes `checkLayout`). -/
 
 /-- **A body area of 64 KiB or more forces a frame pointer** (Q7 a), so the prologue's probe
 loop runs with the CFA on `x29`. -/

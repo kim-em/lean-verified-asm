@@ -1406,7 +1406,7 @@ private theorem realignProbe_pgsteps {c : CheckedFrameConfig} (hsh : c.cfg.shape
   have hlt := t.regs.SP.toBitVec.isLt
   have hN : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by omega
   have hk : c.cfg.maxLog2Align < 64 := by
-    have := (c.cfg.check_static.1 c.valid).2.2.1; omega
+    have := (c.cfg.check_spec.1 c.valid).2.1; omega
   obtain ⟨hbody, hbase, hrecE, -, -, -⟩ :=
     (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.2.2.2 hsh
   simp only [geometry_recordFromE, geometry_P, geometry_bodyFromE, geometry_N] at hbody hrecE
