@@ -272,25 +272,33 @@ def EntersValidCalleePD (X : Executable) (F : BitVec 64) (ValidEntry : Int64 →
           SpAligned u.data)
         (ReturnsFrom t' C) t'
 
+/-- **`sp` within the reservation**: from the body's `B` down to `B − e`, the most the caller
+grants (`FrameInvD`'s `B − e ≤ C` at every live block's bottom `C`). Every state of a dynamic
+body's own code has it, the descents' intermediate states among them (`BodyInvD`). -/
+def InReserve (cfg : FrameConfig) (e : Nat) (t s : MachineData) : Prop :=
+  let B := (geometry cfg).bodySp t.regs.SP.toBitVec
+  B.toNat - e ≤ s.regs.SP.toBitVec.toNat ∧ s.regs.SP.toBitVec.toNat ≤ B.toNat
+
 /-- **The body's invariant at a state of a dynamic frame's activation**: `BodyInv`, asked at
-the body-row code's states with `x29` this activation's frame pointer (`dynFp`), whatever `sp`
-the dynamic area left, and with a call there entering a valid callee at its own `sp`. -/
-def BodyInvD (cfg : FrameConfig) (ra : Int64) (t : MachineData) (X : Executable)
+the body-row code's states with `x29` this activation's frame pointer (`dynFp`), with `sp`
+within the reservation `e` (`InReserve`: wherever the dynamic area left it, and at every step
+of an allocation's descent), and with a call there entering a valid callee at its own `sp`. -/
+def BodyInvD (cfg : FrameConfig) (e : Nat) (ra : Int64) (t : MachineData) (X : Executable)
     (InBody : Int64 → Prop) (Own : MachineData → Int64 → MachineState → Prop)
     (ValidEntry : Int64 → Prop) (Targets : Int64 → Int64 → Prop) (st : MachineState) : Prop :=
   let F := dynFp cfg t.regs.SP.toBitVec
   InBody st.pc → st.data.regs.X29.toBitVec = F →
-    UnwindOk cfg ra t st.data ∧
+    UnwindOk cfg ra t st.data ∧ InReserve cfg e t st.data ∧
       (CallAt X st → EntersValidCalleeD X F ValidEntry (UnwindCells cfg ra t) (Own st.data) st) ∧
       (BrAt X st → alignedStep X st fun t' => Targets st.pc t'.pc)
 
 /-- `BodyInvD` at trace level. -/
-def BodyInvPD (cfg : FrameConfig) (ra : Int64) (t : MachineData) (X : Executable)
+def BodyInvPD (cfg : FrameConfig) (e : Nat) (ra : Int64) (t : MachineData) (X : Executable)
     (InBody : Int64 → Prop) (Own : MachineData → Int64 → MachineState → Prop)
     (ValidEntry : Int64 → Prop) (Targets : Int64 → Int64 → Prop) (st : MachineState) : Prop :=
   let F := dynFp cfg t.regs.SP.toBitVec
   InBody st.pc → st.data.regs.X29.toBitVec = F →
-    UnwindOk cfg ra t st.data ∧
+    UnwindOk cfg ra t st.data ∧ InReserve cfg e t st.data ∧
       (CallAt X st → EntersValidCalleePD X F ValidEntry (UnwindCells cfg ra t) (Own st.data) st) ∧
       (BrAt X st → alignedStep X st fun t' => Targets st.pc t'.pc)
 

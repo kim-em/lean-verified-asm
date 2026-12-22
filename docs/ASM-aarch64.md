@@ -3599,7 +3599,7 @@ milestone 21's later steps, and the saves of `d8`–`d15` milestone 18's.
 | `AArch64Asm.Frame.Proof.Dynamic`, `Proof.DynFrame`, `Proof.DynCall` | the blocks' contracts, and `FrameInvD` across the start, each dynamic-area part, a call and an exit |
 | `AArch64Asm.Frame.DynFunction` | the function's contracts of a dynamic frame: `FunctionContractD`, `FunctionContractPD`, with the body's traps (`DynTrapAt`) as a terminal outcome (see "Dynamic frames") |
 | `AArch64Asm.Frame.Proof.DynFunction`, `Proof.DynExample` | their proofs (`function_correct_dyn`, `functionP_correct_dyn`), `leave_dyn_spec`, the traps lifted, `bodyInvD_of_staysOut`, and a function with a dynamic frame through `function_correct_dyn` |
-| `AArch64Asm.Frame.Proof.DynStates`, `Proof.DynBody`, `Proof.DynScopeExample` | the body part by part: memory kept per opcode (`always_of_part`), the part and scope lemmas (`BodyFrame`, `body_scope`), and a function with two scopes through both contracts |
+| `AArch64Asm.Frame.Proof.DynStates`, `Proof.DynSteps`, `Proof.DynBody`, `Proof.DynScopeExample` | the body part by part: memory kept per opcode (`always_of_part_inv`), `sp` within the reservation at every state (`SpInv`, `DescK`), the part and scope lemmas (`BodyFrame`, `body_seg`, `body_scope`), and a function with two scopes through both contracts |
 
 ### The description and the geometry
 
@@ -4120,12 +4120,17 @@ the epilogue and its `ret` (`exitAt_of`).
 * **The body premise**, from every body start in `FrameInv` with the arguments (`FrameInv.toD`
   gives `FrameInvD` with no live block): every run stops at the first exit, in
   `FrameInvD … R'` with `Q`, or at a **trap of the body** (`DynTrapAt`: the `brk` of an
-  allocation's check or of a release), with the prover's `Tr`; with `BodyInvD` (`BodyInvPD`)
-  at every state. The no-wrap premise is the body prover's: an exit is reached only through
+  allocation's check or of a release), with the prover's `Tr t i` for the trap at body index
+  `i`; with `BodyInvD` (`BodyInvPD`) at every state, which asks, at the body-row code with
+  `x29 = F`, for the unwind state, for `sp` within the reservation (`InReserve`:
+  `B − e ≤ sp ≤ B`, at every step of a descent too), and for a call to enter a valid callee
+  that stays out of the body-row code with `x29 = F` until it returns. A recursive
+  activation's prologue and epilogue have `x29 = F` too, but they are not body-row code. The
+  no-wrap premise is the body prover's: an exit is reached only through
   allocations whose `FrameInvD.dynAlloc` conditions hold, the new `sp` within the reservation
   the caller grants among them.
 * **The conclusion**: from `AAPCS64.Call`, the run returns to `ra` with `AAPCS64.Ret` and `Q`,
-  or stops at a trap with `Tr`. At trace level, the guarantee stops at the first return or
+  or stops at a trap with `Tr t i`. At trace level, the guarantee stops at the first return or
   trap, with `FnSegInvD` (`FnSegInv` with the epilogue entered from `FrameInvD`) at every state,
   under `ReturnsOnceD` (`ReturnsOnce` with exits in `FrameInvD`; `ReturnsOnceD.of_frame`). It
   has no trace decomposition: its consumer, the frame states of `AArch64Asm.Frame.States`, is
@@ -4157,15 +4162,26 @@ executable, as its `FragmentSpec` or trap theorem gives it, to a run of the unit
 invariant at every state: a step from outside the part changes nothing there, so the descent
 loop and the trap path are covered with no description of their states. Per-state lemmas like
 `enter_states` would restate each run lemma's case analysis for every part; the per-opcode facts
-serve any part whose code keeps memory. They give no registers mid-run, which `BodyInvD` does
-not ask for.
+serve any part whose code keeps memory.
 
-`BodyFrame` is what the part lemmas ask of the invariant and the stop; `BodyFrame.D` and
-`BodyFrame.PD` (for a return address out of the function's code) meet it for the two contracts.
+`sp` is the one register `BodyInvD` asks for mid-run (`InReserve`). `always_of_part_inv` carries
+a step invariant `J` of the part's own executable alongside (`AArch64Asm.Frame.Proof.DynSteps`):
+for a part that keeps `sp` (`SpShape`: all of a mark, the checks and result of an allocation, a
+release but its final `mov sp, x16`) `sp` is as at the start (`SpInv`, `step1_spInv`); for an
+allocation's descent, a table of facts by index (`DescK`, kept by `step1_descK`) gives
+`T ≤ sp ≤ C` at each instruction. An allocation is run as three pieces (`body_seg`, a piece of a
+part, at its offset): the checks to `x16 = T`, the descent to `sp = T`, the result; its end is
+`FrameInvD.dynAlloc_end`, the conclusion `FrameInvD.dynAlloc` draws from the whole fragment's
+run.
+
+`BodyFrame` is what the part lemmas ask of the invariant and the stop, within the reservation;
+`BodyFrame.D` and `BodyFrame.PD` meet it for the two contracts (a return of the activation has
+`sp = E`, above the reservation, so it is not a stop there, whatever the return address).
 Each lemma runs a part from its place in the body and continues from its end, so a body composes
 by nesting them:
-* `body_part` (any memory-keeping, label-closed, resolver-free part), `body_fragment` and
-  `body_trapRun`;
+* `body_seg` (a memory-keeping, label-closed, resolver-free piece of a part, with a step
+  invariant bounding `sp`), `body_part` (a whole part that keeps `sp`), `body_fragment` and
+  `body_trapRun`; `body_allocRun` and `body_allocTrap` (an allocation, piece by piece);
 * `body_dynAlloc`, `body_alloca`, `body_mark`, `body_release`, from `FrameInvD` to `FrameInvD`,
   and `body_dynAlloc_trap`, `body_alloca_trap`, `body_release_trap`, stopping at the `brk`;
 * `body_scope` (`mark i; dynAlloc; release i`, back in the scope's starting frame) and
@@ -4178,8 +4194,14 @@ Calls go through `bodyInvD_of_staysOut`.
 dynAlloc x0; release 0`. `exs_body` discharges the body premise of both contracts;
 `exs_correct` (through `function_correct_dyn`): every run returns with `AAPCS64.Ret` and `x0` as
 on entry, or stops at a trap of the body; `exs_returns` (when `x0` fits the reservation) and
-`exs_traps` (when it is above the body's `sp`) pick the outcome; `exs_correctP` (through
-`functionP_correct_dyn`): `FnSegInvD` at every state, with `BodyInvPD` throughout both scopes.
+`exs_traps` (when it is above the body's `sp`: at the second allocation's `brk`, body index 40,
+`exs_trapAt`, with `sp = B` and `x0` as on entry) pick the outcome; `exs_correctP` (through
+`functionP_correct_dyn`, for a return address out of the prologue and the epilogue's tail):
+`FnSegInvD` at every state, with `BodyInvPD` throughout both scopes.
+
+Not yet: a recursive call's run at trace level. The contracts allow it (the own states are the
+body-row code's, and `BodyFrame.PD` tells the body's states from the return by `sp`), but no
+example discharges a call's `CalleeContractD` from the function's own contract.
 
 Not yet: the protector's dynamic form (`function_correct_dyn_sp`, with step 21.7's).
 

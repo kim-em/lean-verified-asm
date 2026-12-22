@@ -27,9 +27,12 @@ its allocation's `brk` when `x0` is above the body's `sp`.
 * `exs_correct` (`function_correct_dyn`): every aligned run returns to `ra` with
   `AAPCS64.Ret` and `x0` as on entry, or stops at a trap of the body;
 * `exs_returns` and `exs_traps`: when `x0` fits, the run returns; when it is above `sp`, it
-  traps;
-* `exs_correctP` (`functionP_correct_dyn`): for a return address out of the function's code,
-  `FnSegInvD` at every state of the run, `BodyInvPD` in the body throughout both scopes.
+  traps, at the second allocation's `brk` (body index 40, `exs_trapAt`) with `sp` the body's
+  `B` and `x0` as on entry;
+* `exs_correctP` (`functionP_correct_dyn`): for a return address out of the prologue and the
+  epilogue's tail (anywhere in the body will do, as for a recursive call's), `FnSegInvD` at every
+  state of the run, `BodyInvPD` in the body throughout both scopes, with `sp` within the
+  reservation at every state of the descents.
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -166,11 +169,21 @@ theorem exs_exits : exits exsCfg exsParts = [63] := rfl
 def exsQ (e : Nat) (t s : MachineData) : Prop :=
   s.regs.X0 = t.regs.X0 ∧ t.regs.X0.toBitVec.toNat + 16 ≤ e
 
-/-- What a trap shows: the second block's size `x0` is above the body's `sp`, and `sp` is
-aligned. -/
-def exsTr (t s : MachineData) : Prop :=
-  ((geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec).toNat < t.regs.X0.toBitVec.toNat ∧
-    SpAligned s
+/-- **The body's one trap that a run reaches**: the second allocation's `brk`, at body index
+`|bodyProg (exsScope1 ++ [mark 0])| + dynTrapIdx (.reg .X0) 0 = 40`. -/
+theorem exs_trapAt : DynTrapAt exsCfg exsParts 40 := by
+  have h := DynTrapAt.of_dynAlloc (c := exsCfg) (pre := exsScope1 ++ [FnPart.mark 0 exsMark])
+    (post := [FnPart.release 0 ".Ls" exsR2]) exs_a2
+  exact h
+
+/-- What a trap shows: it is the second allocation's `brk` (index 40), the second block's size
+`x0` (as on entry) is above the body's `sp` `B`, and `sp` is still `B` (so aligned): the first
+scope gave its block back and the failed check moved nothing. -/
+def exsTr (t : MachineData) (i : Nat) (s : MachineData) : Prop :=
+  i = 40 ∧
+    ((geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec).toNat < t.regs.X0.toBitVec.toNat ∧
+    s.regs.SP.toBitVec = (geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec ∧
+    s.regs.X0 = t.regs.X0 ∧ SpAligned s
 
 /-- `FunctionContractD`'s final states of the body, for this function. -/
 def exsPost (before fl after : Code) [Layout (before ++ (fl ++ after))] (e : Nat)
@@ -180,8 +193,8 @@ def exsPost (before fl after : Code) [Layout (before ++ (fl ++ after))] (e : Nat
         (before.length + (enter exsCfg).prog.length + j)) st ∧
     (∃ L Out gh, FrameInvD exsCfg.cfg e L Out R ra gh t st.data) ∧ exsQ e t st.data ∧
     SpAligned st.data) ∨
-  ((∃ i, DynTrapAt exsCfg exsParts i ∧ st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
-      (before.length + (enter exsCfg).prog.length + i)) ∧ exsTr t st.data)
+  (∃ i, DynTrapAt exsCfg exsParts i ∧ st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
+      (before.length + (enter exsCfg).prog.length + i) ∧ exsTr t i st.data)
 
 /-- **The body, from the prologue's end, with any invariant and stop that `BodyFrame` allows**:
 the first scope (16 bytes) runs to its end, back in the body's starting frame; the second
@@ -190,7 +203,7 @@ stops at its allocation's `brk` when `x0` is above `sp`. -/
 theorem exs_body {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
     {Rs : SymbolResolver} {e : Nat} {R : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     {I stop : MachineState → Prop}
-    (hB : BodyFrame exsCfg exsParts before fl after Rs ra t I stop)
+    (hB : BodyFrame exsCfg exsParts before fl after Rs e ra t I stop)
     (hlink : LinkedAs (fnProg exsCfg "exs_fn" exsParts) fl) (he : 16 ≤ e)
     (hx : t.regs.X0.toBitVec.toNat + 16 ≤ e ∨
       ((geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec).toNat < t.regs.X0.toBitVec.toNat)
@@ -268,7 +281,7 @@ theorem exs_body {before fl after : Code} [WellFormedLayout (before ++ (fl ++ af
       exsMark.prog.length + exsA2.prog.length + exsR2.prog.length = before.length +
         (enter exsCfg).prog.length + 63 by rw [hl1, hlm, hla2, hlr2]]
     have h63 : 63 ∈ exits exsCfg exsParts := by rw [exs_exits]; simp
-    refine body_exit hB exs_dynamic hlink h63 hF6.unwindCells hF6.sp_aligned
+    refine body_exit hB exs_dynamic hlink h63 hF6.unwindCells hF6.sp_aligned hF6.inReserve
       (Or.inl ⟨⟨⟨63, h63, rfl⟩, hF6.x29_dynFp⟩, ⟨_, _, _, hF6⟩, ⟨?_, hfit⟩, hF6.sp_aligned⟩)
     show u6.regs.getXReg .X0 = t.regs.X0
     rw [hr6 .X0 (by decide) (by decide) (by decide), hr3 .X0 (by decide) (by decide) (by decide)]
@@ -279,17 +292,17 @@ theorem exs_body {before fl after : Code} [WellFormedLayout (before ++ (fl ++ af
     · have h1 := h.1
       simp only [DynSize.value, hx0, dynSp_nil] at h1
       omega
-    intro u _ hsp
-    refine Or.inr ⟨⟨(bodyProg exsCfg (exsScope1 ++ [.mark 0 exsMark])).length +
-      dynTrapIdx (.reg .X0) exsCfg.cfg.outPad, ?_, ?_⟩, hbig, ?_⟩
-    rotate_left 2
-    · show u.regs.SP.toBitVec.toNat % 16 = 0
-      rw [hsp]; exact hF3.sp_aligned
-    · exact DynTrapAt.of_dynAlloc (pre := exsScope1 ++ [.mark 0 exsMark])
-        (post := [.release 0 ".Ls" exsR2]) exs_a2
-    · rw [bodyProg_snoc_length]
-      exact congrArg (before ++ (fl ++ after)).toExecutable.addrOf
-        (by simp only [partCode, FnPart.frag]; omega)
+    intro u hu hsp
+    refine Or.inr ⟨40, exs_trapAt, ?_, rfl, hbig, ?_, ?_⟩
+    · exact congrArg (before ++ (fl ++ after)).toExecutable.addrOf (by rw [hl1, hlm]; rfl)
+    · show u.regs.SP.toBitVec = _
+      rw [hsp]; exact hF3.2.2.2.1
+    · refine ⟨?_, ?_⟩
+      · show u.regs.getXReg .X0 = t.regs.X0
+        rw [hu .X0 (by decide) (by decide), hr3 .X0 (by decide) (by decide) (by decide)]
+        exact hargs.1
+      · show u.regs.SP.toBitVec.toNat % 16 = 0
+        rw [hsp]; exact hF3.sp_aligned
 
 /-! ## The function's contracts -/
 
@@ -301,8 +314,9 @@ theorem exsQ_keep (e : Nat) (t s s' : MachineData) (hag : Clobbers.AgreeOn { xre
 in every unit `before ++ (fnProg exsCfg "exs_fn" exsParts ++ after)`, at every layout and
 against every resolver, from `AAPCS64.Call` with room for the frame and a reservation `e` of 16
 bytes at least, when `x0` fits the reservation or is above the body's `sp`, every aligned run
-returns to `ra` with `AAPCS64.Ret` and `x0` as on entry (`exsQ`), or stops at a trap of the body
-with `x0` above the body's `sp` (`exsTr`). -/
+returns to `ra` with `AAPCS64.Ret` and `x0` as on entry (`exsQ`), or stops at a trap of the body:
+the second allocation's `brk`, with `x0` above the body's `sp`, `sp` there and `x0` kept
+(`exsTr`). -/
 theorem exs_correct (before after : Code)
     [WellFormedLayout (before ++ (fnProg exsCfg "exs_fn" exsParts ++ after))] (Rs : SymbolResolver)
     (e : Nat) (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
@@ -315,9 +329,9 @@ theorem exs_correct (before after : Code)
     Eventually (alignedStep (Executable.withResolver W.toExecutable Rs))
       (fun st => (st.pc = ra ∧ SpAligned st.data ∧
           AAPCS64.Ret (stackNeed exsCfg.cfg e t) R ra t st.data ∧ exsQ e t st.data) ∨
-        ((∃ i, DynTrapAt exsCfg exsParts i ∧
-          st.pc = W.toExecutable.addrOf (before.length + (enter exsCfg).prog.length + i)) ∧
-          exsTr t st.data))
+        ∃ i, DynTrapAt exsCfg exsParts i ∧
+          st.pc = W.toExecutable.addrOf (before.length + (enter exsCfg).prog.length + i) ∧
+          exsTr t i st.data)
       ⟨t, W.toExecutable.addrOf before.length⟩ :=
   function_correct_dyn exsCfg exsParts before (fnProg exsCfg "exs_fn" exsParts) after Rs e R R ra
     (exsQ e) exsTr { xregs := [.X0] } t "exs_fn" (fun _ => False) exs_dynamic rfl exs_function
@@ -347,11 +361,13 @@ theorem exs_returns (before after : Code)
         AAPCS64.Ret (stackNeed exsCfg.cfg e t) R ra t st.data ∧ st.data.regs.X0 = t.regs.X0)
       ⟨t, W.toExecutable.addrOf before.length⟩ :=
   eventually_weaken _ _ _ _ (fun _ h => h.elim (fun h => ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩)
-      fun h => absurd h.2.1 (by have := exs_bodySp hroom; omega))
+      fun ⟨_, _, _, _, h, _⟩ => absurd h (by have := exs_bodySp hroom; omega))
     (exs_correct before after Rs e R ra t hroom (by omega) (.inl hfit) hcall)
 
 /-- **When `x0` is above the body's `sp`, the function traps**: every run stops at the second
-allocation's `brk`, a trap of the body. -/
+allocation's `brk` (body index 40, the unit's `before.length + 44`), with `sp` the body's `B`
+(unchanged by the failed check, and the first scope's block given back) and `x0` as on
+entry. -/
 theorem exs_traps (before after : Code)
     [WellFormedLayout (before ++ (fnProg exsCfg "exs_fn" exsParts ++ after))] (Rs : SymbolResolver)
     (e : Nat) (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
@@ -361,20 +377,28 @@ theorem exs_traps (before after : Code)
     (hcall : AAPCS64.Call (stackNeed exsCfg.cfg e t) R ra t) :
     let W := before ++ (fnProg exsCfg "exs_fn" exsParts ++ after)
     Eventually (alignedStep (Executable.withResolver W.toExecutable Rs))
-      (fun st => ∃ i, DynTrapAt exsCfg exsParts i ∧
-        st.pc = W.toExecutable.addrOf (before.length + (enter exsCfg).prog.length + i))
+      (fun st => st.pc = W.toExecutable.addrOf (before.length + (enter exsCfg).prog.length + 40) ∧
+        W[before.length + (enter exsCfg).prog.length + 40]? = some trapInstr ∧
+        st.data.regs.SP.toBitVec = (geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec ∧
+        st.data.regs.X0 = t.regs.X0)
       ⟨t, W.toExecutable.addrOf before.length⟩ :=
   eventually_weaken _ _ _ _ (fun _ h => h.elim
-      (fun h => absurd h.2.2.2.2 (by have := exs_bodySp hroom; omega)) fun h => h.1)
+      (fun h => absurd h.2.2.2.2 (by have := exs_bodySp hroom; omega))
+      fun ⟨_, _, hpc, hi, _, hsp, hx0, _⟩ => by
+        subst hi
+        exact ⟨hpc, DynTrapAt.brk_at (LinkedAs.refl _) exs_trapAt, hsp, hx0⟩)
     (exs_correct before after Rs e R ra t hroom he (.inr hbig) hcall)
 
 theorem exs_length : (fnProg exsCfg "exs_fn" exsParts).length = 70 := by decide +kernel
 
 /-- **The function, at trace level** (`functionP_correct_dyn`, its body premise met by
-`exs_body`): for a return address out of the function's code, every aligned run's every state,
-up to the return or a trap, has `FnSegInvD` (the prologue's and epilogue's states, and
-`BodyInvPD` in the body: the unwind cells hold throughout both scopes, the allocations'
-descent loops and the trap path included), and it ends as `exs_correct` says. -/
+`exs_body`): for a return address out of the prologue (`n < 4`) and past the epilogue's first
+instruction (`68 ≤ n < 70`; the body's addresses are allowed, as a recursive call's return
+would be: the body's states are told from the return by `sp`, `BodyFrame.PD`), every aligned
+run's every state, up to the return or a trap, has `FnSegInvD` (the prologue's and epilogue's
+states, and `BodyInvPD` in the body: the unwind cells hold and `sp` is within the reservation
+throughout both scopes, the allocations' descent loops and the trap path included), and it ends
+as `exs_correct` says. -/
 theorem exs_correctP (before after : Code)
     [WellFormedLayout (before ++ (fnProg exsCfg "exs_fn" exsParts ++ after))] (Rs : SymbolResolver)
     (e : Nat) (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
@@ -382,9 +406,9 @@ theorem exs_correctP (before after : Code)
     (he : 16 ≤ e)
     (hx : t.regs.X0.toBitVec.toNat + 16 ≤ e ∨
       ((geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec).toNat < t.regs.X0.toBitVec.toNat)
-    (hra : ∀ j < (fnProg exsCfg "exs_fn" exsParts).length,
+    (hra : ∀ n < 70, (n < 4 ∨ 68 ≤ n) →
       ra ≠ (before ++ (fnProg exsCfg "exs_fn" exsParts ++ after)).toExecutable.addrOf
-        (before.length + j))
+        (before.length + n))
     (hcall : AAPCS64.Call (stackNeed exsCfg.cfg e t) R ra t) :
     let W := before ++ (fnProg exsCfg "exs_fn" exsParts ++ after)
     let X := Executable.withResolver W.toExecutable Rs
@@ -392,8 +416,8 @@ theorem exs_correctP (before after : Code)
     let E := t.regs.SP.toBitVec
     let trapped : MachineState → Prop := fun st =>
       ∃ i, DynTrapAt exsCfg exsParts i ∧ st.pc = W.toExecutable.addrOf (base + i)
-    let I := BodyInvPD exsCfg.cfg ra t X (bodyCode exsCfg exsParts W before.length)
-      (OwnState (fnCode exsCfg exsParts W before.length) (cieCode exsCfg exsParts W before.length))
+    let I := BodyInvPD exsCfg.cfg e ra t X (bodyCode exsCfg exsParts W before.length)
+      (fun _ _ st => bodyCode exsCfg exsParts W before.length st.pc)
       (fun _ => False) (fun brPc pc => ∃ b ∈ dispatchBrs exsCfg exsParts,
         brPc = W.toExecutable.addrOf (base + b.1) ∧
           ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc)
@@ -401,27 +425,29 @@ theorem exs_correctP (before after : Code)
       (FnSegInvD exsCfg exsParts W before.length e R R ra (exsQ e) t I fun _ _ => True)
       (fun st => (Returned ra E st ∧ SpAligned st.data ∧
           AAPCS64.Ret (stackNeed exsCfg.cfg e t) R ra t st.data ∧ exsQ e t st.data) ∨
-        (trapped st ∧ exsTr t st.data))
+        ∃ i, DynTrapAt exsCfg exsParts i ∧ st.pc = W.toExecutable.addrOf (base + i) ∧
+          exsTr t i st.data)
       ⟨t, W.toExecutable.addrOf before.length⟩ := by
   have hfl := exs_length
   have hro := ReturnsOnceD.of_frame exsCfg exsParts Rs e R ra t hroom hcall (LinkedAs.refl _)
-    (by decide) (fun n hn => hra n (by rw [hfl]; exact Nat.lt_of_lt_of_le hn (by decide)))
+    (by decide) (fun n hn => hra n (Nat.lt_of_lt_of_le hn (by decide)) (.inl hn))
     (fun j hj n hn0 hn => by
       rw [exs_exits, List.mem_singleton] at hj
       subst hj
       have h4 : (enter exsCfg).prog.length = 4 := rfl
       have h2 : (leave exsCfg).prog.length = 2 := rfl
       rw [Nat.add_assoc, Nat.add_assoc]
-      exact hra _ (by omega))
+      exact hra _ (by omega) (.inr (by omega)))
   exact functionP_correct_dyn exsCfg exsParts before (fnProg exsCfg "exs_fn" exsParts) after Rs
     e R R ra (exsQ e) exsTr { xregs := [.X0] } t "exs_fn" (fun _ => False) (fun _ _ => True)
     exs_dynamic rfl exs_function (LinkedAs.refl _) (fun _ h => h.elim) (by decide)
     (exsQ_keep e t) hroom hro
-    (fun _ hinv hargs _ => (Always.toRaw (exs_body (BodyFrame.PD exs_dynamic hra)
+    (fun _ hinv hargs _ => (Always.toRaw (exs_body (BodyFrame.PD exs_dynamic (by decide)
+      (by simp only [geometry_N] at hroom ⊢; omega))
       (LinkedAs.refl _) he hx hinv hargs) fun st _ hp => by
-        rcases hp with ⟨hex, hF, hq, hsa⟩ | ⟨htr, hT⟩
+        rcases hp with ⟨hex, hF, hq, hsa⟩ | ⟨i, hi, hpc, hT⟩
         · exact ⟨.inl hex, hsa, .inl ⟨hex, hF, hq⟩⟩
-        · exact ⟨.inr (.inr htr), hT.2, .inr ⟨htr, hT⟩⟩).weaken
+        · exact ⟨.inr (.inr ⟨i, hi, hpc⟩), hT.2.2.2.2, .inr ⟨i, hi, hpc, hT⟩⟩).weaken
       (fun _ h => ⟨h.1, h.2, trivial⟩) fun _ _ h => h)
     hcall
 

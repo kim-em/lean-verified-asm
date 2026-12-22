@@ -27,11 +27,17 @@ and its `ret`).
 * **The terminal outcome** (`DynTrapAt`): the run may stop at the `brk` of a dynamic-area part
   (`dynAlloc_trap`: an allocation whose size or descent would wrap; `release_trap`: a release
   to a mark below `sp`). There no step exists (`Step.brk_stuck`), so the run ends; the body
-  premise says what holds there (`Tr`), and the conclusion passes it on.
+  premise says what holds there (`Tr t i`, for the trap at body index `i`: so a body prover
+  can say which `brk` it stopped at and with what state), and the conclusion passes it on.
 * **The no-wrap premise** is the body premise's: a body that reaches its exit has met every
   allocation's `FrameInvD.dynAlloc` conditions, among them that the new `sp` stays within the
   reservation the caller grants (`B − e ≤ T`). An allocation that would exceed it is not
   covered: the contracts say nothing of a body that cannot meet its premise.
+* **The own states are the body-row code's** (`bodyCode`, as `AArch64Asm.Frame.DynSpec`
+  says): a callee must not be there with `x29 = F` before it returns. A recursive activation's
+  prologue (before `add x29, sp, #0`) and epilogue (after `ldp x29, x30`) have `x29 = F` too,
+  but they are not body-row code, so a call of the function itself can meet the callee
+  contract; its body has its own, lower, `x29`.
 * **Protected dynamic frames** (`stackProtector = true`) are refused here, as by the static
   contracts; their contract, `function_correct_dyn_sp`, belongs with step 21.7's dynamic form.
 -/
@@ -75,16 +81,18 @@ def DynTrapAt (c : CheckedFrameConfig) (parts : List FnPart) (i : Nat) : Prop :=
   stops at the first state that is an exit of this activation (`atExitD`: an epilogue's entry
   with `x29 = F`, whatever `sp` the dynamic area left) or a trap of the body (`DynTrapAt`); an
   exit in `FrameInvD` with the rest of memory `R'`, whatever locals, outgoing area and ghost, with
-  `Q t` and aligned; a trap with the body prover's `Tr t`. At every state of the run, `BodyInvD`;
+  `Q t` and aligned; a trap at body index `i` with the body prover's `Tr t i`. At every state of
+  the run, `BodyInvD` (among it, `sp` within the reservation `e`: `InReserve`);
 * **the conclusion**: from `AAPCS64.Call`, an aligned run of the whole unit from the prologue
-  reaches `pc = ra` with `sp` aligned, `AAPCS64.Ret` and `Q`, or stops at a trap of the body with
-  `Tr`.
+  reaches `pc = ra` with `sp` aligned, `AAPCS64.Ret` and `Q`, or stops at a trap of the body at
+  index `i` with `Tr t i`.
 
 The other premises are `FunctionContract`'s. -/
 def FunctionContractD (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
   ∀ (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
-    (Q Tr : MachineData → MachineData → Prop) (d : Clobbers) (t : MachineData) (name : String)
+    (Q : MachineData → MachineData → Prop) (Tr : MachineData → Nat → MachineData → Prop)
+    (d : Clobbers) (t : MachineData) (name : String)
     (ValidEntry : Int64 → Prop),
     let W := before ++ (fl ++ after)
     let X := Executable.withResolver W.toExecutable Rs
@@ -94,13 +102,14 @@ def FunctionContractD (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     let atExit : MachineState → Prop := atExitD c.cfg t isExit
     let trapped : MachineState → Prop := fun st =>
       ∃ i, DynTrapAt c parts i ∧ st.pc = W.toExecutable.addrOf (base + i)
+    let trappedTr : MachineState → Prop := fun st =>
+      ∃ i, DynTrapAt c parts i ∧ st.pc = W.toExecutable.addrOf (base + i) ∧ Tr t i st.data
     let inBody : Int64 → Prop := bodyCode c parts W before.length
-    let own : MachineData → Int64 → MachineState → Prop :=
-      OwnState (fnCode c parts W before.length) (cieCode c parts W before.length)
+    let own : MachineData → Int64 → MachineState → Prop := fun _ _ st => inBody st.pc
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
-    let I := BodyInvD c.cfg ra t X inBody own ValidEntry targets
+    let I := BodyInvD c.cfg e ra t X inBody own ValidEntry targets
     c.cfg.dynamic = true →
     c.cfg.stackProtector = false →
     (∃ items, Frame.function c.cfg name parts = .ok items) →
@@ -114,13 +123,13 @@ def FunctionContractD (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
       Always I (gstepUntil alignedMachine SpAligned X (fun st => atExit st ∨ trapped st))
         (fun st => (atExit st ∧ (∃ L Out gh, FrameInvD c.cfg e L Out R' ra gh t st.data) ∧
             Q t st.data ∧ SpAligned st.data) ∨
-          (trapped st ∧ Tr t st.data))
+          trappedTr st)
         ⟨s, W.toExecutable.addrOf base⟩) →
     AAPCS64.Call (stackNeed c.cfg e t) R ra t →
     Eventually (alignedStep X)
       (fun st => (st.pc = ra ∧ SpAligned st.data ∧
           AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data) ∨
-        (trapped st ∧ Tr t st.data))
+        trappedTr st)
       ⟨t, W.toExecutable.addrOf before.length⟩
 
 /-! ## The trace-level contract -/
@@ -157,10 +166,11 @@ frame and body: `functionP_correct_dyn`, in `AArch64Asm.Frame.Proof.DynFunction`
 `FunctionContractPK` with `FunctionContractD`'s frame. The body premise is a raw-run guarantee
 from every body start in `FrameInv` with the arguments and what the prologue keeps
 (`EnterKeeps`), to its first exit (`atExitD`), **the activation's return** or a trap of the body:
-an exit in `FrameInvD … R'` with `Q`, a trap with `Tr`, and aligned, `BodyInvPD` and the
-prover's own `Jb s` at every state. The conclusion: from `AAPCS64.Call`, a raw-run guarantee to
-the activation's first return or a trap of the body, with `AAPCS64.Ret` and `Q` at the return,
-`Tr` at the trap, and the activation's invariant by phase (`FnSegInvD`) at every state.
+an exit in `FrameInvD … R'` with `Q`, a trap at index `i` with `Tr t i`, and aligned,
+`BodyInvPD` and the prover's own `Jb s` at every state. The conclusion: from `AAPCS64.Call`, a
+raw-run guarantee to the activation's first return or a trap of the body, with `AAPCS64.Ret` and
+`Q` at the return, `Tr t i` at the trap at index `i`, and the activation's invariant by phase
+(`FnSegInvD`) at every state.
 
 The other premises are `FunctionContractPK`'s, with `ReturnsOnceD` for `ReturnsOnce`. Unlike
 `FunctionContractPK`, the conclusion has no trace decomposition (`FnSegments`): its consumer,
@@ -168,7 +178,8 @@ the frame states of `AArch64Asm.Frame.States`, is not yet stated for dynamic fra
 def FunctionContractPD (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
   ∀ (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
-    (Q Tr : MachineData → MachineData → Prop) (d : Clobbers) (t : MachineData) (name : String)
+    (Q : MachineData → MachineData → Prop) (Tr : MachineData → Nat → MachineData → Prop)
+    (d : Clobbers) (t : MachineData) (name : String)
     (ValidEntry : Int64 → Prop) (Jb : MachineData → MachineState → Prop),
     let W := before ++ (fl ++ after)
     let X := Executable.withResolver W.toExecutable Rs
@@ -179,13 +190,14 @@ def FunctionContractPD (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     let atExit : MachineState → Prop := atExitD c.cfg t isExit
     let trapped : MachineState → Prop := fun st =>
       ∃ i, DynTrapAt c parts i ∧ st.pc = W.toExecutable.addrOf (base + i)
+    let trappedTr : MachineState → Prop := fun st =>
+      ∃ i, DynTrapAt c parts i ∧ st.pc = W.toExecutable.addrOf (base + i) ∧ Tr t i st.data
     let inBody : Int64 → Prop := bodyCode c parts W before.length
-    let own : MachineData → Int64 → MachineState → Prop :=
-      OwnState (fnCode c parts W before.length) (cieCode c parts W before.length)
+    let own : MachineData → Int64 → MachineState → Prop := fun _ _ st => inBody st.pc
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
-    let I := BodyInvPD c.cfg ra t X inBody own ValidEntry targets
+    let I := BodyInvPD c.cfg e ra t X inBody own ValidEntry targets
     let bodyStop : MachineState → Prop := fun st => atExit st ∨ Returned ra E st ∨ trapped st
     c.cfg.dynamic = true →
     c.cfg.stackProtector = false →
@@ -201,14 +213,14 @@ def FunctionContractPD (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
       Guarantee machine X bodyStop (fun u => SpAligned u.data ∧ I u ∧ Jb s u)
         (fun st => (atExit st ∧ (∃ L Out gh, FrameInvD c.cfg e L Out R' ra gh t st.data) ∧
             Q t st.data) ∨
-          (trapped st ∧ Tr t st.data))
+          trappedTr st)
         ⟨s, W.toExecutable.addrOf base⟩) →
     AAPCS64.Call (stackNeed c.cfg e t) R ra t →
     Guarantee machine X (fun st => Returned ra E st ∨ trapped st)
       (FnSegInvD c parts W before.length e R R' ra Q t I Jb)
       (fun st => (Returned ra E st ∧ SpAligned st.data ∧
           AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data) ∨
-        (trapped st ∧ Tr t st.data))
+        trappedTr st)
       ⟨t, W.toExecutable.addrOf before.length⟩
 
 end AArch64Asm.Frame

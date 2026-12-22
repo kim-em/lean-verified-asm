@@ -2634,7 +2634,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harness done (19.9: `tests/aarch64/pic-harness.sh`; thread-local data since 20.12); the TLS harness (20.12: `tests/aarch64/tls/run.sh`) |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions (`AdrpFits`, `Prel32Fits`, `relTable`) and stepping lemmas done (19.1: `AArch64Asm.Linked`, `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result`) |
-| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`), and their proofs (19.10–19.16: `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned`), every shape, realignment included, which x86-64's proofs of static and dynamic frames do not cover; the frames harness (17.8: `tests/aarch64/frames/`); the layout of protected and dynamic frames (21.2: the canary, no `onePush`, the outgoing area's room); stack probes of static and realigned frames, the probe loop and the frame pointer forced at 64 KiB (21.3); the stack protector of static frames, its code and `function_correct_sp` (21.7: `AArch64Asm.Frame.Proof.Protector`); the dynamic-area blocks `Frame.dynAlloc`, `Frame.alloca`, `Frame.mark` and `Frame.release`, probed, with their contracts (21.4: `AArch64Asm.Frame.Dynamic`, `AArch64Asm.Frame.Proof.Dynamic`); dynamic frames' bodies: the dynamic-area parts, `FrameInvD` across each, the call rules at the call site's `sp`, and the exits from `x29` (21.5a: `AArch64Asm.Frame.Function`, `Frame.DynSpec`, `Frame.Proof.DynFrame`, `Frame.Proof.DynCall`); the function's contracts of a dynamic frame, total and trace-level, with the body's traps as a terminal outcome (21.5b: `AArch64Asm.Frame.DynFunction`, `Frame.Proof.DynFunction`), with bodies composed part by part, `BodyInvD` inside the dynamic-area parts (21.5b: `Frame.Proof.DynStates`, `Frame.Proof.DynBody`, `Frame.Proof.DynScopeExample`). The saves of `d8`–`d15`: 18; the stack protector of dynamic frames: 21 |
+| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`), and their proofs (19.10–19.16: `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned`), every shape, realignment included, which x86-64's proofs of static and dynamic frames do not cover; the frames harness (17.8: `tests/aarch64/frames/`); the layout of protected and dynamic frames (21.2: the canary, no `onePush`, the outgoing area's room); stack probes of static and realigned frames, the probe loop and the frame pointer forced at 64 KiB (21.3); the stack protector of static frames, its code and `function_correct_sp` (21.7: `AArch64Asm.Frame.Proof.Protector`); the dynamic-area blocks `Frame.dynAlloc`, `Frame.alloca`, `Frame.mark` and `Frame.release`, probed, with their contracts (21.4: `AArch64Asm.Frame.Dynamic`, `AArch64Asm.Frame.Proof.Dynamic`); dynamic frames' bodies: the dynamic-area parts, `FrameInvD` across each, the call rules at the call site's `sp`, and the exits from `x29` (21.5a: `AArch64Asm.Frame.Function`, `Frame.DynSpec`, `Frame.Proof.DynFrame`, `Frame.Proof.DynCall`); the function's contracts of a dynamic frame, total and trace-level, with the body's traps as a terminal outcome (21.5b: `AArch64Asm.Frame.DynFunction`, `Frame.Proof.DynFunction`), with bodies composed part by part, `BodyInvD` inside the dynamic-area parts, `sp` within the reservation at every state (21.5b: `Frame.Proof.DynStates`, `Frame.Proof.DynSteps`, `Frame.Proof.DynBody`, `Frame.Proof.DynScopeExample`). The saves of `d8`–`d15`: 18; the stack protector of dynamic frames: 21 |
 | The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | done for integer, pointer and non-HFA composite arguments and results: `Signature` and the AAPCS64 type layout (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the classifier (17.6: `AArch64Asm.Call.Classify`, `Properties`, every passing row of the probe tables checked); `va_start` (17.7: `AArch64Asm.Call.Varargs`, the `va` rows checked; its contract stated in 17.5 and proved in 19.13, where x86-64 has no execution theorem for `va_start`); the calls and varargs harness with the acceptance test (17.9: `tests/aarch64/calls-harness.sh`). HFAs, floating-point arguments and results and the FP/SIMD save area: 18 |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | done, each with its proof: `Block.copy`/`set` (19.4, 19.5: `AArch64Asm.Block.Code` and `AArch64Asm.Block.Spec`, returning a plain `Fragment` where x86-64's return the `Verified` one, tied by `copy_eq_ok`/`set_eq_ok`); `Jump.table`/`tableChecked` (19.7: `AArch64Asm.Jump.Table`, a `br` dispatch in a frame body as `Frame.FnPart.dispatch`, `bti j` landing pads checked by `AArch64Asm.Program.LandingPads`); the builtins `bswap`, `clz`, `ctz`, `trap`, `Select.gpr`/`csel` and the AArch64-only `Const.movImm` (19.2: `AArch64Asm.Builtin`, `Select`, `Const.MovImm`) |
@@ -2700,12 +2700,20 @@ this library at `076f3f98` (the milestone-13 split):
 - **The function's contracts of a dynamic frame (milestone 21, step 21.5b).** New modules,
   nothing breaking: `AArch64Asm.Frame.DynFunction` (the contracts), `Frame.Proof.DynFunction`
   (their proofs), `Frame.Proof.DynExample`, `Frame.Proof.DynStates` and `Frame.Proof.DynBody`
-  (the body part by part) and `Frame.Proof.DynScopeExample`; no existing statement changed.
+  (the body part by part), `Frame.Proof.DynSteps` (`sp` at a part's states) and
+  `Frame.Proof.DynScopeExample`. Changed from 21.5a: `BodyInvD` and `BodyInvPD`
+  (`AArch64Asm.Frame.DynSpec`) take the reservation `e` and ask for `sp` within it,
+  `InReserve` (new: `B − e ≤ sp ≤ B`), at every body state with `x29 = F`;
+  `bodyInvD_of_staysOut` takes the `e`. `FrameInvD.dynAlloc`'s statement is unchanged; its end
+  is the new `FrameInvD.dynAlloc_end`, and `FrameInvD.inReserve` is new.
   - `FunctionContractD c parts` and `FunctionContractPD c parts`: `FunctionContract` and
     `FunctionContractPK` for a dynamic, unprotected frame, with the exit on `x29` (`atExitD`),
     `FrameInvD` there, `BodyInvD`/`BodyInvPD` at every state, and the body's traps
     (`DynTrapFrom`, `DynTrapAt`: the `brk`s of its allocations and releases) as a terminal
-    outcome with the body prover's `Tr`. The trace-level one has `ReturnsOnceD` for
+    outcome with the body prover's `Tr t i` at the trap's body index `i`. The own states a
+    callee must stay out of with `x29 = F` are the body-row code's (`bodyCode`), so a
+    recursive activation's prologue and epilogue, where `x29 = F` too, are not among them.
+    The trace-level one has `ReturnsOnceD` for
     `ReturnsOnce` and `FnSegInvD` for `FnSegInv`, and no trace decomposition. Separate from
     the static contracts, which stay as they are; the two share the prologue and the epilogue.
   - Proved: `leave_dyn_spec`, `leaveDynVerified`, `leaveDynProgressing`, `exitAtD`,
@@ -2718,16 +2726,25 @@ this library at `076f3f98` (the milestone-13 split):
     its `ret` from the epilogue's run) at the static epilogue; its statement is unchanged.
   - The body part by part: `BodyInvD` at every state inside a dynamic-area part, from memory
     kept per opcode (`keepsMemOp`, `interp_of_keepsMem`, `interp_of_store`, `MemShape`) and
-    `always_of_part`, which lifts a part's run in its own executable to the unit with an
-    invariant at every state, the descent loop and the trap path included; `bodyInvD_of_cells`,
-    `bodyInvPD_of_cells`; `BodyFrame`, `BodyFrame.D`, `BodyFrame.PD`; the part lemmas
-    `body_part`, `body_fragment`, `body_trapRun`, `body_dynAlloc`, `body_dynAlloc_trap`,
-    `body_alloca`, `body_alloca_trap`, `body_mark`, `body_release`, `body_release_trap`,
-    `body_scope`, `body_scope_trap` and `body_exit`, which compose by nesting.
+    `always_of_part_inv` (`always_of_part` without a step invariant), which lifts a part's run
+    in its own executable to the unit with an invariant at every state, the descent loop and
+    the trap path included, and a step invariant `J` of the part's own; `sp` within the
+    reservation from `J`: `SpShape`, `SpInv`, `step1_spInv` for the parts that keep `sp`, the
+    descent's table `DescK` (`step1_descK`, `DescK.sp`, `descent_idx`, `probe_next`);
+    `bodyInvD_of_cells`, `bodyInvPD_of_cells`; `BodyFrame` (asking `I` only within the
+    reservation, and a stop there only at an exit or a trap), `BodyFrame.D`, `BodyFrame.PD`
+    (a return has `sp = E`, out of the reservation, wherever its address); the part lemmas
+    `body_seg` (a piece of a part), `body_part`, `body_fragment`, `body_trapRun`,
+    `body_allocRun` and `body_allocTrap` (an allocation as its checks, descent and result),
+    `body_dynAlloc`, `body_dynAlloc_trap`, `body_alloca`, `body_alloca_trap`, `body_mark`,
+    `body_release`, `body_release_trap`, `body_scope`, `body_scope_trap` and `body_exit`,
+    which compose by nesting.
   - `DynScopeExample`: a function with two sequential scopes (`mark 0; dynAlloc 16; release 0;
     mark 0; dynAlloc x0; release 0`), its body premise discharged (`exs_body`), through
     `function_correct_dyn` (`exs_correct`; `exs_returns` when `x0` fits, `exs_traps` when it is
-    above `sp`) and `functionP_correct_dyn` (`exs_correctP`, with `BodyInvPD` throughout).
+    above `sp`: at the second allocation's `brk`, body index 40, with `sp = B` and `x0` kept)
+    and `functionP_correct_dyn` (`exs_correctP`, with `BodyInvPD` throughout, for any return
+    address out of the prologue and the epilogue's tail).
   - Not here: a part lemma for a call (calls go through `bodyInvD_of_staysOut`); the
     protector's dynamic form (`function_correct_dyn_sp`, with 21.7's).
   - Tests: `tests/A64DynamicTests.lean` (whole functions in Kraken's semantics stopping at a

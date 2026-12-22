@@ -18,13 +18,14 @@ part's own executable and one fact per opcode.
 dynamic-area parts too: an allocation's probe-and-descend loop, its trap path, a release. At such
 a state `BodyInvD` reduces to the unwind cells (`UnwindCells`, in memory only): `x29` is the frame
 pointer throughout, a dynamic frame has a record, and the parts hold no call and no `br`
-(`bodyInvD_of_cells`, in `AArch64Asm.Frame.Proof.DynBody`). So what is needed at each state is
-that memory is as at the part's start.
+(`bodyInvD_of_cells`, in `AArch64Asm.Frame.Proof.DynBody`), and `sp` within the reservation
+(`InReserve`). So what is needed at each state is that memory is as at the part's start, and a
+bound on `sp`.
 
 **The design.** That is a fact about the opcodes, not about the run's shape: `keepsMemOp` lists
 the operations the parts use that leave memory alone, `interp_of_keepsMem` proves it once for
 each, and `interp_of_store` covers the one store a part may end with (`mark`'s `stur`;
-`MemShape`). `always_of_part` then lifts a run of the part in its own executable, as its
+`MemShape`). `always_of_part_inv` then lifts a run of the part in its own executable, as its
 `FragmentSpec` or trap theorem already gives it, to a run of the unit with an invariant `I` at
 every state: in the part's own executable a step from outside the part changes nothing, so the
 lifted run's states are the part's, each at a directive whose step keeps memory, and no
@@ -36,8 +37,10 @@ each part, would restate every run lemma's case analysis (the loop's iterations,
 traps paths) with the invariant threaded through (the prologue's alone take about 2000
 lines) for each of `dynAlloc`, `alloca` and `release`, and again for any part added later; the
 per-opcode facts serve every part whose code keeps memory, register-only code parts included.
-What they do not give is a state's registers mid-run (such as `sp` within the loop);
-`BodyInvD` does not ask for them.
+What they do not give is a state's registers mid-run: `sp` within the loop, which `BodyInvD`
+asks to be within the reservation. `always_of_part_inv` carries a step invariant `J` of the
+part's own executable for that, kept step by step: `sp` as at the start for the parts that keep
+it, a table by index for an allocation's descent (`AArch64Asm.Frame.Proof.DynSteps`).
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -273,15 +276,97 @@ theorem addrOf_ne_end {p : Code} [l : WellFormedLayout p] {j : Nat} {d : Directi
   rw [show j + (p.length - j) = p.length by omega] at this
   exact fun h => this h.symm
 
-/-- **A part's run in the unit, with an invariant at every state** (the design of step 21.5b's
-part lemmas). A run of the label-closed, resolver-free part `p` (in its own executable, as a
-`FragmentSpec` or a trap theorem gives it), placed in `W` at index `k` and linked against any
-resolver, is a run of `W` with `I` at every state and no stop before it ends, given `I` and no
-stop at each state where it takes a step (`hI`: at a directive `d` of `p` of positive size, from
-which a step exists, with memory as at the start: by `MemShape p`, every step but a final store
-keeps memory), and the continuation from its end (`hk`). In the part's own executable a step
-outside it changes nothing, so the invariant needs no description of the run's states: the
-descent loop and the trap path are covered with the rest. -/
+/-- Two step facts at once. -/
+theorem step1_and {X : Executable} {st : MachineState} {P P' : MachineState → Prop}
+    (h : step1 X st P) (h' : step1 X st P') : step1 X st (fun st' => P st' ∧ P' st') := by
+  change (effOf X st).All _ at h h' ⊢
+  rw [all_iff_resolvesTo] at h h' ⊢
+  intro ls o hr
+  obtain ⟨st', rfl, hP⟩ := h ls o hr
+  obtain ⟨st'', he, hP'⟩ := h' ls _ hr
+  cases he
+  exact ⟨st', rfl, hP, hP'⟩
+
+/-- **A part's run in the unit, with an invariant at every state, and a step invariant of the
+part's own** (the design of step 21.5b's part lemmas). A run of the label-closed, resolver-free
+part `p` (in its own executable, as a `FragmentSpec` or a trap theorem gives it), placed in `W`
+at index `k` and linked against any resolver, is a run of `W` with `I` at every state and no
+stop before it ends, given `I` and no stop at each state where it takes a step (`hI`: at a
+directive `d` of `p` of positive size, from which a step exists, with memory as at the start: by
+`MemShape p`, every step but a final store keeps memory; and in `J`), and the continuation from
+its end (`hk`). `J` is a property of the part's own states that its steps keep (`hJ`), such as
+`sp`'s value at each index: a register fact the memory shape does not give. In the part's own
+executable a step outside it changes nothing, so the invariant needs no description of the
+run's states beyond `J`: the descent loop and the trap path are covered with the rest. -/
+theorem always_of_part_inv {p W : Code} {lp : WellFormedLayout p} {lW : Layout W} {k : Nat}
+    (hsub : Sub p W k) (hcl : alignedMachine.Closed p) (hfree : resolverFreeB p = true)
+    (R : SymbolResolver) (hp : MemShape p) {I stop Q post J : MachineState → Prop}
+    {s : MachineData}
+    (h : Eventually (alignedStep p.toExecutable) post ⟨s, p.toExecutable.addrOf 0⟩)
+    (hJ0 : J ⟨s, p.toExecutable.addrOf 0⟩)
+    (hJ : ∀ j d (u : MachineData), p[j]? = some d → 0 < lp.size j → u.dmem = s.dmem →
+      SpAligned u → J ⟨u, p.toExecutable.addrOf j⟩ → ∀ P,
+      step1 (Executable.withResolver p.toExecutable (Executable.resolver p.toExecutable))
+        ⟨u, p.toExecutable.addrOf j⟩ P →
+      step1 (Executable.withResolver p.toExecutable (Executable.resolver p.toExecutable))
+        ⟨u, p.toExecutable.addrOf j⟩ J)
+    (hI : ∀ j d (u : MachineData), p[j]? = some d → 0 < lp.size j → u.dmem = s.dmem →
+      J ⟨u, p.toExecutable.addrOf j⟩ →
+      (∃ P, alignedStep p.toExecutable ⟨u, p.toExecutable.addrOf j⟩ P) →
+      I ⟨u, W.toExecutable.addrOf (k + j)⟩ ∧ ¬ stop ⟨u, W.toExecutable.addrOf (k + j)⟩)
+    (hk : ∀ st, post st → J st →
+      (st.data.dmem = s.dmem ∨ st.pc = W.toExecutable.addrOf (k + p.length)) →
+      Always I (gstepUntil alignedMachine SpAligned (Executable.withResolver W.toExecutable R)
+        stop) Q st) :
+    Always I (gstepUntil alignedMachine SpAligned (Executable.withResolver W.toExecutable R) stop)
+      Q ⟨s, W.toExecutable.addrOf k⟩ := by
+  have h0 : p.toExecutable.addrOf 0 = W.toExecutable.addrOf k := by
+    simpa using hsub.addr 0 (Nat.zero_le _)
+  have hend : p.toExecutable.addrOf p.length = W.toExecutable.addrOf (k + p.length) :=
+    hsub.addr _ (Nat.le_refl _)
+  rw [← h0]
+  suffices H : ∀ st, Eventually (alignedStep p.toExecutable) post st → PartInv p s.dmem st →
+      J st → Always I (gstepUntil alignedMachine SpAligned
+        (Executable.withResolver W.toExecutable R) stop) Q st from H _ h (.inl rfl) hJ0
+  intro st hst
+  induction hst with
+  | done st hp' => exact fun hP hJs => hk st hp' hJs (hP.imp id fun h => h.trans hend)
+  | step st mid hstep _ ih =>
+    intro hP hJs
+    obtain ⟨ha, hs1⟩ := hstep
+    have hs1' : step1 (Executable.withResolver p.toExecutable
+        (Executable.resolver p.toExecutable)) st mid := by
+      rw [step1_withResolver_resolver]; exact hs1
+    rcases effOf_cases (p := p) (Executable.resolver p.toExecutable) st with
+      hin | ⟨j, d, hd, hpos, hpc⟩
+    · have hm : mid st := by
+        change (effOf _ st).All mid at hs1'
+        rw [hin] at hs1'
+        exact hs1'
+      exact ih st hm hP hJs
+    · have hdm : st.data.dmem = s.dmem := hP.resolve_right fun h =>
+        addrOf_ne_end hd hpos (hpc.symm.trans h)
+      have hJst : J ⟨st.data, p.toExecutable.addrOf j⟩ := by rw [← hpc]; exact hJs
+      have hJn := hJ j d st.data hd hpos hdm ha hJst mid (by rw [← hpc]; exact hs1')
+      rw [show (⟨st.data, p.toExecutable.addrOf j⟩ : MachineState) = st by rw [← hpc]] at hJn
+      have hs2 := step1_and (step1_partInv _ hp hP hs1') hJn
+      rw [step1_withResolver_resolver] at hs2
+      have hin : Kraken.Program.ContainsAddr p st.pc := by
+        rw [hpc]
+        obtain ⟨pre, hpre, -⟩ := Kraken.Program.directivesAtAddress_addrOf p hd hpos
+        exact Kraken.Program.containsAddr_of_mem_directivesAtAddress p
+          (c := { directive := d, size := lp.size j }) (by rw [hpre]; simp) hpos
+      have haW := alignedStep_of_sub hsub hcl hfree R hin ⟨ha, hs2⟩
+      have hW : W.toExecutable.addrOf (k + j) = st.pc := by
+        rw [hpc]
+        exact (hsub.addr j (Nat.le_of_lt (List.getElem?_eq_some_iff.mp hd).1)).symm
+      obtain ⟨hIst, hns⟩ := hI j d st.data hd hpos hdm hJst
+        ⟨mid, by rw [← hpc]; exact ⟨ha, hs1⟩⟩
+      rw [hW] at hIst hns
+      exact .step st _ ⟨hIst, hns, fun _ _ _ => ha, haW⟩ fun st' h' => ih st' h'.1.1 h'.1.2 h'.2
+
+/-- **A part's run in the unit, with an invariant at every state**: `always_of_part_inv` with
+no step invariant of the part's own. -/
 theorem always_of_part {p W : Code} {lp : WellFormedLayout p} {lW : Layout W} {k : Nat}
     (hsub : Sub p W k) (hcl : alignedMachine.Closed p) (hfree : resolverFreeB p = true)
     (R : SymbolResolver) (hp : MemShape p) {I stop Q post : MachineState → Prop}
@@ -295,48 +380,10 @@ theorem always_of_part {p W : Code} {lp : WellFormedLayout p} {lW : Layout W} {k
       Always I (gstepUntil alignedMachine SpAligned (Executable.withResolver W.toExecutable R)
         stop) Q st) :
     Always I (gstepUntil alignedMachine SpAligned (Executable.withResolver W.toExecutable R) stop)
-      Q ⟨s, W.toExecutable.addrOf k⟩ := by
-  have h0 : p.toExecutable.addrOf 0 = W.toExecutable.addrOf k := by
-    simpa using hsub.addr 0 (Nat.zero_le _)
-  have hend : p.toExecutable.addrOf p.length = W.toExecutable.addrOf (k + p.length) :=
-    hsub.addr _ (Nat.le_refl _)
-  rw [← h0]
-  suffices H : ∀ st, Eventually (alignedStep p.toExecutable) post st → PartInv p s.dmem st →
-      Always I (gstepUntil alignedMachine SpAligned (Executable.withResolver W.toExecutable R)
-        stop) Q st from H _ h (.inl rfl)
-  intro st hst
-  induction hst with
-  | done st hp' => exact fun hJ => hk st hp' (hJ.imp id fun h => h.trans hend)
-  | step st mid hstep _ ih =>
-    intro hJ
-    obtain ⟨ha, hs1⟩ := hstep
-    have hs1' : step1 (Executable.withResolver p.toExecutable
-        (Executable.resolver p.toExecutable)) st mid := by
-      rw [step1_withResolver_resolver]; exact hs1
-    rcases effOf_cases (p := p) (Executable.resolver p.toExecutable) st with
-      hin | ⟨j, d, hd, hpos, hpc⟩
-    · have hm : mid st := by
-        change (effOf _ st).All mid at hs1'
-        rw [hin] at hs1'
-        exact hs1'
-      exact ih st hm hJ
-    · have hdm : st.data.dmem = s.dmem := hJ.resolve_right fun h =>
-        addrOf_ne_end hd hpos (hpc.symm.trans h)
-      have hs2 := step1_partInv _ hp hJ hs1'
-      rw [step1_withResolver_resolver] at hs2
-      have hin : Kraken.Program.ContainsAddr p st.pc := by
-        rw [hpc]
-        obtain ⟨pre, hpre, -⟩ := Kraken.Program.directivesAtAddress_addrOf p hd hpos
-        exact Kraken.Program.containsAddr_of_mem_directivesAtAddress p
-          (c := { directive := d, size := lp.size j }) (by rw [hpre]; simp) hpos
-      have haW := alignedStep_of_sub hsub hcl hfree R hin ⟨ha, hs2⟩
-      have hW : W.toExecutable.addrOf (k + j) = st.pc := by
-        rw [hpc]
-        exact (hsub.addr j (Nat.le_of_lt (List.getElem?_eq_some_iff.mp hd).1)).symm
-      obtain ⟨hIst, hns⟩ := hI j d st.data hd hpos hdm
-        ⟨mid, by rw [← hpc]; exact ⟨ha, hs1⟩⟩
-      rw [hW] at hIst hns
-      exact .step st _ ⟨hIst, hns, fun _ _ _ => ha, haW⟩ fun st' h' => ih st' h'.1 h'.2
+      Q ⟨s, W.toExecutable.addrOf k⟩ :=
+  always_of_part_inv (J := fun _ => True) hsub hcl hfree R hp h trivial
+    (fun _ _ _ _ _ _ _ _ _ h => all_imp h fun _ _ => trivial)
+    (fun j d u hd hpos hm _ hs => hI j d u hd hpos hm hs) fun st hp' _ hm => hk st hp' hm
 
 /-! ## The memory shapes of the dynamic parts -/
 

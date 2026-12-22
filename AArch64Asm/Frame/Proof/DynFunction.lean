@@ -204,7 +204,7 @@ premises on `Frame.function`, `ValidEntry` and the body invariant are not read. 
 theorem function_correct_dyn (c : CheckedFrameConfig) (parts : List FnPart) :
     FunctionContractD c parts := by
   intro before fl after _ Rs e R R' ra Q Tr d t name ValidEntry W X base isExit atExit trapped
-    inBody own targets I _hdyn _hsp _hok hlink _hvalid hd hQ hroom hbody hcall
+    trappedTr inBody own targets I _hdyn _hsp _hok hlink _hvalid hd hQ hroom hbody hcall
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
   -- The prologue, at `before.length`.
   obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before) (p := (enter c (probeLabel name)).prog)
@@ -287,8 +287,8 @@ epilogue's states before their stops are not traps: there no step is rejected
 theorem functionP_correct_dyn (c : CheckedFrameConfig) (parts : List FnPart) :
     FunctionContractPD c parts := by
   intro before fl after _ Rs e R R' ra Q Tr d t name ValidEntry Jb W X base E isExit atExit
-    trapped inBody own targets I bodyStop _hdyn _hsp _hok hlink _hvalid hd hQ hroom hro hbody
-    hcall
+    trapped trappedTr inBody own targets I bodyStop _hdyn _hsp _hok hlink _hvalid hd hQ hroom hro
+    hbody hcall
   have hrej : ∀ st, trapped st → ResolvesTo (EffectMachine.eff (M := machine) X st) [] .reject := by
     rintro ⟨md, pc⟩ ⟨i, hi, hpc⟩
     simp only at hpc
@@ -304,7 +304,7 @@ theorem functionP_correct_dyn (c : CheckedFrameConfig) (parts : List FnPart) :
   let Inv := FnSegInvD c parts W before.length e R R' ra Q t I Jb
   let Post : MachineState → Prop := fun st => (Returned ra E st ∧ SpAligned st.data ∧
       AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data) ∨
-    (trapped st ∧ Tr t st.data)
+    trappedTr st
   -- The prologue: before its end, at its addresses, neither the return nor a trap, and keeping
   -- the entry's thread pointer and UNKNOWN bytes.
   have hP0 := enterAt c Rs hle hroom hcall
@@ -347,13 +347,14 @@ theorem functionP_correct_dyn (c : CheckedFrameConfig) (parts : List FnPart) :
     refine (Guarantee.seq (hbody s hs ha hk) (S₂ := S) (J := fun _ u => Inv u)
       (Q₂ := fun _ u => Post u) ?_ fun _ _ h hS => h (hS.elim (fun h => .inr (.inl h))
         fun h => .inr (.inr h))).weaken ?_ ?_
-    · rintro ⟨md, pc⟩ - hI (⟨⟨⟨j, hj, hpc⟩, -⟩, hs', hq⟩ | ⟨htr, hT⟩)
+    · rintro ⟨md, pc⟩ - hI (⟨⟨⟨j, hj, hpc⟩, -⟩, hs', hq⟩ | ⟨i, hi, hpc, hT⟩)
       · simp only at hpc
         subst hpc
         exact (hX j hj md hs' hq).weaken (fun _ h => .inr (.inr ⟨j, hj, md, hs', hq, h⟩))
           fun _ _ h => h
       · obtain ⟨hsa, hI, hJ⟩ := hI
-        exact Guarantee.at_stop (.inr htr) (.inr (.inl ⟨s, hs, ha, hsa, hI, hJ⟩)) (.inr ⟨htr, hT⟩)
+        exact Guarantee.at_stop (.inr ⟨i, hi, hpc⟩) (.inr (.inl ⟨s, hs, ha, hsa, hI, hJ⟩))
+          (.inr ⟨i, hi, hpc, hT⟩)
     · intro u h
       rcases h with ⟨hsa, hI, hJ⟩ | ⟨_, -, -, h⟩
       · exact .inr (.inl ⟨s, hs, ha, hsa, hI, hJ⟩)
@@ -439,7 +440,7 @@ out of the own states with `x29 = F` but for the call sequence's own, `Q`, or th
 `Stop`), has `BodyInvD` at every state, given `BodyInvD` at the own states in `Q` and from the
 run's end on (`hk`). A state of the body-row code with `x29 = F` is an own state (`hIn`), so
 it is the return, excluded before `Halt`, or in `Q`. -/
-theorem bodyInvD_of_staysOut {cfg : FrameConfig} {ra : Int64} {t : MachineData}
+theorem bodyInvD_of_staysOut {cfg : FrameConfig} {e : Nat} {ra : Int64} {t : MachineData}
     {X : Executable} {InBody ValidEntry : Int64 → Prop}
     {OwnF : MachineData → Int64 → MachineState → Prop} {Targets : Int64 → Int64 → Prop}
     {Own J Q Halt Stop : MachineState → Prop} {ret : Int64} {C : BitVec 64}
@@ -452,11 +453,11 @@ theorem bodyInvD_of_staysOut {cfg : FrameConfig} {ra : Int64} {t : MachineData}
     (hRet : ∀ u, Returned ret C u → Halt u)
     (hStop : ∀ u, Stop u → Halt u)
     (hQ : ∀ u, UnwindCells cfg ra t u.data → Q u →
-      BodyInvD cfg ra t X InBody OwnF ValidEntry Targets u)
+      BodyInvD cfg e ra t X InBody OwnF ValidEntry Targets u)
     (hk : ∀ u, J u → post u →
-      Always (BodyInvD cfg ra t X InBody OwnF ValidEntry Targets)
+      Always (BodyInvD cfg e ra t X InBody OwnF ValidEntry Targets)
         (gstepUntil alignedMachine SpAligned X Stop) post' u) :
-    Always (BodyInvD cfg ra t X InBody OwnF ValidEntry Targets)
+    Always (BodyInvD cfg e ra t X InBody OwnF ValidEntry Targets)
       (gstepUntil alignedMachine SpAligned X Stop) post' init := by
   induction h with
   | done u hp => exact hk u hp.1 hp.2

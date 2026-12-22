@@ -39,14 +39,14 @@ open AArch64Asm.Frame.CallExample (instr_of_mem_dirs)
 namespace AArch64Asm.Frame.DynExample
 
 /-- **The body invariant at an instruction that is neither a call nor a `br`**: `BodyInvD` at
-its address from the unwind state (`UnwindOk`). -/
-theorem bodyInvD_at_instr {cfg : FrameConfig} {ra : Int64} {t : MachineData} {W : Code}
+its address from the unwind state (`UnwindOk`) and the reservation (`InReserve`). -/
+theorem bodyInvD_at_instr {cfg : FrameConfig} {e : Nat} {ra : Int64} {t : MachineData} {W : Code}
     [WellFormedLayout W] {R : SymbolResolver} {InBody : Int64 → Prop}
     {OwnF : MachineData → Int64 → MachineState → Prop} {ValidEntry : Int64 → Prop}
     {Targets : Int64 → Int64 → Prop} {k : Nat} {i : Instr} (hk : W[k]? = some (.instr i))
     (hcall : isCall (.instr i) = false) (hbr : isBrDir (.instr i) = false) {d : MachineData}
-    (hu : UnwindOk cfg ra t d) :
-    BodyInvD cfg ra t (Executable.withResolver W.toExecutable R) InBody OwnF ValidEntry Targets
+    (hu : UnwindOk cfg ra t d) (hr : InReserve cfg e t d) :
+    BodyInvD cfg e ra t (Executable.withResolver W.toExecutable R) InBody OwnF ValidEntry Targets
       ⟨d, W.toExecutable.addrOf k⟩ := by
   intro _ _
   have hnot : ∀ (f : Kraken.Directive Instr ConstExpr → Bool), f (.instr i) = false →
@@ -62,7 +62,7 @@ theorem bodyInvD_at_instr {cfg : FrameConfig} {ra : Int64} {t : MachineData} {W 
       rw [hd, hfi] at hf
       cases hf
     | _ => rw [hd, hfo _ (fun _ h => by cases h)] at hf; cases hf
-  refine ⟨hu, fun h => ?_, fun h => ?_⟩
+  refine ⟨hu, hr, fun h => ?_, fun h => ?_⟩
   · exact absurd h (hnot isCall hcall (fun c hc => by
       cases c with
       | instr i' => exact absurd rfl (hc i')
@@ -105,12 +105,12 @@ theorem exd_correct (before after : Code)
       ⟨t, W.toExecutable.addrOf before.length⟩ := by
   intro W
   have h := function_correct_dyn exdCfg [] before (fnProg exdCfg "exd_fn" []) after Rs e R R ra
-    (fun t s => s.regs.X0 = t.regs.X0) (fun _ _ => False) { xregs := [.X0] } t "exd_fn"
+    (fun t s => s.regs.X0 = t.regs.X0) (fun _ _ _ => False) { xregs := [.X0] } t "exd_fn"
     (fun _ => False) exd_dynamic rfl exd_function (LinkedAs.refl _) (fun _ h => h.elim)
     (by decide) (fun s s' hag _ hq => (show s'.regs.getXReg .X0 = s.regs.getXReg .X0 from
       hag.1 .X0 (by simp)).trans hq) hroom ?_ hcall
   · refine eventually_weaken _ _ _ _ (fun st h => ?_) h
-    rcases h with h | ⟨_, h⟩
+    rcases h with h | ⟨_, _, _, h⟩
     · exact h
     · exact h.elim
   · intro s hinv hargs
@@ -133,7 +133,8 @@ theorem exd_correct (before after : Code)
           have := (List.getElem?_eq_some_iff.mp hi).1; exact this)]
       exact hi
     refine .done _ ⟨bodyInvD_at_instr hk hcl hbr ⟨hD.unwindCells,
-      fun h => absurd h (by decide), fun f hf => hinv.2.2.2.1 f hf⟩, .inl ⟨⟨⟨0, by
+      fun h => absurd h (by decide), fun f hf => hinv.2.2.2.1 f hf⟩ (FrameInvD.inReserve hD),
+      .inl ⟨⟨⟨0, by
         simp [exits, exitsFrom], by simp⟩, hfp⟩, ⟨_, _, _, hD⟩, hargs.1, hD.sp_aligned⟩⟩
 
 end AArch64Asm.Frame.DynExample
