@@ -2689,12 +2689,19 @@ this library at `076f3f98` (the milestone-13 split):
   there: quoting (1; worked around on x86-64 by `X86.printInstr`, issue #56), operand grouping (2), symbolic unanchored targets (3), modifier placement
   (5), `nopalign` (8); the checker rejects those forms.
 - **Step 21.8a's obligations from the failed-return model** (`docs/ASM-aarch64.md`, "Features").
-  A failed `retaa`/`retab` under `.PAuth`/`.FPAC` stutters at a non-canonical address, which
-  models the hardware's instruction abort. The PAC contracts of step 21.8a must prove that this
-  target never equals a return address or stop `pc`, so they require canonical return
-  addresses. They must also place every modeled instruction at a canonical address. Step 21.8a
-  must pick how: a canonicality condition in the AArch64 layout check, or a contract premise.
-  Today neither `WellFormedLayout` nor `A64Layout` requires it.
+  A failed `retaa`/`retab` under `.PAuth` (error code) or `.FPAC` (XORed address; `.FPAC` faults
+  only on `aut*`) branches to a non-canonical target after `PAuth.branchAddr`. Kraken stutters
+  there, or rejects at a data directive, which models the hardware's instruction abort only as
+  "the run does not continue successfully". It does not make the run free of faults: a stutter is
+  `.done`, not a rejection.
+  - 21.8a covers `.PAuth` and `.FPAC`, and relies neither on `pac_fail` nor on `.FPACCombine`.
+  - Its contracts require `bottomPACBit` at most 52 in both ranges.
+  - Its PAC contracts prove that the failed target never equals a return address or stop `pc`,
+    so they require canonical return addresses.
+  - It must place every modeled instruction at a canonical address, and must pick how: a
+    canonicality condition in the AArch64 layout check, or a contract premise. Today neither
+    `WellFormedLayout` nor `A64Layout` requires it.
+  - A claim of execution without a fault needs a separate proof that the failure is unreachable.
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
   gate is open (see "Waiting on").
 - **The tour page** (`site/Tour.lean`, a Verso document in its own Lake package `site/`, so

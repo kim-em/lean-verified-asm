@@ -406,21 +406,37 @@ load-acquires and store-releases, `dmb` and `clrex` are Armv8.0 and need none. T
 `autiasp`, `autibsp`) need no feature and no directive: they are `nop`s on a CPU without the
 extension.
 
-**Model assumption: a failed authentication.** At Kraken's pointer-authentication levels
-`.PAuth` and `.FPAC`, a failed `retaa`/`retab` branches to a corrupted address. The PAC error
-bits that the failed authentication writes make it non-canonical. Only `.FPACCombine` gives
-`pac_fail`. The hardware takes an instruction abort at that address. Kraken stutters there, as at
-every address where the model has no instruction, on either target: the state does not change.
-That stutter is the model of the abort.
+**Model assumption: a failed authentication.** Kraken's `retaa`/`retab` authenticates `x30` and,
+unless the result is a PAC Fail exception, branches to `PAuth.branchAddr` of the result. This target,
+after `branchAddr`, is the failed target below. What a failed authentication produces depends on the
+level (`PAuthLevel`; each level includes the ones before it):
 
-The abstraction is sound for a contract only under two premises.
+* **`.PAuth`** writes an error code into the result: bits 54:53 with top-byte-ignore, 62:61 without.
+  `branchAddr` rewrites only the top byte, and only with top-byte-ignore, so the error code
+  survives. When the range's `PAuthRange.bottomPACBit` is at most 52, the error code lies in the
+  address's extension bits, and the failed target is not `PAuth.Canonical`.
+* **`.PAuth2` and `.FPAC`** XOR the PAC out of the PAC field and write no error code. `.FPAC` raises
+  `pac_fail` for a failed `aut*` only, not for a combined return. A failed `retaa`/`retab` therefore
+  branches to `branchAddr` of the XORed address. That address is non-canonical exactly when its
+  extension bits are not copies of bit 55, which is what makes the authentication fail.
+* **`.FPACCombine`** raises `pac_fail` for a failed combined return too, and there is no branch.
+  Kraken checks this when top-byte-ignore is off or `bottomPACBit` is below 55.
 
-* **No code at the failed target.** The failed target stutters only if the modeled unit has no
-  instruction there. Neither Kraken's `WellFormedLayout` nor `A64Layout`
-  (`AArch64Asm.Link.Lowering`) requires the instructions to sit at canonical addresses: an
-  instruction placed at the non-canonical target would execute instead of stuttering. The
-  premise is that every modeled instruction lies at a canonical address the hardware can fetch
-  from.
+`bottomPACBit` is not checked by Kraken. It must be a value the architecture allows, which without
+FEAT_PAuth2 is at most 52.
+
+The hardware takes an instruction abort at a non-canonical target. Kraken has no fetch fault. At an
+address where the unit has no directive, it stutters: the state does not change, and the effect
+is `.done`. At a positive-size data directive (`.word`, `.byteArray`) it rejects
+(`.unimplemented`). Either way the run cannot continue from the failed target.
+
+The abstraction gives exactly this: **a failed authentication does not continue successfully**. It
+gives it only under two premises.
+
+* **No code at the failed target.** If an instruction lies at the failed target, the model executes
+  it. Neither Kraken's `WellFormedLayout` nor `A64Layout` (`AArch64Asm.Link.Lowering`) requires the
+  instructions to sit at canonical addresses. The premise is that every modeled instruction lies
+  at a canonical address the hardware can fetch from.
 * **Successful stops exclude the failed target.** Requiring a run to terminate is not enough,
   because a stop can hold on arrival at the failed target, before any stutter. `Frame.Returned`
   checks only `pc` and `sp`, and a contract may take a return address outside its unit (as the
@@ -428,11 +444,21 @@ The abstraction is sound for a contract only under two premises.
   failed target equalled such a return address, the failed return would count as a successful
   one. A contract's successful stops and postconditions must therefore exclude the failed target.
 
-These are step 21.8a's obligations; it relies on neither `pac_fail` nor `.FPACCombine`:
+The abstraction does not give a run free of faults. A stutter is `.done`, not a rejection, so
+`Safe`'s `no_reject` holds at the failed target while the hardware takes an exception there. A
+proof that claims execution without a fault must show separately that the failed authentication is
+unreachable.
 
-* Its PAC contracts prove that the failed target is never equal to any return address or stop
-  `pc`. The failed target is non-canonical, so this follows from the return addresses and stop
-  `pc`s being canonical, which the contracts must therefore require.
+These are step 21.8a's obligations. It relies neither on `pac_fail` nor on `.FPACCombine`:
+
+* It covers the levels `.PAuth` (the error code) and `.FPAC` (the XORed address of a combined
+  return).
+* Its contracts require valid translation parameters: `bottomPACBit` at most 52 in both address
+  ranges.
+* Its PAC contracts prove that the failed target, the address after `PAuth.branchAddr`, is never
+  equal to any return address or stop `pc`. The failed target is not `PAuth.Canonical`, so this
+  follows from the return addresses and stop `pc`s being canonical, which the contracts must
+  therefore require.
 * It establishes the code-placement premise in one of two ways, and must pick one: a
   canonicality condition in the AArch64 layout check, or a premise of each contract.
 
