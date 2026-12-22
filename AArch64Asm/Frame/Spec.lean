@@ -639,17 +639,20 @@ theorem fnFrag_prog (c : CheckedFrameConfig) (parts : List FnPart) :
 /-! ### The unwind rows -/
 
 /-- **An unwind row** (DWARF 5, "Call Frame Information"): the CFA rule, `cfaReg + cfaOff`
-(DWARF register numbers: `dwarfSp`, `dwarfFp`), and the registers saved at `CFA + off`. A
-register with no entry has the same-value rule (AArch64's CIE gives every register that rule).
+(DWARF register numbers: `dwarfSp`, `dwarfFp`), the registers saved at `CFA + off`, and whether
+the return address is signed (AADWARF64's `RA_SIGN_STATE`, which `.cfi_negate_ra_state`
+toggles; the checker refuses every other rule for its column, so this bit is its whole state).
+A register with no entry has the same-value rule (AArch64's CIE gives every register that rule).
 -/
 structure UnwindRow where
   cfaReg : Nat
   cfaOff : Int
   saved : List (Nat × Int) := []
+  raSigned : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- **AArch64's CIE row**: CFA = `sp + 0`, every register its own value (the return address
-the live `x30`). It is the row at a function's entry, and the row `.cfi_restore` returns a
+the live `x30`, unsigned). It is the row at a function's entry, and the row `.cfi_restore` returns a
 register to. -/
 def cieRow : UnwindRow := { cfaReg := dwarfSp, cfaOff := 0 }
 
@@ -670,7 +673,30 @@ def UnwindRow.step : UnwindRow × List UnwindRow → CfiDirective → UnwindRow 
   | (r, stk), .rememberState => (r, r :: stk)
   | (_, r' :: stk), .restoreState => (r', stk)
   | (r, []), .restoreState => (r, [])
+  | (r, stk), .negateRaState => ({ r with raSigned := !r.raSigned }, stk)
   | st, _ => st
+
+/-- `.cfi_negate_ra_state` toggles the signing state and changes nothing else. -/
+theorem UnwindRow.step_negate (r : UnwindRow) (stk : List UnwindRow) :
+    UnwindRow.step (r, stk) .negateRaState = ({ r with raSigned := !r.raSigned }, stk) := rfl
+
+/-- Two toggles are none. -/
+theorem UnwindRow.step_negate_negate (r : UnwindRow) (stk : List UnwindRow) :
+    UnwindRow.step (UnwindRow.step (r, stk) .negateRaState) .negateRaState = (r, stk) := by
+  simp [UnwindRow.step]
+
+/-- The signing state is part of the remembered row: toggle, remember, toggle, restore is
+signed again (the states `true`, `true`, `false`, `true`), as AADWARF64 has
+`DW_CFA_remember_state` save every register's rule, `RA_SIGN_STATE`'s included. -/
+theorem UnwindRow.raSigned_remember (r : UnwindRow) (stk : List UnwindRow)
+    (h : r.raSigned = false) :
+    let st₁ := UnwindRow.step (r, stk) .negateRaState
+    let st₂ := UnwindRow.step st₁ .rememberState
+    let st₃ := UnwindRow.step st₂ .negateRaState
+    let st₄ := UnwindRow.step st₃ .restoreState
+    [st₁.1.raSigned, st₂.1.raSigned, st₃.1.raSigned, st₄.1.raSigned] = [true, true, false, true] ∧
+      st₄.2 = stk := by
+  simp [UnwindRow.step, h]
 
 /-- The CFI directives at position `k` (emitted just before directive `k`), in list order. -/
 def cfiAtPos (cfi : List (Nat × CfiDirective)) (k : Nat) : List CfiDirective :=

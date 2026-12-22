@@ -89,7 +89,8 @@ structure Arch where
   cfiOffsetAlign : Nat                      -- CFI offsets `as` factors are multiples of this
   cfiInitialCfaOffset : Int                 -- the CFA offset at `.cfi_startproc` (8 on x86-64)
   commentPrefix : String                    -- what starts a comment to the end of the line (`#`; AArch64 `//`)
-  cetNote : Bool → List String              -- the control-flow-protection note (`--cet`; the argument: SHSTK too)
+  featureAndNote : Option FeatureAndNote    -- the property note's type and printer (none: no note)
+  cfiRaStateReg : Option Nat                -- the DWARF column of the return-address signing state
 ```
 
 The printer and checker are generic over `Arch`: sections, symbols, raw data, zero fill,
@@ -204,7 +205,8 @@ escape (`\000`–`\377`), so an escape followed by a digit is never ambiguous. E
 round-trips (checked by the data oracle).
 
 **CFI.** `CfiDirective` has `startproc`, `endproc`, `defCfa reg off`, `defCfaRegister reg`,
-`defCfaOffset off`, `offset reg off`, `restore reg`, `rememberState`, `restoreState`, and the
+`defCfaOffset off`, `offset reg off`, `restore reg`, `rememberState`, `restoreState`,
+`negateRaState` (AArch64's `.cfi_negate_ra_state`, `DW_CFA_AARCH64_negate_ra_state`), and the
 two relative forms `adjustCfaOffset delta` and `relOffset reg off`. Register operands are DWARF
 register numbers, printed as numbers (`.cfi_offset 6, -16`). The frame code generates the
 absolute forms (milestone 5).
@@ -394,8 +396,7 @@ preemptible under every code model.
 
 ```lean
 structure PrintOptions where
-  cet : Bool := false          -- --cet: emit Arch.cetNote
-  shstk : Bool := false        -- with cet: declare SHSTK too
+  featureAnd : Option UInt32 := none  -- the feature-AND property note's mask (none: no note)
   declsAtUse : Bool := false   -- --decls-at-use: declarations where each symbol is first mentioned
   typedImports : Bool := false -- `.type f, @function` for undefined functions (x86-64: --assume-canonical-plt)
 
@@ -410,10 +411,19 @@ The output is, in order:
 4. `.size` and `.comm` directives (`.comm` only for the common symbols no `comm` item places);
 5. `.section .note.GNU-stack,"",@progbits`, always, so the stack is never executable by
    default;
-6. with `cet`, `Arch.cetNote`; for x86-64 a `.note.gnu.property` section (`"a",@note`, 8-byte
-   aligned) holding one `NT_GNU_PROPERTY_TYPE_0` note owned by `GNU` with the property
-   `GNU_PROPERTY_X86_FEATURE_1_AND` (`0xc0000002`, 4 bytes, padded to 8) whose value is IBT
-   (bit 0), plus SHSTK (bit 1) when `PrintOptions.shstk`.
+6. with `featureAnd := some m` and `Arch.featureAndNote = some n`, `n.print ⟨n.prType, m⟩`
+   (`Print.noteLines`): a `.note.gnu.property` section (`"a",@note`, 8-byte aligned) holding
+   one `NT_GNU_PROPERTY_TYPE_0` note owned by `GNU` with the property `n.prType` (4 bytes,
+   padded to 8) whose value is `m`; nothing otherwise (`Print.noteLines_none`).
+
+**The property note** (module `VerifiedAsm.Program.Property`). `Property` is a `prType` and a
+`mask`; `Property.payload` is the note's 32 bytes (namesz 4, descsz 16, type 5, `GNU\0`, the
+type, size 4, the mask, padding), which the object writer places as is (`Elf.propertyNote`)
+and which each architecture's printer renders: its `FeatureAndNote.print` is proved to
+assemble to `payload` (`X86.propertyNote_bytes`, `AArch64.propertyNote_bytes`, through
+`words32` of the payload, `payload_words`). x86-64's type is `GNU_PROPERTY_X86_FEATURE_1_AND`
+(`0xc0000002`: IBT bit 0, SHSTK bit 1), AArch64's `GNU_PROPERTY_AARCH64_FEATURE_1_AND`
+(`0xc0000000`: BTI bit 0, PAC bit 1).
 
 **Declarations at first use** (`declsAtUse`, the CLI's `--decls-at-use`). Step 2 is spread
 over the sections: each symbol's declarations (`.globl`/`.weak`/`.local`, the visibility and
@@ -519,7 +529,10 @@ satisfies:
   section fragment, `.cfi_startproc` and `.cfi_endproc` alternate, starting with `startproc`
   and ending closed, with the other CFI directives between them (`cfiUnbalanced`);
   `.cfi_restore_state` needs an earlier `.cfi_remember_state` in the same procedure
-  (`cfiRestoreWithoutRemember`). CFI register numbers are below `2^16` (`badCfiRegister`) and
+  (`cfiRestoreWithoutRemember`). `.cfi_negate_ra_state` needs `Arch.cfiRaStateReg`
+  (`cfiNegateRaState`), and no other directive names that column (`cfiRaStateRegister`: the
+  signing state is changed only by toggling it). CFI register numbers are below `2^16`
+  (`badCfiRegister`) and
   offsets in `[-2^31, 2^31)`; `.cfi_offset` offsets, and negative `.cfi_def_cfa` and
   `.cfi_def_cfa_offset` offsets, are multiples of `Arch.cfiOffsetAlign` (8 on x86-64;
   `badCfiOffset`). The two cases differ in `as`: an unaligned register save offset is an
@@ -1181,7 +1194,7 @@ Each item is an object with exactly one field, naming its kind:
 | `{"zero": n}` | `zero n` |
 | `{"align": k}`, `{"alignAssemblerFill": k}` | `align k .explicit`, `align k .assembler` (the assembler chooses the fill): pad to the next multiple of `2^k` (the boundary; `0` to `2^k - 1` bytes are emitted) |
 | `{"loc": {"file": f, "line": l, "column": c}}` | `loc f l c` (`column` defaults to 0) |
-| `{"cfi": {"op": "startproc" \| "endproc" \| "defCfa" \| "defCfaRegister" \| "defCfaOffset" \| "offset" \| "restore" \| "rememberState" \| "restoreState" \| "adjustCfaOffset" \| "relOffset", "reg": n, "offset": i}}` | `cfi c` (with the fields the directive has; `adjustCfaOffset`'s `offset` is its `delta`) |
+| `{"cfi": {"op": "startproc" \| "endproc" \| "defCfa" \| "defCfaRegister" \| "defCfaOffset" \| "offset" \| "restore" \| "rememberState" \| "restoreState" \| "negateRaState" \| "adjustCfaOffset" \| "relOffset", "reg": n, "offset": i}}` | `cfi c` (with the fields the directive has; `adjustCfaOffset`'s `offset` is its `delta`) |
 | `{"comment": "text"}` | `comment t` (any string; the checker refuses one that is not a printable line) |
 | `{"comm": "l"}` | `comm l` (the checker refuses a name that is not a common symbol, and a second item for one) |
 | `{"int": {"size": n, "value": v}}` | `Item.int n v` (`v` must fit; 1, 2, 4 or 8 bytes) |

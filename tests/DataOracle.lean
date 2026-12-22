@@ -175,10 +175,12 @@ def x86Oracle : OracleArch x86_64 where
       | .explicit => codePad off k
       | .assembler => gasFill ((2 ^ k - off % 2 ^ k) % 2 ^ k) afterData)]
   ignoredSymbol _ n := n.startsWith ".L" || n == "_GLOBAL_OFFSET_TABLE_"
+  noteMask := some (X86.cetMask false)
   noteIssues opts notes :=
     let ibt := (notes.splitOn "x86 feature: IBT").length > 1
     let shstk := (notes.splitOn "SHSTK").length > 1
-    if ibt != opts.cet || shstk then [s!"CET note: cet={opts.cet}, readelf -n:\n{notes}"] else []
+    let cet := opts.featureAnd.isSome
+    if ibt != cet || shstk then [s!"CET note: cet={cet}, readelf -n:\n{notes}"] else []
 
 /-! ## Boundary programs -/
 
@@ -210,7 +212,8 @@ def comboProgram : Draft x86_64 := Id.run do
   -- References to every kind of target.
   secs := secs.push (.data, #[.abs 8 0 1, .abs 8 1 2, .abs 4 2 3, .pc 4 3 (-4), .pc 8 4 0,
     .abs 2 5 0, .abs 1 6 0, .diff 4 0 1])
-  return { sections := secs, symbols := syms, files := [], opts := { cet := true } }
+  let opts : PrintOptions := { featureAnd := some (X86Asm.X86.cetMask false) }
+  return { sections := secs, symbols := syms, files := [], opts }
 
 /-- `.comm` items (`Item.comm`): common symbols placed in code, data, `.bss` (between an
 alignment and the label it aligns) and a mergeable section, in another order than the symbol
@@ -278,7 +281,7 @@ def stringProgram : Draft x86_64 :=
       { name := "tb", type := .tlsObject, definition := some (.atLabel (.bytes 8) 3) },
       { name := "td", type := .tlsObject, definition := some (.atLabel (.bytes 8)) },
       { name := "f", type := .function, definition := some (.atLabel (.untilLabel ".L0_0") 4) }],
-    files := ["str\"ing\\s.c"], opts := { cet := true } }
+    files := ["str\"ing\\s.c"], opts := { featureAnd := some (X86Asm.X86.cetMask false) } }
 
 /-- Unusual symbol and section names. -/
 def nameProgram : Draft x86_64 :=
@@ -543,7 +546,7 @@ def runOne (dir : String) (tag : String) (d : Draft x86_64) (fixture : Bool := f
   if rc != 0 then return (#[s!"{tag}: as fails ({src}):\n{err}"], 0, 0, 0)
   let (msgs, counts) ← checkObj x86Oracle tag src obj f
   let has (e m : String) : Bool := (e.splitOn m).length > 1
-  match prog.encodeObject { cet := f.opts.cet, shstk := f.opts.shstk } with
+  match prog.encodeObject { featureAnd := f.opts.featureAnd } with
   | .error e =>
     -- Only an expected refusal (`refusal`: the message names it and the `as` path) is
     -- recorded, in `tag.lxa.refused`, which tests/elf/compare.py counts; anything else fails.

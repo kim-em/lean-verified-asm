@@ -583,18 +583,57 @@ where
       some (Encode.exclWord size 0 0 0 31 o0 31 31 (Encode.zrNum s))
     else none
 
-/-- A 32-bit word in hexadecimal, `0x` and eight digits. -/
-def hexWord (n : Nat) : String :=
-  let d (k : Nat) := Char.ofNat (if k < 10 then 48 + k else 87 + k)
-  "0x" ++ String.ofList ((List.range 8).reverse.map fun j => d (n / 16 ^ j % 16))
-
 /-- An instruction as GNU `as` source: Kraken's text, except a form `as` refuses under
 `--fatal-warnings` (`statusZrSpWord?`), which is its word, `.inst 0x…`, with Kraken's text in a
 comment. -/
 def printInstr (i : Instr) : String :=
   match statusZrSpWord? i with
-  | some n => s!".inst {hexWord n}\t// {Kraken.AArch64.Print.instr i}"
+  | some n => s!".inst {VerifiedAsm.Print.hexWord n}\t// {Kraken.AArch64.Print.instr i}"
   | none => Kraken.AArch64.Print.instr i
+
+/-! ## The property note -/
+
+/-- `GNU_PROPERTY_AARCH64_FEATURE_1_AND` (AAELF64, "Program Property"): bit 0 BTI, bit 1 PAC,
+bit 2 GCS (never set here). -/
+def featureAndType : UInt32 := 0xc0000000
+
+/-- The `GNU_PROPERTY_AARCH64_FEATURE_1_AND` mask declaring BTI and PAC as given, or `none`
+when neither is: then no note is printed at all (an output with no note is unmarked, as one
+with an empty mask would be, and `ld` gives a link with an unmarked input no property). -/
+def propertyMask (bti pac : Bool) : Option UInt32 :=
+  if bti || pac then some ((if bti then 1 else 0) ||| (if pac then 2 else 0)) else none
+
+/-- The directives before the note's words. -/
+def propertyNoteHeader : List String :=
+  ["\t.section .note.gnu.property,\"a\",@note", "\t.p2align 3"]
+
+/-- A `.4byte` line: on little-endian AArch64, `as` writes the value's four bytes
+little-endian (`Property.le32`). -/
+def fourByte (w : UInt32) : String := "\t.4byte " ++ VerifiedAsm.Print.hexWord w.toNat
+
+/-- **The property note**: the section, aligned to 8, and the payload as eight `.4byte` words,
+its little-endian chunks (`propertyNote_bytes`). `as` 2.42, 2.45.1 and 2.46 assemble it to the
+payload, and `readelf -n` reads mask 3 as `AArch64 feature: BTI, PAC` (black box). -/
+def propertyNote (p : Property) : List String :=
+  propertyNoteHeader ++ (Property.words32 p.payload).map fourByte
+
+/-- **The printed words are exactly the payload**: the note is the header and one `.4byte` per
+word, eight words, whose little-endian bytes (as `.4byte` assembles them) are `p.payload`. -/
+theorem propertyNote_bytes (p : Property) :
+    ∃ ws : List UInt32, propertyNote p = propertyNoteHeader ++ ws.map fourByte ∧
+      ws.length = 8 ∧ ws.flatMap Property.le32 = p.payload :=
+  ⟨_, rfl, by rw [Property.payload_words]; rfl,
+    Property.words32_le32 _ (by rw [Property.payload_length])⟩
+
+/-- No note exactly when neither feature is declared. -/
+theorem propertyMask_eq_none (bti pac : Bool) :
+    propertyMask bti pac = none ↔ bti = false ∧ pac = false := by
+  cases bti <;> cases pac <;> decide
+
+/-- A declared mask has BTI as bit 0 and PAC as bit 1, and no other bit (GCS is never set). -/
+theorem propertyMask_bits (bti pac : Bool) (m : UInt32) (h : propertyMask bti pac = some m) :
+    m.toNat % 2 = bti.toNat ∧ m.toNat / 2 % 2 = pac.toNat ∧ m.toNat < 4 := by
+  cases bti <;> cases pac <;> simp [propertyMask] at h <;> subst h <;> decide
 
 end AArch64
 
@@ -623,8 +662,9 @@ search and `simp`. -/
   cfiOffsetAlign := 8
   cfiInitialCfaOffset := 0
   commentPrefix := "//"
-  -- No CET note: `--cet` is x86-64's (`--bti` is milestone 21's).
-  cetNote _ := []
+  featureAndNote := some ⟨AArch64.featureAndType, AArch64.propertyNote⟩
+  -- `RA_SIGN_STATE` (AADWARF64), which `.cfi_negate_ra_state` toggles for PAC return signing.
+  cfiRaStateReg := some 34
 
 /-! The program layer's types over `aarch64`, so that field notation finds the AArch64
 functions on them as well as the core's (as for x86-64's `X86Asm.Program`). -/

@@ -2639,7 +2639,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | done, each with its proof: `Block.copy`/`set` (19.4, 19.5: `AArch64Asm.Block.Code` and `AArch64Asm.Block.Spec`, returning a plain `Fragment` where x86-64's return the `Verified` one, tied by `copy_eq_ok`/`set_eq_ok`); `Jump.table`/`tableChecked` (19.7: `AArch64Asm.Jump.Table`, a `br` dispatch in a frame body as `Frame.FnPart.dispatch`, `bti j` landing pads checked by `AArch64Asm.Program.LandingPads`); the builtins `bswap`, `clz`, `ctz`, `trap`, `Select.gpr`/`csel` and the AArch64-only `Const.movImm` (19.2: `AArch64Asm.Builtin`, `Select`, `Const.MovImm`) |
 | Atomics and thread-local storage | `X86Asm.Atomic`, `X86Asm.Tls`, `X86Asm.Link.Tls` | 20 |
-| The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note (`Arch.cetNote`, `PrintOptions.cet`/`shstk`, becoming a generic note spec) | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21 |
+| The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21; the property note is generic (21.1: `VerifiedAsm.Program.Property`, `Arch.featureAndNote`, `AArch64.propertyNote_bytes`) and `.cfi_negate_ra_state` is in the core (21.1: `Arch.cfiRaStateReg`), but `AArch64Asm.print` emits no note yet |
 | The peephole pass (`Flags`, `RInstr`, the observation relation over x86-64's `step1`) | `X86Asm.Peephole` | 22 |
 | The direct object's assembler (layout, relaxation, relocation targets, the `as` fill); mapping symbols; the line program checked against AArch64 `as` | `X86Asm.Elf.Object` | 22 |
 | Inline assembly (the AT&T parser, templates, the clobber check) | `X86Asm.InlineAsm`, `X86Asm.Att` | not assigned in PLAN.md (needs Kraken's AArch64 parser; milestone 15's checker exists) |
@@ -2697,6 +2697,27 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **The property note is generic, and `.cfi_negate_ra_state` (milestone 21, step 21.1).**
+  Breaking, with no compatibility path; x86-64's output is byte-identical (every `tests/json`
+  run's assembly and object compared with `main`'s).
+  - New: `VerifiedAsm.Program.Property`. `Property` (`prType`, `mask`) and its 32-byte
+    `NT_GNU_PROPERTY_TYPE_0` note, `payload`, with `words32`, `le32` and `payload_words`;
+    `FeatureAndNote` (a property type and a printer). `Elf.propertyNote p` is the note section
+    the object writer places; `Print.decimal` and `Print.hexWord` (from `AArch64Asm`) render
+    numbers by kernel-reducible definitions.
+  - Changed: `Arch.cetNote` is replaced by `Arch.featureAndNote : Option FeatureAndNote`;
+    `PrintOptions.cet`/`shstk` and `X86Asm.Elf.ObjOptions.cet`/`shstk` by
+    `featureAnd : Option UInt32` (the mask; `X86.cetFeatureAnd cet shstk` gives x86-64's, and
+    `X86Asm.CheckedProgram.featureAnd` the target's). `X86Asm.Elf.cetNote` is replaced by
+    `propertyNotes`. Proved: `X86.propertyNote_bytes` and `AArch64.propertyNote_bytes` (each
+    printer's words are the payload's), `X86.cetNote_text` (the x86-64 lines are the old ones),
+    `propertyNotes_cet` (the old section, field for field), `Print.noteLines_none`, and
+    `AArch64Asm.print_no_note` (AArch64 prints no note yet).
+  - New: `CfiDirective.negateRaState` (JSON `"negateRaState"`), `Arch.cfiRaStateReg` (AArch64:
+    34) and `CfiConvention.raStateReg`, with the checker's `cfiNegateRaState` and
+    `cfiRaStateRegister` and the DWARF writer's `DW_CFA_AARCH64_negate_ra_state` (0x2d, kept in
+    the FDE); `AArch64Asm.Frame.UnwindRow.raSigned` with `step_negate`, `step_negate_negate`
+    and `raSigned_remember`.
 - **The float library's value-type API** (breaking for code that names the library's
   functions; `docs/KRAKEN.md`): Kraken is pinned to `prep/hwfloat-value-types` `ced3a53db`,
   which requires lean-hardware-float at `cc7213acf`. The library's x86 API now takes and returns

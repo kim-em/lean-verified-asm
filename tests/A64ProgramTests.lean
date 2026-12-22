@@ -474,7 +474,33 @@ def word (n : Nat) (e : ConstExpr) : Option WordShape × String :=
 #guard aarch64.printCodeAlign 12 == [".p2align 2", ".p2alignl 12, 0xd503201f"]
 #guard aarch64.maxInstrSize == 4 && aarch64.cfiOffsetAlign == 8 &&
   aarch64.cfiInitialCfaOffset == 0 && aarch64.commentPrefix == "//" &&
-  aarch64.cetNote true == [] && aarch64.cetNote false == []
+  aarch64.cfiRaStateReg == some 34 && aarch64.featureAndNote.map (·.prType) == some 0xc0000000
+
+/-! ## The property note (milestone 21, step 21.1)
+
+`GNU_PROPERTY_AARCH64_FEATURE_1_AND` with BTI (bit 0) and PAC (bit 1): no note with neither, and
+otherwise the payload's eight words (`propertyNote_bytes`). The text below assembled with `as`
+2.42, 2.45.1 and 2.46 gives the 32 bytes of `Property.payload`, which `readelf -n` reads as
+`AArch64 feature: BTI, PAC` for mask 3 (black box). -/
+
+#guard propertyMask false false == none && propertyMask true false == some 1 &&
+  propertyMask false true == some 2 && propertyMask true true == some 3
+
+/-- The note for a mask. -/
+def noteFor (m : UInt32) : List String := propertyNote ⟨featureAndType, m⟩
+
+#guard noteFor 3 ==
+  ["\t.section .note.gnu.property,\"a\",@note", "\t.p2align 3", "\t.4byte 0x00000004",
+    "\t.4byte 0x00000010", "\t.4byte 0x00000005", "\t.4byte 0x00554e47", "\t.4byte 0xc0000000",
+    "\t.4byte 0x00000004", "\t.4byte 0x00000003", "\t.4byte 0x00000000"]
+#guard (noteFor 1)[8]? == some "\t.4byte 0x00000001" &&
+  (noteFor 2)[8]? == some "\t.4byte 0x00000002"
+-- The printer adds it after `.note.GNU-stack` for a mask, and nothing without one.
+#guard (Program.print ({ sections := [], symbols := [] } : AArch64Asm.Program)
+    { featureAnd := some 3 }) ==
+  String.join ((["\t.section .note.GNU-stack,\"\",@progbits"] ++ noteFor 3).map (· ++ "\n"))
+#guard (Program.print ({ sections := [], symbols := [] } : AArch64Asm.Program) {}) ==
+  "\t.section .note.GNU-stack,\"\",@progbits\n"
 
 /-! ## Programs -/
 
@@ -747,6 +773,12 @@ def fn (items : List AArch64Asm.Item) (extra : List Symbol := []) : List ErrorKi
   [.form .wordShape]
 -- `.cfi_offset` offsets are multiples of 8 (the CIE's data alignment factor is `-8`).
 #guard (fn [.cfi .startproc, .cfi (.offset 30 (-4)), .cfi .endproc]).length == 1
+-- `.cfi_negate_ra_state` is AArch64's; the signing state's column 34 has no other rule.
+#guard fn [.cfi .startproc, ins (.RET .X30), .cfi .negateRaState, .cfi .endproc] == []
+#guard fn [.cfi .startproc, .cfi (.offset 34 (-8)), .cfi (.restore 34), .cfi (.defCfa 34 0),
+  .cfi (.relOffset 34 0), .cfi (.defCfaRegister 34), .cfi .endproc] ==
+  List.replicate 5 (.cfiRaStateRegister 34)
+#guard VerifiedAsm.Print.cfi .negateRaState == "\t.cfi_negate_ra_state"
 
 
 /-! ## The AArch64 machine (`AArch64Asm.machine`)

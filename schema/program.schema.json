@@ -8060,6 +8060,7 @@
             "restore",
             "rememberState",
             "restoreState",
+            "negateRaState",
             "adjustCfaOffset",
             "relOffset"
           ]
@@ -8293,6 +8294,29 @@
             "properties": {
               "op": {
                 "const": "restoreState"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "negateRaState"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "negateRaState"
               }
             },
             "required": [

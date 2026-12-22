@@ -59,7 +59,7 @@ nothing, so no other program can become one); `print` writes it as GNU `as` sour
 exactly when the shadow-stack check `Hardening.shstkCompatible` finds every function
 compatible (`docs/ASM-x86_64.md`, "Hardening"), and writes undefined functions `STT_FUNC`
 (`typedImports`) exactly under `Target.typedImports` (`nonPic` with `assumeCanonicalPlt`). These
-three `PrintOptions` fields (`cet`, `shstk`, `typedImports`) are the target's: whatever `opts`
+two `PrintOptions` fields (`featureAnd`, `typedImports`) are the target's: whatever `opts`
 says for them is ignored; `encodeObject` writes the same. The caller controls the others
 (`declsAtUse`, `docs/ASM.md`, "Printing").
 
@@ -404,20 +404,24 @@ it a canonical PLT entry, which it does for an `STT_FUNC` reference even when th
 symbol is untyped (`docs/ASM-x86_64.md`, "Canonical PLT entries"). -/
 def Target.typedImports (t : Target) : Bool := t.codeModel == .nonPic && t.assumeCanonicalPlt
 
+/-- The property-note mask of a checked program, the one `print` and `objOptions` both use:
+under `Target.cet`, IBT, and SHSTK when `Hardening.shstkCompatible` holds (`X86.cetFeatureAnd`);
+no note otherwise. -/
+def CheckedProgram.featureAnd (c : CheckedProgram) : Option UInt32 :=
+  X86.cetFeatureAnd c.target.cet (Hardening.shstkCompatible c.program c.target.codeModel)
+
 /-- The checked program as GNU `as` source, with the CET note under `Target.cet`: IBT, and
-SHSTK when `Hardening.shstkCompatible` holds. `opts` gives the other printing options
-(`PrintOptions.declsAtUse`); its `cet`, `shstk` and `typedImports` are ignored, since the target
-decides them (`typedImports`: `Target.typedImports`). -/
+SHSTK when `Hardening.shstkCompatible` holds (`CheckedProgram.featureAnd`). `opts` gives the
+other printing options (`PrintOptions.declsAtUse`); its `featureAnd` and `typedImports` are
+ignored, since the target decides them (`typedImports`: `Target.typedImports`). -/
 def print (c : CheckedProgram) (opts : PrintOptions := {}) : String :=
-  c.program.print { opts with cet := c.target.cet,
-                              shstk := Hardening.shstkCompatible c.program c.target.codeModel,
-                              typedImports := c.target.typedImports }
+  c.program.print { opts with featureAnd := c.featureAnd, typedImports := c.target.typedImports }
 
 /-- The object writer's options for a checked program: the CET note exactly as `print` writes
-it, and the compilation directory recorded in the line information. -/
+it (`CheckedProgram.featureAnd`), and the compilation directory recorded in the line
+information. -/
 def objOptions (c : CheckedProgram) (compDir : Option String := none) : Elf.ObjOptions :=
-  { cet := c.target.cet, shstk := Hardening.shstkCompatible c.program c.target.codeModel, compDir,
-    typedImports := c.target.typedImports }
+  { featureAnd := c.featureAnd, compDir, typedImports := c.target.typedImports }
 
 /-- The checked program as an ELF relocatable object (`Program.encodeObject`), with the same
 CET note as `print`. -/

@@ -183,6 +183,20 @@ def cfiAlign : X86Asm.Program where
 def cfiAlignObj : ByteArray := (cfiAlign.encodeObject).toOption.getD .empty
 
 #guard cfiAlign.check == []
+
+/-- `cfiAlign` with a `.cfi_negate_ra_state`, which x86-64 has no meaning for: the checker
+refuses it, and so does the object writer on its own (the raw `encodeObject` path runs no
+check): `0x2d` is never written into an x86-64 FDE. -/
+def negateRa : X86Asm.Program :=
+  { cfiAlign with sections := cfiAlign.sections.map fun s =>
+      { s with items := s.items.flatMap fun it => match it with
+          | .cfi .startproc => [it, .cfi .negateRaState]
+          | _ => [it] } }
+
+#guard negateRa.check.map (·.kind) == [.cfiNegateRaState]
+#guard match negateRa.encodeObject with
+  | .error e => (e.splitOn "DW_CFA_AARCH64_negate_ra_state on a machine without").length > 1
+  | .ok _ => false
 #guard sectionData cfiAlignObj ".eh_frame" == some (unhex <|
   "1400000000000000017a5200017810011b0c070890010000140000001c00000000000000010000000086020000" ++
   "000000")

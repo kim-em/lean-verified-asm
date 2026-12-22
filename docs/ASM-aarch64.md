@@ -579,7 +579,8 @@ core's types over it.
 | `wordShape` | `constant` (a label-free `+`/`-` expression of integers), any width; `diff` (`a - b`), any width; `abs` (`sym ± k`) and `pcRel` (`sym ± k - .`) in 4 or 8 bytes. No relocation modifiers |
 | `printCodeAlign k` | nothing for `k = 0`; `.p2align k` for `k ≤ 2`; else `.p2align 2` then `.p2alignl k, 0xd503201f` (below) |
 | `maxInstrSize`, `cfiOffsetAlign`, `cfiInitialCfaOffset` | 4; 8 (the CIE's data alignment factor is `-8`); 0 (the CFA is `sp + 0` on entry) |
-| `commentPrefix`, `cetNote` | `//`; no note (`--cet` is x86-64's) |
+| `commentPrefix`, `featureAndNote` | `//`; `GNU_PROPERTY_AARCH64_FEATURE_1_AND` printed as a header and eight `.4byte` words (`AArch64.propertyNote_bytes`); `print` emits none yet (`print_no_note`; milestone 21) |
+| `cfiRaStateReg` | 34 (`RA_SIGN_STATE`, toggled by `.cfi_negate_ra_state`) |
 | `instrModRefs` | the symbol of each relocation modifier, with whether it is a TLS one: the GOT forms' symbols (`false`; the core then requires a symbol-table entry that is not a `tlsObject`), and the TLS operators' and `.tlsdesccall`'s (`true`; the core then requires a `tlsObject`) |
 | `instrPltRefs`, `instrDiffs` | none: no `@PLT`, and no label differences in operands |
 

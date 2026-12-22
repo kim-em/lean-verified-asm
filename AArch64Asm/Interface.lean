@@ -2049,10 +2049,18 @@ def archExtensions (fs : FeatureSet) : String :=
 
 /-- The checked program as GNU `as` source: an `.arch_extension` directive for each enabled
 feature first (`archExtensions`), then `Program.print`, with undefined functions typed under
-`Target.typedImports` (whatever `opts.typedImports` says: the target decides it). -/
+`Target.typedImports` (whatever `opts.typedImports` says: the target decides it) and no property
+note (whatever `opts.featureAnd` says: the note is the target's, and its BTI and PAC bits come
+from the checks of milestone 21, step 21.12). -/
 def print (c : CheckedProgram) (opts : PrintOptions := {}) : String :=
   archExtensions c.target.features ++
-    c.program.print { opts with typedImports := c.target.typedImports }
+    c.program.print { opts with typedImports := c.target.typedImports, featureAnd := none }
+
+/-- `print` writes no property note, whatever the options: it is the printer with no mask. -/
+theorem print_no_note (c : CheckedProgram) (opts : PrintOptions) :
+    print c opts = archExtensions c.target.features ++
+      c.program.print { opts with typedImports := c.target.typedImports, featureAnd := none } :=
+  rfl
 
 /-- `check`, then `print`. -/
 def emit (t : Target) (p : Program) (opts : PrintOptions := {}) : Except (Array Error) String :=

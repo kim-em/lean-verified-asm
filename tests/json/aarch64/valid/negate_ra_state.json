@@ -1,0 +1,20 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "f", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lf_end"}}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"comment": "PAC return signing: the RA state is signed between paciasp and autiasp"},
+      {"label": "f"},
+      {"cfi": {"op": "startproc"}},
+      {"instr": {"op": "PACISP", "key": "a"}},
+      {"cfi": {"op": "negateRaState"}},
+      {"instr": {"op": "AUTISP", "key": "a"}},
+      {"cfi": {"op": "negateRaState"}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"cfi": {"op": "endproc"}},
+      {"label": ".Lf_end"}
+    ]}
+  ]
+}

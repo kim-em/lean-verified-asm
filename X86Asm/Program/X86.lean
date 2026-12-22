@@ -694,22 +694,75 @@ def codeAlign (k : Nat) : List String :=
   (if k ≥ 2 then [".p2alignw 2, 0x9066"] else []) ++
   (if k ≥ 3 then [s!".p2alignl {k}, 0x00401f0f"] else [])
 
-/-- The `.note.gnu.property` note (x86-64 psABI, *Program Property*): one
-`NT_GNU_PROPERTY_TYPE_0` note owned by `"GNU"` holding `GNU_PROPERTY_X86_FEATURE_1_AND`
-(`0xc0000002`) with bit 0 (IBT) and, when `shstk`, bit 1 (SHSTK), padded to 8 bytes. SHSTK is
-declared only when the shadow-stack check (`Hardening.shstkCompatible`) finds every function
-compatible. -/
-def cetNote (shstk : Bool) : List String :=
-  [ "\t.section .note.gnu.property,\"a\",@note",
-    "\t.p2align 3",
-    "\t.long 4",            -- n_namesz: "GNU\0"
-    "\t.long 16",           -- n_descsz: pr_type, pr_datasz, pr_data, padding
-    "\t.long 5",            -- n_type: NT_GNU_PROPERTY_TYPE_0
-    "\t.ascii \"GNU\\000\"",
-    "\t.long 0xc0000002",   -- pr_type: GNU_PROPERTY_X86_FEATURE_1_AND
-    "\t.long 4",            -- pr_datasz
-    if shstk then "\t.long 3" else "\t.long 1",  -- IBT, and SHSTK when compatible
-    "\t.long 0" ]           -- padding to 8 bytes
+/-- `GNU_PROPERTY_X86_FEATURE_1_AND` (x86-64 psABI, *Program Property*): bit 0 IBT, bit 1
+SHSTK. -/
+def featureAndType : UInt32 := 0xc0000002
+
+/-- The CET mask under `--cet`: IBT, and SHSTK when `shstk`. SHSTK is declared only when the
+shadow-stack check (`Hardening.shstkCompatible`) finds every function compatible. -/
+def cetMask (shstk : Bool) : UInt32 := if shstk then 3 else 1
+
+/-- The note's section and alignment. -/
+def propertyNoteHeader : List String :=
+  ["\t.section .note.gnu.property,\"a\",@note", "\t.p2align 3"]
+
+/-- A `.long` line in decimal; `as` writes the value's four bytes little-endian
+(`Property.le32`). -/
+def longDec (w : UInt32) : String := "\t.long " ++ Print.decimal w.toNat
+
+/-- A `.long` line in hexadecimal (the same bytes as `longDec`). -/
+def longHex (w : UInt32) : String := "\t.long " ++ Print.hexWord w.toNat
+
+/-- The note's name, `"GNU\0"`: `as` writes the bytes `47 4e 55 00`, `Property.gnuName`'s
+(`gnuName_bytes`). -/
+def asciiGnu : String := "\t.ascii \"GNU\\000\""
+
+/-- **The `.note.gnu.property` note holding `p`**: the payload's words (`Property.words32`), as
+`.long` lines, but the name (word 3) as `.ascii` and `pr_type` (word 4) in hexadecimal, as the
+x86-64 printer has always written it (`cetNote_text`). -/
+def propertyNote (p : Property) : List String :=
+  match Property.words32 p.payload with
+  | [w0, w1, w2, _, w4, w5, w6, w7] =>
+    propertyNoteHeader ++
+      [longDec w0, longDec w1, longDec w2, asciiGnu, longHex w4, longDec w5, longDec w6, longDec w7]
+  | _ => []
+
+/-- `.ascii "GNU\000"`'s bytes are the payload's name word. -/
+theorem gnuName_bytes : Property.le32 Property.gnuName = [0x47, 0x4e, 0x55, 0] := by decide
+
+/-- **The printed words are exactly the payload** (as AArch64's `propertyNote_bytes`): the note
+is the header and the eight words, the name as `.ascii` of its bytes and the others as `.long`,
+and the words' little-endian bytes are `p.payload`. -/
+theorem propertyNote_bytes (p : Property) :
+    ∃ w0 w1 w2 w3 w4 w5 w6 w7 : UInt32,
+      Property.words32 p.payload = [w0, w1, w2, w3, w4, w5, w6, w7] ∧
+      [w0, w1, w2, w3, w4, w5, w6, w7].flatMap Property.le32 = p.payload ∧
+      w3 = Property.gnuName ∧
+      propertyNote p = propertyNoteHeader ++
+        [longDec w0, longDec w1, longDec w2, asciiGnu, longHex w4, longDec w5, longDec w6,
+          longDec w7] := by
+  have hw := Property.payload_words p
+  refine ⟨_, _, _, _, _, _, _, _, hw, ?_, rfl, ?_⟩
+  · rw [← hw]; exact Property.words32_le32 _ (by rw [Property.payload_length])
+  · simp only [propertyNote, hw]
+
+/-- **The CET note's text is unchanged** by the shared payload (milestone 21, step 21.1): the
+lines of the note before it, written out. -/
+theorem cetNote_text (shstk : Bool) :
+    propertyNote ⟨featureAndType, cetMask shstk⟩ =
+      [ "\t.section .note.gnu.property,\"a\",@note", "\t.p2align 3", "\t.long 4", "\t.long 16",
+        "\t.long 5", "\t.ascii \"GNU\\000\"", "\t.long 0xc0000002", "\t.long 4",
+        if shstk then "\t.long 3" else "\t.long 1", "\t.long 0" ] := by
+  cases shstk <;> decide +kernel
+
+/-- **The CET note's bytes are unchanged** by the shared payload: the 32 bytes the object writer
+wrote before it (`n_namesz`, `n_descsz`, `n_type`, `"GNU\0"`, `pr_type`, `pr_datasz`, the mask,
+padding). -/
+theorem cetPayload_eq (shstk : Bool) :
+    (⟨featureAndType, cetMask shstk⟩ : Property).payload =
+      [4, 0, 0, 0, 16, 0, 0, 0, 5, 0, 0, 0, 0x47, 0x4e, 0x55, 0, 2, 0, 0, 0xc0, 4, 0, 0, 0,
+        if shstk then 3 else 1, 0, 0, 0, 0, 0, 0, 0] := by
+  cases shstk <;> decide
 
 end X86
 
@@ -736,7 +789,26 @@ Reducible, so that `x86_64.Instr` is `Instr` to instance search and `simp`: a co
   cfiOffsetAlign := 8
   cfiInitialCfaOffset := 8
   commentPrefix := "#"
-  cetNote := X86.cetNote
+  featureAndNote := some ⟨X86.featureAndType, X86.propertyNote⟩
+
+/-- The property-note mask for the CET options `cet` (IBT) and `shstk` (SHSTK too): no note
+without `cet`. The interface derives `featureAnd` from them (`X86Asm.print`, `objOptions`). -/
+def X86.cetFeatureAnd (cet shstk : Bool) : Option UInt32 :=
+  if cet then some (X86.cetMask shstk) else none
+
+/-- **The printed note is the one before the shared payload** (milestone 21, step 21.1): under
+the mask `cetFeatureAnd cet shstk`, the printer ends with the lines it printed for `cet` and
+`shstk` before (the CET note under `cet`, nothing otherwise), whatever the other options. -/
+theorem X86.noteLines_cet (opts : PrintOptions) (cet shstk : Bool) :
+    Print.noteLines x86_64 { opts with featureAnd := X86.cetFeatureAnd cet shstk } =
+      if cet then
+        [ "\t.section .note.gnu.property,\"a\",@note", "\t.p2align 3", "\t.long 4",
+          "\t.long 16", "\t.long 5", "\t.ascii \"GNU\\000\"", "\t.long 0xc0000002",
+          "\t.long 4", if shstk then "\t.long 3" else "\t.long 1", "\t.long 0" ]
+      else [] := by
+  cases cet
+  · rfl
+  · exact X86.cetNote_text shstk
 
 /-! The program layer's types over `x86_64`. The x86-64 code is written over these, so that
 field notation finds the x86-64 functions on them (`p.checkLink` is `X86Asm.Program.checkLink`)

@@ -820,6 +820,22 @@ def itemKey : AArch64Asm.Item → String
   | .cfi c => VerifiedAsm.Print.cfi c
   | _ => "other"
 
+/-- The signing state (`.cfi_negate_ra_state`) in `Frame.rowAt` and `CfiRows.interp` agree,
+through remember and restore: before directives 0–4, unsigned, signed, signed, unsigned (the
+toggle after remembering), signed again (restored). No generated frame toggles it before
+milestone 21's PAC step, so this hand-made list is the comparison's only toggle. -/
+def raStateRows : Except String Unit := do
+  let cfi : List (Nat × CfiDirective) :=
+    [(1, .negateRaState), (2, .rememberState), (3, .negateRaState), (4, .restoreState)]
+  let rows ← CfiRows.interp aCie aCie cfi 4
+  unless (rows.toList.map (·.raSigned)) == [false, true, true, false, true] do
+    throw "CfiRows.interp's signing states"
+  unless ((List.range 5).map fun j => (Frame.rowAt cfi j).raSigned) ==
+      [false, true, true, false, true] do
+    throw "Frame.rowAt's signing states"
+
+#guard raStateRows matches .ok ()
+
 /-- A body with an early return, for `rowClasses`. -/
 def rowParts : List Frame.FnPart :=
   [.code { prog := [nop] }, .earlyReturn, .code { prog := [.label ".Lrow", nop] }]
@@ -847,7 +863,7 @@ def rowClasses (c : Frame.CheckedFrameConfig) : Except String Unit := do
   for j in [0:n+1] do
     let r := Frame.rowAt f.cfi j
     unless rows[j]!.cfaReg == r.cfaReg && rows[j]!.cfaOff == r.cfaOff &&
-        rows[j]!.saved == r.saved do
+        rows[j]!.saved == r.saved && rows[j]!.raSigned == r.raSigned do
       throw s!"Frame.rowAt and CfiRows.interp differ before directive {j}"
     -- The one pass's buckets are the positions' directives, so its rows are `rowAt`'s
     -- (`rowsScan_getElem`).

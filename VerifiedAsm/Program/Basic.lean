@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import Kraken.Layout
+public import VerifiedAsm.Program.Property
 public import Std.Data.HashSet.Basic
 public import Std.Data.HashMap.Basic
 
@@ -123,6 +124,11 @@ inductive CfiDirective where
   /-- `.cfi_rel_offset reg, offset`: `reg` is saved at `offset` from the current CFA register,
   that is at `offset - cfaOffset` from the CFA (`cfaOffset` the current CFA offset). -/
   | relOffset (reg : Nat) (offset : Int)
+  /-- `.cfi_negate_ra_state` (AADWARF64's `DW_CFA_AARCH64_negate_ra_state`, `0x2d`): toggles
+  whether the return address is signed (the `RA_SIGN_STATE` pseudo-register, 34), which
+  `.cfi_remember_state` saves and `.cfi_restore_state` restores with the other rules. It moves
+  no CFA. Only on architectures with `Arch.cfiRaStateReg`. -/
+  | negateRaState
   deriving DecidableEq, Repr, Inhabited
 
 /-- A reason an architecture's printer cannot render an instruction or data word faithfully
@@ -233,9 +239,15 @@ structure Arch where
   /-- The assembler's comment syntax: what starts a comment that runs to the end of the line
   (`#` for x86-64 GAS, `//` for AArch64 GAS). -/
   commentPrefix : String
-  /-- The lines of the property note declaring control-flow protection (`--cet`); the argument
-  says whether shadow-stack compatibility is declared too. -/
-  cetNote : Bool → List String
+  /-- The architecture's `*_FEATURE_1_AND` program property, the one property the
+  `.note.gnu.property` note declares (`VerifiedAsm.Property`: x86-64's type `0xc0000002`,
+  AArch64's `0xc0000000`), or `none` when it declares none. -/
+  featureAndNote : Option FeatureAndNote := none
+  /-- The DWARF column of the return-address signing state that `.cfi_negate_ra_state`
+  toggles, when the architecture has one (AArch64's `RA_SIGN_STATE`, 34, AADWARF64). With
+  `none` the checker refuses the directive; with `some c` it refuses every other CFI rule for
+  column `c`, so the toggle is the column's only rule. -/
+  cfiRaStateReg : Option Nat := none
 
 /-- Who chooses the bytes of an alignment item's padding. Either way the padding has the same
 size (from the offset to the next multiple of the alignment), so the layout does not depend on
