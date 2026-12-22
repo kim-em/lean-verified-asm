@@ -627,4 +627,13 @@ def wide : FrameConfig :=
 #guard accepted wide do
   (List.range 512).mapM fun k => FnPart.dynAllocOf wide (.reg .X0) .X1 s!".La{k}"
 
+/-! ## Review round 4: a dynamic label that is the function's entry -/
+
+-- `Frame.function dyn ".La_ok"` with an allocation of prefix `.La`, which defines `.La_ok`: the
+-- entry label would be defined twice. Refused; the same body under another entry is accepted.
+#guard match FnPart.dynAllocOf dyn (.imm 16) .X1 ".La" with
+  | .ok p => (Frame.function dyn ".La_ok" [p] matches .error _) &&
+      (Frame.function dyn ".Lentry" [p] matches .ok _)
+  | .error _ => false
+
 end A64DynamicTests

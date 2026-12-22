@@ -4048,8 +4048,9 @@ body's only writes to `sp`. `FnPart.ok` rebuilds each part's fragment for the fr
 `…In` builders at one `DynCtx` per body: the geometry, the slots and the layout check computed
 once) and refuses
 a part whose code or clobbers are not exactly the builder's, that carries CFI, whose label prefix
-is not a `.L` label or starts with `.Lprobe` or `.Lssp_ok`, or one of whose labels is defined
-twice in the body or also by a code part (the labels are counted once per body). A code part's
+is not a `.L` label or starts with `.Lprobe` or `.Lssp_ok`, or one of whose labels is the
+function's entry, or is defined twice in the body or also by a code part (the labels are
+counted once per body). A code part's
 branch may target only code parts' labels, and its direct call no label of the body, so the body
 enters a dynamic part only at its start. The static frame's cells are addressed from `x29` in a
 dynamic body, whose `sp` moves: the mark slots, the local slots (`Geometry.slotAddr` gives a

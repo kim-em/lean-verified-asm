@@ -96,8 +96,8 @@ def brTargets : List FnPart → List Kraken.Label
 label) and fragment `f` breaks the body's obligations, given what its builder makes of the
 part's arguments for the frame (`built`): the builder refuses them, or its fragment's code or
 clobbers differ from `f`'s, or `f` has CFI; the prefix is not a `.L` local label or starts with
-one of the frame code's reserved prefixes; or one of `f`'s labels is defined more than once in
-the body's dynamic-area parts or at all in its code parts. -/
+one of the frame code's reserved prefixes; or one of `f`'s labels is the function's entry, or is
+defined more than once in the body's dynamic-area parts or at all in its code parts. -/
 def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except String Fragment)
     (f : Fragment) : Option String :=
   match built with
@@ -112,6 +112,8 @@ def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except 
       some s!"{what}: the label prefix {l} is not a .L local label"
     else if let some l := lbl.filter fun l => isProbeName l || isOkName l then
       some s!"{what}: the label prefix {l} starts with a prefix reserved for the frame code"
+    else if let some l := (fragLabels f).find? (· == cx.entry) then
+      some s!"{what}: its label {l} is the function's entry"
     else if let some l := (fragLabels f).find? cx.defs.contains then
       some s!"{what}: its label {l} is also defined by a code part of the body"
     else if let some l := (fragLabels f).find? fun l => cx.dynCount.getD l 0 ≠ 1 then
@@ -154,10 +156,12 @@ def bodyLabels (parts : List FnPart) : Std.HashSet Kraken.Label :=
 def bodyDynCount (parts : List FnPart) : Std.HashMap Kraken.Label Nat :=
   parts.foldl (fun m p => p.dynLabels.foldl (fun m l => m.insert l (m.getD l 0 + 1)) m) {}
 
-/-- The context of a body `parts` of the function `entry` in a frame `cfg`. -/
+/-- The context of a body `parts` of the function `entry` in a frame `cfg`: one geometry, the
+`DynCtx`'s, for `keeps`, the dynamic-area parts and `Frame.function`'s emission. -/
 def Ctx.of (cfg : FrameConfig) (entry : Kraken.Label) (parts : List FnPart) : Ctx :=
-  { leaf := cfg.leaf, keep := keeps (geometry cfg), entry, defs := bodyLabels parts,
-    dyn := DynCtx.of cfg, dynCount := bodyDynCount parts }
+  let dyn := DynCtx.of cfg
+  { leaf := cfg.leaf, keep := keeps dyn.g, entry, defs := bodyLabels parts, dyn,
+    dynCount := bodyDynCount parts }
 
 /-- **The body's syntactic obligations** (section 2 of the milestone-17 plan, and the unwind
 row) of the function `entry`: no part of `parts` has a problem (`problem?`) in the context
@@ -198,10 +202,10 @@ epilogue is preceded by the canary check with its failure call (`Geometry.canary
 def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
     Except String (List Item) := do
   let _ ← cfg.checked
-  -- One geometry, and one early epilogue, for the whole function; the parts are flattened
-  -- into items in one pass.
-  let g := geometry cfg
+  -- One geometry (the body context's, which validated the parts), and one early epilogue, for
+  -- the whole function; the parts are flattened into items in one pass.
   let cx := FnPart.Ctx.of cfg name parts
+  let g := cx.dyn.g
   for p in parts do
     if let some e := p.problem? cx then throw s!"Frame.function {name}: {e}"
   if isProbeName name then

@@ -2709,11 +2709,12 @@ this library at `076f3f98` (the milestone-13 split):
     `alloca …`, `mark slot f` and `release slot lbl f` carry their builder's fragment
     (`FnPart.dynAllocOf`, `allocaOf`, `markOf`, `releaseOf`); `FnPart.ok` rebuilds each and
     refuses other code or clobbers, CFI, a label prefix that is not `.L` or is reserved, and a
-    label defined twice or also by a code part. Code parts may branch only to code parts'
-    labels (`FnPart.labels`, `dynLabels`), may call no label of the body (`callProblem` also
-    refuses the dynamic parts' labels), and still may not write `sp`. `FnPart.Ctx` gains `dyn`
-    (below) and `dynCount`, the dynamic parts' label counts, built once per body
-    (`bodyDynCount`).
+    label defined twice, also by a code part, or that is the function's entry. Code parts may
+    branch only to code parts' labels (`FnPart.labels`, `dynLabels`), may call no label of the
+    body (`callProblem` also refuses the dynamic parts' labels), and still may not write `sp`.
+    `FnPart.Ctx` gains `dyn` (below) and `dynCount`, the dynamic parts' label counts, built once
+    per body (`bodyDynCount`). `Ctx.of` computes the geometry once, `dyn`'s, which `keeps` and
+    `Frame.function`'s emission share.
   - The dynamic-area builders are their `…In` forms (`dynAllocIn`, `allocaIn`, `markIn`,
     `releaseIn`, `checkMarkSlotIn`) at a `DynCtx` (the frame, its geometry, its slots as an
     array and its layout check); `checkDynamic` takes a `DynCtx`. `FnPart.Ctx.dyn` is one,
