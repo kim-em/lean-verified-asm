@@ -90,4 +90,5 @@ public import AArch64Asm.Atomic.EffectsCheck
 public import AArch64Asm.Atomic.Lines
 public import AArch64Asm.Atomic.Macros
 public import AArch64Asm.Atomic.Effects
+public import AArch64Asm.Atomic.Branches
 public import AArch64Asm.Link.Effects

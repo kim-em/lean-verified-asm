@@ -180,6 +180,10 @@ theorem low_setWidth64 (w : Width) (u : BitVec w.mem.bits) : low w (u.setWidth 6
     have := u.isLt
     simp [low, Width.mem, MemWidth.bits]
 
+theorem setWidth64_inj (w : Width) {u v : BitVec w.mem.bits} :
+    v.setWidth 64 = u.setWidth 64 ↔ v = u :=
+  ⟨fun h => by rw [← low_setWidth64 w v, h, low_setWidth64], fun h => h ▸ rfl⟩
+
 theorem render_mov {ρ : RoleRegs} {L' : Labels} {r : RegWidth} {t s : Reg} :
     renderLine ρ L' (.mov r t s) = movR r (ρ.get t) (ρ.get s) := rfl
 
@@ -342,7 +346,8 @@ theorem casHead_cas {ac rl : Bool} (H : X.Hyp) (hz : X.cfg.sz = .narrow w)
     (hp : Writes.Path (Tl X L R L' addr (.cas w ac rl (.x .Obs) (.x .D) (.x .A)) d q (a.pc + 2))
       ns o) :
     (∀ sp ∈ required ns, X.Allowed sp) ∧
-      ∀ t', o = .next t' → X.CasHeadInv addr a w 3 (log ++ performed ns) t' := by
+      ∀ t', o = .next t' → X.CasHeadInv addr a w 3 (log ++ performed ns) t' ∧
+        (Node.choice ∈ ns ↔ xval t'.data (X.ρ.x .Obs) ≠ xval t'.data (X.ρ.x .Exp)) := by
   obtain ⟨hγ, u, hu, hou⟩ := hI
   have hmem : Line.cas w ac rl (.x .Obs) (.x .D) (.x .A) ∈ X.sh := List.mem_of_getElem? hl
   have hs : lineStep X.cfg X.sh (.cas w ac rl (.x .Obs) (.x .D) (.x .A)) (a.off 2 a.log) =
@@ -366,16 +371,27 @@ theorem casHead_cas {ac rl : Bool} (H : X.Hyp) (hz : X.cfg.sz = .narrow w)
         rw [T, Atomic.Interp.casW_eq hal hm, ite_eq_right hv]; rfl)] at ht'
       cases ht'; exact ⟨_, rfl⟩
   obtain ⟨m, rfl⟩ := hsucc
-  refine ⟨a'.log, ?_, ?_, u, v, ?_, ?_, ?_⟩
+  have hExp : xval { d with dmem := m, regs := d.regs.setXReg (X.ρ.x .Obs) (v.setWidth 64) }
+      (X.ρ.x .Exp) = u.setWidth 64 := by
+    simp only [xval] at hu ⊢
+    rw [getXReg_setXReg_ne _ _ hne]; exact hu
+  have hObs : xval { d with dmem := m, regs := d.regs.setXReg (X.ρ.x .Obs) (v.setWidth 64) }
+      (X.ρ.x .Obs) = v.setWidth 64 := by simp [xval, getXReg_setXReg_self]
+  refine ⟨⟨a'.log, ?_, ?_, u, v, hExp, hObs, ?_⟩, ?_⟩
   · simp only [List.mem_cons, List.not_mem_nil, or_false] at ha'
     rcases ha' with rfl | rfl
     · exact .inl rfl
     · exact .inr rfl
   · simp only [List.mem_cons, List.not_mem_nil, or_false] at ha'
     rcases ha' with rfl | rfl <;> exact hγ'
-  · simp only [xval] at hu ⊢
-    rw [getXReg_setXReg_ne _ _ hne]; exact hu
-  · simp [xval, getXReg_setXReg_self]
+  rotate_left
+  · rw [hObs, hExp, Ne, setWidth64_inj]
+    by_cases hvu : v = u
+    · have hv : v = low w (xval d (X.ρ.x .Obs)) := by rw [hvu]; exact hou.symm
+      rw [nodes_casW_match hal hm hnw hp hv]
+      simp [hvu]
+    · have hv : v ≠ low w (xval d (X.ρ.x .Obs)) := by rw [hou]; exact hvu
+      rcases nodes_casW_mismatch hal hm hnw hp hv with h | h <;> rw [h] <;> simp [hvu]
   · intro hvu
     have hv : v = low w (xval d (X.ρ.x .Obs)) := by rw [hvu]; exact hou.symm
     have hns := nodes_casW_match hal hm hnw hp hv
@@ -393,8 +409,12 @@ theorem casHead_cmp (H : X.Hyp) (hI : X.CasHeadInv addr a w 3 log ⟨d, addr (a.
     (hp : Writes.Path (Tl X L R L' addr (.cmp w (.x .Obs) (.x .Exp)) d q (a.pc + 3)) ns o) :
     (∀ sp ∈ required ns, X.Allowed sp) ∧
       ∀ t', o = .next t' →
-        ∃ a' ∈ Macro.post a .casHead, X.Gamma addr a' (log ++ performed ns) t' := by
+        ∃ a' ∈ Macro.post a .casHead, X.Gamma addr a' (log ++ performed ns) t' ∧
+          ns = [.exec] ∧ a'.z = some (decide (xval d (X.ρ.x .Obs) = xval d (X.ρ.x .Exp))) := by
   obtain ⟨lg, hlg, hγ, u, v, hu, hv, hvu⟩ := hI
+  have hns := (regOnly_step (l := .cmp w (.x .Obs) (.x .Exp)) rfl hp).1
+  have hzd : decide (v = u) = decide (xval d (X.ρ.x .Obs) = xval d (X.ρ.x .Exp)) := by
+    rw [hu, hv]; simp only [setWidth64_inj]
   obtain ⟨hreq, hnext⟩ := ok_plain (a := a.off 3 lg) H hγ hl rfl rfl rfl hp
   refine ⟨hreq, fun t' ht' => ?_⟩
   obtain ⟨a', ha', hγ'⟩ := hnext t' ht'
@@ -410,7 +430,7 @@ theorem casHead_cmp (H : X.Hyp) (hI : X.CasHeadInv addr a w 3 log ⟨d, addr (a.
         { a with pc := a.pc + Macro.len .casHead, log := lg, z := some b } := by
     intro b; simp [AState.clob, Line.writes, Line.setsFlags, Macro.len, Nat.add_assoc]
   rw [e] at hγz
-  refine ⟨_, ?_, hγz⟩
+  refine ⟨_, ?_, hγz, hns, by rw [hzd]⟩
   simp only [Macro.post, List.mem_cons, List.not_mem_nil, or_false]
   by_cases h : v = u
   · simp only [h, decide_true]
@@ -501,7 +521,8 @@ theorem caspHead_casp {ac rl : Bool} (H : X.Hyp) (hz : X.cfg.sz = .wide)
     (hl : X.sh[a.pc + 3]? = some (.casp ac rl .Obs .D (.x .A)))
     (hp : Writes.Path (Tl X L R L' addr (.casp ac rl .Obs .D (.x .A)) d q (a.pc + 3)) ns o) :
     (∀ sp ∈ required ns, X.Allowed sp) ∧
-      ∀ t', o = .next t' → X.CaspHeadInv addr a 4 (log ++ performed ns) t' := by
+      ∀ t', o = .next t' → X.CaspHeadInv addr a 4 (log ++ performed ns) t' ∧
+        (Node.choice ∈ ns ↔ pval t'.data (X.ρ.pair .Obs) ≠ pval t'.data (X.ρ.pair .Exp)) := by
   obtain ⟨hγ, hpv⟩ := hI
   have hs : lineStep X.cfg X.sh (.casp ac rl .Obs .D (.x .A)) (a.off 3 a.log) =
       some [a.off 4 (a.log ++ [.obj]), a.off 4 a.log] := by
@@ -534,11 +555,18 @@ theorem caspHead_casp {ac rl : Bool} (H : X.Hyp) (hz : X.cfg.sz = .wide)
     simp only [pval, xval, getXReg_setXReg_ne _ _ (Ne.symm h6), getXReg_setXReg_ne _ _ (Ne.symm h4),
       getXReg_setXReg_ne _ _ (Ne.symm h5), getXReg_setXReg_ne _ _ (Ne.symm h3)]
   simp only [List.mem_cons, List.not_mem_nil, or_false] at ha'
-  refine ⟨a'.log, ?_, ?_, ?_⟩
+  refine ⟨⟨a'.log, ?_, ?_, ?_⟩, ?_⟩
   · rcases ha' with rfl | rfl
     · exact .inl rfl
     · exact .inr rfl
   · rcases ha' with rfl | rfl <;> exact hγ'
+  rotate_left
+  · rw [hobs, hexp]
+    by_cases hvu : v = pval d (X.ρ.pair .Obs)
+    · rw [nodes_caspIns_match hal hm hnw hp hvu]
+      simp [hvu, hpv]
+    · rcases nodes_caspIns_mismatch hal hm hnw hp hvu with h | h <;> rw [h] <;>
+        simp [← hpv, hvu]
   · intro he
     rw [hobs, hexp] at he
     have hv : v = pval d (X.ρ.pair .Obs) := by rw [he]; exact hpv.symm
@@ -555,8 +583,10 @@ theorem caspHead_cmp (H : X.Hyp) (hI : X.CaspHeadInv addr a 4 log ⟨d, addr (a.
     (hl : X.sh[a.pc + 4]? = some (.cmp .b8 (.lo .Obs) (.lo .Exp)))
     (hp : Writes.Path (Tl X L R L' addr (.cmp .b8 (.lo .Obs) (.lo .Exp)) d q (a.pc + 4)) ns o) :
     (∀ sp ∈ required ns, X.Allowed sp) ∧
-      ∀ t', o = .next t' → X.CaspHeadInv addr a 5 (log ++ performed ns) t' := by
+      ∀ t', o = .next t' → X.CaspHeadInv addr a 5 (log ++ performed ns) t' ∧
+        ns = [.exec] ∧ t'.data.regs = d.regs := by
   obtain ⟨lg, hlg, hγ, hvu⟩ := hI
+  have hns := (regOnly_step (l := .cmp .b8 (.lo .Obs) (.lo .Exp)) rfl hp).1
   obtain ⟨hreq, hnext⟩ := ok_plain (a := a.off 4 lg) H hγ hl rfl rfl rfl hp
   refine ⟨hreq, fun t' ht' => ?_⟩
   obtain ⟨a', ha', hγ'⟩ := hnext t' ht'
@@ -565,7 +595,7 @@ theorem caspHead_cmp (H : X.Hyp) (hI : X.CaspHeadInv addr a 4 log ⟨d, addr (a.
   simp only [Tl, render_cmpLo] at hp
   rw [next_of_eq hp (fun P => by rw [T, Atomic.Interp.cmpLo_eq]; rfl)] at ht'
   cases ht'
-  refine ⟨lg, hlg, ?_, rfl, hvu⟩
+  refine ⟨⟨lg, hlg, ?_, rfl, hvu⟩, hns, rfl⟩
   have e : ({ (a.off 4 lg).clob (.cmp .b8 (.lo .Obs) (.lo .Exp)) with
       pc := (a.off 4 lg).pc + 1 } : AState) = { a.off 5 lg with z := none } := by
     simp [AState.clob, Line.writes, Line.setsFlags, Nat.add_assoc]
@@ -576,8 +606,11 @@ theorem caspHead_ccmp (H : X.Hyp) (hI : X.CaspHeadInv addr a 5 log ⟨d, addr (a
     (hp : Writes.Path (Tl X L R L' addr (.ccmp (.hi .Obs) (.hi .Exp)) d q (a.pc + 5)) ns o) :
     (∀ sp ∈ required ns, X.Allowed sp) ∧
       ∀ t', o = .next t' →
-        ∃ a' ∈ Macro.post a .caspHead16, X.Gamma addr a' (log ++ performed ns) t' := by
+        ∃ a' ∈ Macro.post a .caspHead16, X.Gamma addr a' (log ++ performed ns) t' ∧
+          ns = [.exec] ∧
+          a'.z = some (decide (pval d (X.ρ.pair .Obs) = pval d (X.ρ.pair .Exp))) := by
   obtain ⟨lg, hlg, hγ, hst, hvu⟩ := hI
+  have hns := (regOnly_step (l := .ccmp (.hi .Obs) (.hi .Exp)) rfl hp).1
   obtain ⟨hreq, hnext⟩ := ok_plain (a := { a.off 5 lg with z := none }) H hγ hl rfl rfl rfl hp
   refine ⟨hreq, fun t' ht' => ?_⟩
   obtain ⟨a', ha', hγ'⟩ := hnext t' ht'
@@ -597,7 +630,7 @@ theorem caspHead_ccmp (H : X.Hyp) (hI : X.CaspHeadInv addr a 5 log ⟨d, addr (a
       { a with pc := a.pc + Macro.len .caspHead16, log := lg, z := some b } := by
     intro b; simp [AState.clob, Line.writes, Line.setsFlags, Macro.len, Nat.add_assoc]
   rw [e] at hγz
-  refine ⟨_, ?_, hγz⟩
+  refine ⟨_, ?_, hγz, hns, rfl⟩
   simp only [Macro.post, List.mem_cons, List.not_mem_nil, or_false]
   by_cases h : pval d (X.ρ.pair .Obs) = pval d (X.ρ.pair .Exp)
   · simp only [h, decide_true]
@@ -993,11 +1026,12 @@ theorem macro_step {l : Line} (H : X.Hyp) (hm : macroAt X.cfg X.sh a.pc = some m
     | 2, hI, hl, hp =>
       rw [h2] at hl; cases hl
       obtain ⟨hreq, h⟩ := casHead_cas H hz hobj hne hI h2 hp
-      exact ⟨hreq, fun t' ht' => .inl ⟨3, w, hz, h t' ht'⟩⟩
+      exact ⟨hreq, fun t' ht' => .inl ⟨3, w, hz, (h t' ht').1⟩⟩
     | 3, hI, hl, hp =>
       rw [h3] at hl; cases hl
       obtain ⟨hreq, h⟩ := casHead_cmp H hI h3 hp
-      exact ⟨hreq, fun t' ht' => .inr (h t' ht')⟩
+      exact ⟨hreq, fun t' ht' => .inr (by
+        obtain ⟨a', ha', hγ, -⟩ := h t' ht'; exact ⟨a', ha', hγ⟩)⟩
   | caspHead16 =>
     obtain ⟨ac, rl, hobj, hsl, hz, h0, h1, h2, h3, h4, h5⟩ := macroAt_caspHead16 hm
     have hap : PairsApart (X.ρ.pair .Obs) (X.ρ.pair .Exp) := by
@@ -1019,15 +1053,16 @@ theorem macro_step {l : Line} (H : X.Hyp) (hm : macroAt X.cfg X.sh a.pc = some m
     | 3, hI, hl, hp =>
       rw [h3] at hl; cases hl
       obtain ⟨hreq, h⟩ := caspHead_casp H hz hobj hap hI h3 hp
-      exact ⟨hreq, fun t' ht' => .inl ⟨4, h t' ht'⟩⟩
+      exact ⟨hreq, fun t' ht' => .inl ⟨4, (h t' ht').1⟩⟩
     | 4, hI, hl, hp =>
       rw [h4] at hl; cases hl
       obtain ⟨hreq, h⟩ := caspHead_cmp H hI h4 hp
-      exact ⟨hreq, fun t' ht' => .inl ⟨5, h t' ht'⟩⟩
+      exact ⟨hreq, fun t' ht' => .inl ⟨5, (h t' ht').1⟩⟩
     | 5, hI, hl, hp =>
       rw [h5] at hl; cases hl
       obtain ⟨hreq, h⟩ := caspHead_ccmp H hI h5 hp
-      exact ⟨hreq, fun t' ht' => .inr (h t' ht')⟩
+      exact ⟨hreq, fun t' ht' => .inr (by
+        obtain ⟨a', ha', hγ, -⟩ := h t' ht'; exact ⟨a', ha', hγ⟩)⟩
   | caspLoop n =>
     obtain ⟨P, N, ac, rl, u, rfl, hobj, hz, hP, -, h0, -, h2, h3, hu, h4, h5, h6, h7⟩ :=
       macroAt_caspLoop hm

@@ -4800,6 +4800,33 @@ object and the slot, and `block_exits` gives every exit as one of the row's exit
 | compare-exchange, match | the passing store-exclusive writes `des` | the `casp` writes `des` |
 | compare-exchange, mismatch | three writes: the passing store-exclusive writes the object back unchanged, then the `stp` writes the slot's low and high 8 bytes | the `stp` writes the slot's low and high 8 bytes under both write-back choices; before it, the `casp` writes the object only on the write-back choice |
 
+Which choice leads to which exit is proved for the rows where it differs
+(`AArch64Asm.Atomic.Branches`). Every exit and tail claim below is for a run that reaches the
+end: the branch checks' end witnesses are abstract (the analyzer forgets comparison results), so
+a checked suffix whose concrete runs all loop can pass, and nothing is said of such a run. The
+checks `lseCasOk` and `weakSpuriousOk` also require that a certificate state reaches the
+branching instruction (abstract reachability); `lseCas_unique` and `weakCas_unique` say it is
+the shape's only one of its kind.
+
+* **An `lse` compare-exchange**, narrow or 16-byte, writes nothing before its compare-and-swap
+  (`lseCas_prefix`). For a run that reaches the end, the compare-and-swap's raw path decides the
+  exit (`lseCas_outcome`, `lseCas_mismatch`): a match writes the object and nothing more, and a
+  mismatch writes the object under write-back and nothing without, then the slot (16-byte: its
+  two halves). The exit's monitor is the entry's in the model only: Arm permits a mismatching
+  `cas` or `casp` read to clear a reservation held at entry, even without the write-back.
+* **The narrow weak compare-exchange without `lse`** writes nothing before its store-exclusive
+  (`weakCas_prefix`); a mismatch's `cmp; b.ne` bypasses it. When the store-exclusive fails, under
+  both `Access` choices, it writes nothing, and a run that reaches the end does so at the
+  spurious exit having written only the slot. In Kraken's sequential model the block's contract
+  then puts the object's entry value in both the object and the slot, so when that is the
+  expected value the slot's bytes are as at entry (`weakCas_spurious`). That two-cell result is
+  not a guarantee under interference: another PE may store to the object between the `ldxr` and
+  the failed `stxr`, leaving the object changed while the failure tail writes the old value to
+  the slot.
+* **The single-`casp` 16-byte load**: a run that reaches the end is its one step; it writes
+  nothing exactly when its `casp` is the mismatch without write-back, and otherwise writes the
+  object once (`load16Lse_nil_iff`).
+
 The exclusive monitor at exit: every completed baseline row opens it (its last exclusive is a
 passing store-exclusive); the `lse` rows leave it out of their clobbers, so in the model they
 leave it as they found it, which on the hardware means what "Linux EL0 platform"'s monitor

@@ -2984,6 +2984,41 @@ this library at `076f3f98` (the milestone-13 split):
   - Tests: `tests/A64AtomicEffectsTests.lean`, the analyzer's and the register check's mutants
     rejected, an empty span overlapping nothing, and the block theorems and the equality-frame
     projection applied.
+  - Which choice leads to which exit: `AArch64Asm.Atomic.Branches`. Every exit and tail claim
+    is for a run that reaches the end. From a mid-block state the analyzer's invariant holds
+    along the rest of the run (`analyze_from`, for a step-closed set; `tail_exit`).
+    `closed_step`, `skip`, `inv_step` and `Inv.exit` take `StepClosed` (`Closed` without the
+    entry; `closed_steps` gives it from `Closed`). New kernel checks in `EffectsCheck`
+    (`rosterLseCasOk_eq`, `roster16LseCasOk_eq`, `rosterWeakOk_eq`, `roster16LoadOk_eq`) give
+    the sets. The Boolean checks `lseCasOk` and `weakSpuriousOk` require that a certificate
+    state reaches the branching instruction (abstract reachability) and that it is the shape's
+    only one of its kind, which `lseCas_unique` and `weakCas_unique` export. `EndsAt` also
+    requires an abstract end among the explored states, so no outcome whose abstract
+    continuations all loop passes. This is not concrete termination: the analyzer forgets
+    comparison results, so a suffix whose concrete runs all loop can still pass, and nothing is
+    said of such a run.
+    - `lseCas_prefix`: every logged prefix of an `lse` compare-exchange's run, narrow or
+      16-byte, that ends at its compare-and-swap has written nothing. `lseCas_outcome` and
+      `lseCas_mismatch`: for a run that goes on to reach the end, that step's raw path decides
+      the exit (a match writes the object only; a mismatch writes the object under write-back
+      and nothing without, then exactly the slot). The exit's monitor, the entry's, is Kraken's
+      model only: Arm permits a mismatching `cas` or `casp` read to clear a reservation held at
+      entry, and the hardware claim is #178's over-approximation relation.
+    - `weakCas_prefix`: a run of the narrow weak compare-exchange without `lse` writes nothing
+      before its store-exclusive (a mismatch's `cmp; b.ne` bypasses it). `weakCas_spurious`:
+      when that step fails, under either `Access` choice, it writes nothing, and for a run that
+      goes on to reach the end the rest writes only the slot and the exit is the spurious one;
+      by the contract, in Kraken's sequential model, the object and the slot both end holding
+      the object's entry value, so when that is the expected value the slot's bytes are as at
+      entry (on hardware another PE may store to the object between the `ldxr` and the `stxr`).
+    - `load16Lse_nil_iff`: a run of the single-`casp` load that reaches the end is its one
+      step, and it writes nothing exactly on the mismatch without write-back, and otherwise the
+      object once.
+    - The macro lemmas for the compare-exchange heads now also say which outcome a step reaches.
+      Tests: the new checks' mutants rejected (a dead compare-and-swap or store-exclusive before
+      the real one, the only one branched over, and an outcome with no abstract exit among
+      them); suffixes that loop concretely but exit abstractly shown accepted, for the `lse`
+      mismatches and the weak failure tail; and the corollaries applied.
 - **The AArch64 atomic blocks' bytes (milestone 20, step 20.20a, A4).** Additive: no existing
   statement changes.
   - New: `AArch64Asm.Atomic.Bytes`, on the pattern of `Link/Tls.lean`'s image premise. The block
