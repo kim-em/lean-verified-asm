@@ -528,6 +528,11 @@ example (cfg : AArch64Asm.Frame.FrameConfig) (h : cfg.record = true) :
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
     AArch64Asm.Frame.FunctionContractP c parts :=
   AArch64Asm.Frame.functionP_correct c parts
+-- A body with dynamic-area scopes, composed part by part into both contracts (step 21.5b).
+example := @AArch64Asm.Frame.body_scope
+example := @AArch64Asm.Frame.always_of_part
+example := @AArch64Asm.Frame.DynScopeExample.exs_correct
+example := @AArch64Asm.Frame.DynScopeExample.exs_correctP
 -- The contracts of a function with a dynamic frame (step 21.5b), proved.
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
     AArch64Asm.Frame.FunctionContractD c parts :=

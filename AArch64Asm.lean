@@ -48,6 +48,9 @@ public import AArch64Asm.Frame.Proof.DynFrame
 public import AArch64Asm.Frame.Proof.DynCall
 public import AArch64Asm.Frame.Proof.DynFunction
 public import AArch64Asm.Frame.Proof.DynExample
+public import AArch64Asm.Frame.Proof.DynStates
+public import AArch64Asm.Frame.Proof.DynBody
+public import AArch64Asm.Frame.Proof.DynScopeExample
 public import AArch64Asm.Block.Code
 public import AArch64Asm.Builtin
 public import AArch64Asm.Builtin.Spec

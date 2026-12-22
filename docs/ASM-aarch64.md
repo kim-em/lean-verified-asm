@@ -3599,6 +3599,7 @@ milestone 21's later steps, and the saves of `d8`–`d15` milestone 18's.
 | `AArch64Asm.Frame.Proof.Dynamic`, `Proof.DynFrame`, `Proof.DynCall` | the blocks' contracts, and `FrameInvD` across the start, each dynamic-area part, a call and an exit |
 | `AArch64Asm.Frame.DynFunction` | the function's contracts of a dynamic frame: `FunctionContractD`, `FunctionContractPD`, with the body's traps (`DynTrapAt`) as a terminal outcome (see "Dynamic frames") |
 | `AArch64Asm.Frame.Proof.DynFunction`, `Proof.DynExample` | their proofs (`function_correct_dyn`, `functionP_correct_dyn`), `leave_dyn_spec`, the traps lifted, `bodyInvD_of_staysOut`, and a function with a dynamic frame through `function_correct_dyn` |
+| `AArch64Asm.Frame.Proof.DynStates`, `Proof.DynBody`, `Proof.DynScopeExample` | the body part by part: memory kept per opcode (`always_of_part`), the part and scope lemmas (`BodyFrame`, `body_scope`), and a function with two scopes through both contracts |
 
 ### The description and the geometry
 
@@ -4145,10 +4146,42 @@ Proved (`AArch64Asm.Frame.Proof.DynFunction`):
   `{ dynamic := true }` and the empty body, in every unit and against every resolver, returns
   with `AAPCS64.Ret` and its argument, through `function_correct_dyn`.
 
-Not yet: `BodyInvD` at the states inside a dynamic-area part. `FrameInvD.dynAlloc` and the other
-parts' contracts are fragment specifications, about the part's end, so a body premise with an
-allocation, a mark or a release needs the parts' runs with the unwind state at every state; and
-the protector's dynamic form (`function_correct_dyn_sp`, with step 21.7's).
+**The body, part by part** (`AArch64Asm.Frame.Proof.DynStates`, `Proof.DynBody`). At a state
+inside a dynamic-area part `BodyInvD` reduces to the unwind cells, which are in memory: `x29` is
+the frame pointer throughout, a dynamic frame has a record, and the parts hold no call and no
+`br` (`bodyInvD_of_cells`, `bodyInvPD_of_cells`). So the part lemmas need only that memory is as
+at the part's start, and that is proved per opcode, not per state: `keepsMemOp` lists the
+operations the parts use that leave memory alone (`interp_of_keepsMem`), and `MemShape` allows
+one final store (`mark`'s; `interp_of_store`). `always_of_part` lifts a part's run in its own
+executable, as its `FragmentSpec` or trap theorem gives it, to a run of the unit with an
+invariant at every state: a step from outside the part changes nothing there, so the descent
+loop and the trap path are covered with no description of their states. Per-state lemmas like
+`enter_states` would restate each run lemma's case analysis for every part; the per-opcode facts
+serve any part whose code keeps memory. They give no registers mid-run, which `BodyInvD` does
+not ask for.
+
+`BodyFrame` is what the part lemmas ask of the invariant and the stop; `BodyFrame.D` and
+`BodyFrame.PD` (for a return address out of the function's code) meet it for the two contracts.
+Each lemma runs a part from its place in the body and continues from its end, so a body composes
+by nesting them:
+* `body_part` (any memory-keeping, label-closed, resolver-free part), `body_fragment` and
+  `body_trapRun`;
+* `body_dynAlloc`, `body_alloca`, `body_mark`, `body_release`, from `FrameInvD` to `FrameInvD`,
+  and `body_dynAlloc_trap`, `body_alloca_trap`, `body_release_trap`, stopping at the `brk`;
+* `body_scope` (`mark i; dynAlloc; release i`, back in the scope's starting frame) and
+  `body_scope_trap` (stopped at the allocation's `brk`);
+* `body_exit`: the run's end at an exit of the body.
+Calls go through `bodyInvD_of_staysOut`.
+
+`DynScopeExample` (`AArch64Asm.Frame.Proof.DynScopeExample`): the function `exs_fn`, frame
+`{ dynamic := true, slots := [{ size := 8 }] }`, body `mark 0; dynAlloc 16; release 0; mark 0;
+dynAlloc x0; release 0`. `exs_body` discharges the body premise of both contracts;
+`exs_correct` (through `function_correct_dyn`): every run returns with `AAPCS64.Ret` and `x0` as
+on entry, or stops at a trap of the body; `exs_returns` (when `x0` fits the reservation) and
+`exs_traps` (when it is above the body's `sp`) pick the outcome; `exs_correctP` (through
+`functionP_correct_dyn`): `FnSegInvD` at every state, with `BodyInvPD` throughout both scopes.
+
+Not yet: the protector's dynamic form (`function_correct_dyn_sp`, with step 21.7's).
 
 ### Tests and the frames harness
 
