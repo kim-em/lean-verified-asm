@@ -58,10 +58,12 @@ down in `x16` and branches with `cbnz`.
 
 **Stack probes** (milestone 21, step 21.3; `AArch64Asm.Frame.Layout`'s `descentSteps`): a body
 area of 1 KiB or more is allocated a page (`probeInterval`) at a time, each `sub sp` followed by
-`ldr xzr, [sp]`, so `sp` never moves more than a page below the last touched address and ends
-on a touched one; from 64 KiB (`loopMin`, where a frame pointer is forced, so the CFA is on
-`x29`) the pages are a loop. The loop's head is a `.L` label (`Frame.enter`'s `lbl`;
-`Frame.function` uses `probeLabel name`), so the code does not depend on instruction sizes.
+`ldr xzr, [sp]`, so after the first gap (at most 1024 + 4096 below the caller's touch, which the
+caller convention bounds by `E + 1024`) each new lowest touch is at most a page below the
+previous lowest, and the descent ends on a touched address; from 64 KiB (`loopMin`, where a
+frame pointer is forced, so the CFA is on `x29`) the pages are a loop. The loop's head is a `.L`
+label (`Frame.enter`'s `lbl`; `Frame.function` uses `probeLabel name`), so the code does not
+depend on instruction sizes.
 
 **`Frame.function`.** A body is a list of `FnPart`s: code fragments, and `earlyReturn`s, which
 `Frame.function` replaces by `epilogue c (last := false)`. `FnPart.ok` is the body's

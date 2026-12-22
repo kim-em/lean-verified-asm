@@ -252,12 +252,16 @@ def Imm7x8 (n : Nat) : Prop := n % 8 = 0 ∧ n ≤ 504
 
 /-! ## Stack probes
 
-Stack-clash protection (milestone 21, step 21.3): the prologue never moves `sp` more than
-`probeInterval` (a page) below the last stack address it touched before touching again, and a
-descent of `probeMin` (1 KiB) or more ends with a touch at the new `sp`, so that at every call
-`sp` is within 1 KiB of a touched address (the caller's guard, GCC's convention). A descent of
-`loopMin` (64 KiB) or more is a loop, with the CFA on `x29` (a frame pointer is forced there:
-`FrameConfig.fp`). -/
+Stack-clash protection (milestone 21, step 21.3). The bounds are over the touches that extend
+the touched stack downward, each a new lowest address (the most recent touch need not be the
+lowest: the saves follow the record's push at higher addresses). The caller convention bounds the
+incoming touch by `E + 1024`; the first gap, from it to the prologue's first new lowest, is at
+most 1024 + `probeInterval` (a recordless leaf with a 4096-byte body area first probes at
+`E − 4096`); every later new lowest is at most `probeInterval` (a page) below the previous one.
+A descent of `probeMin` (1 KiB) or more ends with a touch at the new `sp`, so that at every call
+`sp` is within 1 KiB of the lowest touched address (the caller's guard, GCC's convention), not
+at every prologue exit. A descent of `loopMin` (64 KiB) or more is a loop, with the CFA on `x29`
+(a frame pointer is forced there: `FrameConfig.fp`). -/
 
 /-- The probe interval: a page. -/
 def probeInterval : Nat := 4096

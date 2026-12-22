@@ -95,11 +95,37 @@ def cfgs : List FrameConfig :=
 
 /-! ## The ghost after each instruction -/
 
-/-- The prologue's ghosts, at indices `0` to `L`: `sp`, `x29`, the record, saves, gp slots. -/
+/-- A prologue ghost's `sp`, `x29`, record, saves and gp slots. -/
+def proRow (g : ProGhost) : SpAt × Option SpAt × Bool × Nat × Nat :=
+  (g.sp, g.fp, g.record, g.saves, g.gps)
+
+/-- The prologue's ghosts at every index `0` to `L`, in one forward scan of `proOps` (each
+`proGhost k` refolds its prefix, so mapping it over every index is quadratic: 16k indices for
+`twoBig`'s 4097-page loop). -/
+def proGhosts (c : FrameConfig) : List ProGhost :=
+  ((geometry c).proOps.foldl (fun (acc : ProGhost × Array ProGhost) o =>
+    let g := o.apply acc.1
+    (g, acc.2.push g)) ({}, #[{}])).2.toList
+
+/-- The prologue's ghosts, at indices `0` to `L`, from the scan. -/
 def proTable (c : FrameConfig) : List (SpAt × Option SpAt × Bool × Nat × Nat) :=
-  (List.range ((geometry c).proOps.length + 1)).map fun k =>
-    let g := (geometry c).proGhost k
-    (g.sp, g.fp, g.record, g.saves, g.gps)
+  (proGhosts c).map proRow
+
+/-- The prologue's ghosts at the indices `ks` only (`proGhost`, one fold each). -/
+def proRows (c : FrameConfig) (ks : List Nat) : List (SpAt × Option SpAt × Bool × Nat × Nat) :=
+  ks.map fun k => proRow ((geometry c).proGhost k)
+
+/-- The last four indices of the prologue, `L − 3` to `L`. -/
+def lastFour (c : FrameConfig) : List Nat :=
+  (List.range 4).map ((geometry c).enterSteps - 3 + ·)
+
+-- The scan is `proGhost` at every index (checked where that is cheap: no long loop).
+#guard [emptyCfg, leafSaves, leafProbed, callEx, pushSaves, twoVa, realVa].all fun c =>
+  proTable c == proRows c (List.range ((geometry c).proOps.length + 1))
+#guard [twoBig, realBig].all fun c =>
+  (proGhosts c).length == (geometry c).enterSteps + 1 &&
+    proRows c (List.range 8 ++ lastFour c) ==
+      ((proTable c).take 8 ++ (proTable c).drop ((geometry c).enterSteps - 3))
 
 /-- The epilogue's ghosts, at indices `0` to `Lℓ`: `sp`, the registers reloaded, the record. -/
 def epiTable (c : FrameConfig) : List (SpAt × List CalleeSaved × Bool) :=
@@ -164,14 +190,14 @@ open SpAt in
 -- The record, `str x19`, `add x29`, `movz x16`, then the loop: each iteration's
 -- `sub sp, sp, #1, lsl #12` moves `sp` a page down, its probe, `sub x16` and `cbnz` do not.
 open SpAt in
-#guard (proTable twoBig).take 8 ==
+#guard proRows twoBig (List.range 8) ==
   [(depth 0, none, false, 0, 0), (depth 32, none, true, 0, 0), (depth 32, none, true, 1, 0),
    (depth 32, some (depth 32), true, 1, 0), (depth 32, some (depth 32), true, 1, 0),
    (depth 4128, some (depth 32), true, 1, 0), (depth 4128, some (depth 32), true, 1, 0),
    (depth 4128, some (depth 32), true, 1, 0)]
 -- The last iteration's `cbnz`, `sub sp, sp, #560`, its probe, the end.
 open SpAt in
-#guard (proTable twoBig).drop ((geometry twoBig).enterSteps - 3) ==
+#guard proRows twoBig (lastFour twoBig) ==
   [(depth 0x1001020, some (depth 32), true, 1, 0), (depth 0x1001020, some (depth 32), true, 1, 0),
    (depth 0x1001250, some (depth 32), true, 1, 0), (depth 0x1001250, some (depth 32), true, 1, 0)]
 -- `movz x16`; `movk x16`; `add sp, sp, x16, uxtx`; `ldr x19`; `ldp x29, x30, [sp], #32`.
@@ -193,14 +219,14 @@ open SpAt in
 
 -- The record, `add x29`, `movz x16`, then the loop.
 open SpAt in
-#guard (proTable realBig).take 5 ==
+#guard proRows realBig (List.range 5) ==
   [(depth 0, none, false, 0, 0), (depth 16, none, true, 0, 0),
    (depth 16, some (depth 16), true, 0, 0), (depth 16, some (depth 16), true, 0, 0),
    (depth 4112, some (depth 16), true, 0, 0)]
 -- The probe after the descent, `sub x16, sp, #0`, `and sp, x16, #-4096` (to the body's `B`),
 -- its probe, the end.
 open SpAt in
-#guard (proTable realBig).drop ((geometry realBig).enterSteps - 3) ==
+#guard proRows realBig (lastFour realBig) ==
   [(depth 0x1001250, some (depth 16), true, 0, 0), (depth 0x1001250, some (depth 16), true, 0, 0),
    (body, some (depth 16), true, 0, 0), (body, some (depth 16), true, 0, 0)]
 -- `add sp, x29, #0`; `ldp x29, x30, [sp], #16`.
@@ -209,18 +235,17 @@ open SpAt in
 
 /-! ## Where `sp` is the entry's -/
 
-/-- The prologue's indices before its first `sp` move. -/
+/-- The prologue's indices before its first `sp` move: `0` to the length of its prefix of ops
+that do not move `sp`. -/
 def beforeFirstMove (c : FrameConfig) : List Nat :=
-  (List.range ((geometry c).proOps.length + 1)).filter fun k =>
-    ((geometry c).proOps.take k).all fun o => match o with
+  List.range (((geometry c).proOps.takeWhile fun o => match o with
       | .push _ | .down _ | .realign => false
-      | _ => true
+      | _ => true).length + 1)
 
 -- In the prologue, `sp` is the entry's exactly before its first move (and throughout an empty
 -- frame); in the epilogue, exactly at its last index (the `ret`'s).
 #guard cfgs.all fun c =>
-  ((List.range ((geometry c).proOps.length + 1)).filter fun k =>
-      ((geometry c).proGhost k).sp == .depth 0) == beforeFirstMove c
+  (((proGhosts c).zipIdx.filter fun (g, _) => g.sp == .depth 0).map (·.2)) == beforeFirstMove c
 #guard cfgs.all fun c =>
   ((List.range ((geometry c).epiOps.length + 1)).filter fun k =>
       ((geometry c).epiGhost k).sp == .depth 0) == [(geometry c).epiOps.length]
@@ -231,8 +256,7 @@ def beforeFirstMove (c : FrameConfig) : List Nat :=
 /-! ## What `x16` holds -/
 
 -- The probe loop's count: `movz x16, #4097`, then each iteration's `sub x16, x16, #1`.
-#guard ((List.range ((geometry realBig).proOps.length + 1)).map
-    (fun k => ((geometry realBig).proGhost k).x16)).take 8 ==
+#guard (List.range 8).map (fun k => ((geometry realBig).proGhost k).x16) ==
   [none, none, none, some (.const 4097), some (.const 4097), some (.const 4097), some (.const 4096),
    some (.const 4096)]
 -- `movz`; `movk`; `add sp, sp, x16, uxtx`; `ldr x19`; `ldp x29, x30, [sp], #32`.

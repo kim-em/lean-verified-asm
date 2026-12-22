@@ -350,12 +350,13 @@ theorem bodySp_ne {cfg : FrameConfig} {E : BitVec 64} (hN : 0 < (geometry cfg).N
 /-- **The activation returns once, from the code's addresses** (`ReturnsOnce`, a premise of
 `FunctionContractP`), for a frame with a positive size (`N`, so the body's `sp` is not the
 entry's) when the return address `ra` is none of the prologue's addresses and none of an
-epilogue's past its first. The prologue and the epilogue fall through (`Reach.falls`), so each of
-their states is at one of their addresses, the next after each transition; an epilogue's first
-state, at an exit with `sp` at the body's, is not the return whatever its address. So `ra` may be
-an exit's address: a recursive call `bl f` right before an epilogue. The prologue's states come
-from its run (`enter_at`, from the entry `t` with room and `AAPCS64.Call`): a prologue of
-64 KiB or more loops, so it does not fall through. -/
+epilogue's past its first. The two phases are covered separately. The prologue's states come
+from its run (`enter_at`, from the entry `t` with room and `AAPCS64.Call`): each is at one of
+the prologue's instructions, the probe loop's repeatedly, one per iteration (a prologue of
+64 KiB or more loops, so it does not fall through). The epilogue falls through (`Reach.falls`),
+so each of its states is at one of its addresses, the next after each transition; its first
+state, at an exit with `sp` at the body's, is not the return whatever its address. So `ra` may
+be an exit's address: a recursive call `bl f` right before an epilogue. -/
 theorem ReturnsOnce.of_frame (c : CheckedFrameConfig) (parts : List FnPart)
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))] (Rs : SymbolResolver)
     (e : Nat) (R' : Mem 64 → Prop) (ra : Int64) (t : MachineData) {name : String}
