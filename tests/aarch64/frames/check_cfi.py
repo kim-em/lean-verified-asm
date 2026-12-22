@@ -1595,8 +1595,12 @@ def check_function(name, insns, fdes, interp, ctx):
     # from the state entering its head. The dataflow runs each loop once, from its head's
     # summary state (`probe_loop_summary`), and leaves it only by its `cbnz`'s fall-through,
     # in the exit state: a counted loop, not a fixpoint, which would widen `sp` to unbounded.
+    # The summary assumes the loop has one entry, the fall-through into its head: every
+    # instruction of the loop (`loop_body`, to its `cbnz`) is reached only from the one before
+    # it, or, for the head, by the `cbnz`'s back edge. Any other branch into it is an error.
     loop_heads = {code[i].addr: code[i + 3].addr for i in range(len(code))
                   if probe_loop_at(code, i)}
+    loop_body = {h + 4 * k: e for h, e in loop_heads.items() for k in range(4)}
     loop_exit = {}
     while work:
         steps += 1
@@ -1618,21 +1622,26 @@ def check_function(name, insns, fdes, interp, ctx):
         if falls:
             i = index[addr] + 1
             if i < len(code):
-                succs.append(code[i].addr)
+                succs.append((code[i].addr, False))
             else:
                 errors.append(f"{where(c)}: falls off the end of the function")
         if target is not None:
             if target in index:
-                succs.append(target)
+                succs.append((target, True))
             else:
                 errors.append(f"{where(c)}: branch out of the function ({c.raw})")
         if addr in loop_exit:
             # A probe loop's `cbnz`: out by the fall-through only, in the loop's exit state.
-            succs = [t for t in succs if t != target]
+            succs = [(t, b) for t, b in succs if not b]
             st = loop_exit[addr]
-        for t in succs:
+        for t, branch in succs:
             st_t = st
-            if t in loop_heads and t != target:
+            if branch and t in loop_body and loop_body[t] != addr:
+                errors.append(f"{where(c)}: a branch into the probe loop at "
+                              f"{name}+{t - start:#x} (its only entry is the fall-through "
+                              f"into its head)")
+                continue
+            if t in loop_heads and not branch:
                 # Entering a probe loop: the count must be exact.
                 q = exact(st.regs.get("x16"), "abs")
                 head, after = (probe_loop_summary(st, q) if q is not None and q >= 1
@@ -2028,6 +2037,13 @@ SELF_TESTS = [
      r"ret with sp = E-4096"),
     ("a probe loop under an sp-based CFA", mutate(PROBED, "\t.cfi_def_cfa 29, 16\n", ""),
      r"CFA rule sp\+16 wrong"),
+    # Codex's PR #197 round-1 reproducer: a second entry at the loop's first probe skips one
+    # page; the summary of the fall-through entry must not cover it.
+    ("a branch into the middle of a probe loop",
+     mutate(mutate(PROBED, "movz x16, #17\n.Lprobe:\n",
+                   "movz x16, #17\n\tcbz x0, .Lload\n.Lprobe:\n"),
+            "\tldr xzr, [sp]\n", ".Lload:\n\tldr xzr, [sp]\n"),
+     r"a branch into the probe loop"),
     ("a wrong offset", mutate(TWO_STEP, ".cfi_offset 20, -8", ".cfi_offset 20, -16"),
      r"x20 rule c-16 wrong"),
     ("a missing .cfi_restore", drop_last(TWO_STEP, "\t.cfi_restore 19\n"),

@@ -308,7 +308,8 @@ inductive Step where
   /-- `movz`/`movk x16, #q`, then `q` times `sub sp, sp, #1, lsl #12; ldr xzr, [sp];
   sub x16, x16, #1; cbnz x16` back to a label before the `sub`: move `sp` down by `q` pages,
   probing each (`q · probeInterval` bytes). Emitted only with the CFA on `x29`
-  (`FrameConfig.probeLoop_fp`), so the loop needs no CFI. -/
+  (`FrameConfig.probeLoop_fp`), so the loop changes no CFA (`FrameConfig.probeLoop_cfa`) and
+  its code carries no CFI (`Geometry.enterStep_loop_cfi`). -/
   | probeLoop (q : Nat)
   /-- `add sp, x29, #0`. -/
   | fromFp
@@ -560,8 +561,9 @@ def probedDescent (d : Nat) : List Step :=
     (if d % probeInterval = 0 then [] else [.down (d % probeInterval), .probe])
 
 /-- **The descent of the body area, `d` bytes**: below `probeMin`, the pieces of `Adjust.of d`
-with no probe (the move stays within the caller's guard of the last touch); otherwise probed
-(`probedDescent`). -/
+with no probe (the move is under 1 KiB: at a call `sp` stays within the caller's guard of the
+record's touch, and in a recordless leaf, which makes no call, within the probe stride of the
+caller's); otherwise probed (`probedDescent`). -/
 def descentSteps (d : Nat) : List Step :=
   if d < probeMin then (Adjust.of d).pieces.map .down else probedDescent d
 
@@ -728,6 +730,69 @@ theorem descentSteps_mod16 {d : Nat} (h : d % 16 = 0) :
   split at hs
   · obtain ⟨n, hn, rfl⟩ := List.mem_map.mp hs; exact Adjust.pieces_mod16 h n hn
   · exact probedDescent_mod16 h s hs
+
+namespace Step
+
+/-- A step that keeps an `x29`-based CFA on `x29`: every step but `fromFp` and `popRecord`. -/
+def KeepsFp : Step → Prop
+  | .fromFp | .popRecord _ => False
+  | _ => True
+
+/-- A descending step keeps an `x29`-based CFA. -/
+theorem Descends.keepsFp {s : Step} (h : s.Descends) : s.KeepsFp := by
+  cases s <;> first | trivial | exact absurd h id
+
+/-- One step keeps an `x29`-based CFA on `x29`. -/
+theorem apply_fp {s : Step} (hs : s.KeepsFp) {t : Track} (ht : t.cfa.reg = dwarfFp) :
+    (s.apply t).cfa.reg = dwarfFp := by
+  have hne : ¬dwarfFp = dwarfSp := by decide
+  cases s <;> simp_all [apply, KeepsFp]
+
+/-- **An `x29`-based CFA stays on `x29`** through steps that keep it. -/
+theorem run_fp : ∀ (l : List Step), (∀ s ∈ l, s.KeepsFp) → ∀ t : Track, t.cfa.reg = dwarfFp →
+    (run l t).cfa.reg = dwarfFp
+  | [], _, _, ht => ht
+  | s :: l, h, _, ht => run_fp l (fun x hx => h x (List.mem_cons_of_mem _ hx)) _
+      (apply_fp (h s (List.mem_cons_self ..)) ht)
+
+/-- **A loop after `setFp` runs with the CFA on `x29`**: in `a ++ setFp :: b`, with no loop in
+`a` and every step of `b` keeping an `x29`-based CFA, the steps before a loop leave the CFA on
+`x29`. -/
+theorem loop_after_setFp {a b : List Step} (ha : ∀ s ∈ a, s.isLoop = false)
+    (hb : ∀ s ∈ b, s.KeepsFp) {k q : Nat} (hk : (a ++ .setFp :: b)[k]? = some (.probeLoop q))
+    (t : Track) : (run ((a ++ .setFp :: b).take k) t).cfa.reg = dwarfFp := by
+  by_cases hlt : k < a.length
+  · rw [List.getElem?_append_left hlt] at hk
+    have := ha _ (List.mem_of_getElem? hk); simp [isLoop] at this
+  by_cases heq : k = a.length
+  · subst heq; simp at hk
+  obtain ⟨m, hm⟩ : ∃ m, k - a.length = m + 1 := ⟨k - a.length - 1, by omega⟩
+  rw [List.take_append, List.take_of_length_le (by omega), hm, List.take_succ_cons, run_append,
+    run_cons]
+  exact run_fp _ (fun s hs => hb s (List.mem_of_mem_take hs)) _ rfl
+
+/-- No loop step in a list without loops. -/
+theorem not_loop {l : List Step} (hl : ∀ s ∈ l, s.isLoop = false) {k q : Nat}
+    (hk : l[k]? = some (.probeLoop q)) : False := by
+  have := hl _ (List.mem_of_getElem? hk); simp [isLoop] at this
+
+end Step
+
+/-- **A descent below `loopMin` does not loop.** -/
+theorem descentSteps_noLoop {d : Nat} (h : d < loopMin) :
+    ∀ s ∈ descentSteps d, s.isLoop = false := by
+  intro s hs
+  unfold descentSteps probedDescent at hs
+  split at hs
+  · obtain ⟨n, -, rfl⟩ := List.mem_map.mp hs; rfl
+  · try simp only [h, ↓reduceIte] at hs
+    obtain ⟨n, -, hn⟩ := List.mem_flatMap.mp hs
+    simp only [List.mem_cons, List.mem_nil_iff, or_false] at hn
+    rcases hn with rfl | rfl <;> rfl
+
+/-- A descent keeps an `x29`-based CFA on `x29`. -/
+theorem descentSteps_keepsFp (d : Nat) : ∀ s ∈ descentSteps d, s.KeepsFp :=
+  fun s hs => (descentSteps_descends d s hs).keepsFp
 
 /-- The header's probe of a recordless frame: with 8 bytes of padding at the bottom of the save
 area (`pad ≠ 0`, at `E − P`) and a probed body area, a probe of the padding after the saves, so
@@ -2038,6 +2103,72 @@ theorem large_fp (h : loopMin ≤ cfg.A_b) : cfg.fp = true :=
 /-- **And so a frame record.** -/
 theorem large_record (h : loopMin ≤ cfg.A_b) : cfg.record = true :=
   cfg.fp_record (cfg.large_fp h)
+
+/-- **The probe loop runs with the CFA on `x29`**: the CFA before every `probeLoop` step of the
+prologue is `x29`-based (the loop comes after `setFp`: a frame of 64 KiB or more has a frame
+pointer, `large_fp`, and a realigned one always has). -/
+theorem probeLoop_fp {k q : Nat} (h : cfg.prologue[k]? = some (.probeLoop q)) :
+    (cfg.cfaAt k).reg = dwarfFp := by
+  unfold cfaAt
+  unfold prologue prologueOf at h ⊢
+  split at h
+  · simp at h
+  · rename_i hsh
+    have hlt : cfg.A_b < loopMin := by
+      have := (cfg.shape_noRecord hsh).1
+      exact Nat.lt_of_not_le fun hc => by simp [cfg.large_record hc] at this
+    refine (Step.not_loop (fun s hs => ?_) h).elim
+    simp only [List.mem_append] at hs
+    rcases hs with hs | hs
+    · split at hs
+      · simp at hs
+      · simp only [List.mem_cons] at hs
+        rcases hs with rfl | hs
+        · rfl
+        · rw [headerProbe_mem hs]; rfl
+    · exact descentSteps_noLoop hlt s hs
+  · refine (Step.not_loop (fun s hs => ?_) h).elim
+    split at hs <;> simp at hs <;> rcases hs with rfl | rfl <;> rfl
+  · split at h
+    · rename_i hfp
+      simp only [hfp, ↓reduceIte] at h ⊢
+      exact Step.loop_after_setFp (a := [.pushRecord cfg.P]) (by simp [Step.isLoop])
+        (descentSteps_keepsFp _) h _
+    · rename_i hfp
+      have hlt : cfg.A_b < loopMin := by
+        exact Nat.lt_of_not_le fun hc => hfp (cfg.large_fp hc)
+      refine (Step.not_loop (fun s hs => ?_) h).elim
+      simp only [List.nil_append, List.mem_cons] at hs
+      rcases hs with rfl | hs
+      · rfl
+      · exact descentSteps_noLoop hlt s hs
+  · split at h
+    · rename_i hrp
+      simp only [hrp, ↓reduceIte]
+      have := Step.loop_after_setFp (a := [.pushRecord cfg.P])
+        (b := probedDescent cfg.A_b ++ [.realign (Adjust.fromSp 0) cfg.maxLog2Align, .probe])
+        (by simp [Step.isLoop]) (fun s hs => ?_) (by simpa using h) Track.entry
+      · simpa using this
+      · simp only [List.mem_append, List.mem_cons, List.mem_nil_iff, or_false] at hs
+        rcases hs with hs | rfl | rfl
+        · exact (probedDescent_descends _ s hs).keepsFp
+        · trivial
+        · trivial
+    · refine (Step.not_loop (fun s hs => ?_) h).elim
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at hs
+      rcases hs with rfl | rfl | rfl | rfl <;> rfl
+
+/-- **The probe loop changes no CFA**: the CFA after a `probeLoop` step is the CFA before it. -/
+theorem probeLoop_cfa {k q : Nat} (h : cfg.prologue[k]? = some (.probeLoop q)) :
+    cfg.cfaAt (k + 1) = cfg.cfaAt k := by
+  have hfp := cfg.probeLoop_fp h
+  unfold cfaAt at hfp ⊢
+  rw [List.take_add_one, h, Step.run_append]
+  simp only [Option.toList_some, Step.run_cons, Step.run_nil, Step.apply]
+  have hne : ¬dwarfFp = dwarfSp := by decide
+  split
+  · rename_i h'; rw [hfp] at h'; exact absurd h' hne
+  · rfl
 
 /-- **A stack protector forces a frame record**, leaf or not. -/
 theorem protector_record (h : cfg.stackProtector = true) : cfg.record = true := by

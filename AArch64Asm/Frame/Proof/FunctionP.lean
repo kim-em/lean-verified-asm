@@ -133,6 +133,26 @@ theorem FnSegInv.spAligned {c : CheckedFrameConfig} {parts : List FnPart} {W : C
   · exact h
   · exact h.1
 
+/-- **A raw run of fall-through code at its end has run all of it**: with code `p` at index `i`
+of `W`, whose every instruction falls through, a prefix from `i`'s address that ends at the
+address past `p` took `p.length` steps (each instruction's address differs from the end's). -/
+theorem Reach.falls_count {W : Code} [WellFormedLayout W] (R : SymbolResolver) {p : Code}
+    (hp : p.all fallsB = true) {i : Nat} (hW : ∀ k < p.length, W[i + k]? = p[k]?)
+    {stop : MachineState → Prop}
+    (hstop : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + p.length) → stop st)
+    {x : MachineState} (hx : x.pc = W.toExecutable.addrOf i) {tr u}
+    (h : Reach machine (Executable.withResolver W.toExecutable R) stop x tr u)
+    (hu : u.pc = W.toExecutable.addrOf (i + p.length)) : tr.length = p.length := by
+  obtain ⟨hle, hpc⟩ := Reach.falls R hp hW hstop hx h
+  refine Classical.byContradiction fun hne => ?_
+  have hlt : tr.length < p.length := Nat.lt_of_le_of_ne hle hne
+  have hd : p[tr.length]? = some p[tr.length] := List.getElem?_eq_getElem hlt
+  have hWd : W[i + tr.length]? = some p[tr.length] := (hW _ hlt).trans hd
+  have hf : fallsB p[tr.length] = true := List.all_eq_true.mp hp _ (List.getElem_mem hlt)
+  refine addrOf_ne_of_pos hWd (size_pos_of_fallsB hWd hf) (n := p.length - tr.length)
+    (by omega) ?_
+  rw [show i + tr.length + (p.length - tr.length) = i + p.length by omega, ← hu, hpc]
+
 /-- **A prologue state at the prologue's end has run all of it**: with the prologue at index `i`
 of `W` (`lbl` its loop's label), a raw prefix from the entry, with room and `AAPCS64.Call`, that
 ends at the address past the prologue took its run's steps (`enterSteps`): before them, the run

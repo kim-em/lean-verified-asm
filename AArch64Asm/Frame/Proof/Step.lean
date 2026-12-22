@@ -1339,6 +1339,15 @@ theorem enter_noCalls (c : CheckedFrameConfig) (lbl : Kraken.Label := defaultPro
     noCalls alignedMachine (enter c lbl).prog = true :=
   noCalls_of_safeIn ((geometry c.cfg).enterProg_safeIn lbl)
 
+/-- **The emitted probe loop carries no CFI**: a `probeLoop` step of the prologue runs with the
+CFA on `x29` (`FrameConfig.probeLoop_fp`) and changes no CFA (`FrameConfig.probeLoop_cfa`), so
+its fragment has no CFI directive, and each of its instructions has the row of the instruction
+before it. -/
+theorem Geometry.enterStep_loop_cfi (cfg : FrameConfig) (lbl : Kraken.Label) {k q : Nat}
+    (h : cfg.prologue[k]? = some (.probeLoop q)) :
+    ((geometry cfg).enterStep lbl k (.probeLoop q)).cfi = [] := by
+  simp [Geometry.enterStep, piece, cfaChange, cfg.probeLoop_cfa h]
+
 /-- **The prologue's length, CFI (`enter_cfi`) and clobbers do not depend on its loop's
 label.** -/
 theorem enter_length (c : CheckedFrameConfig) (lbl : Kraken.Label) :

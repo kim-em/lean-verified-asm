@@ -2701,17 +2701,20 @@ this library at `076f3f98` (the milestone-13 split):
   for AArch64 frame code of 1 KiB or more and every realigned frame, and for the statements
   below; no contract changes its pre- or postcondition.
   - Every descent of the body area of 1 KiB or more ends with a probe `ldr xzr, [sp]` at the new
-    `sp`, no two touches are more than 4 KiB apart (`descentSteps`: page pieces, each probed,
+    `sp`, no `sp` move between two touches exceeds 4 KiB (`descentSteps`: page pieces, each probed,
     below 64 KiB; from 64 KiB the counted loop `movz x16, #q; lbl: sub sp, sp, #1, lsl #12;
     ldr xzr, [sp]; sub x16, x16, #1; cbnz x16, lbl`), and every realigned prologue ends with a
     probe of the realigned `sp`. A recordless frame whose save area has padding and whose body
     area is 1 KiB or more probes `E − P` after the saves. Frames with a body area below 1 KiB,
-    and their x86-64 counterparts, are unchanged.
+    and their x86-64 counterparts, are unchanged. The 1 KiB caller's guard is a bound at calls
+    (a function that calls stores a record, which touches its `sp`), not at every prologue exit:
+    an unprobed recordless leaf's body can start up to 2032 bytes below the caller's touch.
   - A body area of 64 KiB or more forces a frame pointer, so a record (`fp_spec` gains
     `2^16 ≤ A_b`): a leaf that was `noRecord` becomes `twoStep`, its `P` grows by 16 (so the
     largest accepted recordless body area drops by 16), its prologue writes `x29`, and **a body
-    of 64 KiB or more that writes `x29` is refused**. The loop runs under the `x29`-based CFA, so
-    it carries no CFI.
+    of 64 KiB or more that writes `x29` is refused**. The loop runs under the `x29`-based CFA
+    (`probeLoop_fp`), changes no CFA (`probeLoop_cfa`) and carries no CFI
+    (`Geometry.enterStep_loop_cfi`).
   - The loop's label is `probeLabel name` (`.Lprobe.` and the function's name, or the name's
     UTF-8 bytes in hex when that is not plain). `Frame.function` refuses a function named with
     the reserved prefix `.Lprobe`, a body that defines such a label and a call to one.
@@ -2726,13 +2729,21 @@ this library at `076f3f98` (the milestone-13 split):
     `u.pc = addrOf (i + proPc c tr.length)` (`enterSteps_of_noLoop`, `proPcs_of_noLoop`: the old
     indices without a loop). `ReturnsOnce.of_frame` takes the entry's room and
     `AAPCS64.Call` (a looping prologue does not fall through; its states come from its run,
-    `enter_at`, `enter_count`). Removed: `enter_falls`, `Geometry.enterProg_falls` and
-    `Reach.falls_count`; `stepProg_falls` takes a no-loop premise.
+    `enter_at`, `enter_count`). `bodyTrack_spec`'s realigned depth is `N` when the
+    realignment is probed (`P` otherwise; the CFA is unchanged), `realign_step` takes
+    `realignProbed … = false` (`realignProbed_step` is the probed case), `ProOp.ofStep_length`
+    and `proOps_length` count executed instructions, and `stepProg_falls`,
+    `Geometry.leaveProg_falls` and the `*_safe` lemmas over steps take a no-loop premise.
+    Removed: `enter_falls` and `Geometry.enterProg_falls` (false for a looping prologue);
+    `Geometry.enterProg_safe` became `Geometry.enterProg_safeIn` and `flatMap_ofStep_length`
+    `stepsOps_length`. Renamed (moved to `AArch64Asm.Step`): `AArch64Asm.Atomic`'s
+    `label!_eq_addrOf`, `addrOf_ne_of_lt`, `addrOf_ne_end` and `label_target`, and
+    `AArch64Asm.Link.addrOf_label_succ`, now in `AArch64Asm`.
   - Tests: `tests/A64FrameTests.lean` (the changed code, the descent at its boundaries, the label,
     the refusals; the symbolic execution follows the loop), `tests/A64FrameStateTests.lean`
     (`twoLoop_pro`: the loop's states at every executed step), `tests/A64VarargsTests.lean`
     (`manySlots`, 3.2 MB, now `twoStep` with its CFA on `x29`), and `check_cfi.py`'s
-    counted-loop summary with its self-tests.
+    counted-loop summary (refusing any other entry into the loop) with its self-tests.
 - **The AArch64 frame layout of protected and dynamic frames (milestone 21, step 21.2).**
   Breaking for AArch64 frame layouts and for six layout statements (`shape_spec`, `shape_onePush`,
   `shape_twoStep`, `placement_def`, `placement_eq`, `bodyEnd_def`; `shapeOf` also takes
