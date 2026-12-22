@@ -3600,6 +3600,7 @@ milestone 21's later steps, and the saves of `d8`–`d15` milestone 18's.
 | `AArch64Asm.Frame.DynFunction` | the function's contracts of a dynamic frame: `FunctionContractD`, `FunctionContractPD`, with the body's traps (`DynTrapAt`) as a terminal outcome (see "Dynamic frames") |
 | `AArch64Asm.Frame.Proof.DynFunction`, `Proof.DynExample` | their proofs (`function_correct_dyn`, `functionP_correct_dyn`), `leave_dyn_spec`, the traps lifted, `bodyInvD_of_staysOut`, and a function with a dynamic frame through `function_correct_dyn` |
 | `AArch64Asm.Frame.Proof.DynStates`, `Proof.DynSteps`, `Proof.DynBody`, `Proof.DynScopeExample` | the body part by part: memory kept per opcode (`always_of_part_inv`), `sp` within the reservation at every state (`SpInv`, `DescK`), the part and scope lemmas (`BodyFrame`, `body_seg`, `body_scope`), and a function with two scopes through both contracts |
+| `AArch64Asm.Frame.Proof.Touch`, `Proof.DynTouches`, `Proof.Spacing`, `Proof.EnterTouches` | probe coverage (step 21.6): what each instruction touches, a dynamic allocation's touches (`dynAlloc_touches`), the prologue's spacing model (`proOps_spaced`) and touches (`enter_touches`, `enter_gaps`), and the caller's guard (`CallGuard`, `callGuard_static`, `callGuard_dynAlloc`) |
 
 ### The description and the geometry
 
@@ -3713,9 +3714,10 @@ below the lowest address the activation has touched. A function that calls store
 xzr, [sp]` at the new `sp` (`descentSteps`), so a body area below 1 KiB leaves `sp` less than 1 KiB
 below a touch. The guard is not kept at every prologue exit: a recordless leaf with a 1008-byte
 local emits only `sub sp, sp, #1008`, and its body starts up to 2032 bytes below the caller's touch,
-within the first gap's bound, and the leaf makes no call. Stating and proving these bounds is 21.6's
-work. For a body area `A_b` below 64 KiB the descent is page pieces, each followed by its probe; from
-64 KiB it is a counted loop (the cutoff is on `A_b`, not the whole descent: a 16-byte record and a
+within the first gap's bound, and the leaf makes no call. These bounds are proved (step 21.6, "Probe
+coverage" below). For a body area `A_b` below 64 KiB the descent is page pieces, each followed by
+its probe; from 64 KiB it is a counted loop (the cutoff is on `A_b`, not the whole descent: a
+16-byte record and a
 65,520-byte body descend 64 KiB without a loop), `movz x16, #q; lbl: sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1; cbnz
 x16, lbl`, then the remainder and its probe. Such a body area forces a frame pointer (`fp_spec`), so
 the loop runs under the `x29`-based CFA (`probeLoop_fp`), changes no CFA (`probeLoop_cfa`) and
@@ -3726,8 +3728,45 @@ area is 1 KiB or more, probes `E − P` after the saves. A dynamic frame probes 
 descent whatever its size (`bodyDescent`, `prologue_dyn`), so its prologue ends with a probe of the
 body's `sp` `B` (`prologue_dyn_probe`): its first allocation, which probes at most a page below
 its `sp`, then keeps the stride. A probe reads 8 bytes inside the frame and
-writes nothing. The guard region itself, and that the probes cover every page, are steps 21.6 and
-21.13. GCC probes at its 64 KiB guard size; 4 KiB is stricter.
+writes nothing. That a guard region below the stack takes the first fault is step 21.13's harness.
+GCC probes at its 64 KiB guard size; 4 KiB is stricter.
+
+**Probe coverage** (step 21.6, `AArch64Asm.Frame.Proof.EnterTouches`). The bounds above are
+theorems over raw runs, any resolver, with no premise on memory. A raw path's touches are the
+lower ends of the read and write spans it passes (`VerifiedAsm.Writes.touched`, `Touches`), and
+`VerifiedAsm.ReachT` is `Reach` with the touches so far. `Stride n lo l` says each address of `l`
+is at most `n` below the lowest so far from `lo`; `Gaps first n lo l` is the form above (the first
+new lowest at most `first` below `lo`, each later one at most `n` below the one before), and
+`Stride.gaps` turns a stride from `E` into the gaps from any `lo₀ ≤ E + m`.
+
+* The instruction lemmas (`AArch64Asm.Frame.Proof.Touch`): a probe touches `sp`, a load or store
+  at `[sp, #c]` its address, an `stp` its two cells, and register-only instructions nothing. A
+  probe of an unreadable address touches `sp` too, and reaches no next state.
+* `enter_touches`: every raw prefix of the prologue from an entry `sp = E` with room for the frame
+  (`enter_states`' premises) touches only `[B, E)`, with `Stride 4096 E`. At its end, in a frame
+  with a record, the lowest touch is less than 1 KiB above `sp`; in a dynamic or realigned frame it
+  is at or below `sp`. `enter_gaps` is the docs' form from any incoming touch `lo₀ ≤ E + 1024`:
+  `Gaps (1024 + 4096) 4096 lo₀`.
+* The proof runs the prologue's ops (`proOps`) with their ghosts: `fits_enter` gives the
+  instruction at each executed index (`ProOp.Runs`; a save stores its slot at `[sp, #off]`), and a
+  pure model, `Spaced` (`AArch64Asm.Frame.Proof.Spacing`), bounds `sp`'s distance below the lowest
+  touch, the gap: a probe or the record's push resets it, a store at `[sp, #off]` lowers it to
+  `off`, a `sub sp` adds its amount and the realignment at most `realignMax` more.
+  `probedAlloc_touches` (a probed descent leaves no gap), `realign_touches` (the alignment and its
+  probe) and the stores' lemmas compose into `proOps_spaced`, shape by shape. A recordless frame
+  whose save area has no padding needs no header probe: its lowest save is at `sp = E − P`
+  (`storesAtSp_of_pad`).
+* `dynAlloc_touches` (`AArch64Asm.Frame.Proof.DynTouches`): a dynamic allocation's descent from
+  `sp = C` to `T` touches only `[T, C)`, with `Stride 4096 C`, and ends with the lowest touch at
+  most `T`. `Stride.chain` joins it to the prologue's touches, whose lowest is at most `sp`.
+* The caller's guard, `CallGuard lo sp` (`lo ≤ sp + 1024`), is kept by more touches and by a
+  higher `sp`. `callGuard_static`: after the prologue of a frame with a record, with any later
+  touches. `callGuard_dynAlloc`: after a dynamic allocation that starts within the guard. These
+  are stated at the frame's own points, the prologue's end and the allocation's; that every `bl`
+  or `blr` of a body is at such a point, with the body's touches in between, is not yet stated
+  over the function's trace.
+
+x86-64's probes have no such theorems yet; their counterpart is a recorded follow-up.
 
 ### The frame code and the CFI
 

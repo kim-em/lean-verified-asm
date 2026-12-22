@@ -541,6 +541,21 @@ example := @AArch64Asm.Frame.DynScopeExample.exs_correctP
 example := @AArch64Asm.Frame.body_callP
 example := @AArch64Asm.Frame.EntersValidCalleePD.of_bl
 example := @AArch64Asm.Frame.step1_fpInv
+-- Probe coverage (step 21.6): the touches of raw paths, the stride and the caller's guard.
+example := @VerifiedAsm.Writes.Touches
+example := @VerifiedAsm.Stride.gaps
+example := @VerifiedAsm.Stride.chain
+example := @VerifiedAsm.ReachT.induct_reach
+example := @AArch64Asm.Frame.Touch.probe_touches
+example := @AArch64Asm.Frame.dynAlloc_touches
+example := @AArch64Asm.Frame.probedAlloc_touches
+example := @AArch64Asm.Frame.realign_touches
+example := @AArch64Asm.Frame.proOps_spaced
+example := @AArch64Asm.Frame.fits_enter
+example := @AArch64Asm.Frame.enter_touches
+example := @AArch64Asm.Frame.enter_gaps
+example := @AArch64Asm.Frame.callGuard_static
+example := @AArch64Asm.Frame.callGuard_dynAlloc
 -- The contracts of a function with a dynamic frame (step 21.5b), proved.
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
     AArch64Asm.Frame.FunctionContractD c parts :=
