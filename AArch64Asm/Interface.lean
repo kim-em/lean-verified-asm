@@ -11,23 +11,24 @@ public import VerifiedAsm.Diagnostics
 public import AArch64Asm.Program.LandingPads
 public import AArch64Asm.Jump.Code
 public import AArch64Asm.Frame.Reserved
+public import AArch64Asm.Program.Protector
 
 /-!
 # The AArch64 phase-safe API
 
 ```
 check : Target → Program → Except (Array Error) CheckedProgram
-print : CheckedProgram → (opts : PrintOptions := {}) → String
-emit  : Target → Program → (opts : PrintOptions := {}) → Except (Array Error) String
 ```
 
-A `Target` says what the output is for: the code model (`--pie`, `--pic`) and the enabled
-features. `check` runs every AArch64 checker, relaxes the conditional branches that do not
-reach their targets (`AArch64Asm.Layout`), and returns the *relaxed* program as a
+A `Target` says what the output is for: the code model (`--pie`, `--pic`), the enabled
+features, and the hardening options (`bti`, `pacRet`, `stackProtector`; `--bti`, `--pac-ret`,
+`--stack-protector`). `check` runs every AArch64 checker, relaxes the conditional branches that
+do not reach their targets (`AArch64Asm.Layout`), and returns the *relaxed* program as a
 `CheckedProgram`, which carries the proof that the checkers find nothing in it and that it
-needs no further relaxation. `print` writes it as GNU `as` source (after an `.arch_extension`
-directive for each enabled feature, `pauth`, `lse` and `rcpc`, which `as` needs for
-`retaa`/`retab`, the FEAT_LSE atomics and `ldapr`), so what is printed, and what a later object
+needs no further relaxation. `AArch64Asm.print` (`AArch64Asm.Marking`, which also has `emit`)
+writes it as GNU `as` source, with the property note whose BTI and PAC bits the BTI and PAC
+checks justify (`CheckedProgram.featureAnd`); those checks come after this module, since they
+read the target, and they mark rather than refuse. So what is printed, and what a later object
 writer encodes, is exactly the checked program.
 
 `checkErrors` reports every error it finds, in this order, the layout ones at the layout after
@@ -103,7 +104,12 @@ relaxation (`Layout.finalLayout`):
    executable) allocated section guaranteed that alignment, and followed by its exact
    entries (`tableErrors`); each of `Target.branchTargets` and the tables' cases and defaults is a
    non-replaceable label followed by an instruction in an allocated code section
-   (`branchTargetErrors`).
+   (`branchTargetErrors`);
+10. under `Target.stackProtector`, the stack-protector check `Protector.protectorIssues`
+   (`Error.stackProtector`; `CheckedProgram.stackProtected`, `protectorSpec`): every return is a
+   protected procedure's exit after its canary check (`docs/ASM-aarch64.md`, "The
+   stack-protector check"). The library cannot add protection to code it is given; a Lean backend
+   gets it by building its frames with `Target.frame` (`AArch64Asm.Marking`).
 
 A conditional branch to a local label of its own section name is relaxed when it does not reach
 (`[-2^20, 2^20 - 4]` for `b.cond`/`cbz`/`cbnz`, `[-2^15, 2^15 - 4]` for `tbz`/`tbnz`), so it is
@@ -154,6 +160,22 @@ structure Target where
   infer a declaration: a table word is a PC-relative word like any other, and the cases' order is
   the table's meaning. None from the CLI. -/
   jumpTables : List JumpTableDecl := []
+  /-- **BTI** (`--bti`, milestone 21, step 21.12): set the property note's BTI bit when the BTI
+  check passes (`AArch64Asm.Bti.btiIssues`, `CheckedProgram.btiMarked`), and have generated
+  functions start with an entry pad (`Target.fnOptions`). The check does not refuse the program:
+  without it the bit is omitted, with the reasons (`CheckedProgram.markNotes`). -/
+  bti : Bool := false
+  /-- **Return-address signing** (`--pac-ret`, step 21.12): set the property note's PAC bit when
+  the PAC check passes (`AArch64Asm.Pac.pacIssues`, `CheckedProgram.pacMarked`), and have
+  generated frames sign their return address with this authentication form (`Target.frame`).
+  The check accepts both forms whichever is given; the CLI's `--pac-ret` gives `.adjacent`, the
+  form that runs as hints on a processor without FEAT_PAuth. Signing without the bit is allowed:
+  a frame may sign under a target without `pacRet`. -/
+  pacRet : Option Frame.PacRet := none
+  /-- **The stack protector** (`--stack-protector`, step 21.12): `check` requires every return to
+  be guarded by the canary check (`Protector.protectorIssues`, `Error.stackProtector`), and
+  generated frames have it (`Target.frame`). -/
+  stackProtector : Bool := false
   deriving Repr, Inhabited
 
 /-- Why `check` refuses a program. -/
@@ -192,6 +214,9 @@ inductive Error where
   | sectionSize (name : String) (size : Nat)
   /-- A section of `2 ^ 64` bytes or more, which ELF64 cannot represent. -/
   | sectionOverflow (name : String) (size : Nat)
+  /-- Under `Target.stackProtector`, code without the protector's shape (`what` says which;
+  `Protector.protectorIssues`). -/
+  | stackProtector (pos : Pos) (what : String)
   /-- The relaxed program did not pass the checks (not expected: a bug of the library). -/
   | internal (what : String)
   deriving Repr
@@ -241,6 +266,7 @@ def Error.rawText : Error → String
     | .sectionSize n s => s!"section {n}: {s} bytes of code, more than 127 MiB (133169152 bytes)"
     | .sectionOverflow n s => s!"section {n}: {s} bytes, more than ELF64 can represent \
         (2^64 - 1)"
+    | .stackProtector p w => s!"{p.describe}: under --stack-protector, {w}"
     | .internal w => s!"internal error: {w}"
 
 /-- An error's text, with each control character escaped (`Encode.escapeControl`): the names
@@ -1856,7 +1882,8 @@ def relocError : Pos × RelocIssue → Error
 def _root_.AArch64Asm.Error.itemPos? : Error → Option Pos
   | .program e => some e.pos
   | .instr p _ | .instrOffset p _ | .cfiOffset p _ | .branchTarget p .. | .branchRange p ..
-  | .misalignedTarget p .. | .relaxation p _ | .reference p _ | .relocKind p .. | .unencoded p _ =>
+  | .misalignedTarget p .. | .relaxation p _ | .reference p _ | .relocKind p .. | .unencoded p _
+  | .stackProtector p _ =>
     some p
   | .sectionSize .. | .sectionOverflow .. | .internal _ => none
 
@@ -2028,7 +2055,9 @@ def checkErrorsWith (t : Target) (p : Program) (F : Layout.Flags) : Array Error 
   let size := sizeErrors p L
   let tables := tableErrors t p N L R ++ branchTargetErrors t p N ++ tlsEntryErrors p L ++ tlsLocErrors p ++
     tlsDefErrors p N L ++ linkerNameErrors p
-  (structural ++ instr ++ nm ++ lay ++ br ++ rel ++ link ++ size ++ tables).toArray
+  let sp := if t.stackProtector then
+      (Protector.protectorIssues p).map fun (pos, w) => Error.stackProtector pos w else []
+  (structural ++ instr ++ nm ++ lay ++ br ++ rel ++ link ++ size ++ tables ++ sp).toArray
 
 /-- Every error `check` reports (see the module documentation), at the layout after relaxation. -/
 def checkErrors (t : Target) (p : Program) : Array Error :=
@@ -2069,25 +2098,6 @@ order: `as` needs `pauth` for `retaa`/`retab`, `lse` for the atomic memory opera
 def archExtensions (fs : FeatureSet) : String :=
   String.join (Feature.all.filterMap fun f =>
     if fs.contains f then some s!"\t.arch_extension {f.name}\n" else none)
-
-/-- The checked program as GNU `as` source: an `.arch_extension` directive for each enabled
-feature first (`archExtensions`), then `Program.print`, with undefined functions typed under
-`Target.typedImports` (whatever `opts.typedImports` says: the target decides it) and no property
-note (whatever `opts.featureAnd` says: the note is the target's, and its BTI and PAC bits come
-from the checks of milestone 21, step 21.12). -/
-def print (c : CheckedProgram) (opts : PrintOptions := {}) : String :=
-  archExtensions c.target.features ++
-    c.program.print { opts with typedImports := c.target.typedImports, featureAnd := none }
-
-/-- `print` writes no property note, whatever the options: it is the printer with no mask. -/
-theorem print_no_note (c : CheckedProgram) (opts : PrintOptions) :
-    print c opts = archExtensions c.target.features ++
-      c.program.print { opts with typedImports := c.target.typedImports, featureAnd := none } :=
-  rfl
-
-/-- `check`, then `print`. -/
-def emit (t : Target) (p : Program) (opts : PrintOptions := {}) : Except (Array Error) String :=
-  (print · opts) <$> check t p
 
 /-- The informational notes on a program `check` accepts, each a line: the local-exec note
 (`Interface.tprelNote`; none when the program makes no local-exec reference). They do not refuse
@@ -2140,7 +2150,7 @@ theorem parts : c.program.check = [] ∧
   have h := c.errors_empty
   simp only [checkErrors, checkErrorsWith, List.toArray_eq_iff, List.append_eq_nil_iff,
     List.map_eq_nil_iff] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hs, hi⟩, hn⟩, hl⟩, hb⟩, hx⟩, hr⟩, hz⟩, _⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨hs, hi⟩, hn⟩, hl⟩, hb⟩, hx⟩, hr⟩, hz⟩, _⟩, _⟩ := h
   have hs' : c.program.check = [] := by simpa using hs
   rw [hs', Interface.instrErrorsBeside_nil] at hi
   rw [hs', Interface.instrErrorsBeside_nil, hi] at hr
@@ -2187,10 +2197,28 @@ theorem tables_ok :
   have h := c.errors_empty
   simp only [checkErrors, checkErrorsWith, List.toArray_eq_iff, List.append_eq_nil_iff,
     List.map_eq_nil_iff] at h
-  exact h.2.1.1.1.1
+  exact h.1.2.1.1.1.1
 
 /-- A checked program passes the structural checker. -/
 theorem wellFormed : c.program.check = [] := c.parts.1
+
+/-- **Under `Target.stackProtector`, a checked program has the protector's shape**: the
+stack-protector check finds nothing (`Protector.protectorIssues`), so the program meets its
+specification (`Protector.ProtectorSpec`, by `protectorIssues_sound`): every return of a code
+section is a protected procedure's exit after its canary check, no item names a skip label
+other than by its check, and, if some section calls `__stack_chk_fail`, it is an imported
+global function (`ProtectorSpec.fail`; a program that never calls it need not declare it). The
+semantic claim is step 21.7's (`function_correct_sp`) and assumption A7. -/
+theorem stackProtected (h : c.target.stackProtector = true) :
+    Protector.protectorIssues c.program = [] := by
+  have he := c.errors_empty
+  simp only [checkErrors, checkErrorsWith, h, ite_true, List.toArray_eq_iff,
+    List.append_eq_nil_iff, List.map_eq_nil_iff] at he
+  exact he.2
+
+/-- Under `Target.stackProtector`, a checked program meets `Protector.ProtectorSpec`. -/
+theorem protectorSpec (h : c.target.stackProtector = true) : Protector.ProtectorSpec c.program :=
+  Protector.protectorIssues_sound (c.stackProtected h)
 
 /-- A checked program passes the link checker for its target (the code model, and the opt-ins
 `assumeCopyRelocs` and `assumeCanonicalPlt`), at its own layout, so `Interface.encode_ok_of_checkLink`

@@ -73,7 +73,8 @@ object writer and the peephole pass (22). See "What is not there yet".
 | `AArch64Asm.Jump.Code`, `Jump.Table`, `AArch64Asm.Program.LandingPads` | the jump table, its declarations to the checker, its proofs, and the `bti j` landing-pad check (see "Jump tables on AArch64") |
 | `AArch64Asm.Bti`, `AArch64Asm.Program.Bti`, `AArch64Asm.Jump.Bti` | BTI: the branch types and the landing rule (`Bti.compat`, `Bti.btypeOf`), the whole-object check (`Bti.BtiSpec`, `Bti.btiIssues`, `btiIssues_sound`), and the bounds-checked dispatch's landing (`Jump.dispatch_lands_compatible`) (see "BTI") |
 | `AArch64Asm.Decode.Inverse.*` | the encoder's inverse theorem (see "The decoder") |
-| `AArch64Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see "The phase-safe API on AArch64") |
+| `AArch64Asm.Interface` | `Target`, `check`, `CheckedProgram` (see "The phase-safe API on AArch64") |
+| `AArch64Asm.Marking` | `print`, `emit`, the property note's bits from the BTI and PAC checks (`CheckedProgram.featureAnd`, `bti_bit_iff`, `pac_bit_iff`), an omitted bit's reasons (`markNotes`), `Target.frame`, `Target.fnOptions` (step 21.12; "The property note's bits") |
 | `AArch64Asm.Json.*` | the instruction codec and its round trip (see "JSON on AArch64") |
 | `AArch64Asm.Driver` | `AArch64Asm.backend`, the CLI's AArch64 backend (see "The AArch64 backend of the CLI") |
 | `AArch64Asm.Feasibility.*` | the three feasibility theorems of milestone 14 (see "The feasibility theorems") |
@@ -149,6 +150,7 @@ base form (`add x29, sp, #0` rather than `mov x29, sp`; see "Aliases").
 ```
 lean-verified-asm input.json -o out.s --target=aarch64 [--pic|--pie] [--features=pauth,lse,rcpc]
             [--decls-at-use] [--assume-copy-relocs] [--assume-canonical-plt]
+            [--stack-protector] [--bti] [--pac-ret]
 ```
 
 `AArch64Asm.backend` (module `AArch64Asm.Driver`) is the CLI's AArch64 backend; `Main.lean` is
@@ -156,8 +158,9 @@ lean-verified-asm input.json -o out.s --target=aarch64 [--pic|--pie] [--features
 executable. The driver checks the format, the version and the program's `"target"` against
 `--target=` (see [`ASM.md`](ASM.md), "The CLI"); the backend then decodes the program (the codec
 of "JSON on AArch64"), runs `AArch64Asm.check` for the target the options describe (the code
-model of `--pic`/`--pie`, the features of `--features=`, the opt-ins) and writes `AArch64Asm.print`'s source,
-with each symbol's declarations at its first use under `--decls-at-use`.
+model of `--pic`/`--pie`, the features of `--features=`, the opt-ins, the hardening options) and
+writes `AArch64Asm.print`'s source, with each symbol's declarations at its first use under
+`--decls-at-use`.
 
 * **Code models.** No option is a non-PIC executable; `--pie` a position-independent
   executable; `--pic` a shared library. They change what the code-model rules accept (see
@@ -171,11 +174,33 @@ with each symbol's declarations at its first use under `--decls-at-use`.
 * **Features.** `pauth`, `lse` and `rcpc` (any case, separated by commas): each admits its
   instructions, and the source starts with an `.arch_extension` for each, which `as` needs for
   them (see "Features"). Any other feature name
-  is a usage error (exit 1). `--cet` is x86-64's and is refused (exit 1). AArch64 has no
-  options of its own yet: `--bti` and `--pac-ret` come in milestone 21 (decision D11 of the
-  milestone-15 plan).
+  is a usage error (exit 1). `--cet` is x86-64's and is refused (exit 1).
+* **The stack protector** (step 21.12). `--stack-protector` (`Target.stackProtector`) works as on
+  x86-64: `check` requires every return to be guarded by the canary check ("The stack-protector
+  check"), and refuses the program otherwise, with exit 4 and an error at each unguarded return
+  (`sections[0].items[8]: under --stack-protector, a return without the stack protector's canary
+  check right before it (…)`). It adds no protection: a Lean backend builds protected frames
+  with `Target.frame`.
+* **BTI and PAC** (step 21.12, "The property note's bits"). `--bti` (`Target.bti`) and
+  `--pac-ret` (`Target.pacRet`) are AArch64's own options; on x86-64 each is a usage error
+  (exit 1, `--bti applies only to --target=aarch64, not --target=x86_64`). They **check and
+  mark** the decoded program: the `.note.gnu.property` note's BTI bit is set when the BTI check
+  passes, the PAC bit when the PAC check passes, and there is no note when neither bit is set.
+  An omitted bit does not refuse the program, as x86-64's SHSTK does not: the source is written
+  and the exit code is 0, and the check's reasons follow on stderr as notes, in the format
+  x86-64's omitted SHSTK uses (`VerifiedAsm.reasonLines`), one line naming the
+  option and the count (`note: --bti: the BTI bit of the property note is not set; 1
+  reason(s):`) and then one per issue, with its position and reason (`note:
+  sections[0].items[0]: the escaping code label main does not land on bti c, …`). The options
+  add no pad and no signing to the code given.
+  **`--pac-ret` assumes PSTATE.PACM is clear** at function entry and after every external call
+  returns (platform assumption A8, "Model assumption: PSTATE.PACM is clear (A8)" under
+  "Features"). That is part of the target environment, not something the PAC check
+  establishes: the PAC bit says nothing about FEAT_PAuth_LR's second modifier, and an external
+  callee, or an exception return the platform permits, could leave PACM set. The library never
+  sets it.
 * **Not yet supported** (exit 2, `not yet supported: OPTION for --target=aarch64`): `--emit=obj`
-  (the direct object writer, milestone 22), `--peephole` (22) and `--stack-protector` (21).
+  (the direct object writer, milestone 22) and `--peephole` (22).
   Every one given is reported,
   `--emit=obj` even when a later `--emit=asm` overrides it, and they are checked before the
   program is decoded, so nothing is decoded or written. A usage error comes first: so
@@ -185,9 +210,9 @@ with each symbol's declarations at its first use under `--decls-at-use`.
 * **Exit codes** are the driver's: 3 for a program the decoder refuses (or one for another
   target: an x86-64 program with `--target=aarch64`, or an AArch64 one with `--target=x86_64`),
   4 for one `check` rejects (every error, then the count), 0 with the source written. With 0,
-  the backend's notes follow on stderr (`AArch64Asm.notes`): the local-exec note, when the
-  program makes a local-exec TLS access ("Thread-local access"), each line after
-  `lean-verified-asm:` and the input path. An error
+  the backend's notes follow on stderr: the local-exec note (`AArch64Asm.notes`), when the
+  program makes a local-exec TLS access ("Thread-local access"), then an omitted bit's reasons
+  (`CheckedProgram.markNotes`), each line after `lean-verified-asm:` and the input path. An error
   line is `lean-verified-asm:`, the input path, and the error's position: a JSON path
   (`sections[0].items[3]`) for an item, or the section's name for a section's size. Each error
   is one line: the input path and the names and instructions an error quotes are written with
@@ -202,14 +227,78 @@ AArch64Asm.print : CheckedProgram → (opts : PrintOptions := {}) → String
 AArch64Asm.emit  : Target → Program → (opts : PrintOptions := {}) → Except (Array Error) String
 ```
 
-`AArch64Asm.Interface` is the counterpart of x86-64's `X86Asm.Interface`. A `Target` has the
-code model (`codeModel`: `nonPic`, `pie`, `pic`) and the enabled features (`features`:
-`pauth`, `lse`, `rcpc`). `check` runs every checker (see "The checks, in order"), relaxes the conditional
+`AArch64Asm.Interface` (`check`) and `AArch64Asm.Marking` (`print`, `emit`, the property note's
+bits) are the counterpart of x86-64's `X86Asm.Interface`. A `Target` has the
+code model (`codeModel`: `nonPic`, `pie`, `pic`), the enabled features (`features`:
+`pauth`, `lse`, `rcpc`) and the hardening options (`bti`, `pacRet`, `stackProtector`; "The
+property note's bits"). `check` runs every checker (see "The checks, in order"), relaxes the conditional
 branches that do not reach (see "Branch relaxation"), and returns the *relaxed* program as a
 `CheckedProgram`, which carries the proof that the checkers find nothing in it and that it needs
 no further relaxation. `print` takes only a `CheckedProgram`, so what is printed is exactly what
-was checked; it writes an `.arch_extension` for each enabled feature first. `emit` is `check`
-then `print`.
+was checked; it writes an `.arch_extension` for each enabled feature first, and the property
+note the target's checks justify last. `emit` is `check` then `print`.
+
+### The property note's bits
+
+`AArch64Asm.Marking` (step 21.12) sets the `GNU_PROPERTY_AARCH64_FEATURE_1_AND` bits from the
+checks, on the checked program, so they mark rather than refuse:
+
+* **BTI** (`CheckedProgram.btiMarked`): `Target.bti` and the BTI check passes
+  (`Bti.btiIssues = []`, "The BTI check");
+* **PAC** (`CheckedProgram.pacMarked`): `Target.pacRet` and the PAC check passes
+  (`Pac.pacIssues = []`, "The PAC check").
+
+`print` writes the note for `CheckedProgram.featureAnd`, `AArch64.propertyMask` of the two bits,
+whatever `opts.featureAnd` says, and no note when neither is set. What is proved:
+
+* `bti_bit_iff`: the printed note declares BTI (bit 0 of its mask, `noteBit 0`) exactly when
+  `Target.bti` and `btiIssues = []`; `pac_bit_iff`: it declares PAC (bit 1) exactly when
+  `Target.pacRet` and `pacIssues = []`; `featureAnd_lt`: no other bit; `featureAnd_eq_none`: no
+  note exactly when neither bit is set; `noteLines_print`: the printed lines are
+  `AArch64.propertyNote` of that mask (whose words are the payload, `propertyNote_bytes`);
+* `bti_bit_spec`: the BTI bit is printed exactly under `Target.bti` for a program meeting
+  `BtiSpec` (the BTI check decides it, `btiIssues_eq_nil_iff`); `pac_bit_spec`: a printed PAC
+  bit means `PacSpec` (`pacIssues_sound`; the PAC check is conservative, so it may omit the bit
+  for a program meeting the policy);
+* `markNotes_eq_nil`: an omitted bit's reasons (`CheckedProgram.markNotes`, the check's issues as
+  note lines) are empty exactly when every bit the target asks for is set;
+* `CheckedProgram.stackProtected` and `protectorSpec`: under `Target.stackProtector` a checked
+  program has no stack-protector issue, so it meets `ProtectorSpec`;
+* `CheckedProgram.marked`: the mask and the notes from one run of each check, as a
+  `MarkedProgram` (what the CLI writes and prints), whose fields are `featureAnd` and
+  `markNotes` (`MarkedProgram.featureAnd_eq`, `notes_eq`) and which prints as `print` does
+  (`MarkedProgram.print_eq`).
+
+Signing without the PAC bit is allowed: a frame may sign (`FrameConfig.pacRet`) under a target
+without `pacRet`, and no PAC check runs. An omitted bit's issues are at the checked program's
+positions, which are the input's unless `check` relaxed a conditional branch. What a set bit
+gives at run time, and the assumptions it rests on, are the checks' ("The BTI check", "The PAC
+check").
+
+`Target.frame cfg` and `Target.fnOptions` give the frame configuration and function options for
+the target, as on x86-64: `stackProtector` under `Target.stackProtector`, `pacRet` under
+`Target.pacRet` unless the frame gives its own form, and the BTI entry pad under `Target.bti`
+(`FnOptions.bti`: `bti c`, or the signing `paciasp`). `--pac-ret` gives the target the
+`adjacent` form (`autiasp; ret`), which only `Target.frame` reads; the PAC check accepts both
+forms. A program built from the functions `Frame.functionWith` emits with them passes the BTI and
+stack-protector checks under those theorems' premises, not unconditionally:
+
+* BTI (`Frame.btiIssues_functionWith`; `Frame.btiIssues_checked` for a checked program, where
+  `check` discharges the jump-table premises): each code section is a sequence of functions
+  `Frame.functionWith` emits with the entry pad, over bodies meeting `PartsOk`
+  (`Frame.Generated`), and every escaping code label (`Bti.EscRef`) is the entry of such a
+  function, with addend 0. The escaping-label premise is sufficient, not one the check
+  diagnoses in full: the BTI specification asks only that an escaping label land on an entry
+  pad;
+* the stack protector (`Protector.protectorIssues_function`): each section is a sequence of
+  pieces the check accepts (`Protector.ProtPiece`, among them protected functions
+  `Frame.functionWith` emits, with or without the pad), and `__stack_chk_fail` is declared an
+  imported global function (`Protector.FailImport`), which the check itself requires only when
+  a section calls the handler.
+
+Code outside these, hand-written or from another emitter, gets its bits from the checks alone.
+`tests/HardeningCliTests.lean` checks one generated function that passes all three, and the
+CLI's exit codes, diagnostics, notes and printed masks.
 
 Every error names where it is: an item (`sections[0].items[4]: …`), a symbol (`symbols[1]`) or a
 section. The positions are those of the program given to `check`, not of the relaxed one.
@@ -692,7 +781,7 @@ core's types over it.
 | `wordShape` | `constant` (a label-free `+`/`-` expression of integers), any width; `diff` (`a - b`), any width; `abs` (`sym ± k`) and `pcRel` (`sym ± k - .`) in 4 or 8 bytes. No relocation modifiers |
 | `printCodeAlign k` | nothing for `k = 0`; `.p2align k` for `k ≤ 2`; else `.p2align 2` then `.p2alignl k, 0xd503201f` (below) |
 | `maxInstrSize`, `cfiOffsetAlign`, `cfiInitialCfaOffset` | 4; 8 (the CIE's data alignment factor is `-8`); 0 (the CFA is `sp + 0` on entry) |
-| `commentPrefix`, `featureAndNote` | `//`; `GNU_PROPERTY_AARCH64_FEATURE_1_AND` printed as a header and eight `.4byte` words (`AArch64.propertyNote_bytes`); `print` emits none yet (`print_no_note`; milestone 21) |
+| `commentPrefix`, `featureAndNote` | `//`; `GNU_PROPERTY_AARCH64_FEATURE_1_AND` printed as a header and eight `.4byte` words (`AArch64.propertyNote_bytes`); `print` writes the one the checks justify (`CheckedProgram.featureAnd`, step 21.12; "The property note's bits") |
 | `cfiRaStateReg` | 34 (`RA_SIGN_STATE`, toggled by `.cfi_negate_ra_state`) |
 | `instrModRefs` | the symbol of each relocation modifier, with whether it is a TLS one: the GOT forms' symbols (`false`; the core then requires a symbol-table entry that is not a `tlsObject`), and the TLS operators' and `.tlsdesccall`'s (`true`; the core then requires a `tlsObject`) |
 | `instrPltRefs`, `instrDiffs` | none: no `@PLT`, and no label differences in operands |
@@ -4177,8 +4266,8 @@ is `bl __stack_chk_fail + 0`;
 a probe other than `ldr xzr, [sp]`, or a pad other than `bti c`, before the store; raw code's
 `adr` of a skip label (in a body, `Frame.function` refuses it, and an `adr` of a `.Lprobe`
 label); a TLS-descriptor call marker naming one (in a body, `Frame.function` refuses it); and a
-data word naming one. The check is not yet wired into `check`,
-`--stack-protector` or the driver; that is step 21.12.
+data word naming one. `check` runs it under `Target.stackProtector` (`--stack-protector`, step
+21.12; `Error.stackProtector`, `CheckedProgram.stackProtected`).
 
 The public fragments' clobbers are what they *may* change, a conservative summary: the
 prologue's are `sp`, `x16` and, with a record, `x29` (`enterClobbers`), and the epilogue's
@@ -4794,8 +4883,8 @@ that first ends at a trap or at a call that does not return, such as `__stack_ch
 not) and every exit uses it only after authenticating it with the signing key and the signing
 `sp` (PLAN.md, "ELF hygiene"). The guarantee is one way,
 **`pacIssues_sound : pacIssues t p = [] → PacSpec t p`**; the check may refuse valid code (it
-follows one copy of the authenticated value, for example). Step 21.12 sets the bit from it; until
-then nothing calls it.
+follows one copy of the authenticated value, for example). The PAC bit is set from it under
+`Target.pacRet` (`--pac-ret`, step 21.12; "The property note's bits").
 
 It is a syntactic trace, like x86-64's `shstkIssues`, of the incoming return address over each
 code section entry's directives, which computes a **certificate**: an abstract state before
@@ -5056,7 +5145,7 @@ the `BTYPE` of the dispatch's `br`. `dispatch_lands_compatible_entries` gets the
 `Frame.CaseEntries`, which a function's code meets (`fnProg_caseEntries`,
 `fnProgSP_caseEntries`), for a table registered in the target.
 
-**What it gives, and the assumptions.** When the object's BTI bit is set (step 21.12), these
+**What it gives, and the assumptions.** When the object's BTI bit is set (`--bti`, step 21.12; "The property note's bits"), these
 indirect branches into its code are compatible:
 
 * a return, or a direct branch;

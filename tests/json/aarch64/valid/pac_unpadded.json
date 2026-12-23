@@ -1,0 +1,21 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "f", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lf_end"}}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"comment": "signed with no BTI entry pad (a nop before paciasp): --pac-ret marks it, --bti does not"},
+      {"label": "f"},
+      {"cfi": {"op": "startproc"}},
+      {"instr": {"op": "NOP", "size": 64}},
+      {"instr": {"op": "PACISP", "key": "a"}},
+      {"cfi": {"op": "negateRaState"}},
+      {"instr": {"op": "AUTISP", "key": "a"}},
+      {"cfi": {"op": "negateRaState"}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"cfi": {"op": "endproc"}},
+      {"label": ".Lf_end"}
+    ]}
+  ]
+}

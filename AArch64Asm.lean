@@ -102,6 +102,7 @@ public import AArch64Asm.Layout
 public import AArch64Asm.Layout.Facts
 public import AArch64Asm.Interface
 public import AArch64Asm.Program.Bti
+public import AArch64Asm.Marking
 public import AArch64Asm.Driver
 public import AArch64Asm.Call.Classify
 public import AArch64Asm.Call.Properties

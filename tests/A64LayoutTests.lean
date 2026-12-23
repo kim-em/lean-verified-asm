@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import AArch64Asm.Interface
+import AArch64Asm.Marking
 import A64ProgramTests
 
 /-!
@@ -46,6 +46,7 @@ def tag : Error → String
   | .unencoded p _ => s!"unencoded {p.describe}"
   | .sectionSize n s => s!"sectionSize {n} {s}"
   | .sectionOverflow n s => s!"sectionOverflow {n} {s}"
+  | .stackProtector p _ => s!"stackProtector {p.describe}"
   | .internal _ => "internal"
 
 def errs (p : AArch64Asm.Program) (t : Target := {}) : List String :=

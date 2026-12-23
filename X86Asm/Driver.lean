@@ -41,6 +41,14 @@ refusal, with exit code 4; `line` and `column` from 1, absent for a clobber name
 clobber check `{"ok": false, "kind": "clobbers", "message": ..., "issues": [{"index": ...,
 "issue": ...}, ...]}` (exit code 4).
 
+Under `--cet` the property note declares IBT, and SHSTK when the shadow-stack check passes on the
+checked program (after `--peephole`, the optimised one). An omitted SHSTK bit does not refuse the
+program: the output is written with exit 0, and the check's reasons follow on stderr as notes
+(`CheckedProgram.markNotes`, in the format AArch64's omitted BTI and PAC bits use,
+`VerifiedAsm.reasonLines`): `note: --cet: the SHSTK bit of the property note is not set; N
+reason(s):`, then each issue's position and reason. The mask and the reasons come from one run
+of the check (`CheckedProgram.marked`).
+
 Exit codes are the driver's: 3 when the program does not decode, 4 when `check` rejects it
 (every error is printed, then the count; under `--stack-protector` this includes every `ret`
 without a canary check) or the object writer fails on a checked program (not expected).
@@ -71,10 +79,12 @@ def runProgram (opts : Cli.Options) (j : Lean.Json) : Except Refusal Accepted :=
               messages := errs.toList.map (s!"{opts.input}: {·}") ++
                 [s!"{errs.size} error(s); no output written"] }
   let c := if opts.peephole then peephole c else c
-  return { write := fun compDir => match opts.emit with
-    | .asm => .ok (.text (print c { declsAtUse := opts.declsAtUse }))
+  let m := c.marked
+  return { notes := m.notes.map (s!"{opts.input}: {·}"),
+           write := fun compDir => match opts.emit with
+    | .asm => .ok (.text (m.print { declsAtUse := opts.declsAtUse }))
     | .obj =>
-      match encodeObject c (some compDir) with
+      match m.encodeObject (some compDir) with
       | .ok b => .ok (.bytes b)
       | .error e => .error { code := .rejected, messages := [s!"{opts.input}: {e}"] } }
 
