@@ -39,8 +39,9 @@ target without `pacRet`, and the PAC check then does not run.
 **An omitted bit's reasons** (`CheckedProgram.markNotes`). A bit the target asks for and its
 check refuses is omitted, as x86-64 omits SHSTK when its shadow-stack check finds an issue
 (`X86Asm.CheckedProgram.featureAnd`); the program is still accepted and written. The CLI prints
-the check's issues as notes on stderr, with exit 0 (`AArch64Asm.runProgram`): one line naming the
-option and the count, then each issue's position and reason. The positions are the checked
+the check's issues as notes on stderr, with exit 0 (`AArch64Asm.runProgram`), in the core's format
+shared with x86-64's SHSTK reasons (`VerifiedAsm.reasonLines`): one line naming the option and
+the count, then each issue's position and reason. The positions are the checked
 program's, which is the input unless `check` relaxed a conditional branch (then the items after
 it are shifted).
 
@@ -72,20 +73,14 @@ def pacMarked : Bool := c.target.pacRet.isSome && (Pac.pacIssues c.target c.prog
 neither is set (`AArch64.propertyMask`). -/
 def featureAnd : Option UInt32 := AArch64.propertyMask c.btiMarked c.pacMarked
 
-/-- The reasons a bit the target asks for is omitted: under `opt`, the issues `is` of the bit
-`bit`'s check, as note lines (`markNotes`); none when there are none. -/
-def reasonLines (opt bit : String) (is : List (Pos × String)) : List String :=
-  if is.isEmpty then [] else
-  s!"note: {opt}: the {bit} bit of the property note is not set; {is.length} reason(s):" ::
-    is.map fun (pos, w) => Encode.escapeControl s!"note:   {pos.describe}: {w}"
-
 /-- **The omitted bits' reasons**, as note lines (see the module documentation): under
 `Target.bti` the BTI check's issues, under `Target.pacRet` the PAC check's; none when every bit
 the target asks for is set (`markNotes_eq_nil`). -/
 def markNotes : List String :=
-  (if c.target.bti then reasonLines "--bti" "BTI" (Bti.btiIssues c.target c.program) else []) ++
-  (if c.target.pacRet.isSome then reasonLines "--pac-ret" "PAC" (Pac.pacIssues c.target c.program)
-    else [])
+  (if c.target.bti then
+    reasonLines "--bti" "BTI" (Bti.btiIssues c.target c.program) Encode.escapeControl else []) ++
+  (if c.target.pacRet.isSome then
+    reasonLines "--pac-ret" "PAC" (Pac.pacIssues c.target c.program) Encode.escapeControl else [])
 
 end CheckedProgram
 
@@ -206,19 +201,19 @@ BTI bit is set or not asked for, and so is the PAC bit. -/
 theorem markNotes_eq_nil :
     c.markNotes = [] ↔ (c.target.bti = true → c.btiMarked = true) ∧
       (c.target.pacRet.isSome = true → c.pacMarked = true) := by
-  simp only [markNotes, reasonLines, btiMarked, pacMarked, List.append_eq_nil_iff]
+  simp only [markNotes, List.append_eq_nil_iff, btiMarked_iff, pacMarked_iff]
   constructor
   · rintro ⟨hb, hp⟩
-    refine ⟨fun h => ?_, fun h => ?_⟩
-    · simp only [h, ite_true] at hb; split at hb <;> simp_all
-    · simp only [h, ite_true] at hp; split at hp <;> simp_all
+    refine ⟨fun h => ⟨h, ?_⟩, fun h => ⟨h, ?_⟩⟩
+    · simpa [h, reasonLines_eq_nil] using hb
+    · simpa [h, reasonLines_eq_nil] using hp
   · rintro ⟨hb, hp⟩
     refine ⟨?_, ?_⟩
     · split
-      · rename_i h; simp [h] at hb; simp [hb]
+      · rename_i h; exact (reasonLines_eq_nil ..).mpr (hb h).2
       · rfl
     · split
-      · rename_i h; simp [h] at hp; simp [hp]
+      · rename_i h; exact (reasonLines_eq_nil ..).mpr (hp h).2
       · rfl
 
 end CheckedProgram

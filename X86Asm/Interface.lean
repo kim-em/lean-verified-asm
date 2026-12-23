@@ -57,7 +57,8 @@ nothing, so no other program can become one); `print` writes it as GNU `as` sour
 
 `print` declares IBT in the `.note.gnu.property` note under `Target.cet`, and SHSTK as well
 exactly when the shadow-stack check `Hardening.shstkCompatible` finds every function
-compatible (`docs/ASM-x86_64.md`, "Hardening"), and writes undefined functions `STT_FUNC`
+compatible (`docs/ASM-x86_64.md`, "Hardening"; `CheckedProgram.ibt_bit_iff`, `shstk_bit_iff`;
+an omitted SHSTK bit's reasons are `CheckedProgram.markNotes`, which the CLI prints as notes), and writes undefined functions `STT_FUNC`
 (`typedImports`) exactly under `Target.typedImports` (`nonPic` with `assumeCanonicalPlt`). These
 two `PrintOptions` fields (`featureAnd`, `typedImports`) are the target's: whatever `opts`
 says for them is ignored; `encodeObject` writes the same. The caller controls the others
@@ -410,6 +411,25 @@ no note otherwise. -/
 def CheckedProgram.featureAnd (c : CheckedProgram) : Option UInt32 :=
   X86.cetFeatureAnd c.target.cet (Hardening.shstkCompatible c.program c.target.codeModel)
 
+/-- **The SHSTK bit**: under `Target.cet`, when the shadow-stack check finds nothing in the
+checked program. -/
+def CheckedProgram.shstkMarked (c : CheckedProgram) : Bool :=
+  c.target.cet && Hardening.shstkCompatible c.program c.target.codeModel
+
+/-- **The omitted SHSTK bit's reasons**, as note lines (`VerifiedAsm.reasonLines`, the format
+AArch64's omitted BTI and PAC bits use): under `Target.cet`, the shadow-stack check's issues;
+none when the bit is set or not asked for (`markNotes_eq_nil`). The CLI prints them on stderr
+with exit 0 (`X86Asm.runProgram`). The positions are the checked program's: after `--peephole`,
+the optimised program's. -/
+def CheckedProgram.markNotes (c : CheckedProgram) : List String :=
+  if c.target.cet then
+    reasonLines "--cet" "SHSTK" (Hardening.shstkIssues c.program c.target.codeModel)
+  else []
+
+/-- Whether the printed note declares bit `k` (0 IBT, 1 SHSTK). -/
+def CheckedProgram.noteBit (c : CheckedProgram) (k : Nat) : Prop :=
+  ∃ m, c.featureAnd = some m ∧ m.toNat / 2 ^ k % 2 = 1
+
 /-- The checked program as GNU `as` source, with the CET note under `Target.cet`: IBT, and
 SHSTK when `Hardening.shstkCompatible` holds (`CheckedProgram.featureAnd`). `opts` gives the
 other printing options (`PrintOptions.declsAtUse`); its `featureAnd` and `typedImports` are
@@ -640,6 +660,40 @@ theorem namedCodeAddresses (hc : c.target.cet = true) :
 that branches to a call of `__stack_chk_fail` (`Hardening.protectorIssues`). -/
 theorem stackProtected (h : c.target.stackProtector = true) :
     Hardening.protectorIssues c.program = [] := c.parts.2.2.2.2.2 h
+
+/-! ### What the CET note says (milestone 21, step 21.12) -/
+
+/-- No note exactly without `Target.cet`. -/
+theorem featureAnd_eq_none : c.featureAnd = none ↔ c.target.cet = false := by
+  unfold featureAnd X86.cetFeatureAnd
+  cases c.target.cet <;> simp
+
+/-- **The IBT bit is set exactly under `--cet`.** -/
+theorem ibt_bit_iff : c.noteBit 0 ↔ c.target.cet = true := by
+  unfold noteBit featureAnd X86.cetFeatureAnd X86.cetMask
+  cases c.target.cet <;> cases Hardening.shstkCompatible c.program c.target.codeModel <;> decide
+
+/-- **The SHSTK bit is set exactly under `--cet` with the shadow-stack check passing.** -/
+theorem shstk_bit_iff :
+    c.noteBit 1 ↔ c.target.cet = true ∧ Hardening.shstkIssues c.program c.target.codeModel = [] := by
+  have : Hardening.shstkIssues c.program c.target.codeModel = [] ↔
+      Hardening.shstkCompatible c.program c.target.codeModel = true := by
+    simp [Hardening.shstkCompatible, List.isEmpty_iff]
+  rw [this]
+  unfold noteBit featureAnd X86.cetFeatureAnd X86.cetMask
+  cases c.target.cet <;> cases Hardening.shstkCompatible c.program c.target.codeModel <;> decide
+
+/-- The SHSTK bit is the mark. -/
+theorem shstk_bit_iff_marked : c.noteBit 1 ↔ c.shstkMarked = true := by
+  rw [shstk_bit_iff]
+  simp [shstkMarked, Hardening.shstkCompatible, List.isEmpty_iff]
+
+/-- **No reasons exactly when the SHSTK bit is set or not asked for.** -/
+theorem markNotes_eq_nil : c.markNotes = [] ↔ (c.target.cet = true → c.shstkMarked = true) := by
+  unfold markNotes shstkMarked
+  cases hc : c.target.cet
+  · simp
+  · simp [reasonLines_eq_nil, Hardening.shstkCompatible, List.isEmpty_iff]
 
 end CheckedProgram
 

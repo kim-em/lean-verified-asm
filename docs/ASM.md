@@ -1407,8 +1407,10 @@ peephole pass") on the checked program, before either output; `--emit=asm` is th
 check is a checker error (exit 4). The property note's feature bits are set from checks that
 mark rather than refuse: under `--cet`, IBT, and SHSTK when the shadow-stack check passes
 (x86-64); under `--bti` and `--pac-ret`, BTI and PAC each when its check passes, with no note
-when neither is set (AArch64, which prints an omitted bit's reasons as notes on stderr, exit 0;
-[`ASM-aarch64.md`](ASM-aarch64.md), "The property note's bits"). The CLI's target has no `landingPads`; under `--cet` the address-taken code
+when neither is set (AArch64; [`ASM-aarch64.md`](ASM-aarch64.md), "The property note's bits").
+On both targets an omitted bit's reasons are printed on stderr as notes, in one format
+(`VerifiedAsm.reasonLines`: `note: OPTION: the BIT bit of the property note is not set; N
+reason(s):`, then each issue's position and reason), and the exit code is 0. The CLI's target has no `landingPads`; under `--cet` the address-taken code
 labels must be landing pads (see [`ASM-x86_64.md`](ASM-x86_64.md), "CET landing pads").
 
 | Exit code | Meaning |

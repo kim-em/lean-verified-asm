@@ -2839,15 +2839,24 @@ this library at `076f3f98` (the milestone-13 split):
     (under `stackProtector`, no stack-protector issue, so `ProtectorSpec`).
   - An omitted bit is not an error, as x86-64's SHSTK is not: `CheckedProgram.markNotes` gives
     the check's issues as note lines (`note: --bti: the BTI bit of the property note is not set;
-    N reason(s):`, then each position and reason), which the CLI prints on stderr with exit 0.
-    x86-64 prints nothing when it omits SHSTK.
+    N reason(s):`, then each position and reason; the core's `VerifiedAsm.reasonLines`, with
+    `reasonLines_eq_nil`), which the CLI prints on stderr with exit 0.
+  - x86-64 likewise (PLAN.md, *ELF hygiene*: the checker reports why a bit is omitted):
+    `X86Asm.CheckedProgram.markNotes` gives the shadow-stack check's issues when `--cet` omits
+    SHSTK (`note: --cet: the SHSTK bit of the property note is not set; …`), printed on stderr
+    with exit 0, for `--emit=asm` and `--emit=obj`, after `--peephole` from the optimised
+    program. Before, the bit was omitted silently. The x86-64 outputs are unchanged. New, with
+    `shstkMarked` and `noteBit`: `ibt_bit_iff` (the IBT bit exactly under `cet`),
+    `shstk_bit_iff` (the SHSTK bit exactly under `cet` with `shstkIssues = []`),
+    `shstk_bit_iff_marked`, `featureAnd_eq_none` and `markNotes_eq_nil`. Parity rows:
+    `CheckedProgram.featureAnd`, `noteBit` and `markNotes`.
   - `Target.frame` (`stackProtector`, and `pacRet` unless the frame gives its own form) and
     `Target.fnOptions` (`bti`), as x86-64's; a parity row each.
   - CLI: `--stack-protector` on AArch64 is no longer exit 2: a return without the canary check
     is exit 4, as on x86-64. `--bti` and `--pac-ret` are AArch64's own options (exit 1 on
     x86-64); they check and mark the decoded program, exit 0 either way. `--pac-ret` gives the
     target `.adjacent`, which only `Target.frame` reads. The usage text lists them.
-  - Tests: `tests/A64InterfaceTests.lean` (each option's exit code and stderr on each target,
+  - Tests: `tests/HardeningCliTests.lean` (each option's exit code and stderr on each target,
     the printed mask for every combination of the bits, the reasons of each omitted bit, exactly,
     and a function `Frame.functionWith` emits for a target with all three, through the Lean API
     and through the CLI as `tests/json/aarch64/valid/hardened.json`, which it checks is that

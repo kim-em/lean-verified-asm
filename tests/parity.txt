@@ -159,6 +159,25 @@ ctor@aarch64 mk (bti : Bool) : Frame.FnOptions
 # protects under `stackProtector` and pads (`endbr64`) under `cet`, with the target's code model
 # for the failure call; AArch64 protects under `stackProtector`, signs under `pacRet` (unless the
 # frame gives its own form) and pads (`bti c`, or the signing `paciasp`) under `bti`.
+# The property note's mask and an omitted bit's reasons (step 21.12). Same signatures, each
+# architecture's bits: x86-64's IBT (under `cet`) and SHSTK (the shadow-stack check), AArch64's
+# BTI and PAC (each under its option, from its check); the reasons are in the core's format
+# (`VerifiedAsm.reasonLines`).
+== CheckedProgram.featureAnd
+x86_64   X86Asm.Interface
+aarch64  AArch64Asm.Marking
+type (c : CheckedProgram) : Option UInt32
+
+== CheckedProgram.noteBit
+x86_64   X86Asm.Interface
+aarch64  AArch64Asm.Marking
+type (c : CheckedProgram) (k : Nat) : Prop
+
+== CheckedProgram.markNotes
+x86_64   X86Asm.Interface
+aarch64  AArch64Asm.Marking
+type (c : CheckedProgram) : List String
+
 == Target.frame
 x86_64   X86Asm.Interface
 aarch64  AArch64Asm.Marking

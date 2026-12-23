@@ -187,7 +187,8 @@ writes `AArch64Asm.print`'s source, with each symbol's declarations at its first
   mark** the decoded program: the `.note.gnu.property` note's BTI bit is set when the BTI check
   passes, the PAC bit when the PAC check passes, and there is no note when neither bit is set.
   An omitted bit does not refuse the program, as x86-64's SHSTK does not: the source is written
-  and the exit code is 0, and the check's reasons follow on stderr as notes, one line naming the
+  and the exit code is 0, and the check's reasons follow on stderr as notes, in the format
+  x86-64's omitted SHSTK uses (`VerifiedAsm.reasonLines`), one line naming the
   option and the count (`note: --bti: the BTI bit of the property note is not set; 1
   reason(s):`) and then one per issue, with its position and reason (`note:
   sections[0].items[0]: the escaping code label main does not land on bti c, …`). The options
@@ -270,7 +271,7 @@ the target, as on x86-64: `stackProtector` under `Target.stackProtector`, `pacRe
 (`FnOptions.bti`: `bti c`, or the signing `paciasp`). `--pac-ret` gives the target the
 `adjacent` form (`autiasp; ret`), which only `Target.frame` reads; the PAC check accepts both
 forms. Functions `Frame.functionWith` emits with them pass the BTI and stack-protector checks
-(`btiIssues_functionWith`, `protectorIssues_function`); `tests/A64InterfaceTests.lean` checks
+(`btiIssues_functionWith`, `protectorIssues_function`); `tests/HardeningCliTests.lean` checks
 one that passes all three, and the CLI's exit codes, diagnostics, notes and printed masks.
 
 Every error names where it is: an item (`sections[0].items[4]: …`), a symbol (`symbols[1]`) or a
