@@ -13,9 +13,10 @@
 # first on PATH and given to `gcc -B` (gcc must resolve `as` and `ld` there).
 #
 # For each seed and each code model (nonpic: a -no-pie executable; pie: a PIE; pic: a shared
-# library loaded by a PIE), a64-dynstack-gen writes the dynamic-frame functions (dyn.s, checked
-# by `emit` for that model); they are assembled with `as --fatal-warnings`, linked with the C
-# driver and the trampoline, and run (driver.c, mode all: claims 1-4, which must report no
+# library loaded by a PIE, whose callbacks must each have an R_AARCH64_JUMP_SLOT and no
+# R_AARCH64_GLOB_DAT in libdyn.so), a64-dynstack-gen writes the dynamic-frame functions (dyn.s,
+# checked by `emit` for that model); they are assembled with `as --fatal-warnings`, linked with
+# the C driver and the trampoline, and run (driver.c, mode all: claims 1-4, which must report no
 # failure), once with the system's page size and once with the guard fixture's mappings rounded
 # to 64 KiB pages (the driver's PAGE argument: QEMU user mode has no 64 KiB-page mode). Then each
 # claim's negative control, a copy of dyn.s with the feature taken out by control.py, linked the
@@ -99,10 +100,28 @@ link() {
               "$dir/trampoline.S" "$out/dyn.o" ;;
     pie) cc "${cflags[@]}" -fPIE -pie -Wl,-z,text -I"$out" -o "$out/dynstack_test" "$dir/driver.c" \
            "$dir/trampoline.S" "$out/dyn.o" ;;
-    pic) cc -shared -Wl,-z,text -o "$out/libdyn.so" "$out/dyn.o" &&
+    pic) cc -shared -Wl,-z,text -o "$out/libdyn.so" "$out/dyn.o" && plt_ok "$out" &&
          cc "${cflags[@]}" -fPIE -pie -Wl,-z,text -I"$out" -o "$out/dynstack_test" "$dir/driver.c" \
            "$dir/trampoline.S" -L"$out" -ldyn -Wl,-rpath,"$out" ;;
   esac
+}
+
+# plt_ok OUT: in OUT/libdyn.so, every callback (the symbols OUT/dyn.o leaves undefined) has an
+# R_AARCH64_JUMP_SLOT, so it is called through the PLT, and none an R_AARCH64_GLOB_DAT, so no
+# call loads it from the GOT.
+plt_ok() {
+  local cbs n slots got ok=0
+  cbs=$(readelf -sW "$1/dyn.o" | awk '$7 == "UND" && $8 != "" { print $8 }' | sort)
+  slots=$(readelf -rW "$1/libdyn.so" | awk '$3 == "R_AARCH64_JUMP_SLOT" { print $5 }' | sort)
+  got=$(readelf -rW "$1/libdyn.so" | awk '$3 == "R_AARCH64_GLOB_DAT" { print $5 }' | sort)
+  n=$(grep -c . <<< "$cbs")
+  [ -n "$cbs" ] || { echo "dyn.o has no undefined callback"; return 1; }
+  for f in $cbs; do
+    grep -qx "$f" <<< "$slots" || { echo "libdyn.so: no R_AARCH64_JUMP_SLOT for $f"; ok=1; }
+    ! grep -qx "$f" <<< "$got" || { echo "libdyn.so: an R_AARCH64_GLOB_DAT for $f"; ok=1; }
+  done
+  [ $ok -eq 0 ] && echo "  libdyn.so: the $n callbacks through the PLT (R_AARCH64_JUMP_SLOT)"
+  return $ok
 }
 
 # run OUT MODE SEED [PAGE]: run the driver; its last line in $line, its exit status in $st.

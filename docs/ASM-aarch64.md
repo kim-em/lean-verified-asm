@@ -4353,8 +4353,10 @@ by `tests/aarch64/dynstack/run.sh`, step "AArch64: dynamic-stack harness"; miles
 gap (Kraken has no page faults), libgcc's unwinding through the generated CFI, and the C ABI. Its
 trusted base is QEMU user mode (or the hardware, natively), the kernel, glibc's loader and
 libgcc. For each code model (`nonPic` linked `-no-pie`, `pie` linked `-pie`, `pic` as a shared
-library under a PIE), the generator's functions, built with `Frame.function` and the
-dynamic-area parts and checked by `emit` for that model, are linked with the C driver and run:
+library under a PIE, which must call each callback through the PLT: an `R_AARCH64_JUMP_SLOT`
+and no `R_AARCH64_GLOB_DAT` for it), the generator's functions, built with `Frame.function` and
+the dynamic-area parts and checked by `emit` for that model, are linked with the C driver and
+run:
 
 * **VLA loops.** 10,000 iterations of `mark`, `dynAlloc`, a write to the block's ends, a call
   and `release` (register and constant sizes, alignments 16 to 4096): every iteration sees the
