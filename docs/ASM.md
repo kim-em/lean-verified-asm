@@ -1016,12 +1016,13 @@ and `FunctionContractPD` (x86-64's `function_correct_dyn` is a theorem over a bo
 non-realigned frames, with no contract of this form), the traps `dynAlloc_trap` and
 `release_trap`, the probe coverage `enter_gaps`, `fn_callerGuard`, `fn_callerGuard_static` and
 `fnSP_failGuard` (x86-64's is a recorded follow-up), the protected static frame's
-`function_correct_sp` with `CanaryExit` (x86-64's static protector composition is deferred),
+`function_correct_sp` with `CanaryExit`, its body premise ending an intact exit in `FrameInvS`
+(x86-64's static protector composition is deferred),
 return-address signing (`Frame.PacRet`, `pacEpilogue_integrity`), and the BTI, PAC and
 stack-protector checks' specifications with their soundness and completeness for generated
 code under premises (`Bti.BtiSpec`, `btiIssues_sound`, `Frame.btiIssues_functionWith` with its
-premises on the escaping labels and the cases, `Pac.PacSpec`, `pacIssues_sound`,
-`Pac.Gen.pacIssues_functionWith` with its premises `PacProgram` and `PacBody`,
+premises on the generated bodies (`PartsOk`), the escaping labels and the cases, `Pac.PacSpec`,
+`pacIssues_sound`, `Pac.Gen.pacIssues_functionWith` with its premises `PacProgram` and `PacBody`,
 `Protector.ProtectorSpec`, `protectorIssues_eq_nil_iff`, `protectorIssues_function` with its
 premises `ProtPiece` and `FailImport`), where x86-64's checks have no such specification,
 soundness or completeness theorem (their theorems say only that a checked program passed them:

@@ -2897,8 +2897,9 @@ this library at `076f3f98` (the milestone-13 split):
     `function_correct_dyn_sp_intact` is its case for a dynamic frame (`cfg.dynamic = true`)
     whose body keeps the canary and the frame; `functionWith_correct_dyn_sp` and `_intact`
     (`Frame.Proof.BtiFunction`) lift both to the BTI-padded code. Every outcome takes the entry
-    premise that the frame and the reservation fit below the entry `sp` (`hroom`); an intact
-    exit's `FrameInvD` adds that the blocks stayed within the reservation. Shared with
+    premise that the frame and the reservation fit below the entry `sp` (`hroom`); the body premise
+    is an `Eventually` with an exit postcondition, and its `FrameInvD` bounds the live blocks at
+    the chosen intact exit only, not at every state of the body. Shared with
     `function_correct_sp`: `protHead_run` (the signing, the prologue and the store).
   - Changed statements: `CanaryExit` (`SpAligned` and `CanaryBase`, the canary told from `sp`
     in a static frame and from `x29` in a dynamic one, for `sp` at the body's);
@@ -3126,13 +3127,15 @@ this library at `076f3f98` (the milestone-13 split):
     emits, static or dynamic, has `GuardCode` and `BodyRows`; `own_row`; the release check's addresses and steps, `path_cmp`, `path_bls`,
     `path_mov`, `path_trap`) and `Frame.Proof.DynGuard` (`OwnSt`, `RelJ`, `dynTargets`,
     `GuardOwn`; `guard_body`; `body_callerGuard` and `fn_callerGuard`: every state of a
-    dynamic body's run is the activation's own or a callee's (`CalleeRun`), and at every own
-    call state an address the activation itself touched (prologue or own states, `ReachO`) is
-    at most 1 KiB above `sp`, from the entry of every dynamic function `Frame.function` emits
-    (both take `x29` the frame pointer at the body's start, `fn_callerGuard` too despite the
-    prologue run it is given; `body_callerGuard` starts there, from the lowest of any `lo`
-    within the guard there and the own touches), under any guarantee whose invariant has
-    `FunctionContractPD`'s `BodyInvPD` and whose stop holds at the body's exits, for any order
+    dynamic body's run is the activation's own or a callee's (`CalleeRun`). At every own call
+    state, `fn_callerGuard` (from the entry of every dynamic function `Frame.function` emits)
+    gives an address the activation itself touched (prologue or own states, `ReachO`) at most
+    1 KiB above `sp`; `body_callerGuard` (from the body's start, given a `lo` within the guard
+    there) bounds `sp` by the lowest of `lo` and the own touches, without showing that the
+    activation touched `lo`. Both take `x29` the frame pointer at the body's start,
+    `fn_callerGuard` too despite the prologue run it is given. Both hold under any guarantee
+    whose invariant has `FunctionContractPD`'s `BodyInvPD` and whose stop holds at the body's
+    exits, for any order
     of parts; `own_callAt_record`, `OwnStS`, `guard_body_s` and
     `fn_callerGuard_static`: the same for every static function, with or without a frame
     pointer, under `FunctionContractP`'s `BodyInvP` and a stop at the exits at `B`, `sp = B` at

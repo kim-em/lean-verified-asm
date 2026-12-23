@@ -591,12 +591,17 @@ alias for the word, not necessarily the one a caller had in mind
     the object's items: its escaping code labels, its declared table
     cases and the form of its `br`s. That every address reached
     indirectly at run time has a compatible landing instruction is its
-    reading on the linked code, under BT1–BT4 below. The items:
-    - every label that escapes lands on `bti c`, `bti jc` or
-      `paciasp`/`pacibsp`, taken with addend 0. A label escapes when it is
-      a global, weak or `@function` symbol, a declared indirect branch
-      target (`Target.branchTargets`), or when anything other than a
-      direct branch or a verified table slot refers to it. Such a
+    reading on the linked code, under BT1–BT4 below and, for a checked
+    dispatch, the linked-code premises of `Jump.dispatch_lands_compatible`
+    (the exact linked instruction sequence, the symbols resolved, and
+    `CheckedPre`: the loaded table image and the selected entry's
+    range). The items:
+    - every escaping code label defined in the object lands on `bti c`,
+      `bti jc` or `paciasp`/`pacibsp`, taken with addend 0. A label
+      escapes when it is a global, weak or `@function` symbol, a declared
+      indirect branch target (`Target.branchTargets`), or when anything
+      other than a direct branch or call or a verified table slot refers
+      to it. Such a
       reference with a nonzero addend is refused. A `paciasp` entry is a
       pad only for `blr` and `br x16`/`br x17` (BTYPE `01`/`10`), since
       Linux sets `SCTLR_EL1.BT0`;
@@ -622,9 +627,11 @@ alias for the word, not necessarily the one a caller had in mind
     PAC: every function in every executable
     section signs its return address (a path that first ends at a trap,
     `brk` or `udf`, or at a `bl __stack_chk_fail` to that plain label
-    when the program does not define it, need not; every other `bl` and
-    `blr` is an ordinary call) and every exit the check models (the returns and tail
-    transfers, not unwinding or other nonlocal exits) uses it only after
+    when the program does not define it, need not; every other `bl` to
+    a plain label, and every `blr`, is an ordinary call, and a `bl` to
+    anything but a plain label is refused where reachable) and every
+    exit the check models (the returns and tail transfers, not unwinding
+    or other nonlocal exits) uses it only after
     authenticating it with the signing key and the same modifier (the
     `sp` at signing). The check traces the incoming return address
     through its saves and restores, tracking `sp`, to each exit. What
@@ -837,13 +844,16 @@ the scratch registers it is given, plus the ones its specification names.
   below it, and every later new lowest touch at most 4096 (the smallest
   page size Linux supports) below the one before (`enter_gaps`,
   `dynAlloc_touches`). A small static descent may be a bare `sub`, and
-  an allocation of zero bytes probes nothing. That a touch then hits the
+  an allocation whose descent is zero (target equal to the current `sp`;
+  a zero-size request can still descend, for alignment or the outgoing
+  area) probes nothing. That a touch then hits the
   guard gap rests on the caller convention below and on A5 (a guard gap
   of at least the first gap's bound), for 4, 16 and 64 KiB pages:
   - a static body area of 1 KiB or more ends its descent with a probe at
     the new `sp`, and every realigned prologue probes its realigned
-    `sp`. A dynamic frame's prologue always probes the body's `sp`, and
-    each allocation probes its pages;
+    `sp`. A dynamic frame's prologue always touches the body's `sp`: with
+    a body area by a probe, without one by the record's push there; each
+    allocation probes its pages;
   - from a 64 KiB body area the descent is a counted loop. That forces
     a frame pointer, so a body of 64 KiB or more that writes `x29` is
     refused (decision 45, Q7 a);
@@ -1674,9 +1684,12 @@ one.
     unaffected by allocation, and a release that does not trap restores
     the mark;
   - the protected and dynamic compositions, which have normal and
-    terminal outcomes: a protected function returns when the canary is
-    intact and reaches its `bl __stack_chk_fail` otherwise (on x86-64
-    for dynamic frames only). On AArch64 a dynamic body, protected or
+    terminal outcomes: from a body that reaches a protected exit with
+    `CanaryExit` and `K v` (with the canary intact, also the frame
+    invariant, `Q` and `KeysKept`; with it overwritten, in a dynamic
+    frame, `Sk`), a protected function returns when the canary is intact
+    and reaches its `bl __stack_chk_fail` otherwise (on x86-64 for
+    dynamic frames only). On AArch64 a dynamic body, protected or
     not, may also stop at an allocation's or a release's trap; x86-64's
     compositions have no trap outcome, and its release does not check
     the mark. Every outcome takes the entry premise that the frame and

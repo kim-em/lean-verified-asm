@@ -635,8 +635,10 @@ Step 21.8b keeps the code placement a contract premise, `Pac.CodeCanonical pa W`
 of the unit canonical under `pa`), rather than a layout check. Canonicity depends on the runtime
 translation regime, `bottomPACBit` (from `TCR_ELx.TxSZ`), which the layout cannot know: a layout
 check would need an assumed minimum VA size, a premise again. A unit laid out below
-`2 ^ bottomPACBit` meets it (`Pac.codeCanonical_of_lt`). Under it, with `Pac.ValidRanges` and
-`Pac.AuthFails`, a failed authentication that returns a value branches to no directive's address
+`2 ^ bottomPACBit` meets it: with `Pac.ValidRanges`, every directive address `addrOf k` up to the
+unit's end below `2 ^ bottomPACBit` of the lower range (`Pac.codeCanonical_of_lt`). Under it, with
+`Pac.ValidRanges` and `Pac.AuthFails`, a failed authentication that returns a value branches to no
+directive's address
 of the unit (`addrOf k` for every `k` up to its end; not every byte of its span:
 `pacEpilogue_failed_outside`), and one that
 faults (`pac_fail`, FPAC or FPACCOMBINE) has no successor (`Pac.autiasp_fail_stuck`,
@@ -4113,8 +4115,9 @@ carries no CFI (`Geometry.enterStep_loop_cfi`), and the body may not write `x29`
 prologue probes its descent when the descent and the realignment's gap reach 1 KiB, and always ends
 with a probe of the realigned `sp`; a recordless frame whose save area has padding, and whose body
 area is 1 KiB or more, probes `E − P` after the saves. A dynamic frame probes its body area's
-descent whatever its size (`bodyDescent`, `prologue_dyn`), so its prologue ends with a probe of the
-body's `sp` `B` (`prologue_dyn_probe`): its first allocation, which probes at most a page below
+descent whatever its size (`bodyDescent`, `prologue_dyn`), so with a body area its prologue ends
+with a probe of the body's `sp` `B` (`prologue_dyn_probe`, which takes `0 < A_b`), and without one
+the record's push touches `B`: its first allocation, which probes at most a page below
 its `sp`, then keeps the stride. A probe reads 8 bytes inside the frame and
 writes nothing. The probes protect the stack under **assumption A5**, that the guard gap below
 the stack is page-aligned and at least the first gap's bound (1024 + 4096 bytes, the first
@@ -5067,8 +5070,9 @@ The signed epilogue's outcomes from a tampered return address are `pacEpilogue_i
 program's items (not runs: "What a certificate says about hardware"), the PAC bit's condition:
 every function in every executable section signs its return address (a path that first ends at
 a trap, `brk` or `udf`, or at a `bl __stack_chk_fail` to that plain label when the program does
-not define it, need not; every other `bl`, and every `blr`, is an ordinary call, even to a
-handler that does not return) and every exit uses it only after authenticating it with the
+not define it, need not; every other `bl` to a plain label, and every `blr`, is an ordinary
+call, even to a handler that does not return, and a `bl` to anything but a plain label is
+refused where reachable) and every exit uses it only after authenticating it with the
 signing key and the signing `sp` (PLAN.md, "ELF hygiene"). The guarantee is one way,
 **`pacIssues_sound : pacIssues t p = [] → PacSpec t p`**; the check may refuse valid code (it
 follows one copy of the authenticated value, for example). The PAC bit is set from it under
