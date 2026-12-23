@@ -4552,16 +4552,30 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   a later one that restores them are not ruled out. With the canary overwritten the exit asks
   no keys, as that run stops at the failure call before any authentication. The per-return
   obligation comes with the trace-level protected contract (a recorded 21.6 deferral);
-* **signed nested activations are not yet admitted** (step 21.8b): in a signed recursive
-  function, the recursive activation is at its caller's `sp` just after `paciasp` and, in its
-  epilogue, after `sp` is restored and before `autiasp`. Those rows are signed rows, not the
-  CIE row, so `OwnState` takes those states for the caller's own, and `StaysOut`, so
-  `EntersValidCallee`, cannot be discharged for the call. A signed recursive function is
-  therefore not yet covered by `FunctionContract`, `FunctionContractP` and
-  `FunctionContractPK` (the `OwnState`-based static contracts; the dynamic ones use
-  `StaysOutD`, by `x29`, and the protected ones no `OwnState`). The premise is too strong, so the
-  contract is inapplicable there, not unsound (`tests/A64CallAlignedTests.lean`, `recSCfg`,
-  records the case). 21.8b's signed entry boundary (`NestedAt`, `OwnState`) is to admit it;
+* **signed nested activations** (step 21.8b, the signed entry boundary): in a signed recursive
+  function the recursive activation is at its caller's `sp` at its entry, just after `paciasp`,
+  and, once its epilogue has restored `sp`, at the epilogue's return instructions (`autiasp`
+  and `ret`, or `retaa`). Each is at a CIE row: the CIE's CFA (`sp + 0`) and saved-register
+  rules, with the return address signed after `paciasp` and before `autiasp` or at `retaa`
+  (`UnwindRow.raSigned`, toggled by `.cfi_negate_ra_state`). `cieIdx` matches the CFA and
+  saved-register rules and ignores the RA bit; `signedIdx` (`signedCode`, by address) is the
+  bit. `NestedAt signed s ret st` is the boundary an unwinder applying that row finds: `x30` is
+  `ret` under an unsigned row and `Pac.lr pauth .A ret C` under a signed one (`NestedLr`), with
+  `pauth` the state's PAuth state and `C` its `sp`, the CFA, which is the call site's `sp` where
+  `StaysOut` asks, and `x19`–`x29` are the call site's. A real unwinder (libgcc, with
+  `RA_SIGN_STATE`) authenticates `x30` with key A and the CFA as modifier there; for a signable
+  `ret` under valid translation parameters that authentication of `Pac.lr pauth .A ret C` is
+  `ret` (`Pac.auth_lr`), and it is what the activation's `paciasp` left. Without FEAT_PAuth
+  `Pac.lr none` is `ret`, and without `pacRet` no row is signed, so the unsigned boundary is
+  unchanged. `OwnState InFn InCie Signed s ret` exempts a CIE-row state that is `NestedAt` under
+  its row's signing state. `boundaryRows` (decided for a concrete function) checks the rows at
+  the states where an activation is at its entry `sp`, and `FnStates.boundary`
+  (`AArch64Asm.Frame.Proof.Boundary`) proves from the trace decomposition with its frame
+  states that every such state is the return or a `NestedAt` boundary at a CIE-row address;
+  `FnStates.staysOut` discharges a recursive call's `StaysOut`
+  (`tests/A64CallAlignedTests.lean`: `recSCfg` and `recRCfg`, both return forms, with and
+  without FEAT_PAuth, and the row-sensitive negatives). The dynamic contracts use
+  `StaysOutD`, by `x29`, and the protected ones no `OwnState`;
 * `Q` must be disjoint from `exitClobbers`, which adds `x30` (written by `autiasp`) to
   `leaveClobbers`.
 
@@ -4576,8 +4590,7 @@ state's (`EpiStateAt`) is `EpiAt` with `lr`, the state after `autiasp` with `x30
 return. `exitRetAt_of` (`AArch64Asm.Frame.Proof.FunctionP`) runs an epilogue and its return from
 the epilogue's guarantee; `exitRetAt` (static) and `exitRetAtD` (dynamic) are its instances.
 
-Signed unwinding (the RA-state bit in the unwind rows, `NestedAt` at a signed boundary) and the
-integrity of a tampered return address are step 21.8b's.
+The integrity of a tampered return address (`pacEpilogue_integrity`) is the rest of step 21.8b.
 
 ### Tests and the frames harness
 

@@ -582,7 +582,8 @@ theorem guard_body_s [PACFunction] {c : CheckedFrameConfig} {name : String} {par
     {VE : Int64 → Prop} {stop inv post : MachineState → Prop} {x : MachineState}
     (hG : Guarantee machine R W.toExecutable stop inv post x)
     (hinv : ∀ u, inv u → BodyInvP c.cfg ra t R W.toExecutable
-      (bodyCode c parts W b) (OwnState (fnCode c parts W b) (cieCode c parts W b)) VE
+      (bodyCode c parts W b)
+      (OwnState (fnCode c parts W b) (cieCode c parts W b) (signedCode c parts W b)) VE
       (dynTargets c parts W b) u)
     (hexit : ∀ u, u.data.regs.SP.toBitVec = (geometry c.cfg).bodySp t.regs.SP.toBitVec →
       (∃ j ∈ exits c parts, u.pc = W.toExecutable.addrOf (b + headLen c + j)) →
@@ -700,7 +701,8 @@ theorem fn_callerGuard_static [PACFunction] {c : CheckedFrameConfig} {name : Str
       Rs (before ++ (fl ++ after)).toExecutable
       (bodyCode c parts (before ++ (fl ++ after)) before.length)
       (OwnState (fnCode c parts (before ++ (fl ++ after)) before.length)
-        (cieCode c parts (before ++ (fl ++ after)) before.length)) VE
+        (cieCode c parts (before ++ (fl ++ after)) before.length)
+        (signedCode c parts (before ++ (fl ++ after)) before.length)) VE
       (dynTargets c parts (before ++ (fl ++ after)) before.length) u)
     (hexit : ∀ u, ((∃ j ∈ exits c parts, u.pc = (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + headLen c + j)) ∧

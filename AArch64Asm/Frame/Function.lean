@@ -473,11 +473,24 @@ def bodyIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
   let br := bodyRow c
   idxWhere c parts (· == br)
 
-/-- The instructions of `fnProg c name parts` whose row is the CIE's but not the body's: in a frame
-with a record, the entry and each epilogue's `ret`. -/
+/-- **A CIE row, signed or not**: the CIE's CFA rule (`sp + 0`) and saved-register rules (none),
+whatever the return address's signing state (`raSigned`). -/
+def UnwindRow.isCie (r : UnwindRow) : Bool := { r with raSigned := false } == cieRow
+
+/-- The instructions of `fnProg c name parts` whose row is a CIE row (`UnwindRow.isCie`: the
+CIE's CFA and saved-register rules, the return address signed or not) but not the body's: in a
+frame with a record, the entry and each epilogue's return instruction, and with `pacRet` the
+instruction after `paciasp` and, with `autiasp; ret`, each `autiasp`. Their signing state is
+`signedIdx`'s. -/
 def cieIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
   let br := bodyRow c
-  idxWhere c parts fun r => r == cieRow && r != br
+  idxWhere c parts fun r => r.isCie && r != br
+
+/-- **The instructions of `fnProg c name parts` whose row has the return address signed**
+(`raSigned`, AADWARF64's `RA_SIGN_STATE`): with `pacRet`, every instruction from the one after
+`paciasp` up to each epilogue's `autiasp` (included) or `retaa`. Without `pacRet`, none. -/
+def signedIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
+  idxWhere c parts (·.raSigned)
 
 /-! ## The guard's code check
 

@@ -361,29 +361,28 @@ theorem callRule_correct [PACFunction] (cfg : FrameConfig) (hrec : cfg.record = 
 
 /-! ## The body's invariant over a call -/
 
-/-- **`BodyInv` at every state of a call**, for any body: a run that keeps the caller's unwind
-cells and is in none of the caller's own states `Own` at the body's `sp` `B`, except at the
-return to `ret` and at states `Q` where the body's prover knows `BodyInv` (`hQ`), is a run that
-keeps `BodyInv`, given `BodyInv` from its end on (`hk`, the rest of the body's run), when every
-state at the body-row code is own (`hIn`). For a function, `InBody` is `bodyCode` and `Own` is
-`OwnState (fnCode …) (cieCode …) s ret` for the call from `s` to `ret`, which exempts only
-CIE-row addresses, never body-row ones (`cieCode` excludes `bodyCode`). The run stops at
+/-- **`BodyInv` at every state of a call**, for any body: a run that keeps the caller's unwind cells
+and is in none of the caller's own states `Own` at the body's `sp` `B`, except at the return to
+`ret` and at states `Q` where the body's prover knows `BodyInv` (`hQ`), is a run that keeps
+`BodyInv`, given `BodyInv` from its end on (`hk`, the rest of the body's run), when every state at
+the body-row code is own (`hIn`). For a function, `InBody` is `bodyCode` and `Own` is
+`OwnState (fnCode …) (cieCode …) (signedCode …) s ret` for the call from `s` to `ret`, which exempts
+only CIE-row addresses, never body-row ones (`cieCode` excludes `bodyCode`). The run stops at
 `Halt`, which includes the return and the body's own stop `Stop`, so it is a run of the body's
 `gstepUntil … Stop`. Each phase of `CallRule`'s conclusion is such a run: the first, the call
-sequence and the veneer, with `Q` the call sequence's own states (`CallSeqState`); the second,
-the callee's, with no `Q` (`StaysOut`). At each own state the body's prover owes `BodyInv` there
-(`hQ`). `CallSeqState.keeps` gives that state's registers, flags and memory from the call
-site's, which settles `UnwindOk`, but not the clauses that depend on the instruction at the
-state's `pc`. On the direct path the only own state is the call site's, at the `bl`, whose
-`CallAt` clause asks for `EntersValidCallee`. On the GOT path, `CallAt` is vacuous at the
-`adrp`, `ldr` and `cbz`, and at the `blr` (`P + 12`, reached only when `a ≠ 0`, with `x16 = a`)
-the prover owes two things. First, `ValidEntry a`: `FunctionContract`'s own premise, of which
-`CalleeContract` says nothing. The slot's `a` may be a veneer or a PLT entry rather than the
-procedure itself, and `ValidEntry` must admit it as such. Second, the run `EntersValidCallee`
-asks for from `a`, with `x30 = ret`: the callee's contract gives it, since `CalleeContract` is
-about the run from `a`, whatever code is there, a veneer's included. The run's end, the return,
-is `hk`'s: there the prover owes `BodyInv` at the continuation (in `CallExample`,
-`bodyInv_exit`), as at every state of the rest of the body. -/
+sequence and the veneer, with `Q` the call sequence's own states (`CallSeqState`); the second, the
+callee's, with no `Q` (`StaysOut`). At each own state the body's prover owes `BodyInv` there (`hQ`).
+`CallSeqState.keeps` gives that state's registers, flags and memory from the call site's, which
+settles `UnwindOk`, but not the clauses that depend on the instruction at the state's `pc`. On the
+direct path the only own state is the call site's, at the `bl`, whose `CallAt` clause asks for
+`EntersValidCallee`. On the GOT path, `CallAt` is vacuous at the `adrp`, `ldr` and `cbz`, and at the
+`blr` (`P + 12`, reached only when `a ≠ 0`, with `x16 = a`) the prover owes two things. First,
+`ValidEntry a`: `FunctionContract`'s own premise, of which `CalleeContract` says nothing. The slot's
+`a` may be a veneer or a PLT entry rather than the procedure itself, and `ValidEntry` must admit it
+as such. Second, the run `EntersValidCallee` asks for from `a`, with `x30 = ret`: the callee's
+contract gives it, since `CalleeContract` is about the run from `a`, whatever code is there, a
+veneer's included. The run's end, the return, is `hk`'s: there the prover owes `BodyInv` at the
+continuation (in `CallExample`, `bodyInv_exit`), as at every state of the rest of the body. -/
 theorem bodyInv_of_staysOut [PACFunction] {cfg : FrameConfig} {ra : Int64} {t : MachineData}
     {R : SymbolResolver} {X : Executable}
     {InBody ValidEntry : Int64 → Prop} {OwnF : MachineData → Int64 → MachineState → Prop}
@@ -416,10 +415,11 @@ theorem bodyInv_of_staysOut [PACFunction] {cfg : FrameConfig} {ra : Int64} {t : 
 /-- **At a body-row address, every state is the function's own** for every call: `cieCode`
 excludes `bodyCode`, so `OwnState`'s exemption never applies there. `bodyInv_of_staysOut`'s
 `hIn`, for a function. -/
-theorem ownState_of_bodyCode {c : CheckedFrameConfig} {parts : List FnPart} {W : Code}
-    [Kraken.Layout W] {start : Nat} {s : MachineData} {ret : Int64} {u : MachineState}
+theorem ownState_of_bodyCode [PACFunction] {c : CheckedFrameConfig} {parts : List FnPart}
+    {W : Code} [Kraken.Layout W] {start : Nat} {s : MachineData} {ret : Int64} {u : MachineState}
     (h : bodyCode c parts W start u.pc) :
-    OwnState (fnCode c parts W start) (cieCode c parts W start) s ret u := by
+    OwnState (fnCode c parts W start) (cieCode c parts W start) (signedCode c parts W start) s
+      ret u := by
   obtain ⟨j, hj, hpc⟩ := h
   refine ⟨⟨j, ?_, hpc⟩, fun hc => hc.1.2 ⟨j, hj, hpc⟩⟩
   unfold bodyIdx idxWhere at hj

@@ -1331,7 +1331,8 @@ theorem cxs_callerGuard [PACFunction] {before fl after : Code}
         Rs (before ++ (fl ++ after)).toExecutable
         (bodyCode cxsCfg cxsParts (before ++ (fl ++ after)) before.length)
         (OwnState (fnCode cxsCfg cxsParts (before ++ (fl ++ after)) before.length)
-          (cieCode cxsCfg cxsParts (before ++ (fl ++ after)) before.length)) VE
+          (cieCode cxsCfg cxsParts (before ++ (fl ++ after)) before.length)
+          (signedCode cxsCfg cxsParts (before ++ (fl ++ after)) before.length)) VE
         (dynTargets cxsCfg cxsParts (before ++ (fl ++ after)) before.length) u ∧ Jb u)
       post ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter cxsCfg).prog.length)⟩)

@@ -84,9 +84,9 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
   `Stop`, which the veneer (`AlignedVeneerAvoiding`) and the callee do not cross early, and a taken
   call's callee is not its continuation; the veneer and the callee are in none of the caller's own
   states `Own` at the caller's `sp` (`StaysOut`, decision 29; for a function, `OwnState`: at its
-  code, `fnCode`, unless at a CIE-row address, `cieCode`, as the nested activation's boundary,
-  `NestedAt`), so every own state of the call there is the return or one of the call sequence's own
-  (`CallStaysOut`);
+  code, `fnCode`, unless at a CIE-row address, `cieCode`, as the nested activation's boundary
+  under the row's signing state, `NestedAt` and `signedCode`), so every own state of the call
+  there is the return or one of the call sequence's own (`CallStaysOut`);
 * `CallCorrectAligned`: `call_correct` (`AArch64Asm.Link.Lowering`) for aligned runs, through
   an `AlignedVeneer` (proved: `call_correct_aligned`, in `AArch64Asm.Link.Aligned`);
 * `StartContract s o`: `Varargs.start s o` (so `Frame.vaStart`) stores the `va_list` of
@@ -632,12 +632,22 @@ def bodyCode (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Kraken.L
     (start : Nat) : Int64 → Prop :=
   atIdx W start (bodyIdx c parts)
 
-/-- **The function's CIE-row code**: the addresses of its instructions whose row is the CIE's
-(`cieIdx`), and none of the body's. In a frame with a record, the entry and each epilogue's
-`ret`, the only addresses where a recursive activation has its caller's `sp`. -/
+/-- **The function's CIE-row code**: the addresses of its instructions whose row is a CIE row,
+the return address signed or not (`cieIdx`), and none of the body's. In a frame with a record,
+the entry and each epilogue's return instruction, and with `pacRet` the instruction after
+`paciasp` and each `autiasp`: the only addresses where a recursive activation has its caller's
+`sp` (`FnStates.boundary`). -/
 def cieCode (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Kraken.Layout W]
     (start : Nat) (pc : Int64) : Prop :=
   atIdx W start (cieIdx c parts) pc ∧ ¬bodyCode c parts W start pc
+
+/-- **The function's signed-row code**: whether `pc` is the address of one of its instructions
+whose row has the return address signed (`signedIdx`, `RA_SIGN_STATE = 1`). Distinct
+instructions have distinct addresses, so at an instruction's address it is that instruction's
+row's bit. Without `pacRet` it is `false` everywhere. -/
+def signedCode (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Kraken.Layout W]
+    (start : Nat) (pc : Int64) : Bool :=
+  decide (atIdx W start (signedIdx c parts) pc)
 
 instance (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Kraken.Layout W] (start : Nat)
     (pc : Int64) : Decidable (bodyCode c parts W start pc) :=
@@ -698,14 +708,14 @@ own (`Own`, a set of states) is the return to `ra'`. A callee's run, and a venee
 every state (`CalleeContract`, `EntersValidCallee`): before it returns, a callee is never in a
 state that the caller's activation would have to account for, where an unwinder would apply the
 caller's unwind rules to it. For a function, `Own` is `OwnState`: a state at one of its code
-addresses (`fnCode`), unless the address's unwind row is the CIE's (`cieCode`) and unwinding the
-state with it gives the call site's frame (`NestedAt`: `x30` the continuation, `x19`–`x29` the
-call site's). A callee's own code is not the caller's; an unsigned recursive activation of the
-caller is at the caller's `B` only at its entry and, once its epilogue has restored `sp`, at an
-epilogue's `ret`, both CIE-row addresses, and at both it is `NestedAt`. So honest callees
-satisfy it. A signed one (`pacRet`) is at `B` also just after `paciasp` and, in its epilogue,
-between restoring `sp` and `autiasp`, at signed-row addresses that are not the CIE row, so it
-does not, until step 21.8b's signed entry boundary (`FunctionContract`'s docstring). -/
+addresses (`fnCode`), unless the address's unwind row is a CIE row (`cieCode`, signed or not)
+and unwinding the state with it gives the call site's frame (`NestedAt`, by the row's signing
+state `signedCode`: `x30` the continuation, or with the row signed the continuation signed with
+the CFA, and `x19`–`x29` the call site's). A callee's own code is not the caller's; a recursive
+activation of the caller is at the caller's `B` only at its entry, with `pacRet` just after its
+`paciasp`, and once its epilogue has restored `sp`, at the epilogue's return instructions
+(`autiasp` and `ret`, or `retaa`), all CIE-row addresses, and at each it is `NestedAt`
+(`FnStates.boundary`). So honest callees satisfy it. -/
 def StaysOut (Own : MachineState → Prop) (ra' : Int64) (B : BitVec 64) (st : MachineState) :
     Prop :=
   st.data.regs.SP.toBitVec = B → Own st → Returned ra' B st
@@ -770,31 +780,53 @@ def UnwindOk (cfg : FrameConfig) (ra : Int64) (t s : MachineData) : Prop :=
     (g.record = false → s.regs.X30.toBitVec = ra.toBitVec ∧ s.regs.X29 = t.regs.X29) ∧
     (∀ f, g.fpToCfa = some f → s.regs.X29.toBitVec = below t.regs.SP.toBitVec f)
 
-/-- **The state is a nested activation's boundary for the call from `s`**, under the CIE row
-(the one at a function's entry and at its epilogues' `ret`s): the CIE row recovers the return
-address from `x30` and every other register from itself, so unwinding `st` there gives the
-call site's frame, with the continuation `ret` and `x19`–`x29` as at `s`, exactly when `x30` is
-`ret` and `x19`–`x29` are `s`'s (its CFA, `sp`, is the call site's `sp` `B` where `StaysOut`
-asks). A recursive activation entered from that call is such a state at its entry, and at an
-epilogue's `ret` once the epilogue has reloaded `x30`, `x29` and the saved registers. -/
-def NestedAt (s : MachineData) (ret : Int64) (st : MachineState) : Prop :=
-  st.data.regs.X30.toInt64 = ret ∧ AAPCS64.SavedRegs s st.data
+/-- **The return address a CIE row recovers as `ret`**: in `x30`, `ret` itself when the row's
+return address is unsigned, and `ret` signed with key A and the CFA `C` (`Pac.lr`) when it is
+signed (`signed`, the row's `RA_SIGN_STATE`), in the PAuth state `pauth`. -/
+def NestedLr [PACFunction] (signed : Bool) (pauth : Option PAuth) (ret : Int64) (C : BitVec 64) :
+    Int64 :=
+  if signed then Pac.lr pauth .A ret C else ret
 
-instance (s : MachineData) (ret : Int64) (st : MachineState) : Decidable (NestedAt s ret st) :=
+/-- **The state is a nested activation's boundary for the call from `s`**, under a CIE row whose
+return address is signed when `signed` (the row at a function's entry, unsigned; after its
+`paciasp`, signed; at its epilogues' return instructions once `sp` is restored, signed before
+`autiasp` and at `retaa`, unsigned after `autiasp`). A CIE row's CFA is `sp + 0`, and it
+recovers every register but the return address from itself. The return address is in `x30`:
+unwinding the unsigned row gives `x30`; unwinding the signed one, an unwinder (libgcc's
+`RA_SIGN_STATE`, AADWARF64) authenticates `x30` with key A and the CFA as modifier. So unwinding
+`st` there gives the call site's frame, with the continuation `ret` and `x19`–`x29` as at `s`,
+exactly when `x30` is `ret`, or with the row signed the value whose authentication is `ret`, and
+`x19`–`x29` are `s`'s. That value is `ret` signed with key A and the CFA, `st`'s `sp` (the call
+site's `sp` `B` where `StaysOut` asks), in `st`'s PAuth state (`NestedLr`): for a signable `ret`
+under valid translation parameters its authentication is `ret` (`Pac.auth_lr`), and it is
+what a recursive activation's `paciasp` leaves, signing `ret` with its entry `sp`, the call
+site's. Without FEAT_PAuth it is `ret` itself, so for an unsigned frame, and for any frame on a
+processor without PAuth, the boundary is the unsigned one. A recursive activation entered from
+that call is such a state at its entry, after its `paciasp`, and at its epilogue's return
+instructions once the epilogue has reloaded `x30`, `x29` and the saved registers. -/
+def NestedAt [PACFunction] (signed : Bool) (s : MachineData) (ret : Int64) (st : MachineState) :
+    Prop :=
+  st.data.regs.X30.toInt64 = NestedLr signed st.data.pauth ret st.data.regs.SP.toBitVec ∧
+    AAPCS64.SavedRegs s st.data
+
+instance [PACFunction] (signed : Bool) (s : MachineData) (ret : Int64) (st : MachineState) :
+    Decidable (NestedAt signed s ret st) :=
   inferInstanceAs (Decidable (_ ∧ _))
 
 /-- **The function's own states for the call from `s` to the continuation `ret`**: at its code
 (`InFn`: `fnCode`), unless at a CIE-row address (`InCie`: `cieCode`) and unwinding there as the
-nested activation's boundary (`NestedAt`). A callee of that call must be in none of them at the
-caller's `sp` before it returns (`StaysOut`): at a body-row address, or any other row's but the
-CIE's, it must not be there at all, and at a CIE-row address only as an unwinder applying that
-row would recover the call site. -/
-def OwnState (InFn InCie : Int64 → Prop) (s : MachineData) (ret : Int64) (st : MachineState) :
-    Prop :=
-  InFn st.pc ∧ ¬(InCie st.pc ∧ NestedAt s ret st)
+nested activation's boundary (`NestedAt`), under the address's signing state (`Signed`:
+`signedCode`). A callee of that call must be in none of them at the caller's `sp` before it
+returns (`StaysOut`): at a body-row address, or any other row's but a CIE row's, it must not be
+there at all, and at a CIE-row address only as an unwinder applying that row would recover the
+call site. -/
+def OwnState [PACFunction] (InFn InCie : Int64 → Prop) (Signed : Int64 → Bool) (s : MachineData)
+    (ret : Int64) (st : MachineState) : Prop :=
+  InFn st.pc ∧ ¬(InCie st.pc ∧ NestedAt (Signed st.pc) s ret st)
 
-instance (InFn InCie : Int64 → Prop) [DecidablePred InFn] [DecidablePred InCie] (s : MachineData)
-    (ret : Int64) (st : MachineState) : Decidable (OwnState InFn InCie s ret st) :=
+instance [PACFunction] (InFn InCie : Int64 → Prop) [DecidablePred InFn] [DecidablePred InCie]
+    (Signed : Int64 → Bool) (s : MachineData) (ret : Int64) (st : MachineState) :
+    Decidable (OwnState InFn InCie Signed s ret st) :=
   inferInstanceAs (Decidable (_ ∧ ¬(_ ∧ _)))
 
 /-- **A callee entered at `t'` has returned properly at `u`**, to a caller with frame `cfg`: at
@@ -892,11 +924,15 @@ the `blr`'s included, where its
 * **the function's code, by unwind row**, read from the CFI the function emits (`fnFrag`,
   `rowAt`): `inBody` (`bodyCode`), its instructions whose row is the body's, where a state at
   `sp = B` is this activation's, so where `BodyInv` applies; and `own` (`OwnState` over
-  `fnCode`, every address, and `cieCode`, the instructions whose row is the CIE's), the states
-  its callees must not be in at `B`: any at its code, but at a CIE-row address one that unwinds
-  under that row to the call site (`NestedAt`), as an unsigned recursive activation does at its
-  entry and at a `ret` after its epilogue restored `sp`, `x30`, `x29` and the saved registers
-  (a signed one is also at `B` at signed-row addresses: see below);
+  `fnCode`, every address, `cieCode`, the instructions whose row is a CIE row, signed or not,
+  and `signedCode`, the rows' signing states), the states its callees must not be in at `B`:
+  any at its code, but at a CIE-row address one that unwinds under that row to the call site
+  (`NestedAt`: `x30` the continuation, or under a signed row the continuation signed with key A
+  and `B`), as a recursive activation does at its entry, after its `paciasp`, and at its
+  epilogue's return instructions after the epilogue restored `sp`, `x30`, `x29` and the saved
+  registers (`FnStates.boundary`, in `AArch64Asm.Frame.Proof.Boundary`, and
+  `FnStates.staysOut`, which discharges a recursive call's `StaysOut` from the callee's
+  contract);
 * **the body premise**: from every state in `FrameInv` with the arguments as on entry
   (`SameArgs`, which the prologue guarantees) and the entry's PAuth state, at the body's
   start, every guarded aligned run
@@ -934,15 +970,14 @@ the `blr`'s included, where its
   failed authentication's target (`Pac.failedTarget_ne`); it is not a claim that the code has no
   other fault.
 
-
-Signed recursion is not yet admitted (step 21.8b): `FunctionContract`, `FunctionContractP`
-and `FunctionContractPK` classify a callee's states by `OwnState`, whose exemption is the CIE row
-only. A signed recursive activation is at its caller's `sp` also at signed-row addresses (after
-`paciasp`, and in its epilogue between restoring `sp` and `autiasp`), so `StaysOut`, and the
-body premise's `EntersValidCallee`, cannot be discharged for a signed recursive call: these
-contracts do not yet cover a signed recursive function. That premise is too strong, so the
-contract is inapplicable there, not unsound. The dynamic contracts (`StaysOutD`, by `x29`) and
-the protected ones (no `OwnState`) are not affected.
+**Signed recursion** (step 21.8b): a signed recursive activation is at its caller's `sp` also
+just after `paciasp` and, in its epilogue, between restoring `sp` and `autiasp` or at `retaa`.
+There its row is the CIE row with the return address signed, and `OwnState` exempts it when
+`x30` is the continuation signed with key A and the call site's `sp` (`NestedAt`), which is what
+`paciasp` left. So a signed recursive call's `EntersValidCallee` holds as an unsigned one's: from
+the callee's trace-level contract (`FunctionContractP`, with its trace decomposition), by
+`FnStates.staysOut`. Without `pacRet` no row is signed (`signedCode` is `false`), and
+`OwnState` is the unsigned boundary.
 
 Proved for every frame and parts: `function_correct`, in `AArch64Asm.Frame.Proof.Function`. -/
 def FunctionContract [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
@@ -961,6 +996,7 @@ def FunctionContract [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart
     let inBody : Int64 → Prop := bodyCode c parts W before.length
     let own : MachineData → Int64 → MachineState → Prop :=
       OwnState (fnCode c parts W before.length) (cieCode c parts W before.length)
+        (signedCode c parts W before.length)
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc

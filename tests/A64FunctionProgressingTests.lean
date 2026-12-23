@@ -320,7 +320,8 @@ abbrev recA : BitVec 64 := (th.tp + o).toBitVec
 /-- The function's body invariant (`FunctionContractPK`'s `I`) for this unit. -/
 abbrev recI (ra : Int64) (t : MachineData) : MachineState → Prop :=
   BodyInvP recCfg.cfg ra t M.resolver recX (bodyCode recCfg recParts recW 0)
-    (OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0))
+    (OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0)
+      (signedCode recCfg recParts recW 0))
     (· = addr 0)
     (fun brPc pc => ∃ b ∈ dispatchBrs recCfg recParts,
       brPc = (recUnit recOff).toExecutable.addrOf (0 + headLen recCfg + b.1) ∧
@@ -938,6 +939,19 @@ theorem rec_cie : cieCode recCfg recParts recW 0 (addr 0) ∧ cieCode recCfg rec
     rw [recW_exe] at hpc
     exact (hb j hj).2 hpc
 
+/-- Both are unsigned-row addresses: the frame does not sign. -/
+theorem rec_unsigned : signedCode recCfg recParts recW 0 (addr 0) = false ∧
+    signedCode recCfg recParts recW 0 (addr 15) = false := by
+  decide +kernel
+
+/-- **At an unsigned row, the boundary is the unsigned one**: `x30` the continuation. -/
+theorem nestedAt_unsigned [PACFunction] {Signed : Int64 → Bool} {pc : Int64}
+    (h : Signed pc = false) {s : MachineData} {ret : Int64} {u : MachineState}
+    (h30 : u.data.regs.X30.toInt64 = ret) (hsr : AAPCS64.SavedRegs s u.data) :
+    NestedAt (Signed pc) s ret u := by
+  rw [h]
+  exact ⟨h30, hsr⟩
+
 /-- The caller's unwind cells, from its frame's parts kept. -/
 theorem keepsF_rec {F : Mem 64 → Prop} {ra : Int64} {t : MachineData} {u : MachineState}
     (h : KeepsF (FrameParts recCfg.cfg ra t ⋆ F) u) : UnwindCells recCfg.cfg ra t u.data :=
@@ -957,10 +971,12 @@ theorem rec_calleeAt [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.Thread
     (hx0 : s.regs.X0 = n.toUInt64) (htp : s.tpidrEL0 = th.tp.toUInt64)
     (hk : Known s (recA th o) 8) {ret : Int64} (hret : ret = addr 6) {Rc : Mem 64 → Prop}
     (hRc : Rc = ObjAny (recA th o) ⋆ (FrameParts recCfg.cfg ra t ⋆ F))
-    {InFn InCie : Int64 → Prop} (hcie : InCie (addr 0) ∧ InCie (addr 15))
+    {InFn InCie : Int64 → Prop} {Signed : Int64 → Bool} (hcie : InCie (addr 0) ∧ InCie (addr 15))
+    (hsg : Signed (addr 0) = false ∧ Signed (addr 15) = false)
     {en : MachineState} (hc : Called (addr 0) ret s en) :
     CalleeAt M.resolver recX ret (recG.bodySp t.regs.SP.toBitVec) e [] Rc Rc (recStop ra t)
-      (fun u => UnwindCells recCfg.cfg ra t u.data ∧ RecK F t u) (OwnState InFn InCie s ret)
+      (fun u => UnwindCells recCfg.cfg ra t u.data ∧ RecK F t u)
+      (OwnState InFn InCie Signed s ret)
       (fun en u => Known u (recA th o) 8 ∧ u.tpidrEL0 = en.tpidrEL0) en := by
   intro hargs
   subst hRc hret
@@ -1008,9 +1024,12 @@ theorem rec_calleeAt [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.Thread
     rw [hB] at hle hat
     refine ⟨⟨keepsF_rec hkF, hle, keepsF_right hkF⟩, fun hsp hown => ?_, hseg.spAligned⟩
     obtain ⟨hpc | hpc | hpc, h30', hsr⟩ := hat hsp
-    · exact absurd ⟨by rw [hpc]; exact hcie.1, h30', savedRegs_trans (savedRegs_of_keeps hkp) hsr⟩
-        hown.2
-    · exact absurd ⟨by rw [hpc]; exact hcie.2, h30', savedRegs_trans (savedRegs_of_keeps hkp) hsr⟩ hown.2
+    · exact absurd ⟨by rw [hpc]; exact hcie.1,
+        nestedAt_unsigned (by rw [hpc]; exact hsg.1) h30'
+          (savedRegs_trans (savedRegs_of_keeps hkp) hsr)⟩ hown.2
+    · exact absurd ⟨by rw [hpc]; exact hcie.2,
+        nestedAt_unsigned (by rw [hpc]; exact hsg.2) h30'
+          (savedRegs_trans (savedRegs_of_keeps hkp) hsr)⟩ hown.2
     · exact ⟨hpc, hsp⟩
   · rintro u - ⟨hret, hsa, hRet, hQ⟩
     refine ⟨by rw [← hB]; exact hret, hsa, ?_, hQ⟩
@@ -1178,7 +1197,8 @@ theorem rec_bodyStep [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.Thread
     (Owned recG.A_b (recG.bodyAddr t.regs.SP.toBitVec))
     (Owned recG.A_b (recG.bodyAddr t.regs.SP.toBitVec))
     (ObjAny (recA th o) ⋆ F) (ObjAny (recA th o) ⋆ F) ra t (recStop ra t)
-    (OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0) s₁ ret)
+    (OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0)
+      (signedCode recCfg recParts recW 0) s₁ ret)
     (RecK F t) (· = s₁) (fun en u => Known u (recA th o) 8 ∧ u.tpidrEL0 = en.tpidrEL0)
     (fun _ _ _ u => SpAligned u.data ∧ recI M ra t u ∧ RecJb F t s u)
     (fun _ _ _ st => recAtExit t st ∧
@@ -1198,7 +1218,7 @@ theorem rec_bodyStep [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.Thread
     rw [show P + recOff = addr 0 by decide +kernel]
     exact AlignedVeneerAvoiding.refl _ _ _ _ _
   · rintro - _ rfl en ⟨_, _, _, _, _, _, _, hE'⟩
-    exact rec_calleeAt M th o hIH he hs₁ hx0₁ htp₁ hk₁ hret (rec_Rc ra t _ F) rec_cie
+    exact rec_calleeAt M th o hIH he hs₁ hx0₁ htp₁ hk₁ hret (rec_Rc ra t _ F) rec_cie rec_unsigned
       (hE'.2 hnsk).1
   · rintro _ rfl en ⟨_, _, _, _, _, _, _, hE'⟩ ⟨md, pc⟩ ⟨-, -, hb⟩
     obtain ⟨⟨hpc, -⟩, -, hfi, hk', htp'⟩ := hb hnsk
@@ -1211,30 +1231,33 @@ theorem rec_bodyStep [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.Thread
   have hEV : EntersValidCalleeP M.resolver recX recCfg.cfg (recG.bodySp t.regs.SP.toBitVec)
       (· = addr 0)
       (UnwindCells recCfg.cfg ra t)
-      (OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0) s₁) ⟨s₁, P⟩ := by
+      (OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0)
+      (signedCode recCfg recParts recW 0) s₁) ⟨s₁, P⟩ := by
     refine EntersValidCalleeP.of_bl M.resolver (W := recUnit recOff) (k := 4) (off := recOff) rfl
       hs₁.sp_aligned hB₁ (Stop := recStop ra t)
       (Keep := fun u => UnwindCells recCfg.cfg ra t u.data ∧ RecK F t u)
-      (Own := OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0) s₁
-        ((recUnit recOff).toExecutable.addrOf (4 + 1)))
+      (Own := OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0)
+        (signedCode recCfg recParts recW 0) s₁ ((recUnit recOff).toExecutable.addrOf (4 + 1)))
       (a := addr 0) (Pv := fun _ => True) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) ?_ trivial ?_ (fun _ h => h.1) (fun _ h => h)
     · rw [show (recUnit recOff).toExecutable.addrOf 4 + recOff = addr 0 by decide +kernel]
       exact AlignedVeneerAvoiding.refl _ _ _ _ _
     · rintro t' ⟨_, -, -, hc⟩
       refine (rec_calleeAt M th o hIH he hs₁ hx0₁ htp₁ hk₁ (by decide +kernel)
-        (rec_Rc ra t _ F) rec_cie hc
+        (rec_Rc ra t _ F) rec_cie rec_unsigned hc
         (FrameInvS.callArgs (Nat.zero_le _) (rec_callFrame hs₁) hc.2.2.2 hc.2.2.1)).weaken
         (fun _ h => h) (fun _ _ h => ⟨h.1, h.2.2.1.2.1, fun h => absurd h (by decide)⟩)
   have hbl : BodyInvP recCfg.cfg ra t M.resolver recX (bodyCode recCfg recParts recW 0)
-      (OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0)) (· = addr 0)
+      (OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0)
+      (signedCode recCfg recParts recW 0)) (· = addr 0)
       (fun brPc pc => ∃ b ∈ dispatchBrs recCfg recParts,
         brPc = (recUnit recOff).toExecutable.addrOf (0 + headLen recCfg + b.1) ∧
           ∃ l ∈ b.2, (recUnit recOff).toExecutable.labels.label? l = some pc) ⟨s₁, P⟩ :=
     fun _ _ => ⟨⟨hs₁.unwindCells, fun h => absurd h (by decide), hs₁.2.2.2.1⟩, fun _ => hEV,
       fun h => absurd h (rec_noBr _)⟩
   have hIn : ∀ u : MachineState, bodyCode recCfg recParts recW 0 u.pc →
-      OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0) s₁ ret u :=
+      OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0)
+      (signedCode recCfg recParts recW 0) s₁ ret u :=
     fun _ h => ownState_of_bodyCode h
   have hcall : Guarantee machine M.resolver recX (recStop ra t)
       (fun u => SpAligned u.data ∧ recI M ra t u ∧ RecJb F t s u)

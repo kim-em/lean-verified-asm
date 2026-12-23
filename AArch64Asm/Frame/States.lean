@@ -477,4 +477,44 @@ def FnStates [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) (W : C
     (fun j s u => EpiState c W start j ra t.regs.SP.toBitVec u ∧
       EpiStateAt c W start j ra t s u)
 
+/-! ## The activation's boundary rows -/
+
+/-- **Instruction `i` of `fnProg c name parts` is at a CIE row** (`cieIdx`) whose return address
+is signed exactly when `b` (`signedIdx`). -/
+def cieRowAt (c : CheckedFrameConfig) (parts : List FnPart) (i : Nat) (b : Bool) : Bool :=
+  (cieIdx c parts).contains i && ((signedIdx c parts).contains i == b)
+
+/-- **`sp` strictly below the entry's**, by at most `m`, or at the body's `sp`. -/
+def SpAt.strictlyBelow (m : Nat) : SpAt → Bool
+  | .depth d => 0 < d && d ≤ m
+  | .body => true
+
+/-- **The rows where an activation is at its entry `sp`** (milestone 21, step 21.8b), checked
+over the function's code and its frame code's ghosts, at the indices of `fnProg c name parts`:
+the frame has a positive size; with `pacRet`, the entry, before the signing, is at an unsigned
+CIE row (`cieRowAt`); every executed instruction of the prologue whose ghost has `sp` at the
+entry's (`.depth 0`) has not set `x29` and is at a CIE row whose signing state is `pacRet`'s
+(signed after `paciasp`), and every other one has `sp` strictly below the entry's, by at most
+`N + realignMax`, or at the body's; and at every exit, every instruction of the epilogue before
+its end has `sp` so below, its end (the first return instruction: `autiasp`, `retaa` or `ret`)
+is at a CIE row whose signing state is `pacRet`'s, and with `autiasp; ret` the `ret` is at an
+unsigned CIE row. Computable, so for a concrete function it is decided; `FnStates.boundary`
+reads from it that every state of the activation at the entry's `sp` is the return or a nested
+activation's boundary (`NestedAt`). -/
+def boundaryRows (c : CheckedFrameConfig) (parts : List FnPart) : Bool :=
+  let G := geometry c.cfg
+  let S := (sign c).prog.length
+  let L := (leave c).prog.length
+  let sg := c.cfg.pacRet.isSome
+  let m := G.N + c.cfg.realignMax
+  0 < G.N && (S == 0 || cieRowAt c parts 0 false) &&
+    (List.range (enterSteps c)).all (fun n =>
+      let g := G.proGhost n
+      if g.sp = .depth 0 then g.fp.isNone && cieRowAt c parts (S + proPc c n) sg
+      else g.sp.strictlyBelow m) &&
+    (exits c parts).all fun j =>
+      (List.range L).all (fun k => (G.epiGhost k).sp.strictlyBelow m) &&
+        cieRowAt c parts (headLen c + j + L) sg &&
+        (c.cfg.pacRet != some .adjacent || cieRowAt c parts (headLen c + j + L + 1) false)
+
 end AArch64Asm.Frame
