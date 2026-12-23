@@ -20,10 +20,13 @@ BTI and PAC checks justify), for `tests/aarch64/hardening/run.sh` (milestone 21,
 * `bpc-{cm}.s`, under `{ bti := true, pacRet := some .combined, features := [.pauth] }` (`retaa`),
   prefix `hc`, with `hc_flip`;
 * `prot-{cm}.s`, under `{ stackProtector := true, bti := true, pacRet := some .adjacent }`:
-  `sp_copy_s(src, len)` (no frame pointer) and `sp_copy_f` (a frame pointer), which pass their
-  32-byte buffer slot's address and the canary slot's value and address to
-  `sp_observe(buf, canary, canary_addr)`, copy `len` bytes from `src` into the buffer, and return
-  its first 8 bytes.
+  `sp_copy_s(src, len)` (no frame pointer), `sp_copy_f` (a frame pointer) and `sp_copy_d` (a
+  dynamic frame: a 200-byte block allocated by `Frame.dynAlloc` first, live until the return, so
+  the call and the copy run with `sp` below it; the buffer and the canary addressed from `x29`,
+  the canary at `x29 - 8`), which pass their 32-byte buffer slot's address, the canary slot's
+  value and address, and the block's address (`sp_copy_d`; 0 otherwise) to
+  `sp_observe(buf, canary, canary_addr, block)`, copy `len` bytes from `src` into the buffer,
+  and return its first 8 bytes.
 
 The functions of a set with prefix `p`:
 
@@ -42,9 +45,7 @@ The functions of a set with prefix `p`:
 
 `masks.txt` has one line per program, `NAME MASK`, the property mask `check` gave it as
 `readelf -n` prints it (`BTI, PAC`, `BTI`, `PAC`, or `none`); the generator fails if a mask is not
-the one its target asks for (a check refusing generated code), printing the check's reasons. It
-also fails unless `FrameConfig.check` refuses a protected dynamic frame, which AArch64 does not
-support yet (so claim 5's dynamic case is reported as not built until it does).
+the one its target asks for (a check refusing generated code), printing the check's reasons.
 -/
 
 open VerifiedAsm AArch64Asm AArch64Asm.Frame Kraken.AArch64
@@ -140,27 +141,42 @@ def setProgram (t : Target) (p : String) (flip : Bool) :
 
 /-! ## The stack-smashing program -/
 
-/-- `sp_copy_{k}` (see the module documentation), in the target's frame for `cfg`. -/
-def copyFn (t : Target) (name : String) (cfg : FrameConfig) : Except String (List Item) :=
+/-- `x d := x29 - n`. -/
+def fpMinus (d : XReg) (n : Nat) : Kraken.AArch64.Directive := subImm (xs d) (xs .X29) n
+
+/-- `sp_copy_{k}` (see the module documentation), in the target's frame for `cfg`. A static
+frame addresses its buffer and canary from `sp`; a dynamic one from `x29` (slot `i` at
+`x29 - (A_b - slotOff i)`, the canary at `x29 - 8`), after allocating its block (into `x21`). -/
+def copyFn (t : Target) (name : String) (cfg : FrameConfig) : Except String (List Item) := do
   let c := t.frame cfg
-  let buf := c.slotOff 0
-  let can := c.canaryOff
   let L := s!".L{name}"
+  let dyn := c.dynamic
+  let bufFp := c.A_b - c.slotOff 0
+  -- `x d := buf` and `x1 := canary`, `x2 := &canary`.
+  let bufInto (d : XReg) := if dyn then fpMinus d bufFp else addImm (xs d) spReg (c.slotOff 0)
+  let canary : Code := if dyn then
+      [ins (.LDUR (xr .X1) ⟨xs .X29, .int64 (.ofInt (-8))⟩), fpMinus .X2 8, mov .X3 .X21]
+    else [ldrSp .X1 c.canaryOff, addImm (xs .X2) spReg c.canaryOff,
+      ins (.MOVZ (xr .X3) (.int64 0) .LSL0)]
+  let alloc : List FnPart ← if dyn then
+      pure [← FnPart.dynAllocOf c (.imm 200) .X21 s!"{L}_a"]
+    else pure []
   function t cfg name
-    [code [mov .X19 .X0, mov .X20 .X1, addImm (xs .X0) spReg buf, ldrSp .X1 can,
-       addImm (xs .X2) spReg can],
+    ([code [mov .X19 .X0, mov .X20 .X1]] ++ alloc ++
+     [code ([bufInto .X0] ++ canary),
      callC t.codeModel "sp_observe",
-     code [addImm (xs .X9) spReg buf, mov .X10 .X19, mov .X11 .X20,
+     code [bufInto .X9, mov .X10 .X19, mov .X11 .X20,
        ins (.CBZ (xr .X11) (.label s!"{L}_d")), .label s!"{L}_l",
        ins (.LDRB (wr .X12) (at0 .X10)), ins (.STRB (wr .X12) (at0 .X9)),
        addImm (xs .X9) (xs .X9) 1, addImm (xs .X10) (xs .X10) 1,
        ins (.SUBS_e (xr .X11) (xs .X11) (imm12 1)), ins (.B_cond .NE (.label s!"{L}_l")),
-       .label s!"{L}_d", ldrSp .X0 buf]]
+       .label s!"{L}_d", bufInto .X9, Emit.ldr .X0 .X9 (.int64 0)]])
 
 def copyCfgs : List (String × FrameConfig) :=
   let slots : List VerifiedAsm.Frame.SlotSpec := [{ size := 32 }]
   [("sp_copy_s", { saved := [.x19, .x20], slots }),
-   ("sp_copy_f", { saved := [.x19, .x20], slots, framePointer := true })]
+   ("sp_copy_f", { saved := [.x19, .x20], slots, framePointer := true }),
+   ("sp_copy_d", { saved := [.x19, .x20, .x21], slots, dynamic := true })]
 
 def protProgram (t : Target) :
     Except String (AArch64Asm.Program × List JumpTableDecl) := do
@@ -188,12 +204,6 @@ def maskText : Option UInt32 → String
 def main (args : List String) : IO UInt32 := do
   let [out] := args | IO.eprintln "usage: a64-hardening-gen OUTDIR"; return 2
   IO.FS.createDirAll out
-  -- A protected dynamic frame is refused on AArch64 (claim 5's dynamic case is not built).
-  if (({ dynamic := true, stackProtector := true, slots := [{ size := 32 }] } : FrameConfig).check
-      |>.toOption).isSome then
-    IO.eprintln "a64-hardening-gen: FrameConfig.check accepts a protected dynamic frame: \
-      add claim 5's dynamic case"
-    return 1
   let mut bad := false
   let mut masks := ""
   for (mn, cm) in models do

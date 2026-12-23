@@ -35,12 +35,16 @@
  *
  * Milestone 21 (step 21.15): a protected case starts its body with the protector trap
  * (`brk #0x7a3`, the event P), whose handler checks that the canary (at sp + canary) is glibc's
- * __stack_chk_guard. Each protected case also runs in smash mode, normally and with
- * the early return: the handler of that trap flips a bit of the canary, and the
- * exercised epilogue's check must then call __stack_chk_fail, which this driver defines (the
- * link resolves the functions' calls to it): in smash mode it records the call and jumps back
- * out of the case; otherwise a call is a failure. With --ra-control (run.sh's RA-state control,
- * whose frames.s has no .cfi_negate_ra_state), before the first signed case that traps or calls
+ * __stack_chk_guard; in a protected dynamic frame that address must be exactly x29 - 8, and the
+ * placement trap (below) checks the canary there again, with the block live. Before each run of
+ * a protected case the stack its frame will use is cleared, so that no canary an earlier run
+ * stored can pass for this run's. Each protected case also runs in smash mode, normally and with
+ * the early return: the handler of the protector trap (of the placement trap, with the block
+ * live and sp below it, in a dynamic frame) flips a bit of the canary, and the exercised
+ * epilogue's check must then call __stack_chk_fail, which this driver defines (the link
+ * resolves the functions' calls to it): in smash mode it records the call and jumps back out of
+ * the case; otherwise a call is a failure, which abandons the run. With --ra-control (run.sh's
+ * RA-state control, whose frames.s has no .cfi_negate_ra_state), before the first signed case that traps or calls
  * whose signed return address differs from the unsigned one in this process (computed with
  * the same modifier, by a call of frames_noop from the same place), the driver prints
  * "ra-control: case N", the case where unwinding must then fail first (a fault inside
@@ -113,7 +117,8 @@ static void *outer_fn; /* the outermost function the unwinder must reach */
 static int smash;      /* smash mode: the protector trap corrupts the canary */
 static int chk_calls;  /* the calls of __stack_chk_fail in this run */
 static sigjmp_buf chk_jmp;
-static sigjmp_buf dyn_jmp; /* a failed dynamic-block check abandons the run (run_case) */
+static sigjmp_buf dyn_jmp; /* a failed dynamic-block check, or a call of __stack_chk_fail
+                              outside a smash run, abandons the run (run_case) */
 static int ra_control, ra_announced;
 static uint64_t dyn_block; /* the block's address, recorded at the placement trap (0: none) */
 static uintptr_t probe_page; /* the page the first probe must fault on (0: not armed) */
@@ -263,6 +268,18 @@ static void on_trap(int sig, siginfo_t *info, void *uctx) {
       siglongjmp(dyn_jmp, 1);
     }
     dyn_block = x10;
+    if (frames_cases[cur_case].canary >= 0) {
+      /* A protected dynamic frame: the canary at x29 - 8 is still the guard with sp below the
+         block, and a smash run corrupts it here. */
+      uint64_t *canary = (uint64_t *)(uintptr_t)(uc->uc_mcontext.regs[29] - 8);
+      if (*canary != (uint64_t)__stack_chk_guard) {
+        printf("case %d%s: the canary at x29 - 8 is %#lx with the block live, not "
+               "__stack_chk_guard %#lx\n", cur_case, cur_mode, (unsigned long)*canary,
+               (unsigned long)__stack_chk_guard);
+        failures++;
+      }
+      if (smash) *canary ^= 1;
+    }
   } else if (sig == SIGTRAP && insn == (0xd4200000u | (0xbb0 << 5)) &&
              frames_cases[cur_case].dynout >= 0) {
     check_dyn_sp(uc->uc_mcontext.sp, "the early epilogue's entry");
@@ -271,13 +288,21 @@ static void on_trap(int sig, siginfo_t *info, void *uctx) {
     event('P');
     check_unwind("the protector trap");
     uint64_t *canary = (uint64_t *)(uintptr_t)(uc->uc_mcontext.sp + frames_cases[cur_case].canary);
+    int dyn = frames_cases[cur_case].dynout >= 0;
+    if (dyn && (uintptr_t)canary != uc->uc_mcontext.regs[29] - 8) {
+      printf("case %d%s: the canary at sp + %ld is not at x29 - 8 (x29 %#llx)\n", cur_case,
+             cur_mode, frames_cases[cur_case].canary,
+             (unsigned long long)uc->uc_mcontext.regs[29]);
+      failures++;
+    }
     if (*canary != (uint64_t)__stack_chk_guard) {
-      printf("case %d: the canary at sp + %ld is %#lx, not __stack_chk_guard %#lx\n", cur_case,
-             frames_cases[cur_case].canary, (unsigned long)*canary,
+      printf("case %d%s: the canary at sp + %ld is %#lx, not __stack_chk_guard %#lx\n", cur_case,
+             cur_mode, frames_cases[cur_case].canary, (unsigned long)*canary,
              (unsigned long)__stack_chk_guard);
       failures++;
     }
-    if (smash) *canary ^= 1;
+    /* A dynamic frame's canary is smashed with the block live (the placement trap). */
+    if (smash && !dyn) *canary ^= 1;
   } else if ((sig == SIGTRAP && insn == (0xd4200000u | (0x7a1 << 5))) ||
              (sig == SIGILL && insn == 0x7a2)) {
     /* Counted only where it interrupts the generated function itself. */
@@ -345,9 +370,17 @@ static uint64_t pacia(uint64_t value, uint64_t modifier) {
 void __stack_chk_fail(void) {
   chk_calls++;
   if (smash) siglongjmp(chk_jmp, 1);
-  printf("case %d: __stack_chk_fail called outside a smash run\n", cur_case);
-  fflush(stdout);
-  _exit(1);
+  printf("case %d%s: __stack_chk_fail called outside a smash run\n", cur_case, cur_mode);
+  failures++;
+  siglongjmp(dyn_jmp, 1);
+}
+
+/* Zero n bytes of the stack below the caller's sp, where the case's frame will be (frames_call
+   is called from the same frame). */
+static __attribute__((noinline)) void clear_stack(size_t n) {
+  unsigned char *pad = __builtin_alloca(n);
+  memset(pad, 0, n);
+  __asm__ volatile("" : : "r"(pad) : "memory"); /* the stores are kept */
 }
 
 static __attribute__((noinline)) void run_case(int i, int early, uint64_t *out) {
@@ -372,6 +405,7 @@ static __attribute__((noinline)) void run_case(int i, int early, uint64_t *out) 
   memset(events, 0, sizeof events);
   dyn_block = 0;
   long page = sysconf(_SC_PAGESIZE);
+  if (frames_cases[i].canary >= 0) clear_stack(frames_cases[i].need + 1024);
   if (frames_cases[i].probe >= 0) {
     /* The page of the first probe's address, made inaccessible: the probe must fault on it. The
        case runs on its own (pre-touched) stack, and the handlers on the alternate one. */

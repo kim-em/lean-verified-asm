@@ -24,14 +24,21 @@ KIND (FORMS is a64-frames-gen's frames_forms.txt, which says which functions hav
   nocheck   every `bl __stack_chk_fail` removed (the protector's checks no longer call it): every
             protected case must fail exactly its smash runs (`__stack_chk_fail called 0 times`,
             normal and early return), the run must finish, and check_cfi.py --forms must report
-            each protected function's missing check;
+            each protected function's missing check (protected dynamic ones included: their
+            smash runs corrupt the canary with the block live);
+  moveslot  in every protected dynamic function, the canary's store and its checks' loads moved
+            together from x29 - 8 to x29 - 16 (`stur`/`ldur x17, [x29, #-16]`): every protected
+            dynamic case must fail first at its protector trap (`the canary at sp + C is ...,
+            not __stack_chk_guard`, x29 - 8 holding no guard, the driver having cleared the
+            stack), the run must finish, and check_cfi.py --forms must report each such
+            function's store and load not at x29 - 8;
   nobti     every `bti c` removed: check_cfi.py --forms must report every function asked to be
             BTI-padded without signing (no run: BTI is not enforced here);
   nopair    in every function signed by `autiasp; ret`, the `paciasp`, the `autiasp`s and their
             `.cfi_negate_ra_state`s removed together (consistent CFI, and the run still returns):
             check_cfi.py --forms must report every such function's missing paciasp and autiasp.
-No other function may be reported, by the run or by check_cfi.py. A noalloc or nocheck run must
-finish (its `frames: N cases` line), and no run may exit 0 or time out (124).
+No other function may be reported, by the run or by check_cfi.py. A noalloc, nocheck or
+moveslot run must finish (its `frames: N cases` line), and no run may exit 0 or time out (124).
 """
 import re
 import sys
@@ -48,6 +55,7 @@ def read_forms(path):
 
 def has(kind, f):
     return {"noalloc": f["dynamic"] == 1, "nocheck": f["protector"] == 1,
+            "moveslot": f["protector"] == 1 and f["dynamic"] == 1,
             "nobti": f["bti"] == 1 and f["pac"] == 0, "nopair": f["pac"] == 1,
             "ra": f["pac"] != 0}[kind]
 
@@ -71,6 +79,9 @@ def mutate(kind, forms, src):
                 continue
         elif kind == "nocheck" and line == "\tbl __stack_chk_fail\n":
             continue
+        elif kind == "moveslot" and f is not None and has(kind, f) and \
+                line in ("\tstur x17, [x29, #-8]\n", "\tldur x17, [x29, #-8]\n"):
+            line = line.replace("#-8]", "#-16]")
         elif kind == "nobti" and line == "\tbti c\n":
             continue
         elif kind == "nopair" and f is not None and f["pac"] == 1 and \
@@ -85,6 +96,8 @@ def mutate(kind, forms, src):
 FORM_ERRORS = {
     "noalloc": [r"form: dynamic, but no allocation's descent"],
     "nocheck": [r"form: protected, but no __stack_chk_fail check before the return"],
+    "moveslot": [r"form: protected dynamic, but 0 canary stores at x29 - 8",
+                 r"form: protected dynamic, but no canary load from x29 - 8"],
     "nobti": [r"form: BTI-padded but the first instruction is not bti c"],
     "nopair": [r"form: signed \(pac=1\) but the first instruction is not paciasp",
                r"form: a return \(ret\) at \+0x[0-9a-f]+ not by autiasp; ret"],
@@ -130,7 +143,7 @@ def expect(kind, forms, run_log, cfi_log, status):
     if not want:
         errs.append(f"no function has the feature {kind} takes out")
     expect_static(kind, want, cfi_log, errs)
-    if kind not in ("noalloc", "nocheck", "ra"):
+    if kind not in ("noalloc", "nocheck", "moveslot", "ra"):
         return errs, len(want)
     text = open(run_log).read()
     lines = case_lines(text)
@@ -164,6 +177,12 @@ def expect(kind, forms, run_log, cfi_log, status):
             ps = [rf"^case {i}{MODE}{md}: a dynamic-block check failed" for md in modes]
             if not got or not re.search(ps[0], got[0]):
                 errs.append(f"the run does not fail {n} first by its block's placement: "
+                            f"{got[0] if got else 'no failure'}")
+        elif kind == "moveslot":
+            ps = [rf"^case {i}{MODE}: the canary at sp \+ \d+ is (?:0|0x[0-9a-f]+), "
+                  r"not __stack_chk_guard"]
+            if not got or not re.search(ps[0], got[0]):
+                errs.append(f"the run does not fail {n} first at its protector trap's canary: "
                             f"{got[0] if got else 'no failure'}")
         else:
             modes = ["smash", "smash, early return"] if f.get("early") else ["smash"]

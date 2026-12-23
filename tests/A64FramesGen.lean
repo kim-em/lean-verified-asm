@@ -43,10 +43,11 @@ A failed check executes `brk #0xbad`, which the driver reports as a failure and 
 
 **Milestone 21** (step 21.15). Each random frame is also, independently: BTI-padded (half,
 `FnOptions.bti`: `bti c`, or the signing `paciasp`), signed (half, `FrameConfig.pacRet`, by
-`autiasp; ret` or by `retaa`), and either dynamic (a quarter of those without over-aligned
-slots) or protected (a third of the others, `FrameConfig.stackProtector`, with the guard and
-`__stack_chk_fail` imported from glibc). A dynamic frame's body allocates one block after the
-slot writes, of 0 to 70000 bytes aligned to 16 to 4096, its size a constant or in `x9`: by
+`autiasp; ret` or by `retaa`), dynamic (a quarter of those without over-aligned slots), and
+protected (a third, `FrameConfig.stackProtector`, with the guard and `__stack_chk_fail` imported
+from glibc; a protected dynamic frame has its canary at `x29 - 8`). A dynamic frame's body
+allocates one block after the slot writes, of 0 to 70000 bytes aligned to 16 to 4096, its size a
+constant or in `x9`: by
 `Frame.mark` (into a slot of its own) and `Frame.dynAlloc`, released by `Frame.release` after the
 traps and the call (`sp` is then checked to be back at the body base, and the slots are checked
 from it), or by `Frame.alloca`. The early return comes after the allocation (its epilogue frees
@@ -58,8 +59,11 @@ address also stays in `x19` (which every dynamic frame saves): after the events 
 `sp` again, the block's bytes, and every fixed slot (the outgoing ones too: a dynamic call's
 arguments are at the lowered `sp`), read from `x29` (`blockKept`). A failed check of the block
 or of `sp` against it is `brk #0xbae`. A block of at least a page has its first probe observed
-by the driver (`probeOff`: the probed page is made inaccessible, and must fault once). The directed cases add one of
-each kind, and an unsigned BTI-padded frame (`bti c`). The driver's table gives each case's signing (`pacCode`): `retaa` leaves `x30` signed. No
+by the driver (`probeOff`: the probed page is made inaccessible, and must fault once). A
+protected dynamic frame's canary is checked by the driver at the protector trap (at `x29 - 8`)
+and again at the placement trap, with the block live, where its smash runs corrupt it. The
+directed cases add one of each kind, protected dynamic frames among them, and an unsigned
+BTI-padded frame (`bti c`). The driver's table gives each case's signing (`pacCode`): `retaa` leaves `x30` signed. No
 property note is asked for (the notes, and BTI enforcement, are step 21.14's). The generator
 prints how many cases of each kind there are, and fails if a kind has none.
 -/
@@ -156,12 +160,12 @@ def genCase : Rand Case := do
   let cfg : FrameConfig := { slots, saved, leaf, start, framePointer := ← chance 1 3 }
   let c : Case := { cfg, early := ← chance 1 3, udf := ← chance 1 2, got := ← chance 1 3 }
   -- Milestone 21 (step 21.15): BTI entry pads, signed return addresses, stack protectors and
-  -- dynamic areas (a protector and a dynamic area are exclusive, `FrameConfig.check`).
+  -- dynamic areas, independently (a protected dynamic frame has its canary at `x29 - 8`).
   let bti ← chance 1 2
   let pacRet ← pick [none, none, some PacRet.adjacent, some PacRet.combined]
   -- A dynamic area needs a frame without over-aligned slots (`FrameConfig.check`).
   let dynamic ← if cfg.overAligned then pure false else chance 1 4
-  let stackProtector := !dynamic && (← chance 1 3)
+  let stackProtector ← chance 1 3
   let dyn ← if !dynamic then pure none else do
     let alloca ← chance 1 3
     pure (some ({ alloca, size := ← pick [0, 1, 24, 100, 4095, 4096, 5000, 9000, 70000],
@@ -599,7 +603,18 @@ def directedCases : List Case :=
       dyn := some { alloca := true, size := 70000, inReg := false, log2Align := 12 } },
     { cfg := { dynamic := true, leaf := true, pacRet := some .combined, saved := [.x19],
                slots := [{ size := 8, log2Align := 3, purpose := .spill }] },
-      early := true, dyn := some { alloca := false, size := 0, inReg := false, log2Align := 4 } } ]
+      early := true, dyn := some { alloca := false, size := 0, inReg := false, log2Align := 4 } },
+    -- Protected dynamic frames (the canary at `x29 - 8`): mark, dynAlloc of more than a page and
+    -- release, with a call and its stack arguments; and a signed leaf with `alloca`.
+    { cfg := { dynamic := true, stackProtector := true, saved := [.x19, .x20],
+               slots := [{ size := 24 }, { size := 16, purpose := .outgoingArgs },
+                         { size := 8, log2Align := 3, purpose := .spill }] },
+      early := true, got := true,
+      dyn := some { alloca := false, size := 9000, inReg := true, log2Align := 5 } },
+    { cfg := { dynamic := true, alloca := true, leaf := true, stackProtector := true,
+               pacRet := some .combined, saved := [.x19], slots := [{ size := 8 }] },
+      early := true, bti := true, udf := true,
+      dyn := some { alloca := true, size := 100, inReg := false, log2Align := 4 } } ]
 
 def main (args : List String) : IO UInt32 := do
   let [seedS, countS, out] := args
@@ -639,6 +654,7 @@ def main (args : List String) : IO UInt32 := do
   let nOf (p : Case → Bool) := (cases.filter p).length
   let kinds : List (String × Nat) :=
     [("protected", nOf (·.cfg.stackProtector)),
+     ("protected dynamic", nOf fun c => c.cfg.stackProtector && c.dyn.isSome),
      ("dynamic with mark and release", nOf fun c => c.dyn.any (!·.alloca)),
      ("dynamic with alloca", nOf fun c => c.dyn.any (·.alloca)),
      ("BTI-padded", nOf (·.bti)),

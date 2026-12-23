@@ -12,17 +12,19 @@
 # _Unwind_Backtrace from helpers and traps, large frames on stacks of their own), and check every
 # unwind row against the instructions (check_cfi.py on the object, which also checks sp's
 # alignment at every instruction boundary). Milestone 21 (step 21.15): the random and directed
-# frames include protected, dynamic (mark, dynAlloc and release, or alloca), BTI-padded and
+# frames include protected, dynamic (mark, dynAlloc and release, or alloca), protected dynamic
+# (the canary at x29 - 8, checked by the driver there and with the block live), BTI-padded and
 # signed ones (`autiasp; ret` and `retaa`), whose unwind rows check_cfi.py checks with the RA
-# state (column 34) and their forms (--forms: the pads, signing, protector checks and
-# allocations each was asked for, in its instructions); protected cases also run with the canary
-# smashed, which the exercised epilogue must catch. Then the controls, on the first seed: the
-# RA-state control (without `.cfi_negate_ra_state`, libgcc's unwinder must fail in unwinding at
-# the first signed case whose signed return address differs, and check_cfi.py report the rows
-# of every signed function), and the others (the allocations, the protector's checks, the BTI
+# state (column 34) and their forms (--forms: the pads, signing, protector checks, the canary at
+# x29 - 8 of protected dynamic frames, and allocations each was asked for, in its instructions);
+# protected cases also run with the canary smashed, which the exercised epilogue must catch.
+# Then the controls, on the first seed: the RA-state control (without `.cfi_negate_ra_state`,
+# libgcc's unwinder must fail in unwinding at the first signed case whose signed return address
+# differs, and check_cfi.py report the rows of every signed function), and the others (the allocations, the protector's checks, the BTI
 # pads or the adjacent signing pairs taken out, each caught in every function with it, by its
-# own diagnostic, on every exercised path), all judged by controls.py, with the run's exit
-# status (neither 0 nor a timeout). Natively (LXA_EXEC unset) the driver's
+# own diagnostic, on every exercised path; and the protected dynamic frames' canary moved from
+# x29 - 8, caught at the protector trap and by --forms), all judged by controls.py, with the
+# run's exit status (neither 0 nor a timeout). Natively (LXA_EXEC unset) the driver's
 # --sigbus-selftest must see a load through a misaligned sp fault, so the run's SIGBUS handler
 # would catch one; under QEMU, which never faults on a misaligned sp, that check is skipped
 # and the skip is printed.
@@ -101,14 +103,14 @@ link_ctl() { # NAME: assemble and link $ctl/NAME.s
 # the signed return address), and of no other (controls.py expect ra).
 grep -v '^	\.cfi_negate_ra_state$' "$s1/frames.s" > "$ctl/ra.s"
 # The feature controls (controls.py): the dynamic allocations, the protector's checks, the BTI
-# pads, or the adjacent signing pairs taken out; each must be caught, for its own reason, in
-# every function with it, on every exercised path.
-for k in ra noalloc nocheck nobti nopair; do
+# pads, or the adjacent signing pairs taken out, or the protected dynamic frames' canary moved;
+# each must be caught, for its own reason, in every function with it, on every exercised path.
+for k in ra noalloc nocheck moveslot nobti nopair; do
   [ "$k" = ra ] ||
     python3 -I "$dir/controls.py" mutate "$k" "$s1/frames_forms.txt" "$s1/frames.s" "$ctl/$k.s"
   if ! link_ctl "$k"; then echo "$k control: FAIL: does not assemble or link"; fail=1; continue; fi
   : > "$ctl/$k.run"; st=1
-  if [ "$k" = ra ] || [ "$k" = noalloc ] || [ "$k" = nocheck ]; then
+  if [ "$k" = ra ] || [ "$k" = noalloc ] || [ "$k" = nocheck ] || [ "$k" = moveslot ]; then
     flag=(); [ "$k" = ra ] && flag=(--ra-control)
     st=0; timeout "$timeout_s" "${exec_prefix[@]}" "$ctl/$k.t" "${flag[@]}" > "$ctl/$k.run" 2>&1 ||
       st=$?

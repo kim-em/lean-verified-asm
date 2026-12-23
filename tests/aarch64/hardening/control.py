@@ -9,9 +9,14 @@ generated program with one feature taken out, on stdout.
   control.py FILE.s nopad-hpentry  bp-{cm}.s without hp_leaf's entry pad (its `paciasp`)
   control.py FILE.s nonegate       a signed dyn.s (a64-dynstack-gen ... adjacent|combined)
                                    without its `.cfi_negate_ra_state` directives
+  control.py FILE.s nocheck-d      prot-{cm}.s without sp_copy_d's `bl __stack_chk_fail` (its
+                                   canary check no longer calls the handler)
+  control.py FILE.s moveslot-d     prot-{cm}.s with sp_copy_d's canary moved from x29 - 8 to
+                                   x29 - 16 (its store and its check's load, together)
 
 Each must change the program exactly where it says (one pad; every negate directive, at least
-one), or the script fails.
+one; sp_copy_d's one failure call; its one canary store and one canary load), or the script
+fails.
 """
 import sys
 
@@ -29,6 +34,23 @@ def take_after(lines, label, want):
     sys.exit(f"control.py: no {want.strip()!r} after {label!r}")
 
 
+def in_function(lines, name, edit):
+    """Apply `edit` (line -> new line, or None to drop it, or the line itself) to the lines of
+    function `name`, from `name:` to `.Lend_name:`; return the new lines and the number changed."""
+    out, on, n = [], False, 0
+    for l in lines:
+        if l == f"{name}:":
+            on = True
+        elif l == f".Lend_{name}:":
+            on = False
+        new = edit(l) if on else l
+        if new != l:
+            n += 1
+        if new is not None:
+            out.append(new)
+    return out, n
+
+
 def main():
     src, kind = sys.argv[1], sys.argv[2]
     lines = open(src).read().split("\n")
@@ -43,6 +65,17 @@ def main():
         lines = [l for l in lines if l != "\t.cfi_negate_ra_state"]
         if len(lines) == n:
             sys.exit("control.py: no .cfi_negate_ra_state")
+    elif kind == "nocheck-d":
+        lines, n = in_function(lines, "sp_copy_d",
+                               lambda l: None if l == "\tbl __stack_chk_fail" else l)
+        if n != 1:
+            sys.exit(f"control.py: {n} failure calls in sp_copy_d, expected 1")
+    elif kind == "moveslot-d":
+        moved = {"\tstur x17, [x29, #-8]": "\tstur x17, [x29, #-16]",
+                 "\tldur x17, [x29, #-8]": "\tldur x17, [x29, #-16]"}
+        lines, n = in_function(lines, "sp_copy_d", lambda l: moved.get(l, l))
+        if n != 2:
+            sys.exit(f"control.py: {n} canary accesses at x29 - 8 in sp_copy_d, expected 2")
     else:
         sys.exit(f"control.py: unknown control {kind}")
     sys.stdout.write("\n".join(lines))

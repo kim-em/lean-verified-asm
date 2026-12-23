@@ -2117,7 +2117,9 @@ def check_forms(funcs, forms):
     signed, else `bti c` first with `bti=1`, else neither); the signing (`pac=1`: every return
     an `autiasp; ret`, `pac=2`: every return a `retaa`, `pac=0`: no PAuth instruction, and with
     `paciasp` only first); with the protector, a call of `__stack_chk_fail` between each return
-    and the one before it (or the entry), and none without; with a dynamic area, an allocation's
+    and the one before it (or the entry), and none without; with both, the canary at `x29 - 8`
+    (`canary_dyn`): one store `stur x17, [x29, #-8]`, and before each of those calls a load
+    `ldur x17, [x29, #-8]` after the previous return; with a dynamic area, an allocation's
     descent (`dyn_descent_at`, summarised by `check_function`, which runs first), and none
     without (no `sub sp, sp, x17`); with `pages=1` (an allocation of at least a page), a descent
     whose probe loop is reached, with a count of at least 1. Every function must have a line."""
@@ -2165,6 +2167,22 @@ def check_forms(funcs, forms):
                 prev = k
         elif chk:
             bad.append("a __stack_chk_fail call in an unprotected function")
+        if want["protector"] and want["dynamic"]:
+            # A protected dynamic frame's canary is at x29 - 8, wherever the blocks put sp.
+            def at_fp(m):
+                return [k for k, (mm, o, _) in enumerate(ins) if mm == m and
+                        o.replace(" ", "") == "x17,[x29,#-8]"]
+            stores, loads = at_fp("stur"), at_fp("ldur")
+            if len(stores) != 1:
+                bad.append(f"protected dynamic, but {len(stores)} canary stores at x29 - 8 "
+                           f"(stur x17, [x29, #-8]), not one")
+            prev = -1
+            for k in rets:
+                calls = [j for j in chk if prev < j < k]
+                if calls and not any(prev < l < calls[-1] for l in loads):
+                    bad.append(f"protected dynamic, but no canary load from x29 - 8 (ldur x17, "
+                               f"[x29, #-8]) before the check of the return at +{4 * k:#x}")
+                prev = k
         descents = sum(1 for m, o, _ in ins if m == "sub" and o.replace(" ", "") in
                        ("sp,sp,x17", "sp,sp,x17,uxtx"))
         rec = DESCENTS.get(name, [])
@@ -3062,6 +3080,19 @@ CALL_SELF_TESTS = [
 
 # `--forms` against a function (its line for gen_f0): (name, source, form, expected).
 DYN_FORM = {"bti": 0, "pac": 0, "protector": 0, "dynamic": 1, "pages": 1}
+GUARD = "\tadrp x16, :got:__stack_chk_guard\n\tldr x16, [x16, :got_lo12:__stack_chk_guard]\n"
+# DYN protected (the canary at x29 - 8, above the mark slot): the store after the prologue, the
+# check before the epilogue (the body's byte store at sp + 8 after the release, which is the
+# canary's, taken out).
+DYN_PROT = mutate(mutate(mutate(
+    DYN, "\tsub sp, sp, #16\n\tmovz x19, #1\n",
+    "\tsub sp, sp, #16\n" + GUARD + "\tldr x17, [x16]\n\tstur x17, [x29, #-8]\n\tmovz x17, #0\n"
+    "\tmovz x19, #1\n"),
+    "\tstrb w9, [sp, #8]\n", ""),
+    "\tadd sp, x29, #0\n",
+    "\tldur x17, [x29, #-8]\n" + GUARD + "\tldr x16, [x16]\n\tsubs xzr, x17, x16\n\tmovz x16, #0\n"
+    "\tmovz x17, #0\n\tb.eq .Lssp_ok\n\tbl __stack_chk_fail\n.Lssp_ok:\n\tadd sp, x29, #0\n")
+DYN_PROT_FORM = dict(DYN_FORM, protector=1)
 FORMS_SELF_TESTS = [
     ("forms: clean dynamic frame with its probe loop reached (pages=1)", DYN, DYN_FORM, "clean"),
     ("forms: a dynamic frame's page loop without its probe (not Frame.dynAlloc's descent)",
@@ -3073,6 +3104,18 @@ FORMS_SELF_TESTS = [
     ("forms: an unsigned frame asked for as signed",
      DYN, dict(DYN_FORM, pac=1), r"form: signed \(pac=1\) but the first instruction is not "
      r"paciasp"),
+    ("forms: clean protected dynamic frame (the canary at x29 - 8)", DYN_PROT, DYN_PROT_FORM,
+     "clean"),
+    ("forms: a protected dynamic frame storing its canary at x29 - 16",
+     mutate(DYN_PROT, "\tstur x17, [x29, #-8]\n", "\tstur x17, [x29, #-16]\n"), DYN_PROT_FORM,
+     r"form: protected dynamic, but 0 canary stores at x29 - 8"),
+    ("forms: a protected dynamic frame checking its canary at x29 - 16",
+     mutate(DYN_PROT, "\tldur x17, [x29, #-8]\n", "\tldur x17, [x29, #-16]\n"), DYN_PROT_FORM,
+     r"form: protected dynamic, but no canary load from x29 - 8 \(ldur x17, \[x29, #-8\]\) "
+     r"before the check of the return"),
+    ("forms: a protected dynamic frame without its check's failure call",
+     mutate(DYN_PROT, "\tbl __stack_chk_fail\n", ""), DYN_PROT_FORM,
+     r"form: protected, but no __stack_chk_fail check before the return"),
 ]
 
 

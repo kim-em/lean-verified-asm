@@ -481,9 +481,10 @@ jobs:
         # and 2^24 bytes on stacks of their own), linked with the C driver and run: x19-x29, x30
         # and sp preserved, slots, traps, early returns, stack arguments, sp alignment at every
         # helper entry and trap, unwinding from helpers and traps; and every unwind row checked
-        # against the instructions (check_cfi.py). Step 21.15: protected, dynamic, BTI-padded
-        # and signed (autiasp; ret and retaa) frames among them, the RA state (column 34) in
-        # every row, and the RA-state control (no .cfi_negate_ra_state: libgcc fails to unwind).
+        # against the instructions (check_cfi.py). Step 21.15: protected, dynamic, protected
+        # dynamic (the canary at x29 - 8), BTI-padded and signed (autiasp; ret and retaa) frames
+        # among them, the RA state (column 34) in every row, and the RA-state control (no
+        # .cfi_negate_ra_state: libgcc fails to unwind).
         run: tests/aarch64/frames/run.sh 150 1 2 3 4
 
       - name: "AArch64: calls and varargs harness"
@@ -579,7 +580,8 @@ jobs:
         # startup objects have no note); BTI enforcement in a static image (pointer calls, table
         # dispatches, br x16 tail calls, and SIGILL at a removed pad); flipping bit 54 of the
         # saved signed x30 faults as the ID fields predict (SIGILL at autiasp and at retaa under
-        # FPAC/FPACCOMBINE); stack smashing reaches glibc's handler and a replacement exiting 42;
+        # FPAC/FPACCOMBINE); stack smashing reaches glibc's handler and a replacement exiting 42,
+        # in static frames and in a dynamic one (the canary at x29 - 8 with a block live);
         # unwinding through signed dynamic frames. This runner hides BTI, so the BTI claim is
         # reported as not run here, and LXA_A64_NATIVE_HWCAP2_BTI=0 makes the job fail if the
         # runner starts exposing it; the local gate (QEMU -cpu max and cortex-a57) runs it.
