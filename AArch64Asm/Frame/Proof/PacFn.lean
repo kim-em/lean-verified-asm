@@ -13,7 +13,8 @@ Milestone 21, step 21.10b. The premise of milestone 21's completeness claim on t
 of a function `Frame.functionWith` emits with `pacRet` (`GeneratedPac`) is the **body
 predicate** (`PacBody`), on the instructions of its code and dispatch parts, as they lie in the
 function's directives (`fnDirs`, at `partStart`):
-* at every state of the body's typing before it (`Reach`, `Gen.BodyReach`), it meets
+* at every state of the body's typing before it (`Reach`, `Gen.BodyReach`, from the
+  prologue's actual stack depth, `Gen.Start`), it meets
   `Gen.PacBodyAt`: no signing or authentication, no write of `x29`, `x30` written only by a call,
   and its stores missing the record's `x30` cell where the check places them;
 * an `adrp` is completed by the next directive, and its operands are references the check

@@ -16,17 +16,18 @@ canary check, epilogue and return) and its final exit. The body's **region** (`R
 parts' code and the exits' canary checks: where the states are the body's (`Body`).
 
 The states the check computes there are typed by **the body's typing** (`BodyReach`): the least
-family of states over the function's own directives that holds the body's states at the body's
-start and follows every transfer the check follows from the region, as the check classifies
+family of states over the function's own directives that holds the body's start states at the
+body's start (`Start`: body states with the prologue's actual stack depth and the return address
+signed) and follows every transfer the check follows from the region, as the check classifies
 the function's instructions (`Pac.kind` and `Pac.edgeLabels` on the function's directives, every
 label counted as the function's). The typing does not depend on the rest of the section: placed
 in it (`Placed`), the function's instructions have the kinds the section gives them, and their
 edges in the section are among their edges in the function (`kind_placed`: probe loops, `br`
 targets and dispatches are read within the function, after its first directive, a label).
 Counting every label as the function's only adds flows, so the typing covers the section's
-states. So each piece of the region is closed under the typing as its section places it
-(`piece_closed`, `Gen.Closed`), and the typing holds body states when the region's instructions
-keep them (`reach_body`).
+states. So each piece of the region is closed under the typing as its section places it, when
+the edges its states take go to the region's labels (`piece_closed`, `Gen.Closed`), and the
+typing holds body states when the region's instructions keep them (`reach_body`).
 -/
 
 @[expose] public section
@@ -437,17 +438,28 @@ theorem kind_placed {cx : Ctx} {h : Kraken.Label → Bool} {ds : Array Directive
 /-- A point of a function: before its `i`-th directive, or at a label. -/
 abbrev Pt := Nat ⊕ Kraken.Label
 
+/-- The depth below `E` of `sp` at the body's start: `N`, unknown in a realigned frame. -/
+def startSp (g : Geometry) : Option Int := if g.shape = .realigned then none else some (g.N : Int)
+
+/-- **The body's states at its start**, after the prologue (and the canary store): body states
+with `sp` at the prologue's actual depth (`startSp`, not the deeper ones `Body` allows in a
+dynamic frame), and the return address signed. -/
+structure Start (g : Geometry) (σ : St) : Prop where
+  body : Body g σ
+  sp : σ.sp = startSp g
+  lr : σ.lr = .signed .A
+
 /-- **The body's typing** (see the module documentation): the least family of states over the
 function's directives `F` (`.inl i` before `F[i]`) and labels (`.inr l`) that holds the body's
-states at the body's start `s₀`, is closed under joins at labels, and follows every transfer
-the check follows from the region `R`, as the function's own directives give it (`Pac.kind`
-and `Pac.edgeFlows` on `F`, every label counted as `F`'s): to the next directive
+start states (`Start`) at the body's start `s₀`, is closed under joins at labels, and follows
+every transfer the check follows from the region `R`, as the function's own directives give it
+(`Pac.kind` and `Pac.edgeFlows` on `F`, every label counted as `F`'s): to the next directive
 (`Kind.Falls`), along each edge (`edgeLabels`), out of a probe loop through its exit
 (`counted`, from the states three directives before), into a label from the directive before
 and out of it, and past data. -/
 inductive BodyReach (g : Geometry) (cx : Ctx) (F : List Directive) (R : Nat → Prop) (s₀ : Nat) :
     Pt → St → Prop where
-  | start {σ : St} : Body g σ → BodyReach g cx F R s₀ (.inl s₀) σ
+  | start {σ : St} : Start g σ → BodyReach g cx F R s₀ (.inl s₀) σ
   | fall {i : Nat} {x : Instr} {σ : St} : R i → F[i]? = some (.instr x) →
       (kind cx (fun _ => true) F.toArray i x).Falls → BodyReach g cx F R s₀ (.inl i) σ →
       BodyReach g cx F R s₀ (.inl (i + 1)) (next σ x)
@@ -479,7 +491,7 @@ theorem reach_body
     ∀ {k : Pt} {σ : St}, BodyReach g cx F R s₀ k σ → Body g σ := by
   intro k σ h
   induction h with
-  | start hb => exact hb
+  | start hb => exact hb.body
   | fall hr hx _ h ih => exact hkeep _ _ hr hx _ h ih
   | edge hr hx _ h ih => exact hkeep _ _ hr hx _ h ih
   | loop _ _ hk hr3 _ ih =>
@@ -508,14 +520,16 @@ def RegDef (F : List Directive) (R : Nat → Prop) (l : Kraken.Label) : Prop :=
 /-- **A piece of the region is closed** under the body's typing, as the section places it: its
 states before `D[i]` those of `F[o + i]`, its labels' those of the typing (the label typing `L`
 is the typing's at the region's labels), and the states after it those after `F[o + D.length]`,
-when its edges go to the region's labels. -/
+when its edges from the typing's states go to the region's labels (an instruction no state
+reaches may branch anywhere). -/
 theorem piece_closed {ds : Array Directive} {fo : Nat} (hF : Placed ds fo F)
     {l₀ : Kraken.Label} (h0 : F[0]? = some (.label l₀)) {D : List Directive} {o : Nat}
     (hD : ∀ k (h : k < D.length), F[o + k]? = some D[k]) (hR : ∀ k, k < D.length → R (o + k))
     {L : Kraken.Label → St → Prop}
     (hL : ∀ l σ, RegDef F R l → (L l σ ↔ BodyReach g cx F R s₀ (.inr l) σ))
     (hE : ∀ i x l, D[i]? = some (.instr x) →
-      l ∈ edgeLabels cx (fun _ => true) F.toArray (o + i) x → RegDef F R l)
+      l ∈ edgeLabels cx (fun _ => true) F.toArray (o + i) x →
+      (∃ σ, BodyReach g cx F R s₀ (.inl (o + i)) σ) → RegDef F R l)
     {Tn : St → Prop} (hTn : ∀ σ, BodyReach g cx F R s₀ (.inl (o + D.length)) σ → Tn σ) :
     Closed D (fun i => BodyReach g cx F R s₀ (.inl (o + i))) L Tn
       (fun i x => kind cx (hereOf ds) ds (fo + o + i) x)
@@ -556,7 +570,7 @@ theorem piece_closed {ds : Array Directive} {fo : Nat} (hF : Placed ds fo F)
     exact hafter hi (.fall (hR i hi) hF' ((hkp h).1.1 hf) hσ)
   · obtain ⟨hF', hi⟩ := hget h
     have hl' := (hkp h).2.2 l hl
-    exact (hL l _ (hE i x l h hl')).2 (.edge (hR i hi) hF' hl' hσ)
+    exact (hL l _ (hE i x l h hl' ⟨σ, hσ⟩)).2 (.edge (hR i hi) hF' hl' hσ)
   · obtain ⟨hF', hi⟩ := hget h
     have e : o + (i - 3) = o + i - 3 := by omega
     simp only [e] at hσ
