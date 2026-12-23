@@ -140,7 +140,9 @@ def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except 
     else none
 
 /-- The first problem of a fragment's CFI and TLS-descriptor call markers, if any. A code part
-carries no CFI directive (see `problem?`). A marker must mark the descriptor call `blr x1`, as
+carries no CFI directive (see `problem?`). A marker's symbol must not have a reserved prefix
+(`isReservedName`, as for an instruction's labels, `reservedMention`). A marker must mark the
+descriptor call `blr x1`, as
 `Emit.descriptorSeq` places it: `as` attaches `R_AARCH64_TLSDESC_CALL` to the instruction after
 `.tlsdesccall`. It marks one of the part's own directives (`Fragment.tlsdescCalls_lt`), and `++`
 keeps it on that directive (`Fragment.marks_append`). A part with markers has its directives
@@ -148,6 +150,9 @@ indexed once, so the check is linear in its size; one without is not indexed at 
 def markProblem (f : Fragment) : Option String :=
   if let (_, d) :: _ := f.cfi then
     some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
+  else if let some (_, s) := f.tlsdescCalls.find? (isReservedName ·.2) then
+    some s!"a TLS-descriptor call marker of {s}, whose prefix is reserved for the frame code (the \
+      prologue's probe loop, {probePrefix}, or the stack protector's checks, {okPrefix})"
   else if f.tlsdescCalls.isEmpty then none
   else
     -- Only a marked part's directives are indexed.

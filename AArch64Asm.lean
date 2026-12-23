@@ -52,6 +52,7 @@ public import AArch64Asm.Frame.Proof.FnStates
 public import AArch64Asm.Frame.Proof.Boundary
 public import AArch64Asm.Frame.Proof.CallExample
 public import AArch64Asm.Frame.Proof.Protector
+public import AArch64Asm.Frame.Proof.ProtectorCheck
 public import AArch64Asm.Frame.Proof.DynFrame
 public import AArch64Asm.Frame.Proof.DynCall
 public import AArch64Asm.Frame.Proof.DynFunction
@@ -81,6 +82,7 @@ public import AArch64Asm.Block.Spec
 public import AArch64Asm.Jump.Table
 public import AArch64Asm.Jump.Bti
 public import AArch64Asm.Program.LandingPads
+public import AArch64Asm.Program.Protector
 public import AArch64Asm.Program.Pac
 public import AArch64Asm.Feasibility.ConstPool
 public import AArch64Asm.Feasibility.JumpTable

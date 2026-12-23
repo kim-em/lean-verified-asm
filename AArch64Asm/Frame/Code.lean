@@ -11,6 +11,7 @@ public import AArch64Asm.Guarded
 public import AArch64Asm.Program.CodeModel
 public import VerifiedAsm.Program.Names
 public import Std.Data.HashSet
+public import Kraken.AArch64.LabelSet
 
 /-!
 # AArch64 prologue, epilogue and CFI
@@ -105,9 +106,13 @@ valid callee, are semantic: they are the body's obligations in the contracts of 
 step 17.5, not checked here.
 
 The function's name may not start with `.Lprobe` (`probePrefix`) or `.Lssp_ok`
-(`okPrefix`), nor may a body define or call such a label: the prefixes are reserved for the
-prologues' loop labels (`probeLabel`) and the labels the stack protector's checks skip their
-failure calls to (`okLabel`), so two `Frame.function`s of a unit never define the same label.
+(`okPrefix`), nor may a body define such a label or name one in an instruction (as a branch's
+or a call's target, an address, a literal load's label or a relocation operator's symbol:
+`reservedMention`; a code part has no data words), nor carry a TLS-descriptor call marker of one
+(`FnPart.markProblem`): the prefixes are reserved for the prologues'
+loop labels (`probeLabel`) and the labels the stack protector's checks skip their failure calls
+to (`okLabel`), so two `Frame.function`s of a unit never define the same label, and only the
+frame code names them.
 (A raw fragment of the unit that
 defines one is reported by `Program.check` as a duplicate label.)
 -/
@@ -1057,21 +1062,31 @@ structure Ctx where
   dyn : Frame.DynCtx
   dynCount : Std.HashMap Kraken.Label Nat
 
+/-- **The labels a directive names** (Kraken's `Directive.usedLabels`: an instruction's operands
+and a literal load's label; and the symbols under its relocation operators,
+`Directive.usedSymbols`: `:got:`, `:got_lo12:`, the TLS ones). -/
+def namedLabels (d : Kraken.AArch64.Directive) : List Kraken.Label :=
+  Kraken.AArch64.Directive.usedLabels d ++ (Kraken.AArch64.Directive.usedSymbols d).map (·.2)
+
+/-- A name with one of the frame code's reserved prefixes (`probePrefix`, `okPrefix`). -/
+def isReservedName (l : Kraken.Label) : Bool := isProbeName l || isOkName l
+
+/-- The first label with a reserved prefix that a directive names (`namedLabels`), if any. -/
+def reservedMention (d : Kraken.AArch64.Directive) : Option Kraken.Label :=
+  (namedLabels d).find? isReservedName
+
 /-- Why a direct call `bl t` breaks the body's obligations: its target must be exactly a label
 (no addend, literal or `.`-relative displacement), and not one this function defines, except
 its own entry `cx.entry` (a recursive call enters the function at its prologue, as any caller
-does), nor a prologue's probe loop label (`probePrefix`), nor a label of a dynamic-area part
-(`cx.dynCount`). A call to a label of the body would run the body's code as a callee's, with
+does), nor a label of a dynamic-area part (`cx.dynCount`). A call to a reserved label (a
+prologue's probe loop or a protector check's) is refused before, as any mention of one
+(`reservedMention`). A call to a label of the body would run the body's code as a callee's, with
 the frame's `sp`, CFA and epilogue for a frame already set up; one into a dynamic-area part
 would also enter it past its checks. -/
 def callProblem (cx : Ctx) (d : Kraken.AArch64.Directive) : Kraken.AArch64.ConstExpr →
     Option String
   | .label l =>
     if l == cx.entry then none
-    else if isProbeName l then
-      some s!"a call to {l}, a prologue's probe loop label: {Print.directive d}"
-    else if isOkName l then
-      some s!"a call to {l}, a stack protector check's label: {Print.directive d}"
     else if cx.defs.contains l || cx.dynCount.contains l then
       some s!"a call to {l}, a label of the function's body: {Print.directive d}"
     else none
@@ -1107,6 +1122,10 @@ def directiveProblem (cx : Ctx) (br : Bool := false) : Kraken.AArch64.Directive 
     else if w.sp then some s!"a write to sp in the body: {Print.directive d}"
     else if let some (_, n) := cx.keep.find? (w.xregs.contains ·.1) then
       some s!"a write to {n}, which the body must keep: {Print.directive d}"
+    else if let some l := reservedMention d then
+      some s!"a mention of {l}, whose prefix is reserved for the frame code (the prologue's \
+        probe loop, {probePrefix}, or the stack protector's checks, {okPrefix}): \
+        {Print.directive d}"
     else if let ⟨_, .BL t⟩ := i then callProblem cx d t
     else match branchTarget? i with
       | none => none

@@ -2816,6 +2816,61 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **The stack-protector check (milestone 21, step 21.11).** New modules, and one stricter frame
+  check (below):
+  `AArch64Asm.Program.Protector` and `AArch64Asm.Frame.Proof.ProtectorCheck`
+  (`docs/ASM-aarch64.md`, "The stack-protector check").
+  - `Protector.protectorIssues p` checks the protector's shape: a scan of the returns, linear
+    in the number of items, and a scan of the references, linear for bounded operand
+    expressions (see below). Every return
+    instruction item in code comes right after a canary check of a slot (`b.eq` to a reserved
+    `.Lssp_ok` label past `bl __stack_chk_fail`), for an early exit `.cfi_remember_state`, and
+    then only the epilogue's 64-bit forms (`add sp` by an immediate or `x16, uxtx`,
+    `add sp, x29, #0`, reloads of `x19`–`x28` from `[sp, #imm]`, the frame record's
+    post-indexed `ldp x29, x30`, `movz`/`movk x16`, `autiasp`) and notes. After it come notes
+    and then `.cfi_restore_state` (an early exit) or `.cfi_endproc`
+    (the last). Its procedure begins, after `.cfi_startproc`, with prologue items and then the
+    canary store of that slot. Every item naming a skip label is that label's `b.eq`, before
+    the failure call and the label. If any section calls `__stack_chk_fail`, it is declared an
+    imported global function (not defined in the object, not weak; a call with target
+    `__stack_chk_fail + 0` counts too). Which object supplies the handler is A7's, not
+    checked. The specification is the
+    declarative `ProtectorSpec`, and `protectorIssues_eq_nil_iff` proves that the check passes
+    exactly when the specification holds (`protectorIssues_sound` is the forward direction).
+  - `protectorIssues_function`: a program whose `__stack_chk_fail` is an imported global
+    function and whose sections are sequences of protected functions `Frame.functionWith`
+    emits, under any `FnOptions` (with or without 21.9's BTI entry pad), and of items with no
+    return that name no skip label has no issues. There is no premise on the body.
+  - Changed, intentionally, for frames: `Frame.functionWith` (so `Frame.function`) now refuses a
+    body directive that names a label with a reserved prefix, `.Lprobe` or `.Lssp_ok`, in any
+    operand or relocation operator (`FnPart.reservedMention`, in `FnPart.directiveProblem`), or
+    in a TLS-descriptor call marker (`FnPart.markProblem`), not only a definition of one or a
+    call to one. A body that took such a label's address was
+    accepted before and is refused now. No other frame statement changes; their proofs are
+    unchanged. The prologue's items (`proItem`) include the BTI entry pad `bti c`.
+  - The specification is about item lists. It does not see a return encoded as bytes or data,
+    and it follows no path. The semantic claim, including that the check runs only after the
+    store, is 21.7's `function_correct_sp` with assumption A7. An unchanged `sp` between the
+    store and the check is not checked. The early-exit bracket restores the row the exit saved;
+    that it is the body's row at a later failure call is not checked (a generated body's code
+    parts carry no CFI). Tail calls and `br` are not returns. The returns'
+    scan is linear; the references' scan reads labels through Kraken's `usedLabels`, quadratic
+    in a left-nested operand expression.
+  - Follows the code 21.7 emits, `b.eq ok; bl __stack_chk_fail; ok:` before each epilogue, not
+    the plan's `b.ne fail` to a shared failure block.
+  - Not here: the check in `check`, `CheckedProgram` and `--stack-protector` (21.12). The check
+    is not part of the parity table, as x86-64's `Hardening.protectorIssues` is not.
+  - Tests: `tests/A64ProtectorTests.lean` (every protected configuration of the frame tests
+    with every return form and four bodies, plus the call bodies under each code model, each
+    with and without the BTI entry pad, accepted; one refusal each, with its reason: no check, a check of a slot the prologue did
+    not store, a store after a non-prologue instruction, a return outside a procedure,
+    non-epilogue instructions before the return (including a 32-bit reload, `ldr x0, [sp, #8]`,
+    the record's `ldp` without its post-index, and `add sp` by `x0`), an early exit without its
+    `.cfi_restore_state` or `.cfi_remember_state`, a `__stack_chk_fail` that is weak, defined
+    in the object or undeclared (also with only `bl __stack_chk_fail + 0`), a non-`ldr xzr, [sp]`
+    probe or a pad other than `bti c` before the store, raw code's `adr` of a skip label, a
+    data word naming one, a TLS-descriptor call marker naming one; and `Frame.function`
+    refusing a body's `adr` of a `.Lssp_ok` or `.Lprobe` label, and a body's marker of one).
 - **The PAC check (milestone 21, step 21.10a).** New module, nothing breaking:
   `AArch64Asm.Program.Pac` (`Pac.pacIssues`, `Pac.PacSpec`, `Pac.pacIssues_sound`), exported
   by the umbrella; its fixtures are `tests/A64PacCheckTests.lean`.

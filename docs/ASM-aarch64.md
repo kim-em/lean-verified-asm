@@ -2277,7 +2277,8 @@ after relaxation, and the positions are those of the program given to `check`:
    code section, and is not weak, nor preemptible under `--pic` (use a local alias). Nor may it
    have a prefix the frame code reserves for its own labels, `.Lprobe` or `.Lssp_ok`
    (`AArch64Asm.Frame.Reserved`), as `Frame.function` already refuses such a function name, body
-   label or dynamic-area label prefix (step 21.9). This is about the declared targets only: no
+   label or dynamic-area label prefix (step 21.9), and any body directive that names such a label
+   (`FnPart.reservedMention`, step 21.11). This is about the declared targets only: no
    declared target or case is a frame code's label, which is what `btiIssues_checked` uses. It
    does not scan direct branch operands in raw assembly, and the frame code itself branches to
    its reserved labels.
@@ -3737,6 +3738,7 @@ and the saves of `d8`–`d15` milestone 18's.
 | `AArch64Asm.Frame.Proof.Pac` | the authentication lemmas over Kraken's PAuth model (`Pac.auth_lr`, `Pac.failedTarget_ne`), the signing's and the return's runs and the split states (step 21.8a) |
 | `AArch64Asm.Frame.Proof.PacIntegrity` | the signed epilogue from an arbitrary record value (`pacEpilogue_integrity`: a `pac_fail` at the authenticating instruction, `Pac.autisp_fail_step`/`Pac.reta_fail_step`, or a return to the authenticated value), a failed authentication's non-canonical target (`pacEpilogue_failed`, `pacEpilogue_failed_outside`), the genuine return (`pacEpilogue_genuine`) and the canonical-code premise (`Pac.CodeCanonical`, `Pac.codeCanonical_of_lt`) (step 21.8b) |
 | `AArch64Asm.Frame.Proof.Step`, `Proof.Mem`, `Proof.Enter`, `Proof.Varargs`, `Proof.Call`, `Proof.Function`, `Proof.Protector`, `Proof.CallExample` | the contracts' proofs, and `Frame.enterVerified`/`leaveVerified` (see "Frame and call proofs") |
+| `AArch64Asm.Program.Protector`, `AArch64Asm.Frame.Proof.ProtectorCheck` | the stack-protector check (`protectorIssues`, its specification `ProtectorSpec`, `protectorIssues_eq_nil_iff`) and the theorem that generated protected functions pass it (`protectorIssues_function`) (step 21.11, "The stack-protector check" under "The frame code and the CFI") |
 | `AArch64Asm.Frame.Trace` | the contracts over raw runs (`CalleeContractP`, `CallRuleP`, `ReturnsOnce`, `FunctionContractP`, and `FunctionContractPK`, whose body premise also has what the prologue keeps, `EnterKeeps`), for bodies and callees that retry (see "Trace-level frame contracts") |
 | `AArch64Asm.Frame.Proof.Falls`, `Proof.CallP`, `Proof.FunctionP` | their proofs (`callRuleP_correct`, `functionP_correct`) and adapters from the total contracts |
 | `AArch64Asm.Frame.DynSpec` | a dynamic frame's body: `FrameInvD`, `CallRuleD`, `CallRulePD`, `BodyInvD`, `atExitD` (see "Dynamic frames") |
@@ -4058,7 +4060,8 @@ scaled range of `ldr`/`str` (`co > 32760`) the canary's address is put in `x16` 
 inline, before the epilogue, so it runs under the body's unwind row. The `b.eq` skips exactly
 the `bl`, to a label of its own just after it: `okLabel name k` for the function's `k`-th exit
 (`.Lssp_ok<k>.name`; the prefix `.Lssp_ok` is reserved, as `.Lprobe` is: `Frame.function`
-refuses it as a function name, a body's label or a call target). The label is 8 bytes on in
+refuses it as a function name or a body's label, and refuses a body directive that names it:
+`FnPart.reservedMention`). The label is 8 bytes on in
 every layout, so branch relaxation ("Branch relaxation") never rewrites the `b.eq`, and it stays
 right when other branches of the section are relaxed (a literal `b.eq #8` would be refused
 there). The `bl` reaches any distance through the linker's veneers. The code is `fnProgSP`
@@ -4077,6 +4080,105 @@ make the guard load safe). The link must then provide a guard whose value stays 
 the function runs and a `__stack_chk_fail` that does not return (assumption A7 of milestone 21).
 Neither is proved: `function_correct_sp` asks for the guard's cells with value `G` only at body
 entry and at the chosen exit, and stops at the call.
+
+**The stack-protector check** (step 21.11, `AArch64Asm.Program.Protector`).
+`Protector.protectorIssues p` lists, with their positions, the places where a program's code
+lacks the protector's shape. Its specification `ProtectorSpec` is declarative, over the item
+lists of the program's sections and its symbol table, and has three clauses:
+
+1. every return instruction item (`ret`, `retaa` or `retab`, through any register) in a code
+   section is an exit of a protected procedure (`Guarded`):
+   * before it, a canary check of some slot `co` (`checkItems co ok`: the comparison, then
+     `b.eq ok; bl __stack_chk_fail; ok:` with `ok` a reserved `.Lssp_ok` label), for an early
+     exit `.cfi_remember_state`, then only epilogue items (`epiItem`, the 64-bit forms the
+     epilogue emits: `add sp, sp, #imm`, `add sp, sp, x16, uxtx`, `add sp, x29, #0`, the
+     reloads of `x19`–`x28` (`ldr Xn, [sp, #imm]` and `ldp Xn, Xm, [sp, #imm]`, no writeback),
+     the frame record's `ldp x29, x30, [sp], #imm` (post-index only), `movz`/`movk x16`, `autiasp`/`autibsp`, and notes: CFI other than the procedures' and the
+     early exits' bounds, comments, `.loc` and TLS-descriptor call markers);
+   * after it, notes and then `.cfi_restore_state` for an early exit, `.cfi_endproc` for the last.
+     So an early exit restores, after its return, the unwind row it saved before its epilogue.
+     The check does not show that this row is the body's, or that it is still in effect at a
+     later check's failure call: CFI after the exit may change it. In `Frame.function`'s output
+     the body's code parts carry no CFI and each early exit's own CFI is inside its bracket;
+   * its procedure, from its `.cfi_startproc` with no procedure bound since, begins with prologue
+     items (`proItem`: stores to `[sp, #imm]`, `sub` into `sp` or `x16`, `add x29, sp, …`,
+     `and sp, x16, …`, the probe `ldr xzr, [sp]` (8 bytes at offset 0), `movz`/`movk x16`,
+     `cbnz x16` to a probe loop label and the label, `paciasp`/`pacibsp`, the BTI entry pad
+     `bti c` (`Frame.entryPad`, step 21.9), all 64-bit, and notes) and then the canary store of
+     the same slot (`storeItems co`), with `co < 2^64`;
+2. every item of any section that names a reserved skip label (an operand, a literal load's
+   label, a data word's expression, a relocation operator's symbol, a TLS-descriptor call
+   marker's symbol) is that label's `b.eq`,
+   followed by `bl __stack_chk_fail` and the label;
+3. if any section calls `__stack_chk_fail`, the symbol table declares it an imported global
+   function (`FailImport`: no definition in this object, global, of type function). So it is not
+   nullable and its `bl` is a branch in every code model. Which object supplies the definition
+   (the C library, another linked object or an interposer) is not checked; the resolved handler
+   is assumption A7's. A call counts with its target `__stack_chk_fail` or
+   `__stack_chk_fail + 0` (a zero addend, which the encoder emits alike); the return windows
+   match only the exact `bl __stack_chk_fail`.
+
+`protectorIssues_eq_nil_iff` proves that the check passes exactly when the specification holds.
+`protectorIssues_sound` is its forward direction. The returns' check is linear in the number of
+items: one pass over each section's items, with the reversed items before each point in an accumulator and the procedure's
+state (outside one, before its store, or after its store of `co`). A store or a check is
+recognised by decoding its slot and then comparing the items with `canaryStoreProg co` or
+`canaryCheckProg co ok`. Soundness needs no proof about the decoding. Completeness reads back the
+slots `Frame` emits (`slotCo_canary`, through `movRev_movInto` beyond the scaled range; the
+decoder reads at most three `movk`s). The store is recognised only where it begins right after
+the prologue's items, and no store is a proper prefix of another (`storeItems_prefix`), so each
+procedure has at most one stored slot. The references' pass reads each item's labels through
+Kraken's `usedLabels` and `usedSymbols`, which append at each node of an operand expression. It
+is linear for expressions of bounded size, such as the frame code's and the relocation forms',
+and quadratic in the size of a left-nested sum, which a raw `Program` may contain.
+
+`protectorIssues_function` (`AArch64Asm.Frame.Proof.ProtectorCheck`) proves that the generated
+code passes. A program whose `__stack_chk_fail` is an imported global function (`FailImport`;
+`Frame.functionWith` declares no symbols) and each of whose sections is a sequence of pieces
+(`ProtPiece`) has no issues. A piece is either a function `Frame.functionWith` emits with
+`FrameConfig.stackProtector`, under any `FnOptions` (with or without the BTI entry pad), or
+items with no return that name no skip label, such as data. There is no premise on the body:
+`Frame.functionWith` refuses a body directive that names a label with a reserved prefix, as a
+branch's or a call's target, an address (`adr x0, .Lssp_ok0.f`), a literal load's label or a
+relocation operator's symbol (`FnPart.reservedMention`, `directiveProblem_okFree`), as well as
+one that defines one, and a TLS-descriptor call marker of one (`FnPart.markProblem`,
+`markProblem_tls`); a code part has no data words. A protected frame has no dynamic area, so
+its body has no dynamic-area parts (`dyn_problem`).
+
+What the check does not give:
+
+* the semantics. The clauses are about return instruction items and about items that name the
+  skip labels, not about runs: a return encoded as raw bytes or a data word in a code section is
+  not seen, and no path is followed. That the check is reached only after the store, that it
+  compares the canary the prologue stored, and that the failure path does not return, are 21.7's
+  `function_correct_sp` and assumption A7;
+* an unchanged `sp` between the store and the check. In `Frame.function`'s output the body
+  cannot write `sp`;
+* tail calls and `br`. Only return instructions are checked. A function that leaves by `b` or
+  `br` has no return to guard; the frame code emits neither as an exit;
+* the guard. That `__stack_chk_guard` is declared, and not weak, is the caller's, as for
+  `Frame.function`;
+* symbols. The skip labels are local labels. A reference that names one through a symbol table
+  entry is outside the item lists the check reads.
+
+`tests/A64ProtectorTests.lean` has a fixture for each accepted form: each protected configuration
+of the frame tests, both shapes, a leaf, a frame pointer, an outgoing area, a canary beyond the
+scaled range and a probe loop. Each is tested with every return form and with bodies that have
+early returns, calls and branches, and each again with the BTI entry pad (`bti c` without
+`pacRet`, `paciasp` first with it).
+Each refusal has an example and its reason: no check; a check of a slot the prologue did not
+store; a store after an instruction that is not the prologue's; a return outside a procedure;
+an instruction that is not the epilogue's between the check and the return (a `nop`, an `add`
+that does not adjust `sp`, an `add sp` by a register other than `x16`, an `ldr` not from
+`[sp, #imm]`, a 32-bit reload, `ldr x0, [sp, #8]`, the frame record's `ldp` without its
+post-index); an early exit without its `.cfi_restore_state` or its `.cfi_remember_state`; a
+`__stack_chk_fail` that is weak, defined in the object or not declared, also when its only call
+is `bl __stack_chk_fail + 0`;
+a probe other than `ldr xzr, [sp]`, or a pad other than `bti c`, before the store; raw code's
+`adr` of a skip label (in a body, `Frame.function` refuses it, and an `adr` of a `.Lprobe`
+label); a TLS-descriptor call marker naming one (in a body, `Frame.function` refuses it); and a
+data word naming one. The check is not yet wired into `check`,
+`--stack-protector` or the driver; that is step 21.12.
 
 The public fragments' clobbers are what they *may* change, a conservative summary: the
 prologue's are `sp`, `x16` and, with a record, `x29` (`enterClobbers`), and the epilogue's
