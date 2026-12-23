@@ -495,7 +495,9 @@ The premises are `FunctionContract`'s (an unprotected frame among them, `exitClo
 The conclusion, from `AAPCS64.Call`: from the entry, a raw-run guarantee to the activation's
 first return (`Returned ra E`), aligned with `AAPCS64.Ret`, `Q` and `KeysKept` there, with the
 activation's invariant by phase (`FnSegInv`) at every state, every run with finitely many
-failures in the whole invocation reaching it; and the trace decomposition (`FnSegments`). -/
+failures in the whole invocation reaching it; and the trace decomposition (`FnSegments`).
+As for `FunctionContract`, a signed recursive function is not yet covered (step 21.8b): its
+recursive call's `EntersValidCalleeP` cannot be discharged under `OwnState`. -/
 def FunctionContractP (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
   ∀ (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
@@ -551,7 +553,8 @@ def EnterKeeps (t s : MachineData) : Prop := s.tpidrEL0 = t.tpidrEL0 ∧ s.unkno
 frame and body: `functionPK_correct`, in `AArch64Asm.Frame.Proof.FunctionP`):
 `FunctionContractP`, with the body premise asked only from body starts that also keep the entry's
 thread pointer and UNKNOWN bytes (`EnterKeeps`), as the signing and the prologue do.
-`FunctionContractP` is the case of a body premise that does not use them (`functionP_correct`). -/
+`FunctionContractP` is the case of a body premise that does not use them (`functionP_correct`).
+As for `FunctionContract`, a signed recursive function is not yet covered (step 21.8b). -/
 def FunctionContractPK (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
   ∀ (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)

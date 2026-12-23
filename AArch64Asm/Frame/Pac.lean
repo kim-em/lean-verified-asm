@@ -91,10 +91,12 @@ uninterpreted constant no caller could discharge. It is therefore part of every 
 asks `PacReady`, as an assumption of the model about the platform (`docs/ASM-aarch64.md`, "Model
 assumption: PSTATE.PACM is clear (A8)"). The code `Frame.function` emits relies on it and does
 not establish it: no `PACM` hint is emitted, but on a FEAT_PAuth_LR platform that permits PACM an
-exception return can set it from SPSR bit 35. At EL0 that needs `SCTLR2_EL1.EnPACM0` (gated by
-`HCRX_EL2.PACMEn` when EL2 is enabled), or, at the EL0 of a VHE host, `SCTLR2_EL2.EnPACM0` with
-no `HCRX_EL2` gate. Linux never sets `SCTLR2_EL1.EnPACM0` and strips SPSR bit 35 on
-`rt_sigreturn` and ptrace; on a VHE host `SCTLR2_EL2.EnPACM0` must be checked as well. -/
+exception return can set it from SPSR bit 35 (`IsPACMEnabled`). Necessary conditions for that
+at EL0, not the full platform test: `SCTLR2_EL1.EnPACM0` set when `SCTLR2_EL1` is enabled (and
+`HCRX_EL2.PACMEn` when EL2 is enabled), or, at the EL0 of a VHE host, `SCTLR2_EL2.EnPACM0` set
+when `SCTLR2_EL2` is enabled, with no `HCRX_EL2` gate; a disabled register reads as zero (for
+example with `SCR_EL3.SCTLR2En = 0`). Linux never sets `SCTLR2_EL1.EnPACM0` and strips SPSR bit
+35 on `rt_sigreturn` and ptrace; on a VHE host `SCTLR2_EL2.EnPACM0` must be checked as well. -/
 def PacReady (cfg : FrameConfig) (t : MachineData) (ra : Int64) : Prop :=
   cfg.pacRet.isSome → Pac.ValidRanges t.pauth ∧ Pac.Signable t.pauth ra ∧
     (cfg.pacRet = some .combined → t.pauth.isSome)
@@ -102,8 +104,10 @@ def PacReady (cfg : FrameConfig) (t : MachineData) (ra : Int64) : Prop :=
 /-- **The PAuth state is the entry's** (the keys, their enables and the address ranges), for a
 function with frame `cfg` entered in `t`, as its epilogue needs it to authenticate the signature
 its entry made. Without `pacRet`, nothing. Assumption A3 of milestone 21: no callee resets or
-disables the keys, or changes the address regime. The body premise asks it at each callee's
-return too (`ReturnsFrom`). -/
+disables the keys, or changes the address regime. The body premise of the unprotected
+contracts asks it at each callee's return too (`ReturnsFrom`); the protected ones
+(`function_correct_sp`, `function_correct_sp_intact`) ask it at body entry, and at the body's
+exit only with the canary intact. -/
 def KeysKept (cfg : FrameConfig) (t s : MachineData) : Prop :=
   cfg.pacRet.isSome → s.pauth = t.pauth
 

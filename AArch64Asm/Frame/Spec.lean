@@ -700,10 +700,12 @@ state that the caller's activation would have to account for, where an unwinder 
 caller's unwind rules to it. For a function, `Own` is `OwnState`: a state at one of its code
 addresses (`fnCode`), unless the address's unwind row is the CIE's (`cieCode`) and unwinding the
 state with it gives the call site's frame (`NestedAt`: `x30` the continuation, `x19`–`x29` the
-call site's). A callee's own code is not the caller's; a recursive activation of the caller is
-at the caller's `B` only at its entry and, once its epilogue has restored `sp`, at an
+call site's). A callee's own code is not the caller's; an unsigned recursive activation of the
+caller is at the caller's `B` only at its entry and, once its epilogue has restored `sp`, at an
 epilogue's `ret`, both CIE-row addresses, and at both it is `NestedAt`. So honest callees
-satisfy it. -/
+satisfy it. A signed one (`pacRet`) is at `B` also just after `paciasp` and, in its epilogue,
+between restoring `sp` and `autiasp`, at signed-row addresses that are not the CIE row, so it
+does not, until step 21.8b's signed entry boundary (`FunctionContract`'s docstring). -/
 def StaysOut (Own : MachineState → Prop) (ra' : Int64) (B : BitVec 64) (st : MachineState) :
     Prop :=
   st.data.regs.SP.toBitVec = B → Own st → Returned ra' B st
@@ -892,8 +894,9 @@ the `blr`'s included, where its
   `sp = B` is this activation's, so where `BodyInv` applies; and `own` (`OwnState` over
   `fnCode`, every address, and `cieCode`, the instructions whose row is the CIE's), the states
   its callees must not be in at `B`: any at its code, but at a CIE-row address one that unwinds
-  under that row to the call site (`NestedAt`), as a recursive activation does at its entry and
-  at a `ret` after its epilogue restored `sp`, `x30`, `x29` and the saved registers;
+  under that row to the call site (`NestedAt`), as an unsigned recursive activation does at its
+  entry and at a `ret` after its epilogue restored `sp`, `x30`, `x29` and the saved registers
+  (a signed one is also at `B` at signed-row addresses: see below);
 * **the body premise**: from every state in `FrameInv` with the arguments as on entry
   (`SameArgs`, which the prologue guarantees) and the entry's PAuth state, at the body's
   start, every guarded aligned run
@@ -930,6 +933,16 @@ the `blr`'s included, where its
   state. With signing, the authentication succeeds (`Pac.auth_lr`), so the run never reaches a
   failed authentication's target (`Pac.failedTarget_ne`); it is not a claim that the code has no
   other fault.
+
+
+Signed recursion is not yet admitted (step 21.8b): `FunctionContract`, `FunctionContractP`
+and `FunctionContractPK` classify a callee's states by `OwnState`, whose exemption is the CIE row
+only. A signed recursive activation is at its caller's `sp` also at signed-row addresses (after
+`paciasp`, and in its epilogue between restoring `sp` and `autiasp`), so `StaysOut`, and the
+body premise's `EntersValidCallee`, cannot be discharged for a signed recursive call: these
+contracts do not yet cover a signed recursive function. That premise is too strong, so the
+contract is inapplicable there, not unsound. The dynamic contracts (`StaysOutD`, by `x29`) and
+the protected ones (no `OwnState`) are not affected.
 
 Proved for every frame and parts: `function_correct`, in `AArch64Asm.Frame.Proof.Function`. -/
 def FunctionContract [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=

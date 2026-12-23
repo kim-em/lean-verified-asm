@@ -2706,10 +2706,11 @@ this library at `076f3f98` (the milestone-13 split):
   Kraken's model; named in `PacReady`'s docstring and in `docs/ASM-aarch64.md`), and the body
   premise's call clause asks, with `pacRet`, the PAuth state kept at each callee's return
   (`ReturnsFrom`'s `KeysKept`, assumption A3). With `stackProtector` the body premise has no
-  call clause, so there the keys are checked at body entry and exit only, until the
-  trace-level protected contract (a 21.6 deferral). Signed nested activations are not yet
-  admitted (`OwnState` takes a signed recursive callee's states at the caller's `sp` for the
-  caller's), so a signed recursive function is not yet covered: 21.8b.
+  call clause, so there the keys are checked at body entry and, with the canary intact, at the
+  exit only, until the trace-level protected contract (a 21.6 deferral). Signed nested
+  activations are not yet admitted by `FunctionContract`, `FunctionContractP` and
+  `FunctionContractPK` (`OwnState` takes a signed recursive callee's states at the caller's
+  `sp` for the caller's), so a signed recursive function is not yet covered by them: 21.8b.
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
   gate is open (see "Waiting on").
 - **The tour page** (`site/Tour.lean`, a Verso document in its own Lake package `site/`, so

@@ -440,9 +440,11 @@ and does not establish it (decision 45, Q2 a; milestone 21's F2):
 * the hint is never emitted (`Frame.function` has none, and 21.10's `pacIssues` refuses it in a
   `--pac-ret` function), so the code itself never sets PACM;
 * an exception return, though, sets PSTATE from SPSR (`SetPSTATEFromPSR`), PACM from bit 35,
-  where the platform permits it (`IsPACMEnabled`) on a FEAT_PAuth_LR processor. At EL0 that is
-  `SCTLR2_EL1.EnPACM0`, gated by `HCRX_EL2.PACMEn` when EL2 is enabled; at the EL0 of a VHE host
-  (`HCR_EL2.{E2H, TGE} = {1, 1}`) it is `SCTLR2_EL2.EnPACM0`, with no `HCRX_EL2` gate. That
+  where the platform permits it (`IsPACMEnabled`) on a FEAT_PAuth_LR processor. Necessary
+  conditions at EL0, when the registers are enabled (they are not the full platform test: a
+  disabled `SCTLR2_ELx` reads as zero, for example with `SCR_EL3.SCTLR2En = 0`):
+  `SCTLR2_EL1.EnPACM0`, with `HCRX_EL2.PACMEn` when EL2 is enabled; at the EL0 of a VHE host
+  (`HCR_EL2.{E2H, TGE} = {1, 1}`), `SCTLR2_EL2.EnPACM0`, with no `HCRX_EL2` gate. That
   needs no hint in the function, and is what A8 assumes away. Linux never sets
   `SCTLR2_EL1.EnPACM0`, and strips SPSR bit 35 from user state on `rt_sigreturn` and ptrace;
   on a VHE host the bit that matters is `SCTLR2_EL2.EnPACM0`, which a platform review must
@@ -4536,7 +4538,8 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   clause asks it at each callee's return: `ReturnsFrom cfg`, the return condition of
   `EntersValidCallee` (and of `EntersValidCalleeD`, `EntersValidCalleeP`, `EntersValidCalleePD`),
   includes `KeysKept cfg` against the callee's entry, so with `pacRet` every call in a signed
-  body returns with the keys it was called with, and a later callee cannot restore keys an
+  unprotected body returns with the keys it was called with (for a protected body, see
+  below), and a later callee cannot restore keys an
   earlier one changed. Without `pacRet` the conjunct is vacuous. **Assumption A3** is what
   justifies that return condition for a real callee: no `prctl` (`PR_PAC_RESET_KEYS`,
   `PR_PAC_SET_ENABLED_KEYS`) resets or disables the keys, and the address regime does not
@@ -4545,15 +4548,18 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   needs none: the caller's signed `lr` is authenticated only after the return. With
   `stackProtector` (`function_correct_sp`, `function_correct_sp_intact`) the body premise is a
   plain `Eventually` run with no call clause, so there the keys are checked only at body entry
-  and exit: a callee that changes the keys and a later one that restores them are not ruled
-  out. The per-return obligation comes with the trace-level protected contract (a recorded
-  21.6 deferral);
+  and, with the canary intact (`v = G`), at the body's exit: a callee that changes the keys and
+  a later one that restores them are not ruled out. With the canary overwritten the exit asks
+  no keys, as that run stops at the failure call before any authentication. The per-return
+  obligation comes with the trace-level protected contract (a recorded 21.6 deferral);
 * **signed nested activations are not yet admitted** (step 21.8b): in a signed recursive
   function, the recursive activation is at its caller's `sp` just after `paciasp` and, in its
   epilogue, after `sp` is restored and before `autiasp`. Those rows are signed rows, not the
   CIE row, so `OwnState` takes those states for the caller's own, and `StaysOut`, so
   `EntersValidCallee`, cannot be discharged for the call. A signed recursive function is
-  therefore not yet covered by the static contracts. The premise is too strong, so the
+  therefore not yet covered by `FunctionContract`, `FunctionContractP` and
+  `FunctionContractPK` (the `OwnState`-based static contracts; the dynamic ones use
+  `StaysOutD`, by `x29`, and the protected ones no `OwnState`). The premise is too strong, so the
   contract is inapplicable there, not unsound (`tests/A64CallAlignedTests.lean`, `recSCfg`,
   records the case). 21.8b's signed entry boundary (`NestedAt`, `OwnState`) is to admit it;
 * `Q` must be disjoint from `exitClobbers`, which adds `x30` (written by `autiasp`) to

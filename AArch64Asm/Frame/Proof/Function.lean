@@ -248,7 +248,9 @@ theorem Always.toAligned [PACFunction] {R : SymbolResolver} {I : MachineState â†
 /-! ## `FunctionContract` -/
 
 /-- **The function meets its contract** (`FunctionContract`, stated in `AArch64Asm.Frame.Spec`),
-for every checked configuration and every body. -/
+for every checked configuration and every body. With `pacRet`, a signed recursive function is
+not yet covered (step 21.8b): its recursive call's `EntersValidCallee` cannot be discharged
+under `OwnState` (`FunctionContract`'s docstring). -/
 theorem function_correct [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) :
     FunctionContract c parts := by
   intro before fl after _ Rs e R R' ra Q d t name ValidEntry W X lr base B atExit inBody own
