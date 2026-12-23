@@ -71,12 +71,12 @@ theorem retry_eventually {S : Type} {I : S → Prop} {T : S × Nat → ((S × Na
 
 /-- A guarded budgeted segment of `p` against `R`: `I` at every state, no step from a `stop`
 state, ending where `Φ` holds of the state and the budget left. -/
-abbrev Seg (R : SymbolResolver) (p : Kraken.AArch64.Program) [Kraken.Layout p]
+abbrev Seg [PACFunction] (R : SymbolResolver) (p : Kraken.AArch64.Program) [Kraken.Layout p]
     (stop I : MachineState → Prop) (Φ : MachineState × Nat → Prop) (y : MachineState × Nat) :
     Prop :=
   Always (fun y : MachineState × Nat => I y.1)
     (fun y P => ¬ stop y.1 ∧
-      budget machine (ResolverMachine.withResolver (M := machine) p.toExecutable R) y P) Φ y
+      budget machine R p.toExecutable y P) Φ y
 
 variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [l : WellFormedLayout p] {k : Nat}
   {stop I : MachineState → Prop} {Φ : MachineState × Nat → Prop} {s : MachineData} {n : Nat}
@@ -88,11 +88,13 @@ theorem size_pos_of_instr {i : Instr} (hk : p[k]? = some (.instr i)) : 0 < l.siz
 
 namespace SegStep
 
+variable [PACFunction]
+
 /-- **One step that falls through**, from the instruction's `Effects.All` equation. -/
 theorem next {i : Instr} (hk : p[k]? = some (.instr i)) (hΦ : DownClosed Φ) {s' : MachineData}
     (hd : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
       (P : MachineState → Prop),
-      (@Directive.interp p.toExecutable.labels R (.instr i) s (Step.range p k) next jmp).All P =
+      (@Directive.interp p.toExecutable.labels _ R (.instr i) s (Step.range p k) next jmp).All P =
         (next s').All P)
     (hI : I ⟨s, p.toExecutable.addrOf k⟩) (hns : ¬ stop ⟨s, p.toExecutable.addrOf k⟩)
     (h : Seg R p stop I Φ (⟨s', p.toExecutable.addrOf (k + 1)⟩, n)) :
@@ -106,7 +108,7 @@ theorem jump {i : Instr} (hk : p[k]? = some (.instr i)) (hΦ : DownClosed Φ) {s
     {a : Int64}
     (hd : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
       (P : MachineState → Prop),
-      (@Directive.interp p.toExecutable.labels R (.instr i) s (Step.range p k) next jmp).All P =
+      (@Directive.interp p.toExecutable.labels _ R (.instr i) s (Step.range p k) next jmp).All P =
         (jmp a s').All P)
     (hI : I ⟨s, p.toExecutable.addrOf k⟩) (hns : ¬ stop ⟨s, p.toExecutable.addrOf k⟩)
     (h : Seg R p stop I Φ (⟨s', a⟩, n)) : Seg R p stop I Φ (⟨s, p.toExecutable.addrOf k⟩, n) :=
@@ -127,7 +129,7 @@ theorem cond {i : Instr} (hk : p[k]? = some (.instr i)) (hΦ : DownClosed Φ) {c
     [Decidable c] {t : Int64}
     (hd : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
       (P : MachineState → Prop),
-      (@Directive.interp p.toExecutable.labels R (.instr i) s (Step.range p k) next jmp).All P =
+      (@Directive.interp p.toExecutable.labels _ R (.instr i) s (Step.range p k) next jmp).All P =
         if c then (jmp t s).All P else (next s).All P)
     (hI : I ⟨s, p.toExecutable.addrOf k⟩) (hns : ¬ stop ⟨s, p.toExecutable.addrOf k⟩)
     (htaken : c → Seg R p stop I Φ (⟨s, t⟩, n))
@@ -189,6 +191,8 @@ namespace SegStep
 
 open AArch64Asm.Interp
 
+variable [PACFunction]
+
 variable {mem : BaseAddrExpr} {A : BitVec 64} {bs : List UInt8} {Rest : DataMem → Prop}
   {st : RegOrZr .W32}
 
@@ -197,7 +201,7 @@ variable {mem : BaseAddrExpr} {A : BitVec 64} {bs : List UInt8} {Rest : DataMem 
 theorem storeExclusive {i : Instr} (hk : p[k]? = some (.instr i)) {dataOverlap : Bool}
     {bytes : Nat} {pair : Bool} {w : Nat} {v : BitVec w}
     (hd : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects),
-      @Directive.interp p.toExecutable.labels R (.instr i) s (Step.range p k) next jmp =
+      @Directive.interp p.toExecutable.labels _ R (.instr i) s (Step.range p k) next jmp =
         .require_exec_access (Step.range p k)
           (fun _ => mem.interpStoreExclusiveOverlaps s st dataOverlap bytes pair v next))
     (hA : mem.eval s = A) (hsp : mem.base = .low .SP .W64 → SpAligned s)
@@ -210,7 +214,7 @@ theorem storeExclusive {i : Instr} (hk : p[k]? = some (.instr i)) {dataOverlap :
       Seg R p stop I Φ (⟨failSt s st, p.toExecutable.addrOf (k + 1)⟩, k')) :
     Seg R p stop I Φ (⟨s, p.toExecutable.addrOf k⟩, n) :=
   Always.budget_at (M := machine) R hk (size_pos_of_instr hk) hI hns (by
-    show AllB (@Directive.interp p.toExecutable.labels R (.instr i) s (Step.range p k) _ _) n _
+    show AllB (@Directive.interp p.toExecutable.labels _ R (.instr i) s (Step.range p k) _ _) n _
     rw [hd, AllB_require_exec_access]
     exact (Atomic.Interp.interpStoreExclusiveOverlaps_reserved_AllB hA hsp htag hal hm hl hkn hres
       hov hbase _).mpr ⟨hpass, hfail⟩)

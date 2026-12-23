@@ -662,12 +662,13 @@ end Addr
 
 section Steps
 
-variable {W : Code} [lW : WellFormedLayout W] {R : SymbolResolver} {k : Nat} {u : MachineData}
+variable [PACFunction] {W : Code} [lW : WellFormedLayout W] {R : SymbolResolver} {k : Nat}
+  {u : MachineData}
   {ns : List Node} {st' : MachineState}
 
 /-- **`cmp sp, x16`** sets the flags of `sp − x16`, and nothing else. -/
 theorem path_cmp (hk : W[k]? = some cmpSpX16)
-    (hp : Path (effA (Executable.withResolver W.toExecutable R) ⟨u, W.toExecutable.addrOf k⟩) ns
+    (hp : Path (effA R W.toExecutable ⟨u, W.toExecutable.addrOf k⟩) ns
       (.next st')) :
     st' = ⟨{ u with
       status := StatusFlags.subs (u.regs.SP.toBitVec - (u.regs.getXReg .X16).toBitVec)
@@ -681,7 +682,7 @@ theorem path_cmp (hk : W[k]? = some cmpSpX16)
 the next address. -/
 theorem path_bls {j : Nat} {l : Kraken.Label} (hj : W[j]? = some (.label l))
     (hk : W[k]? = some (blsTo l))
-    (hp : Path (effA (Executable.withResolver W.toExecutable R) ⟨u, W.toExecutable.addrOf k⟩) ns
+    (hp : Path (effA R W.toExecutable ⟨u, W.toExecutable.addrOf k⟩) ns
       (.next st')) :
     st'.data = u ∧ (st'.pc = W.toExecutable.addrOf j ∧ CondCode.LS.interp u.status = true ∨
       st'.pc = W.toExecutable.addrOf (k + 1)) := by
@@ -697,7 +698,7 @@ theorem path_bls {j : Nat} {l : Kraken.Label} (hj : W[j]? = some (.label l))
 
 /-- **`mov sp, x16`** sets `sp` to `x16`, at the next address. -/
 theorem path_mov (hk : W[k]? = some movSpX16)
-    (hp : Path (effA (Executable.withResolver W.toExecutable R) ⟨u, W.toExecutable.addrOf k⟩) ns
+    (hp : Path (effA R W.toExecutable ⟨u, W.toExecutable.addrOf k⟩) ns
       (.next st')) :
     st'.pc = W.toExecutable.addrOf (k + 1) ∧
       st'.data.regs.SP.toBitVec = (u.regs.getXReg .X16).toBitVec := by
@@ -706,7 +707,7 @@ theorem path_mov (hk : W[k]? = some movSpX16)
 
 /-- **A trap has no next state**. -/
 theorem path_trap (hk : W[k]? = some trapInstr)
-    (hp : Path (effA (Executable.withResolver W.toExecutable R) ⟨u, W.toExecutable.addrOf k⟩) ns
+    (hp : Path (effA R W.toExecutable ⟨u, W.toExecutable.addrOf k⟩) ns
       (.next st')) : False := by
   have h := path_at hk (size_pos_of_instr hk) hp
   have hn : Nexts (fun _ => False)
@@ -731,8 +732,9 @@ theorem sp_of_isBr {ins : Instr} (h : isBrDir (.instr ins) = true) :
 
 section Jumps
 
-variable {L : Kraken.Labels} {Rs : SymbolResolver} {p : Std.Rco Int64} {a : Int64}
+variable [PACFunction] {L : Kraken.Labels} {Rs : SymbolResolver} {p : Std.Rco Int64} {a : Int64}
 
+omit [PACFunction] in
 /-- **A jump of an instruction other than a call or a return is a direct branch's**, to its
 target. -/
 theorem jmp_target {ins : Instr} (hc : isCall (.instr ins) = false) (hr : isReturn ins = false)
@@ -740,6 +742,7 @@ theorem jmp_target {ins : Instr} (hc : isCall (.instr ins) = false) (hr : isRetu
   obtain ⟨w, op⟩ := ins
   cases op <;> simp [JmpOk] at h <;> simp_all [isCall, isReturn, branchTarget?]
 
+omit [PACFunction] in
 /-- **An operation that writes `sp` does not jump**. -/
 theorem not_jmp_of_sp {ins : Instr} (hs : (Writes.ofInstr ins).sp = true) :
     ¬JmpOk ins.operation p a := by

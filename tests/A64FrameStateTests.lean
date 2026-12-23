@@ -277,9 +277,9 @@ open Kraken (WellFormedLayout Layout)
 open Kraken.AArch64.Stack Kraken.Stack Std.ExtHashMap VerifiedAsm AArch64Asm.Link
 open AArch64Asm.Frame.CallExample A64FrameTraceTests
 
-theorem ex_states (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel)
-    (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int) (e : Nat)
-    (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
+theorem ex_states [PACFunction] (off : Int64) [l : WellFormedLayout (exUnit off)]
+    (M : LinkModel) (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int)
+    (e : Nat) (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
     (h4 : A64Layout (exUnit off))
     (hnull : null "ex_helper" = false)
     (hval : M.addrValue null "ex_helper" = some (addr (off := off) 5))
@@ -289,12 +289,12 @@ theorem ex_states (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkMod
     (hcall : AAPCS64.Call (stackNeed exCfg.cfg e t) R ra t)
     (hra : ∀ k ≤ 5, ra ≠ addr (off := off) k) :
     let hU := exUnit_eq off
-    let X := Executable.withResolver (exUnit off).toExecutable M.resolver
-    ∃ I, @FnStates exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0 X e
-      R R ra (fun _ _ => True) t I (fun _ _ => True) := by
+    let X := (exUnit off).toExecutable
+    ∃ I, @FnStates _ exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0
+      M.resolver X e R R ra (fun _ _ => True) t I (fun _ _ => True) := by
   intro hU X
   have h := (ex_contractP off M null T e R ra t h4 hnull hval hsite hT hroom hcall hra).2
-  have hs := fun I => @FnSegments.states exCfg exParts [] (exFl off) helper (castLayout hU l)
+  have hs := fun I => @FnSegments.states _ exCfg exParts [] (exFl off) helper (castLayout hU l)
     M.resolver e R R ra (fun _ _ => True) t I (fun _ _ => True) "ex_fn" (exParts_linked off)
     (by have : (geometry exCfg.cfg).N + exCfg.cfg.realignMax = 16 := rfl; omega) hcall
   simp only [toExecutable_cast hU l] at hs
@@ -312,8 +312,8 @@ theorem ex_epiGhost_1 :
 `stp x29, x30, [sp, #-16]!`, `sp = E − 16`, `x29` the caller's, and the record's cells at
 `E − 16` hold the caller's `x29` and `ra`. Every other register but `x16` is as on entry at
 both. -/
-theorem ex_pro {W : Code} [Layout W] {e : Nat} {R : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-    {u : MachineState} (h : ProStateAt exCfg W 0 e R ra t u) :
+theorem ex_pro [PACFunction] {W : Code} [Layout W] {e : Nat} {R : Mem 64 → Prop} {ra : Int64}
+    {t : MachineData}    {u : MachineState} (h : ProStateAt exCfg W 0 e R ra t u) :
     let E := t.regs.SP.toBitVec
     (∀ r, r ≠ .X16 → r ≠ .X29 → u.data.regs.getXReg r = t.regs.getXReg r) ∧
       u.data.regs.X29 = t.regs.X29 ∧
@@ -353,10 +353,10 @@ theorem ex_pro {W : Code} [Layout W] {e : Nat} {R : Mem 64 → Prop} {ra : Int64
 
 /-- **The entry, every register**: the zero-step prefix's state is the entry's, so every
 register, `x16` included, is as on entry (`ProAt 0` leaves `x16` free). -/
-theorem ex_entry {X : Executable} {S : MachineState → Prop} {t : MachineData} {a : Int64}
-    {u : MachineState} (h : Reach machine X S ⟨t, a⟩ [] u) :
+theorem ex_entry [PACFunction] {Rs : SymbolResolver} {X : Executable} {S : MachineState → Prop}
+    {t : MachineData} {a : Int64}    {u : MachineState} (h : Reach machine Rs X S ⟨t, a⟩ [] u) :
     u.pc = a ∧ u.data.regs.SP = t.regs.SP ∧ ∀ r, u.data.regs.getXReg r = t.regs.getXReg r := by
-  suffices H : ∀ {tr u}, Reach machine X S ⟨t, a⟩ tr u → tr = [] →
+  suffices H : ∀ {tr u}, Reach machine Rs X S ⟨t, a⟩ tr u → tr = [] →
       u.pc = a ∧ u.data.regs.SP = t.regs.SP ∧ ∀ r, u.data.regs.getXReg r = t.regs.getXReg r from
     H h rfl
   intro tr u h htr
@@ -368,7 +368,7 @@ theorem ex_entry {X : Executable} {S : MachineState → Prop} {t : MachineData} 
 `ldp x29, x30, [sp], #16`, `sp = E − 16` with the unwind cells intact; at the `ret`, `sp = E`,
 `x29` the caller's, `x30 = ra` and memory the exit's; and, separately, the return after it, the
 same data at `pc = ra`. -/
-theorem ex_epi {W : Code} [Layout W] {e : Nat} {R' : Mem 64 → Prop} {ra : Int64}
+theorem ex_epi [PACFunction] {W : Code} [Layout W] {e : Nat} {R' : Mem 64 → Prop} {ra : Int64}
     {t s : MachineData} {j : Nat} {u : MachineState} (hs : FrameInv exCfg.cfg e R' ra t s)
     (h : EpiStateAt exCfg W 0 j ra t s u) :
     let E := t.regs.SP.toBitVec
@@ -410,9 +410,9 @@ and in any case one of
 * the epilogue's `ldp`, at `sp = E − 16` with the unwind cells intact;
 * the `ret`, at `sp = E` with `x29`, `x30` the caller's and memory the exit's;
 * the return after it, at `pc = ra`, with the same data. -/
-theorem ex_prefix (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel)
-    (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int) (e : Nat)
-    (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
+theorem ex_prefix [PACFunction] (off : Int64) [l : WellFormedLayout (exUnit off)]
+    (M : LinkModel) (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int)
+    (e : Nat) (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
     (h4 : A64Layout (exUnit off))
     (hnull : null "ex_helper" = false)
     (hval : M.addrValue null "ex_helper" = some (addr (off := off) 5))
@@ -422,7 +422,7 @@ theorem ex_prefix (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkMod
     (hcall : AAPCS64.Call (stackNeed exCfg.cfg e t) R ra t)
     (hra : ∀ k ≤ 5, ra ≠ addr (off := off) k) {tr : List (MachineState × List Bool)}
     {u : MachineState}
-    (hr : Reach machine (Executable.withResolver (exUnit off).toExecutable M.resolver)
+    (hr : Reach machine M.resolver (exUnit off).toExecutable
       (Returned ra t.regs.SP.toBitVec) ⟨t, addr (off := off) 0⟩ tr u) :
     let E := t.regs.SP.toBitVec
     (tr = [] → u.pc = addr (off := off) 0 ∧ ∀ r, u.data.regs.getXReg r = t.regs.getXReg r) ∧
@@ -459,7 +459,7 @@ theorem ex_prefix (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkMod
       ⟨tr₁, m, tr₂, -, -, -, -, -, hfi, -, ⟨-, -, ⟨hsa, -⟩, -⟩ |
         ⟨-, m', -, -, -, -, -, hfi', -, j, hj, -, -, -, -, -, hepi⟩⟩
   · -- The prologue.
-    obtain ⟨hregs, h29, hpc⟩ := @ex_pro _ (castLayout hU l).toLayout _ _ _ _ _ hpa
+    obtain ⟨hregs, h29, hpc⟩ := @ex_pro _ _ (castLayout hU l).toLayout _ _ _ _ _ hpa
     rw [ha, ha] at hpc
     rcases hpc with ⟨hpc, hsp⟩ | ⟨hpc, hsp, hmem⟩
     · exact .inl ⟨hpc, hsp, h29, hregs⟩
@@ -467,7 +467,8 @@ theorem ex_prefix (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkMod
   · exact .inr (.inr (.inl ⟨m.data, hfi, hsa⟩))
   · rw [hexits, List.mem_singleton] at hj
     subst hj
-    rcases @ex_epi _ (castLayout hU l).toLayout _ _ _ _ _ _ _ hfi' hepi with ⟨hpc, hsp, hun⟩ | ⟨hpc, hsp, h29, h30, hmem⟩ |
+    rcases @ex_epi _ _ (castLayout hU l).toLayout _ _ _ _ _ _ _ hfi' hepi with
+        ⟨hpc, hsp, hun⟩ | ⟨hpc, hsp, h29, h30, hmem⟩ |
         ⟨hpc, hsp, h29, h30, hmem⟩
     · rw [ha] at hpc
       exact .inr (.inr (.inr (.inl ⟨m'.data, hfi', hpc, hsp, hun⟩)))
@@ -517,13 +518,13 @@ theorem sepAll_take_true (n : Nat) {l : List (Mem 64 → Prop)} {m : Mem 64}
 `k = 2` (right after `stp x19, x20`) the cells of `x19` and `x20` hold their entry values, and
 from `k = 3` (after `str x21`) all the saved registers' cells;
 from `k = 4` (after `stp x6, x7`) the general-purpose save area's. -/
-theorem twoVa_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
+theorem twoVa_pro [PACFunction] (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
     (hW : CodeAt W i (enter twoVaC).prog) {e : Nat} {R : Mem 64 → Prop} {ra : Int64}
     {t : MachineData}
     (hroom : (geometry twoVaC.cfg).N + twoVaC.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed twoVaC.cfg e t) R ra t) {tr : List (MachineState × List Bool)}
     {u : MachineState}
-    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hr : Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + 9)) ⟨t, W.toExecutable.addrOf i⟩ tr u) :
     let E := t.regs.SP.toBitVec
     u.pc = W.toExecutable.addrOf (i + tr.length) ∧
@@ -574,12 +575,12 @@ theorem twoVa_epiGhost : ∀ k < 6, ((geometry twoVaC.cfg).epiGhost k).sp = .dep
 `sp = E − twoVaEpiDepth[k]`; `x21` its entry value from `k = 3` (after `ldr x21`), `x19` and `x20`
 from `k = 4` (after `ldp x19, x20`); at the `ret` (`k = 5`), `x29` and `x30` the caller's; and
 the return after it, with all of these at `sp = E`. -/
-theorem twoVa_epi (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
+theorem twoVa_epi [PACFunction] (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
     (hW : CodeAt W i (leave twoVaC).prog) (hk : W[i + (leave twoVaC).prog.length]? = some retInstr)
     {e : Nat} {R' : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
     (hs : FrameInv twoVaC.cfg e R' ra t s) {tr : List (MachineState × List Bool)}
     {u : MachineState}
-    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hr : Reach machine Rs W.toExecutable
       (Returned ra t.regs.SP.toBitVec) ⟨s, W.toExecutable.addrOf i⟩ tr u) :
     let E := t.regs.SP.toBitVec
     let x := fun r => u.data.regs.getXReg r = t.regs.getXReg r
@@ -628,14 +629,14 @@ theorem realVa_ghosts :
 
 /-- **`realVa`'s prologue at every state**: `sp = E` at the entry, `E − 80` after the push and
 until the `and`, and the realigned body's `B` after it, at its probe and at its end. -/
-theorem realVa_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
+theorem realVa_pro [PACFunction] (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
     (hW : CodeAt W i (enter realVaC).prog) {e : Nat} {R : Mem 64 → Prop} {ra : Int64}
     {t : MachineData}
     (hroom : (geometry realVaC.cfg).N + realVaC.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed realVaC.cfg e t) R ra t) {S : MachineState → Prop}
     (hS : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + 9) → S st)
     {tr : List (MachineState × List Bool)} {u : MachineState}
-    (hr : Reach machine (Executable.withResolver W.toExecutable Rs) S
+    (hr : Reach machine Rs W.toExecutable S
       ⟨t, W.toExecutable.addrOf i⟩ tr u) :
     let E := t.regs.SP.toBitVec
     u.pc = W.toExecutable.addrOf (i + tr.length) ∧
@@ -661,12 +662,12 @@ theorem realVa_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Na
 /-- **`realVa`'s epilogue at every state**, from an exit state in `FrameInv`: `sp = B` at the
 `add sp, x29, #0`, `E − 80` after it (at the `ldr x19` and the `ldp x29, x30`), `E` at the `ret`,
 and the return after it. -/
-theorem realVa_epi (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
+theorem realVa_epi [PACFunction] (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
     (hW : CodeAt W i (leave realVaC).prog) (hk : W[i + (leave realVaC).prog.length]? = some retInstr)
     {e : Nat} {R' : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
     (hs : FrameInv realVaC.cfg e R' ra t s) {tr : List (MachineState × List Bool)}
     {u : MachineState}
-    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hr : Reach machine Rs W.toExecutable
       (Returned ra t.regs.SP.toBitVec) ⟨s, W.toExecutable.addrOf i⟩ tr u) :
     let E := t.regs.SP.toBitVec
     (tr.length = 0 ∧ u.pc = W.toExecutable.addrOf i ∧
@@ -709,12 +710,12 @@ theorem twoBig_ghosts :
 `sp = E − twoBigEpiDepth[k]` (`B` through the `movz`/`movk x16`, `E − 32` after the
 `add sp, sp, x16`), `x19` its entry value from `k = 4` (after `ldr x19`); and the return after
 the `ret`, at `sp = E` with `x19` restored. -/
-theorem twoBig_epi (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
+theorem twoBig_epi [PACFunction] (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
     (hW : CodeAt W i (leave twoBigC).prog) (hk : W[i + (leave twoBigC).prog.length]? = some retInstr)
     {e : Nat} {R' : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
     (hs : FrameInv twoBigC.cfg e R' ra t s) {tr : List (MachineState × List Bool)}
     {u : MachineState}
-    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hr : Reach machine Rs W.toExecutable
       (Returned ra t.regs.SP.toBitVec) ⟨s, W.toExecutable.addrOf i⟩ tr u) :
     let E := t.regs.SP.toBitVec
     (tr.length ≤ 5 ∧ u.pc = W.toExecutable.addrOf (i + tr.length) ∧
@@ -763,13 +764,14 @@ theorem twoLoop_ghosts : enterSteps twoLoopC = 70 ∧ (enter twoLoopC).prog.leng
 /-- **`twoLoop`'s prologue at every state**: after `n` executed steps it is at `twoLoopPc n`
 with `sp = E − twoLoopDepth n`: in iteration `j < 16`, at the head with `sp = E − 32 − 4096 j`,
 and after its `sub` `E − 32 − 4096 (j + 1)`; then `E − 0x10250` after the last `sub`. -/
-theorem twoLoop_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {lbl : Kraken.Label}
+theorem twoLoop_pro [PACFunction] (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
+    {lbl : Kraken.Label}
     {i : Nat} (hW : CodeAt W i (enter twoLoopC lbl).prog) {e : Nat} {R : Mem 64 → Prop}
     {ra : Int64} {t : MachineData}
     (hroom : (geometry twoLoopC.cfg).N + twoLoopC.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed twoLoopC.cfg e t) R ra t)
     {tr : List (MachineState × List Bool)} {u : MachineState}
-    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hr : Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + 11)) ⟨t, W.toExecutable.addrOf i⟩ tr u) :
     tr.length ≤ 70 ∧ u.pc = W.toExecutable.addrOf (i + twoLoopPc tr.length) ∧
       u.data.regs.SP.toBitVec = below t.regs.SP.toBitVec (twoLoopDepth tr.length) := by
@@ -783,5 +785,18 @@ theorem twoLoop_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {lbl :
   refine ⟨hle, by rw [hpc, hpc'], ?_⟩
   have := hat.2.2.2.2.2.1
   rwa [hsp] at this
+
+/-! ### Syntax-only frame facts need no semantics (review round 2 of the port)
+
+The frame code's label closure and call freedom are stated over its directives, so they hold
+without a `PACFunction` instance or a resolver; this file has neither. -/
+
+example (c : CheckedFrameConfig) : LabelClosed (enter c).prog ∧ LabelClosed (leave c).prog ∧
+    LabelClosed (epilogue c true).prog :=
+  ⟨enter_closed c, leave_closed c, epilogue_closed c true⟩
+example (c : CheckedFrameConfig) : (enter c).prog.all (fun d => !isCall d) = true ∧
+    (leave c).prog.all (fun d => !isCall d) = true ∧
+    (epilogue c false).prog.all (fun d => !isCall d) = true :=
+  ⟨enter_noCalls c, leave_noCalls c, epilogue_noCalls c false⟩
 
 end A64FrameStateTests

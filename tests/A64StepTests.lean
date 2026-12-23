@@ -38,6 +38,11 @@ namespace A64StepTests
 
 open Kraken.AArch64 AArch64Asm
 
+section Runs
+
+/- The runs execute no pointer-authentication instruction, and their code refers to no symbol. -/
+attribute [local instance] PACFunction.unimplemented SymbolResolver.empty
+
 deriving instance Inhabited for ImmShift, ExtendType, ExtendAmount, ShiftType, CondCode,
   MemExtendAmount
 
@@ -517,6 +522,8 @@ def keepsSpBFailures : List String :=
   (if keepsSpB [add, sub] then ["keepsSpB: accepts sub sp, sp, #16"] else []) ++
   (if keepsSpB [ldr, stpPre] then ["keepsSpB: accepts stp with sp writeback"] else [])
 
+end Runs
+
 /-! ## The theorems, applied
 
 The runtime cases compare the semantics with each lemma's formula; here the `Step.*` theorems
@@ -534,8 +541,8 @@ def progA : Kraken.AArch64.Program :=
    .instr ⟨.W32, .UBFM (.low (.reg .X3) .W32) (.low (.reg .X0) .W32) 16 15⟩]
 
 open Std.ExtHashMap in
-theorem progA_run (R : SymbolResolver) [Kraken.WellFormedLayout progA] (s : MachineData)
-    (bs : List UInt8) (hl : bs.length = 8)
+theorem progA_run [PACFunction] (R : SymbolResolver) [Kraken.WellFormedLayout progA]
+    (s : MachineData) (bs : List UInt8) (hl : bs.length = 8)
     (hd : s.dmem = bs.At ((s.regs.getXReg .X2).toBitVec + 8#64)) :
     Step.Run R progA (fun st => st.pc = progA.toExecutable.addrOf 4 ∧
       st.data.regs.getXReg .X0 = 7 ∧
@@ -566,8 +573,9 @@ def progB : Kraken.AArch64.Program :=
      ⟨.low .SP .W64, .imm ⟨.int64 16, none⟩⟩⟩]
 
 open Std.ExtHashMap in
-theorem progB_run (R : SymbolResolver) [Kraken.WellFormedLayout progB] (s : MachineData)
-    (bs bs₂ : List UInt8) (hl : bs.length = 8) (hl₂ : bs₂.length = 8) (ha : SpAligned s)
+theorem progB_run [PACFunction] (R : SymbolResolver) [Kraken.WellFormedLayout progB]
+    (s : MachineData) (bs bs₂ : List UInt8) (hl : bs.length = 8) (hl₂ : bs₂.length = 8)
+    (ha : SpAligned s)
     (hd : s.dmem = (bs ++ bs₂).At (s.regs.SP.toBitVec + 16#64)) :
     Step.Run R progB (fun st => st.pc = progB.toExecutable.addrOf 2 ∧
       st.data.regs.getXReg .X3 = UInt64.ofBitVec (BitVec.ofInt 64 (Int.ofBytes bs)) ∧
@@ -599,8 +607,8 @@ def progC : Kraken.AArch64.Program :=
 open Std.ExtHashMap in
 /-- The branch lands on `L` (not the `brk`, which has no step), and the store writes `x3` at the
 old `x5` and `x4` after it, and advances `x5` by 16. -/
-theorem progC_run (R : SymbolResolver) [Kraken.WellFormedLayout progC] (s : MachineData)
-    (bs bs₂ : List UInt8) (hl : bs.length = 8) (hl₂ : bs₂.length = 8)
+theorem progC_run [PACFunction] (R : SymbolResolver) [Kraken.WellFormedLayout progC]
+    (s : MachineData) (bs bs₂ : List UInt8) (hl : bs.length = 8) (hl₂ : bs₂.length = 8)
     (hx : s.regs.getXReg .X0 ≠ 0)
     (hd : s.dmem = (bs ++ bs₂).At (s.regs.getXReg .X5).toBitVec) :
     Step.Run R progC (fun st => st.pc = progC.toExecutable.addrOf 4 ∧
@@ -677,8 +685,8 @@ def progD : Kraken.AArch64.Program :=
 
 open Std.ExtHashMap in
 /-- The word is read at the old `x2` and written at the old `x3`, and both advance by 4. -/
-theorem progD_run (R : SymbolResolver) [Kraken.WellFormedLayout progD] (s : MachineData)
-    (bs bs₂ : List UInt8) (hl : bs.length = 4) (hl₂ : bs₂.length = 4)
+theorem progD_run [PACFunction] (R : SymbolResolver) [Kraken.WellFormedLayout progD]
+    (s : MachineData) (bs bs₂ : List UInt8) (hl : bs.length = 4) (hl₂ : bs₂.length = 4)
     (hd : s.dmem =⋆ Eq (bs.At (s.regs.getXReg .X2).toBitVec) ⋆
       Eq (bs₂.At (s.regs.getXReg .X3).toBitVec) ⋆ emp) :
     Step.Run R progD (fun st => st.pc = progD.toExecutable.addrOf 2 ∧
@@ -723,8 +731,9 @@ open Std.ExtHashMap in
 (`DataImage.relTable_entry`), its fit from the relocation the word leaves
 (`Prel32Fits.of_wordFixup`, its range premise decided), and `x0` ends holding the sign-extended
 entry, `0x1000 - 0x2000`, negative. -/
-theorem progF_run (R : SymbolResolver) [Kraken.WellFormedLayout progF] (s : MachineData)
-    {Rm : Mem 64 → Prop} (hx0 : s.regs.getXReg .X0 = 2) (hx1 : s.regs.getXReg .X1 = 0x2000)
+theorem progF_run [PACFunction] (R : SymbolResolver) [Kraken.WellFormedLayout progF]
+    (s : MachineData) {Rm : Mem 64 → Prop} (hx0 : s.regs.getXReg .X0 = 2)
+    (hx1 : s.regs.getXReg .X1 = 0x2000)
     (h : s.dmem =⋆ DataImage tblA ((relTable ["a", "b", "c"]).map (.word 4 ·)) 0x2000 ⋆ Rm) :
     Step.Run R progF (fun st => st.pc = progF.toExecutable.addrOf 2 ∧
       st.data.regs.getXReg .X0 = 0xFFFF_FFFF_FFFF_F000)
@@ -801,10 +810,11 @@ theorem progE_addrOf_inj [l : Kraken.WellFormedLayout progE] {j k : Nat} (hj : j
     rcases (by omega : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3) with rfl | rfl | rfl | rfl <;> omega
 
 open Std.ExtHashMap VerifiedAsm in
-theorem progE_aligned [Kraken.WellFormedLayout progE] (s : MachineData) (ha : SpAligned s) :
+theorem progE_aligned [PACFunction] [Kraken.WellFormedLayout progE] (s : MachineData)
+    (ha : SpAligned s) :
     Eventually (fun st P => (st.pc = progE.toExecutable.addrOf 1 ∨
         st.pc = progE.toExecutable.addrOf 2) ∧
-      gstepUntil alignedMachine (fun _ => True) progE.toExecutable
+      gstepUntil (alignedMachine SymbolResolver.empty) (fun _ => True) progE.toExecutable
         (fun st => st.pc = progE.toExecutable.addrOf 3) st P)
       (fun st => (st.pc = progE.toExecutable.addrOf 3 ∧ st.data.regs.getXReg .X1 = 2) ∧
         st.data.regs.SP = s.regs.SP)
@@ -824,11 +834,11 @@ theorem progE_aligned [Kraken.WellFormedLayout progE] (s : MachineData) (ha : Sp
     rcases (by omega : i = 1 ∨ i = 2) with rfl | rfl <;> rfl
   have hstep (k : Nat) (i : Instr) (hk : progE[k]? = some (.instr i)) (s' : MachineData)
       (mid : MachineState → Prop) :
-      step1 e ⟨s', e.addrOf k⟩ mid =
-        (@Directive.interp e.labels (Executable.resolver e) (.instr i) s'
+      @step1 _ SymbolResolver.empty e ⟨s', e.addrOf k⟩ mid =
+        (@Directive.interp e.labels _ SymbolResolver.empty (.instr i) s'
           (Step.range progE k) (fun s'' => .done ⟨s'', e.addrOf (k + 1)⟩)
           (fun a s'' => .done ⟨s'', a⟩)).All mid := by
-    rw [← step1_withResolver_resolver]; exact Step.step1_at _ hk s' mid
+    exact Step.step1_at _ hk s' mid
   have hns (k : Nat) (hk : k < 3) : ¬ e.addrOf k = e.addrOf 3 := fun h => by
     have := progE_addrOf_inj (j := k) (k := 3) (by omega) (Nat.le_refl 3) h; omega
   have h : Eventually (fun st P => (st.pc = e.addrOf 1 ∨ st.pc = e.addrOf 2) ∧
@@ -842,6 +852,22 @@ theorem progE_aligned [Kraken.WellFormedLayout progE] (s : MachineData) (ha : Sp
     rintro _ rfl
     exact .done _ ⟨rfl, by simp [getXReg_setXReg_self]⟩
   exact gstepUntil_aligned _ hloc h ha
+
+/-- The lift takes a guarded run of `progE` linked against any resolver `R` (here a hypothesis),
+and gives one of `alignedMachine R`: the run's resolver is kept, not reset to the empty one. -/
+example [PACFunction] (R : SymbolResolver) [Kraken.WellFormedLayout progE]
+    (I : MachineState → Prop) (stop : MachineState → Prop) (post : MachineState → Prop)
+    (init : MachineState)
+    (hloc : ∀ st, I st → ∀ c ∈ progE.toExecutable.directivesAtAddress st.pc,
+      Directive.keepsSp c.directive = true)
+    (h : Eventually (fun st P => I st ∧ ¬ stop st ∧
+      VerifiedAsm.CallGuard machine (fun _ => True) progE.toExecutable st ∧ @step1 _ R progE.toExecutable st P)
+      post init)
+    (ha : SpAligned init.data) :
+    Eventually (fun st P => I st ∧
+      VerifiedAsm.gstepUntil (alignedMachine R) (fun _ => True) progE.toExecutable stop st P)
+      (fun st => post st ∧ st.data.regs.SP = init.data.regs.SP) init :=
+  gstepUntil_aligned I hloc h ha
 
 /-! ## The driver -/
 

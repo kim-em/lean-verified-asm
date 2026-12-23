@@ -86,11 +86,11 @@ def dynTargets (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout
 
 /-- **The guard's trace invariant at an own state**: own (`OwnSt`), the releases' checks
 (`RelJ`), and within the guard of the lowest touch from `lo`, or at a probe. -/
-def GuardOwn (X : Executable) (c : CheckedFrameConfig) (name : String) (parts : List FnPart)
-    (W : Code) [Layout W] (b : Nat) (F : BitVec 64) (lo : Nat) (log : List Nat)
-    (st : MachineState) : Prop :=
+def GuardOwn [PACFunction] (R : SymbolResolver) (X : Executable) (c : CheckedFrameConfig)
+    (name : String) (parts : List FnPart) (W : Code) [Layout W] (b : Nat) (F : BitVec 64)
+    (lo : Nat) (log : List Nat) (st : MachineState) : Prop :=
   OwnSt c parts W b F st ∧ RelJ c name parts W b st ∧
-    (CallerGuard (lowest lo log) (spN st.data) ∨ ProbeAt X st)
+    (CallerGuard (lowest lo log) (spN st.data) ∨ ProbeAt R X st)
 
 section Lemmas
 
@@ -146,9 +146,10 @@ end Lemmas
 
 /-- **The guard after a step that keeps `sp` or raises it**, from the guard or a probe (whose
 step touches `sp`). -/
-theorem guard_next {X : Executable} {lo : Nat} {log : List Nat} {st st' : MachineState}
-    {ns : List Node} (hg : CallerGuard (lowest lo log) (spN st.data) ∨ ProbeAt X st)
-    (hp : Path (effA X st) ns (.next st')) (hle : spN st.data ≤ spN st'.data) :
+theorem guard_next [PACFunction] {R : SymbolResolver} {X : Executable} {lo : Nat}
+    {log : List Nat} {st st' : MachineState} {ns : List Node}
+    (hg : CallerGuard (lowest lo log) (spN st.data) ∨ ProbeAt R X st)
+    (hp : Path (effA R X st) ns (.next st')) (hle : spN st.data ≤ spN st'.data) :
     CallerGuard (lowest lo (log ++ touched ns)) (spN st'.data) := by
   rw [lowest_append]
   rcases hg with hgd | hpr
@@ -173,13 +174,13 @@ rows (`BodyRows`), linked in `W` from `b`, with a guarantee whose invariant has
 call state has `sp` less than 1 KiB below the lowest address touched. Every step is read from
 the code (`Nexts.op_frame`, `path_frame`), a call from `BodyInvPD`'s callee and a `br` from its
 targets: no step proof of the body's. -/
-theorem guard_body {c : CheckedFrameConfig} {name : String} {parts : List FnPart} {W : Code}
-    [WellFormedLayout W] {b : Nat} {R : SymbolResolver} (hd : c.cfg.dynamic = true)
+theorem guard_body [PACFunction] {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
+    {W : Code} [WellFormedLayout W] {b : Nat} {R : SymbolResolver} (hd : c.cfg.dynamic = true)
     (hrows : BodyRows c name parts) (hcode : GuardCode c name parts)
     (hq : LinkedAt W b (fnProg c name parts)) {e : Nat} {ra : Int64} {t : MachineData}
     {VE : Int64 → Prop} {stop inv post : MachineState → Prop} {x : MachineState}
-    (hG : Guarantee machine (Executable.withResolver W.toExecutable R) stop inv post x)
-    (hinv : ∀ u, inv u → BodyInvPD c.cfg e ra t (Executable.withResolver W.toExecutable R)
+    (hG : Guarantee machine R W.toExecutable stop inv post x)
+    (hinv : ∀ u, inv u → BodyInvPD c.cfg e ra t R W.toExecutable
       (bodyCode c parts W b) (fun _ _ st => bodyCode c parts W b st.pc) VE
       (dynTargets c parts W b) u)
     (hexit : ∀ u, u.data.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec →
@@ -188,15 +189,15 @@ theorem guard_body {c : CheckedFrameConfig} {name : String} {parts : List FnPart
     (hx : OwnSt c parts W b (dynFp c.cfg t.regs.SP.toBitVec) x)
     (hxr : RelJ c name parts W b x) {lo : Nat} (hlo : CallerGuard lo (spN x.data))
     {log olog : List Nat} {st : MachineState}
-    (hr : ReachO machine (Executable.withResolver W.toExecutable R) stop
+    (hr : ReachO machine R W.toExecutable stop
       (OwnSt c parts W b (dynFp c.cfg t.regs.SP.toBitVec)) x log olog st) :
     (OwnSt c parts W b (dynFp c.cfg t.regs.SP.toBitVec) st ∨
-        CalleeRun (Executable.withResolver W.toExecutable R) st) ∧
+        CalleeRun R W.toExecutable st) ∧
       (OwnSt c parts W b (dynFp c.cfg t.regs.SP.toBitVec) st →
-        CallAt (Executable.withResolver W.toExecutable R) st →
+        CallAt W.toExecutable st →
         CallerGuard (lowest lo olog) (spN st.data)) := by
   have h := guard_trace hG (lo := lo) (OwnSt c parts W b (dynFp c.cfg t.regs.SP.toBitVec))
-    (GuardOwn (Executable.withResolver W.toExecutable R) c name parts W b
+    (GuardOwn R W.toExecutable c name parts W b
       (dynFp c.cfg t.regs.SP.toBitVec) lo)
     (fun ret C u => OwnSt c parts W b (dynFp c.cfg t.regs.SP.toBitVec) u → Returned ret C u)
     (fun _ _ h => h.1) (fun _ _ _ h ho => h ho)
@@ -224,7 +225,7 @@ theorem guard_body {c : CheckedFrameConfig} {name : String} {parts : List FnPart
           · exact hic
           · exact h.2.1
         rw [ite_eq_left_of_eq_true _ _ (eq_true hic)] at hok
-        have hca := callAt_of_instr (R := R) hW hic' u
+        have hca := callAt_of_instr hW hic' u
         have hgd : CallerGuard (lowest lo log) (spN u) := hg.resolve_right fun h => h.1 hca
         obtain ⟨-, hne, hgu⟩ := VerifiedAsm.step_next (M := machine) (hcall hca).2
           hp.resolvesTo
@@ -246,7 +247,7 @@ theorem guard_body {c : CheckedFrameConfig} {name : String} {parts : List FnPart
       rw [ite_eq_right_of_eq_false _ _ (eq_false hic)] at hok
       by_cases hb : isBrDir (.instr i) = true
       · -- a `br`: to a `dispatch` part's declared target, an own label
-        have hT := VerifiedAsm.step_next (M := machine) (hbr (brAt_of_instr (R := R) hW hb u)).2
+        have hT := VerifiedAsm.step_next (M := machine) (hbr (brAt_of_instr hW hb u)).2
           hp.resolvesTo
         obtain ⟨bb, hbb, -, l, hl, hlab⟩ := hT
         obtain ⟨⟨z, -, hzown, hz⟩, hnr⟩ := hcode.2.1 bb hbb l hl
@@ -323,17 +324,17 @@ and own positions of body rows (`BodyRows`). The guarantee is any whose invarian
 activation's own (`OwnSt`) or a callee's before its return, and at every own call state `sp` is
 less than 1 KiB below the lowest of the activation's own touches since the body's start
 (`ReachO`, from any `lo` within the guard there). -/
-theorem body_callerGuard {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
-    {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
+theorem body_callerGuard [PACFunction] {c : CheckedFrameConfig} {name : String}
+    {parts : List FnPart} {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
     (hd : c.cfg.dynamic = true) (hrows : BodyRows c name parts) (hcode : GuardCode c name parts)
     (hlink : LinkedAs (fnProg c name parts) fl) {Rs : SymbolResolver} {e : Nat} {ra : Int64}
     {t : MachineData} {VE : Int64 → Prop} {stop inv post : MachineState → Prop}
     {s : MachineData}
-    (hG : Guarantee machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+    (hG : Guarantee machine Rs (before ++ (fl ++ after)).toExecutable
       stop inv post ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length)⟩)
     (hinv : ∀ u, inv u → BodyInvPD c.cfg e ra t
-      (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+      Rs (before ++ (fl ++ after)).toExecutable
       (bodyCode c parts (before ++ (fl ++ after)) before.length)
       (fun _ _ st => bodyCode c parts (before ++ (fl ++ after)) before.length st.pc) VE
       (dynTargets c parts (before ++ (fl ++ after)) before.length) u)
@@ -342,15 +343,15 @@ theorem body_callerGuard {c : CheckedFrameConfig} {name : String} {parts : List 
         (before.length + (enter c).prog.length + j)) u → stop u)
     (hx29 : s.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec) {lo : Nat}
     (hlo : CallerGuard lo (spN s)) {log olog : List Nat} {st : MachineState}
-    (hr : ReachO machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) stop
+    (hr : ReachO machine Rs (before ++ (fl ++ after)).toExecutable stop
       (OwnSt c parts (before ++ (fl ++ after)) before.length (dynFp c.cfg t.regs.SP.toBitVec))
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length)⟩ log olog st) :
     (OwnSt c parts (before ++ (fl ++ after)) before.length (dynFp c.cfg t.regs.SP.toBitVec) st ∨
-        CalleeRun (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) st) ∧
+        CalleeRun Rs (before ++ (fl ++ after)).toExecutable st) ∧
       (OwnSt c parts (before ++ (fl ++ after)) before.length
           (dynFp c.cfg t.regs.SP.toBitVec) st →
-        CallAt (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) st →
+        CallAt (before ++ (fl ++ after)).toExecutable st →
         CallerGuard (lowest lo olog) (spN st.data)) :=
   guard_body hd hrows hcode (linkedAt_of hlink before after) hG hinv
     (fun u h29 hex => hexit u ⟨hex, h29⟩)
@@ -374,7 +375,7 @@ shape is checked at emission, `function_guard`), every state its body's run reac
 activation's own (`OwnSt`) or a callee's before its return, and at every own call state there
 is an address the activation itself touched (in the prologue, or at an own state of the body:
 `ReachO`, the callees' touches excluded) at most 1 KiB above `sp`. -/
-theorem fn_callerGuard {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
+theorem fn_callerGuard [PACFunction] {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))] {items : List Item}
     (hf : Frame.function c.cfg name parts = .ok items) (hd : c.cfg.dynamic = true)
     (hlink : LinkedAs (fnProg c name parts) fl) {Rs : SymbolResolver} {t : MachineData}
@@ -382,17 +383,17 @@ theorem fn_callerGuard {c : CheckedFrameConfig} {name : String} {parts : List Fn
     (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
     {e : Nat} {ra : Int64} {VE : Int64 → Prop}
     {stop inv post : MachineState → Prop} {s : MachineData} {logP : List Nat}
-    (hpro : ReachT machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+    (hpro : ReachT machine Rs (before ++ (fl ++ after)).toExecutable
       (fun st => st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length))
       ⟨t, (before ++ (fl ++ after)).toExecutable.addrOf before.length⟩ logP
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length)⟩)
-    (hG : Guarantee machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+    (hG : Guarantee machine Rs (before ++ (fl ++ after)).toExecutable
       stop inv post ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length)⟩)
     (hinv : ∀ u, inv u → BodyInvPD c.cfg e ra t
-      (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+      Rs (before ++ (fl ++ after)).toExecutable
       (bodyCode c parts (before ++ (fl ++ after)) before.length)
       (fun _ _ st => bodyCode c parts (before ++ (fl ++ after)) before.length st.pc) VE
       (dynTargets c parts (before ++ (fl ++ after)) before.length) u)
@@ -401,15 +402,15 @@ theorem fn_callerGuard {c : CheckedFrameConfig} {name : String} {parts : List Fn
         (before.length + (enter c).prog.length + j)) u → stop u)
     (hx29 : s.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec) {log olog : List Nat}
     {st : MachineState}
-    (hr : ReachO machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) stop
+    (hr : ReachO machine Rs (before ++ (fl ++ after)).toExecutable stop
       (OwnSt c parts (before ++ (fl ++ after)) before.length (dynFp c.cfg t.regs.SP.toBitVec))
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length)⟩ log olog st) :
     (OwnSt c parts (before ++ (fl ++ after)) before.length (dynFp c.cfg t.regs.SP.toBitVec) st ∨
-        CalleeRun (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) st) ∧
+        CalleeRun Rs (before ++ (fl ++ after)).toExecutable st) ∧
       (OwnSt c parts (before ++ (fl ++ after)) before.length
           (dynFp c.cfg t.regs.SP.toBitVec) st →
-        CallAt (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) st →
+        CallAt (before ++ (fl ++ after)).toExecutable st →
         ∃ a ∈ logP ++ olog, a ≤ spN st.data + probeMin) := by
   have hlen : (enter c (probeLabel name)).prog.length = (enter c).prog.length :=
     (geometry c.cfg).enterProg_length _ _
@@ -432,11 +433,11 @@ theorem fn_callerGuard {c : CheckedFrameConfig} {name : String} {parts : List Fn
 
 /-- **A call at an own position is in a frame with a record**: an exit is no call (`ExitOk`),
 and an own call has a record (`InstrOk`). -/
-theorem own_callAt_record {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
-    {W : Code} [WellFormedLayout W] {b : Nat} {R : SymbolResolver}
+theorem own_callAt_record {c : CheckedFrameConfig} {name : String}
+    {parts : List FnPart} {W : Code} [WellFormedLayout W] {b : Nat}
     (hcode : GuardCode c name parts) (hq : LinkedAt W b (fnProg c name parts))
     {st : MachineState} (hp : BodyPos c parts W b st.pc)
-    (hc : CallAt (Executable.withResolver W.toExecutable R) st) : c.cfg.record = true := by
+    (hc : CallAt W.toExecutable st) : c.cfg.record = true := by
   obtain ⟨x0, hx0, hpc⟩ := hp
   obtain ⟨u, pc⟩ := st
   simp only at hpc
@@ -479,13 +480,13 @@ from an own state (`OwnStS`), every state is the activation's own, at `B`, or a 
 its return. So every own call is at `sp = B`, derived from the run, not assumed. Every step is
 read from the code, a call from `BodyInvP`'s callee (which returns to the next own position at
 `B`, and stays out of the caller's own states, `StaysOut`) and a `br` from its targets. -/
-theorem guard_body_s {c : CheckedFrameConfig} {name : String} {parts : List FnPart} {W : Code}
-    [WellFormedLayout W] {b : Nat} {R : SymbolResolver} (hs : c.cfg.dynamic = false)
+theorem guard_body_s [PACFunction] {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
+    {W : Code} [WellFormedLayout W] {b : Nat} {R : SymbolResolver} (hs : c.cfg.dynamic = false)
     (hrows : BodyRows c name parts) (hcode : GuardCode c name parts)
     (hq : LinkedAt W b (fnProg c name parts)) {ra : Int64} {t : MachineData}
     {VE : Int64 → Prop} {stop inv post : MachineState → Prop} {x : MachineState}
-    (hG : Guarantee machine (Executable.withResolver W.toExecutable R) stop inv post x)
-    (hinv : ∀ u, inv u → BodyInvP c.cfg ra t (Executable.withResolver W.toExecutable R)
+    (hG : Guarantee machine R W.toExecutable stop inv post x)
+    (hinv : ∀ u, inv u → BodyInvP c.cfg ra t R W.toExecutable
       (bodyCode c parts W b) (OwnState (fnCode c parts W b) (cieCode c parts W b)) VE
       (dynTargets c parts W b) u)
     (hexit : ∀ u, u.data.regs.SP.toBitVec = (geometry c.cfg).bodySp t.regs.SP.toBitVec →
@@ -493,10 +494,10 @@ theorem guard_body_s {c : CheckedFrameConfig} {name : String} {parts : List FnPa
       stop u)
     (hx : OwnStS c parts W b ((geometry c.cfg).bodySp t.regs.SP.toBitVec) x)
     {log olog : List Nat} {st : MachineState}
-    (hr : ReachO machine (Executable.withResolver W.toExecutable R) stop
+    (hr : ReachO machine R W.toExecutable stop
       (OwnStS c parts W b ((geometry c.cfg).bodySp t.regs.SP.toBitVec)) x log olog st) :
     OwnStS c parts W b ((geometry c.cfg).bodySp t.regs.SP.toBitVec) st ∨
-      CalleeRun (Executable.withResolver W.toExecutable R) st := by
+      CalleeRun R W.toExecutable st := by
   have h := guard_trace hG (lo := 0)
     (OwnStS c parts W b ((geometry c.cfg).bodySp t.regs.SP.toBitVec))
     (fun _ => OwnStS c parts W b ((geometry c.cfg).bodySp t.regs.SP.toBitVec))
@@ -524,7 +525,7 @@ theorem guard_body_s {c : CheckedFrameConfig} {name : String} {parts : List FnPa
           · exact hic
           · exact h.2.1
         rw [ite_eq_left_of_eq_true _ _ (eq_true hic)] at hok
-        have hca := callAt_of_instr (R := R) hW hic' u
+        have hca := callAt_of_instr hW hic' u
         obtain ⟨-, hne, hgu⟩ := VerifiedAsm.step_next (M := machine) (hcall hca).2
           hp.resolvesTo
         obtain ⟨h30, -⟩ := path_call hW hic' hp
@@ -540,7 +541,7 @@ theorem guard_body_s {c : CheckedFrameConfig} {name : String} {parts : List FnPa
       rw [ite_eq_right_of_eq_false _ _ (eq_false hic)] at hok
       by_cases hb : isBrDir (.instr i) = true
       · -- a `br`: to a `dispatch` part's declared target, an own label
-        have hT := VerifiedAsm.step_next (M := machine) (hbr (brAt_of_instr (R := R) hW hb u)).2
+        have hT := VerifiedAsm.step_next (M := machine) (hbr (brAt_of_instr hW hb u)).2
           hp.resolvesTo
         obtain ⟨bb, hbb, -, l, hl, hlab⟩ := hT
         obtain ⟨⟨z, -, hzown, hz⟩, -⟩ := hcode.2.1 bb hbb l hl
@@ -582,7 +583,8 @@ own (`OwnStS`, at `B`) or a callee's before its return, and at every own call st
 address the prologue of this activation touched at most 1 KiB above `sp` (a frame whose body
 calls has a record, `own_callAt_record`, and its prologue's lowest touch is one of its own,
 `enter_touches`). No callee's touch is used. -/
-theorem fn_callerGuard_static {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
+theorem fn_callerGuard_static [PACFunction] {c : CheckedFrameConfig} {name : String}
+    {parts : List FnPart}
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))] {items : List Item}
     (hf : Frame.function c.cfg name parts = .ok items) (hs : c.cfg.dynamic = false)
     (hlink : LinkedAs (fnProg c name parts) fl) {Rs : SymbolResolver} {t : MachineData}
@@ -590,17 +592,17 @@ theorem fn_callerGuard_static {c : CheckedFrameConfig} {name : String} {parts : 
     (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
     {ra : Int64} {VE : Int64 → Prop}
     {stop inv post : MachineState → Prop} {s : MachineData} {logP : List Nat}
-    (hpro : ReachT machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+    (hpro : ReachT machine Rs (before ++ (fl ++ after)).toExecutable
       (fun st => st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length))
       ⟨t, (before ++ (fl ++ after)).toExecutable.addrOf before.length⟩ logP
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length)⟩)
-    (hG : Guarantee machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+    (hG : Guarantee machine Rs (before ++ (fl ++ after)).toExecutable
       stop inv post ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length)⟩)
     (hinv : ∀ u, inv u → BodyInvP c.cfg ra t
-      (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+      Rs (before ++ (fl ++ after)).toExecutable
       (bodyCode c parts (before ++ (fl ++ after)) before.length)
       (OwnState (fnCode c parts (before ++ (fl ++ after)) before.length)
         (cieCode c parts (before ++ (fl ++ after)) before.length)) VE
@@ -609,17 +611,17 @@ theorem fn_callerGuard_static {c : CheckedFrameConfig} {name : String} {parts : 
         (before.length + (enter c).prog.length + j)) ∧
       u.data.regs.SP.toBitVec = (geometry c.cfg).bodySp t.regs.SP.toBitVec) → stop u)
     {log olog : List Nat} {st : MachineState}
-    (hr : ReachO machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) stop
+    (hr : ReachO machine Rs (before ++ (fl ++ after)).toExecutable stop
       (OwnStS c parts (before ++ (fl ++ after)) before.length
         ((geometry c.cfg).bodySp t.regs.SP.toBitVec))
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length)⟩ log olog st) :
     (OwnStS c parts (before ++ (fl ++ after)) before.length
           ((geometry c.cfg).bodySp t.regs.SP.toBitVec) st ∨
-        CalleeRun (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) st) ∧
+        CalleeRun Rs (before ++ (fl ++ after)).toExecutable st) ∧
       (OwnStS c parts (before ++ (fl ++ after)) before.length
           ((geometry c.cfg).bodySp t.regs.SP.toBitVec) st →
-        CallAt (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) st →
+        CallAt (before ++ (fl ++ after)).toExecutable st →
         ∃ a ∈ logP, a ≤ spN st.data + probeMin) := by
   have hlen : (enter c (probeLabel name)).prog.length = (enter c).prog.length :=
     (geometry c.cfg).enterProg_length _ _
@@ -648,13 +650,13 @@ frame with a stack protector (`fnProgSP`: the prologue, then the canary store), 
 check's failure call `bl __stack_chk_fail`, whose state `function_correct_sp`'s overwritten
 outcome gives with `CanaryExit` (`sp` the body's `B`), there is an address the prologue of this
 activation touched at most 1 KiB above `sp`. -/
-theorem fnSP_failGuard {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
+theorem fnSP_failGuard [PACFunction] {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
     (hp : c.cfg.stackProtector = true) (hlink : LinkedAs (fnProgSP c name parts) fl)
     {Rs : SymbolResolver} {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
     {s : MachineData} {logP : List Nat}
-    (hpro : ReachT machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+    (hpro : ReachT machine Rs (before ++ (fl ++ after)).toExecutable
       (fun st => st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length))
       ⟨t, (before ++ (fl ++ after)).toExecutable.addrOf before.length⟩ logP

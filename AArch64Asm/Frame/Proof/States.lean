@@ -326,7 +326,8 @@ theorem steps_start (lbl : Kraken.Label) (l : List Step) :
 
 section
 
-variable {γ ω : Type} {R : SymbolResolver} {W : Code} [Kraken.WellFormedLayout W] {i : Nat}
+variable [PACFunction] {γ ω : Type} {R : SymbolResolver} {W : Code} [Kraken.WellFormedLayout W]
+  {i : Nat}
   {Inv : γ → MachineData → Prop} {ap : ω → γ → γ}
 
 /-- **A segment, then more segments**: a chain over a segment `(p, n)`, then one over the

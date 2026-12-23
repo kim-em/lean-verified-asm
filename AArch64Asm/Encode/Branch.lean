@@ -52,15 +52,12 @@ def adr (rd : Nat) (t : ConstExpr) : Except EncodeError (Fragment RelocKind) := 
 /-- `ADRP`: `1 immlo 10000 immhi Rd`. A literal target is a page displacement (a multiple of
 4096 in `[-2^32, 2^32)`: Kraken's `(pc + k) & ~0xfff` is the hardware's
 `(pc & ~0xfff) + k` only then); `sym + k` and `:pg_hi21:(sym + k)` are `ADR_PREL_PG_HI21`, and
-a modifier's page of a bare symbol is its kind (`RelocKind.modPage`): `:got:s`
-(`pg_hi21 (sym got s)`) is `ADR_GOT_PAGE`, `:gottprel:s` `TLSIE_ADR_GOTTPREL_PAGE21` and
-`:tlsdesc:s` `TLSDESC_ADR_PAGE21`, each with addend 0. -/
+a GOT entry's page (`got_entry e s`) is its kind (`RelocKind.gotPage`): `:got:s` is
+`ADR_GOT_PAGE`, `:gottprel:s` `TLSIE_ADR_GOTTPREL_PAGE21` and `:tlsdesc:s`
+`TLSDESC_ADR_PAGE21`, each with addend 0. -/
 def adrp (rd : Nat) (t : ConstExpr) : Except EncodeError (Fragment RelocKind) := do
   let base := 0x90000000 ||| rd
-  if let .pg_hi21 (.sym m s) := t then
-    match RelocKind.modPage m with
-    | some k => return wordFix base k s 0
-    | none => throw (.unsupportedExpr (.sym m s))
+  if let .got_entry e s := t then return wordFix base (RelocKind.gotPage e) s 0
   let t' := match t with | .pg_hi21 e => e | e => e
   match t with
   | .pg_hi21 (.int64 _) => throw (.unsupportedExpr t)
@@ -79,10 +76,5 @@ def testBranch (mn : String) (w : RegWidth) (op : Nat) (rt bit : Nat) (t : Const
   inRange s!"{mn} bit" bit 0 (if w = .W64 then 63 else 31)
   branchRel mn ((bit / 32) <<< 31 ||| 0x36000000 ||| op <<< 24 ||| (bit % 32) <<< 19 ||| rt) .tstbr14 5
     14 t
-
-/-- A 16-bit immediate (`brk`, `udf`). -/
-def imm16 (mn : String) (v : Nat) : Except EncodeError Nat := do
-  inRange s!"{mn} immediate" v 0 65535
-  return v
 
 end AArch64Asm.Encode

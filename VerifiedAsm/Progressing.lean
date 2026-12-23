@@ -89,7 +89,7 @@ abbrev atEnd (p : M.Prog) (l : WellFormedLayout p) (st : Kraken.MachineState M.D
 /-- A program's own executable stutters at its end. -/
 theorem eff_atEnd (R : Resolver M) (p : M.Prog) [l : WellFormedLayout p]
     {st : Kraken.MachineState M.Data} (h : atEnd p l st) :
-    eff (withResolver p.toExecutable R) st = .done st :=
+    eff R p.toExecutable st = .done st :=
   eff_outside R (h ▸ end_not_containsAddr p)
 
 /-- The end of the left part of `a ++ b` is the start of the right part. -/
@@ -117,12 +117,12 @@ theorem addrIn_right_end {Instr Const : Type} (a b : Kraken.Program Instr Const)
 from its end, where it stutters (L2), so the derivation is one guarded by the end. -/
 theorem Always.guardEnd (R : Resolver M) (p : M.Prog) [l : WellFormedLayout p]
     {I Q : Kraken.MachineState M.Data → Prop} {x : Kraken.MachineState M.Data}
-    (h : Always I (M.step (withResolver p.toExecutable R)) (fun st => atEnd p l st ∧ Q st) x) :
-    Always I (fun st P => ¬ atEnd p l st ∧ M.step (withResolver p.toExecutable R) st P)
+    (h : Always I (stepWith R p.toExecutable) (fun st => atEnd p l st ∧ Q st) x) :
+    Always I (fun st P => ¬ atEnd p l st ∧ stepWith R p.toExecutable st P)
       (fun st => atEnd p l st ∧ Q st) x :=
   Eventually.mono_trans (fun _ _ ⟨hn, hi, hs⟩ => ⟨hi, hn, hs⟩)
     (Eventually.guard (stop := atEnd p l) (fun st P hst ⟨_, hs⟩ => by
-      have := (EffectMachine.step_eq _ st P).mp hs
+      have := (EffectMachine.step_eq _ _ st P).mp hs
       rwa [eff_atEnd R p hst] at this) h)
 
 /-- The left part of `a ++ b` embeds in it, when it is label-closed. -/
@@ -145,7 +145,7 @@ def ProgressingAt (R : Resolver M) (W : M.Prog) [WellFormedLayout W] (i : Nat)
     (pre : M.Data → Prop) (inv : M.Data → Kraken.MachineState M.Data → Prop)
     (stop : Kraken.MachineState M.Data → Prop)
     (post : M.Data → Kraken.MachineState M.Data → Prop) : Prop :=
-  ∀ s₀, pre s₀ → Guarantee M (withResolver W.toExecutable R) stop (inv s₀) (post s₀)
+  ∀ s₀, pre s₀ → Guarantee M R W.toExecutable stop (inv s₀) (post s₀)
     ⟨s₀, W.toExecutable.addrOf i⟩
 
 namespace ProgressingAt
@@ -157,7 +157,7 @@ variable {R : Resolver M} {W : M.Prog} [WellFormedLayout W] {i : Nat} {P : M.Dat
 /-- From a guarded total derivation of the unit. -/
 theorem ofAlways
     (h : ∀ s₀, P s₀ → Always (I s₀)
-      (fun st Q' => ¬ S st ∧ M.step (withResolver W.toExecutable R) st Q')
+      (fun st Q' => ¬ S st ∧ stepWith R W.toExecutable st Q')
       (fun st => S st ∧ Q s₀ st) ⟨s₀, W.toExecutable.addrOf i⟩) :
     ProgressingAt M R W i P I S Q :=
   fun s₀ hs => Guarantee.ofAlways (fun _ _ h => h) (h s₀ hs)
@@ -165,7 +165,7 @@ theorem ofAlways
 /-- From a guarded budgeted derivation of the unit, for every initial budget. -/
 theorem ofBudget
     (h : ∀ s₀ n, P s₀ → Always (fun y : Kraken.MachineState M.Data × Nat => I s₀ y.1)
-      (fun y Q' => ¬ S y.1 ∧ budget M (withResolver W.toExecutable R) y Q')
+      (fun y Q' => ¬ S y.1 ∧ budget M R W.toExecutable y Q')
       (fun y => S y.1 ∧ Q s₀ y.1) (⟨s₀, W.toExecutable.addrOf i⟩, n)) :
     ProgressingAt M R W i P I S Q :=
   fun s₀ hs => Guarantee.ofBudget fun n => h s₀ n hs
@@ -216,28 +216,28 @@ structure Progressing (M : Machine) [ResolverMachine M] [EffectMachine M] (G : T
 
 namespace Progressing
 
-/-- The fragment's own executable, at layout `l`, linked against `R`. -/
-abbrev exe (a : Progressing M G) (l : WellFormedLayout a.prog) (R : Resolver M) :
+/-- The fragment's own executable, at layout `l`. -/
+abbrev exe (a : Progressing M G) (l : WellFormedLayout a.prog) :
     Kraken.Executable M.A.Instr M.A.Const :=
-  withResolver (@Kraken.Program.toExecutable _ _ a.prog l.toLayout) R
+  @Kraken.Program.toExecutable _ _ a.prog l.toLayout
 
 /-- **Safety**, with no premise. -/
 theorem safe (a : Progressing M G) {R : Resolver M} (hreq : a.req R) (l : WellFormedLayout a.prog)
     (g : G) {s₀ : M.Data} (hs : a.pre l g s₀) :
-    Safe M (a.exe l R) (a.stop l g) (a.inv l g s₀)
+    Safe M R (a.exe l) (a.stop l g) (a.inv l g s₀)
       (fun st => a.post l g s₀ st ∧ M.Agree a.clobbers s₀ st.data) ⟨s₀, addrIn a.prog l 0⟩ :=
   (a.spec R hreq l g s₀ hs).safe
 
 /-- **Liveness**, under the rely `FinFail`. -/
 theorem live (a : Progressing M G) {R : Resolver M} (hreq : a.req R) (l : WellFormedLayout a.prog)
     (g : G) {s₀ : M.Data} (hs : a.pre l g s₀) :
-    Live M (a.exe l R) (a.stop l g) ⟨s₀, addrIn a.prog l 0⟩ :=
+    Live M R (a.exe l) (a.stop l g) ⟨s₀, addrIn a.prog l 0⟩ :=
   (a.spec R hreq l g s₀ hs).live
 
 /-- **Confinement**: before its first stop, the run stays in the fragment's code. -/
 theorem confined (a : Progressing M G) {R : Resolver M} (hreq : a.req R)
     (l : WellFormedLayout a.prog) (g : G) {s₀ : M.Data} (hs : a.pre l g s₀) :
-    Confined M (a.exe l R) (a.stop l g) (@Kraken.Program.ContainsAddr _ _ a.prog l.toLayout)
+    Confined M R (a.exe l) (a.stop l g) (@Kraken.Program.ContainsAddr _ _ a.prog l.toLayout)
       ⟨s₀, addrIn a.prog l 0⟩ :=
   letI := l.toLayout
   (a.spec R hreq l g s₀ hs).confined
@@ -256,7 +256,7 @@ def ofBudget (f : Fragment M.A M.Clob)
       pre l g s₀ →
       Always (fun y : Kraken.MachineState M.Data × Nat => inv l g s₀ y.1)
         (fun y P => ¬ stop l g y.1 ∧
-          budget M (withResolver (@Kraken.Program.toExecutable _ _ f.prog l.toLayout) R) y P)
+          budget M R (@Kraken.Program.toExecutable _ _ f.prog l.toLayout) y P)
         (fun y => stop l g y.1 ∧ post l g s₀ y.1 ∧ M.Agree f.clobbers s₀ y.1.data)
         (⟨s₀, addrIn f.prog l 0⟩, n)) :
     Progressing M G where
@@ -325,6 +325,8 @@ def seq (a b : Progressing M G)
     Progressing M G where
   prog := a.prog ++ b.prog
   cfi := (a.toFragment ++ b.toFragment).cfi
+  tlsdescCalls := (a.toFragment ++ b.toFragment).tlsdescCalls
+  tlsdescCalls_lt := (a.toFragment ++ b.toFragment).tlsdescCalls_lt
   clobbers := a.clobbers ∪ b.clobbers
   pre l g := a.pre (layoutLeft l) g
   inv l g := seqInv a b l g
@@ -335,7 +337,7 @@ def seq (a b : Progressing M G)
   spec R hreq l g s₀ hs := by
     have hsl := Sub.left a.prog b.prog (l := l)
     -- `a`, in the combined program, with its confinement in the invariant.
-    have ha' : Guarantee M (withResolver (a.prog ++ b.prog).toExecutable R) (a.stop (layoutLeft l) g)
+    have ha' : Guarantee M R (a.prog ++ b.prog).toExecutable (a.stop (layoutLeft l) g)
         (fun st => a.inv (layoutLeft l) g s₀ st ∧ (¬ a.stop (layoutLeft l) g st →
           @Kraken.Program.ContainsAddr _ _ a.prog (layoutLeft l).toLayout st.pc))
         (fun st => a.post (layoutLeft l) g s₀ st ∧ M.Agree a.clobbers s₀ st.data)
@@ -405,6 +407,8 @@ def weaken (a : Progressing M G) (pre : WellFormedLayout a.prog → G → M.Data
     (hc : M.Sub a.clobbers c) : Progressing M G where
   prog := a.prog
   cfi := a.cfi
+  tlsdescCalls := a.tlsdescCalls
+  tlsdescCalls_lt := a.tlsdescCalls_lt
   clobbers := c
   pre := pre
   inv := inv
@@ -439,15 +443,10 @@ def Verified.toProgressing (v : Verified M G) (hrf : ResolverFree M v.prog) : Pr
   spec R _ l g := by
     letI := l
     refine ProgressingAt.ofAlways fun s₀ hs => ?_
-    have hstep : M.step (withResolver v.prog.toExecutable R) = M.step v.prog.toExecutable := by
-      funext st P
-      apply propext
-      rw [EffectMachine.step_eq, EffectMachine.step_eq,
-        EffectMachine.eff_withResolver_of_free R v.prog hrf]
     have h := v.spec l g s₀ hs
-    rw [← hstep] at h
+    rw [← stepWith_of_free R v.prog hrf] at h
     have hg := Eventually.guard (stop := atEnd v.prog l) (fun st P hst hs => by
-        have := (EffectMachine.step_eq _ st P).mp hs
+        have := (EffectMachine.step_eq _ _ st P).mp hs
         rwa [eff_atEnd R v.prog hst] at this) h
     have h0 : (⟨s₀, l.start⟩ : Kraken.MachineState M.Data) =
         ⟨s₀, v.prog.toExecutable.addrOf 0⟩ := by
@@ -466,7 +465,7 @@ def FirstStop (a : Linked M G)
       Kraken.MachineState M.Data → Prop) : Prop :=
   ∀ R, a.req R → ∀ (W : M.Prog) [WellFormedLayout W] (i : Nat) (lv : WellFormedLayout a.prog),
     @Sub _ _ a.prog lv.toLayout W _ i → ∀ A g, Resolves W a.externs A → ∀ s, a.pre lv A g s →
-      Eventually (fun st P => ¬ stop lv A g st ∧ M.step (withResolver W.toExecutable R) st P)
+      Eventually (fun st P => ¬ stop lv A g st ∧ stepWith R W.toExecutable st P)
         (fun st => a.post lv A g s st ∧ M.Agree a.clobbers s st.data) ⟨s, W.toExecutable.addrOf i⟩
 
 /-- A guarded run of `p`'s own executable is one of a unit it embeds in: steps at `p`'s
@@ -474,8 +473,8 @@ addresses have the same effects, and steps elsewhere stutter and are erased. -/
 theorem guarded_lift {p W : M.Prog} [Layout p] [Layout W] (hemb : Embeds M p W)
     (R : Resolver M) {stop Q : Kraken.MachineState M.Data → Prop}
     {x : Kraken.MachineState M.Data}
-    (h : Eventually (fun st P => ¬ stop st ∧ M.step (withResolver p.toExecutable R) st P) Q x) :
-    Eventually (fun st P => ¬ stop st ∧ M.step (withResolver W.toExecutable R) st P) Q x := by
+    (h : Eventually (fun st P => ¬ stop st ∧ stepWith R p.toExecutable st P) Q x) :
+    Eventually (fun st P => ¬ stop st ∧ stepWith R W.toExecutable st P) Q x := by
   induction h with
   | done s hq => exact .done s hq
   | step s mid hs _ ih =>
@@ -483,7 +482,7 @@ theorem guarded_lift {p W : M.Prog} [Layout p] [Layout W] (hemb : Embeds M p W)
     · refine .step s mid ⟨hs.1, ?_⟩ ih
       rw [EffectMachine.step_eq, hemb R s hpc, ← EffectMachine.step_eq]
       exact hs.2
-    · have := (EffectMachine.step_eq _ s mid).mp hs.2
+    · have := (EffectMachine.step_eq _ _ s mid).mp hs.2
       rw [eff_outside R hpc] at this
       exact ih s this
 
@@ -498,7 +497,7 @@ theorem firstStop_of_closed (a : Linked M G) (hcl : M.Closed a.prog) (hext : a.e
   have hres : Resolves a.prog a.externs A := by rw [hext]; intro _ h; cases h
   have h := a.spec R hreq a.prog 0 lv (Sub.refl a.prog) A g hres s hs
   have hg := Eventually.guard (stop := atEnd a.prog lv) (fun st P hst hs => by
-      have := (EffectMachine.step_eq _ st P).mp hs
+      have := (EffectMachine.step_eq _ _ st P).mp hs
       rwa [eff_atEnd R a.prog hst] at this) h
   have h0 := hsub.addr 0 (Nat.zero_le _)
   rw [Nat.add_zero] at h0

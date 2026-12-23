@@ -25,7 +25,7 @@ resolution writes. Kraken's trees ask for permission before a decision and befor
   back (its path has no `exclusive_pass`) performs its write, and a store of unchanged bytes is
   still a write. The rule is applied to completed single-instruction paths only, where the
   instruction-level lemmas check it case by case (`AArch64Asm.Atomic.RawStep`).
-* `ReachW M e stop x log st`: `Reach` with the performed writes so far; `ReachW.induct` is
+* `ReachW M R e stop x log st`: `Reach` with the performed writes so far; `ReachW.induct` is
   Floyd induction over it, `ReachW.reach` and `Reach.reachW` relate it to `Reach`.
 
 Nothing here is a machine: the spans are Kraken's (`Std.Rco AddressBound`).
@@ -233,6 +233,40 @@ theorem performedFrom_sub_required (failed : Bool) (ns : List Node) :
 theorem performed_sub_required (ns : List Node) : ∀ sp ∈ performed ns, sp ∈ required ns :=
   performedFrom_sub_required false ns
 
+/-- After an `exclusive_pass false`, nothing is performed. -/
+theorem performedFrom_true : ∀ ns : List Node, performedFrom true ns = []
+  | [] => rfl
+  | n :: ns => by
+    cases n with
+    | pass b => cases b <;> simpa [performedFrom] using performedFrom_true ns
+    | write sp => simpa [performedFrom] using performedFrom_true ns
+    | choice => simpa [performedFrom] using performedFrom_true ns
+    | read _ => simpa [performedFrom] using performedFrom_true ns
+    | exec => simpa [performedFrom] using performedFrom_true ns
+
+/-- **A path through an `exclusive_pass false` performs nothing**: a write requirement before it
+has a branch after it, and none after it is a write. -/
+theorem performed_of_pass_false {ns : List Node} (h : Node.pass false ∈ ns) :
+    performed ns = [] := by
+  suffices ∀ failed, performedFrom failed ns = [] from this false
+  induction ns with
+  | nil => cases h
+  | cons n ns ih =>
+    intro failed
+    rcases List.mem_cons.mp h with rfl | h'
+    · exact performedFrom_true ns
+    have hl : ∀ sp, lastWrite sp ns = false := fun sp => by
+      simp only [lastWrite, List.all_eq_false]
+      exact ⟨_, h', by simp [Node.isBranch]⟩
+    have ih' := ih h'
+    clear h ih
+    cases n with
+    | pass b => cases b <;> simp [performedFrom, ih']
+    | write sp => simp [performedFrom, hl, ih']
+    | choice => simpa [performedFrom] using ih' failed
+    | read _ => simpa [performedFrom] using ih' failed
+    | exec => simpa [performedFrom] using ih' failed
+
 /-- A list with no write requirement performs nothing. -/
 theorem performed_eq_nil_of_required {ns : List Node} (h : required ns = []) :
     performed ns = [] := by
@@ -244,31 +278,31 @@ theorem performed_eq_nil_of_required {ns : List Node} (h : required ns = []) :
 
 end Writes
 
-open Writes
+open Writes ResolverMachine
 
 variable {M : Machine} [ResolverMachine M] [EffectMachine M]
 
 variable (M) in
 /-- **A logged raw prefix**: `Reach`, with the writes performed so far, in order. -/
-inductive ReachW (e : Kraken.Executable M.A.Instr M.A.Const)
+inductive ReachW (R : Resolver M) (e : Kraken.Executable M.A.Instr M.A.Const)
     (stop : Kraken.MachineState M.Data → Prop) (x : Kraken.MachineState M.Data) :
     List Span → Kraken.MachineState M.Data → Prop
-  | refl : ReachW e stop x [] x
+  | refl : ReachW R e stop x [] x
   | step {log : List Span} {st st' : Kraken.MachineState M.Data} {ns : List Node} :
-      ReachW e stop x log st → ¬ stop st →
-      Path (eff e st) ns (.next st') → ReachW e stop x (log ++ performed ns) st'
+      ReachW R e stop x log st → ¬ stop st →
+      Path (eff R e st) ns (.next st') → ReachW R e stop x (log ++ performed ns) st'
 
-theorem ReachW.reach {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem ReachW.reach {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {stop : Kraken.MachineState M.Data → Prop} {x st : Kraken.MachineState M.Data}
-    {log : List Span} (h : ReachW M e stop x log st) : ∃ tr, Reach M e stop x tr st := by
+    {log : List Span} (h : ReachW M R e stop x log st) : ∃ tr, Reach M R e stop x tr st := by
   induction h with
   | refl => exact ⟨[], .refl⟩
   | step _ hns hp ih => obtain ⟨tr, h⟩ := ih; exact ⟨_, h.step hns hp.resolvesTo⟩
 
-theorem Reach.reachW {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem Reach.reachW {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {stop : Kraken.MachineState M.Data → Prop} {x st : Kraken.MachineState M.Data}
-    {tr : List (Kraken.MachineState M.Data × List Bool)} (h : Reach M e stop x tr st) :
-    ∃ log, ReachW M e stop x log st := by
+    {tr : List (Kraken.MachineState M.Data × List Bool)} (h : Reach M R e stop x tr st) :
+    ∃ log, ReachW M R e stop x log st := by
   induction h with
   | refl => exact ⟨[], .refl⟩
   | step _ hns hr ih =>
@@ -277,32 +311,46 @@ theorem Reach.reachW {e : Kraken.Executable M.A.Instr M.A.Const}
     exact ⟨_, h.step hns hp⟩
 
 /-- **Floyd induction** over logged prefixes. -/
-theorem ReachW.induct {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem ReachW.induct {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {stop : Kraken.MachineState M.Data → Prop} {x : Kraken.MachineState M.Data}
     {I : List Span → Kraken.MachineState M.Data → Prop} (h0 : I [] x)
-    (hs : ∀ log st ns st', I log st → ¬ stop st → Path (eff e st) ns (.next st') →
+    (hs : ∀ log st ns st', I log st → ¬ stop st → Path (eff R e st) ns (.next st') →
       I (log ++ performed ns) st') :
-    ∀ {log st}, ReachW M e stop x log st → I log st := by
+    ∀ {log st}, ReachW M R e stop x log st → I log st := by
   intro log st h
   induction h with
   | refl => exact h0
   | step _ hns hp ih => exact hs _ _ _ _ ih hns hp
 
 /-- Logged prefixes compose. -/
-theorem ReachW.trans {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem ReachW.trans {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {stop : Kraken.MachineState M.Data → Prop} {x y st : Kraken.MachineState M.Data}
-    {log log' : List Span} (h₁ : ReachW M e stop x log y) (h₂ : ReachW M e stop y log' st) :
-    ReachW M e stop x (log ++ log') st := by
+    {log log' : List Span} (h₁ : ReachW M R e stop x log y) (h₂ : ReachW M R e stop y log' st) :
+    ReachW M R e stop x (log ++ log') st := by
   induction h₂ with
   | refl => simpa using h₁
   | step _ hns hp ih => simpa [List.append_assoc] using ih.step hns hp
 
 /-- A logged prefix from a stop is empty. -/
-theorem ReachW.of_stop {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem ReachW.of_stop {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {stop : Kraken.MachineState M.Data → Prop} {x st : Kraken.MachineState M.Data}
-    {log : List Span} (hx : stop x) (h : ReachW M e stop x log st) : log = [] ∧ st = x := by
+    {log : List Span} (hx : stop x) (h : ReachW M R e stop x log st) : log = [] ∧ st = x := by
   induction h with
   | refl => exact ⟨rfl, rfl⟩
   | step _ hns _ ih => exact absurd (ih.2 ▸ hx) hns
+
+/-- **A logged prefix at its first step**: empty, or a first step from `x`, not a stop, then a
+logged prefix from its successor. -/
+theorem ReachW.first {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
+    {stop : Kraken.MachineState M.Data → Prop} {x st : Kraken.MachineState M.Data}
+    {log : List Span} (h : ReachW M R e stop x log st) :
+    (log = [] ∧ st = x) ∨ ∃ ns x₁ log', ¬ stop x ∧ Path (eff R e x) ns (.next x₁) ∧
+      ReachW M R e stop x₁ log' st ∧ log = performed ns ++ log' := by
+  induction h with
+  | refl => exact .inl ⟨rfl, rfl⟩
+  | step h₀ hns hp ih =>
+    rcases ih with ⟨rfl, rfl⟩ | ⟨ns₀, x₁, log₀, hx, hp₀, hr, rfl⟩
+    · exact .inr ⟨_, _, [], hns, hp, .refl, by simp⟩
+    · exact .inr ⟨ns₀, x₁, _, hx, hp₀, hr.step hns hp, by simp⟩
 
 end VerifiedAsm

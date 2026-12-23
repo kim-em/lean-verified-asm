@@ -60,7 +60,7 @@ there). Besides what `FnPart.ok` checks, the body must not overwrite the frame r
 saved registers' slots (`Geometry.recordFromE`, `saveSlots`), which the row says hold the
 caller's values and the epilogue reloads; and every call must enter a valid callee, at a
 function's entry: for a direct `bl` to a name defined outside the function, and for every `blr`
-and TLS descriptor call (`BLR_tlsdesc`), whose target is a register. These are semantic
+(a TLS descriptor call's included), whose target is a register. These are semantic
 obligations of the body, stated in milestone 17, step 17.5's contracts. (`FnPart.ok` refuses a
 `bl` to a label of this function other than its entry, and one whose target is not exactly a
 label.) -/
@@ -108,9 +108,10 @@ def brTargets : List FnPart → List Kraken.Label
 /-- Why a dynamic-area part `what` with label prefix `lbl` (`none` for a `mark`, which has no
 label) and fragment `f` breaks the body's obligations, given what its builder makes of the
 part's arguments for the frame (`built`): the builder refuses them, or its fragment's code or
-clobbers differ from `f`'s, or `f` has CFI; the prefix is not a `.L` local label or starts with
-one of the frame code's reserved prefixes; or one of `f`'s labels is the function's entry, or is
-defined more than once in the body's dynamic-area parts or at all in its code parts. -/
+clobbers differ from `f`'s, or `f` has CFI or a TLS-descriptor call marker; the prefix is not a
+`.L` local label or starts with one of the frame code's reserved prefixes; or one of `f`'s labels
+is the function's entry, or is defined more than once in the body's dynamic-area parts or at all
+in its code parts. -/
 def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except String Fragment)
     (f : Fragment) : Option String :=
   match built with
@@ -121,6 +122,8 @@ def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except 
       some s!"{what}: the clobbers are not what the builder makes for the frame"
     else if let (_, d) :: _ := f.cfi then
       some s!"{what}: a CFI directive in a dynamic-area part: {VerifiedAsm.Print.cfi d}"
+    else if let (_, s) :: _ := f.tlsdescCalls then
+      some s!"{what}: a TLS-descriptor call marker of {s} in a dynamic-area part"
     else if let some l := lbl.filter fun l => !Names.isLocalLabel l then
       some s!"{what}: the label prefix {l} is not a .L local label"
     else if let some l := lbl.filter fun l => isProbeName l || isOkName l then
@@ -133,26 +136,41 @@ def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except 
       some s!"{what}: its label {l} is defined more than once in the body"
     else none
 
-/-- The first problem of a part, if any: a directive's (`directiveProblem`), or CFI. A code part
-carries no CFI directive: the frame code's rows are the whole function's, so the row at every
-`earlyReturn` and at the final epilogue is the body's row `Geometry` predicts, which the
-generated epilogue starts from. (Body CFI that changed the row, such as
-`.cfi_def_cfa_register 29` after copying `sp` to `x29` in a frame without a frame pointer, would
-leave the epilogue's rules wrong: its reload of `x29` would then move the CFA.) A dynamic-area
-part has the problems of `dynProblem`. -/
+/-- The first problem of a fragment's CFI and TLS-descriptor call markers, if any. A code part
+carries no CFI directive (see `problem?`). A marker must mark the descriptor call `blr x1`, as
+`Emit.descriptorSeq` places it: `as` attaches `R_AARCH64_TLSDESC_CALL` to the instruction after
+`.tlsdesccall`. It marks one of the part's own directives (`Fragment.tlsdescCalls_lt`), and `++`
+keeps it on that directive (`Fragment.marks_append`). A part with markers has its directives
+indexed once, so the check is linear in its size; one without is not indexed at all. -/
+def markProblem (f : Fragment) : Option String :=
+  if let (_, d) :: _ := f.cfi then
+    some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
+  else if f.tlsdescCalls.isEmpty then none
+  else
+    -- Only a marked part's directives are indexed.
+    let p := f.prog.toArray
+    match h : f.tlsdescCalls.find? (fun (k, _) => p[k]? != some (Emit.blr .X1)) with
+    | some (k, s) =>
+      have : k < p.size := by
+        simpa [p] using f.tlsdescCalls_lt _ (List.mem_of_find?_eq_some h)
+      some s!"a TLS-descriptor call marker of {s} at position {k}, which marks \
+        {Print.directive p[k]}, not the descriptor call blr x1"
+    | none => none
+
+/-- The first problem of a part, if any: a directive's (`directiveProblem`), then CFI or a
+TLS-descriptor call marker (`markProblem`). A code part carries no CFI directive: the frame
+code's rows are the whole function's, so the row at every `earlyReturn` and at the final
+epilogue is the body's row `Geometry` predicts, which the generated epilogue starts from. (Body
+CFI that changed the row, such as `.cfi_def_cfa_register 29` after copying `sp` to `x29` in a
+frame without a frame pointer, would leave the epilogue's rules wrong: its reload of `x29` would
+then move the CFA.) A dynamic-area part has the problems of `dynProblem`. -/
 def problem? (cx : Ctx) : FnPart → Option String
-  | .code f => match f.prog.findSome? (directiveProblem cx), f.cfi with
-    | some e, _ => some e
-    | none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
-    | none, [] => none
+  | .code f => (f.prog.findSome? (directiveProblem cx)).or (markProblem f)
   | .earlyReturn => none
   | .dispatch f ts =>
     if ts.isEmpty then some "a dispatch part with no targets"
-    else match ts.findSome? (targetProblem cx "a dispatch target"),
-        f.prog.findSome? (directiveProblem cx (br := true)), f.cfi with
-    | some e, _, _ | none, some e, _ => some e
-    | none, none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
-    | none, none, [] => none
+    else (ts.findSome? (targetProblem cx "a dispatch target")).or
+      ((f.prog.findSome? (directiveProblem cx (br := true))).or (markProblem f))
   | .dynAlloc size dst lbl la f =>
     dynProblem cx "a dynAlloc part" (some lbl) (Frame.dynAllocIn cx.dyn size dst lbl la) f
   | .alloca size dst lbl la f =>
@@ -297,17 +315,20 @@ theorem fnFrag_prog (c : CheckedFrameConfig) (name : String) (parts : List FnPar
 /-! ### The unwind rows -/
 
 /-- **An unwind row** (DWARF 5, "Call Frame Information"): the CFA rule, `cfaReg + cfaOff`
-(DWARF register numbers: `dwarfSp`, `dwarfFp`), and the registers saved at `CFA + off`. A
-register with no entry has the same-value rule (AArch64's CIE gives every register that rule).
+(DWARF register numbers: `dwarfSp`, `dwarfFp`), the registers saved at `CFA + off`, and whether
+the return address is signed (AADWARF64's `RA_SIGN_STATE`, which `.cfi_negate_ra_state`
+toggles; the checker refuses every other rule for its column, so this bit is its whole state).
+A register with no entry has the same-value rule (AArch64's CIE gives every register that rule).
 -/
 structure UnwindRow where
   cfaReg : Nat
   cfaOff : Int
   saved : List (Nat × Int) := []
+  raSigned : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- **AArch64's CIE row**: CFA = `sp + 0`, every register its own value (the return address
-the live `x30`). It is the row at a function's entry, and the row `.cfi_restore` returns a
+the live `x30`, unsigned). It is the row at a function's entry, and the row `.cfi_restore` returns a
 register to. -/
 def cieRow : UnwindRow := { cfaReg := dwarfSp, cfaOff := 0 }
 
@@ -329,7 +350,30 @@ def UnwindRow.step : UnwindRow × List UnwindRow → CfiDirective → UnwindRow 
   | (r, stk), .rememberState => (r, r :: stk)
   | (_, r' :: stk), .restoreState => (r', stk)
   | (r, []), .restoreState => (r, [])
+  | (r, stk), .negateRaState => ({ r with raSigned := !r.raSigned }, stk)
   | st, _ => st
+
+/-- `.cfi_negate_ra_state` toggles the signing state and changes nothing else. -/
+theorem UnwindRow.step_negate (r : UnwindRow) (stk : List UnwindRow) :
+    UnwindRow.step (r, stk) .negateRaState = ({ r with raSigned := !r.raSigned }, stk) := rfl
+
+/-- Two toggles are none. -/
+theorem UnwindRow.step_negate_negate (r : UnwindRow) (stk : List UnwindRow) :
+    UnwindRow.step (UnwindRow.step (r, stk) .negateRaState) .negateRaState = (r, stk) := by
+  simp [UnwindRow.step]
+
+/-- The signing state is part of the remembered row: toggle, remember, toggle, restore is
+signed again (the states `true`, `true`, `false`, `true`), as AADWARF64 has
+`DW_CFA_remember_state` save every register's rule, `RA_SIGN_STATE`'s included. -/
+theorem UnwindRow.raSigned_remember (r : UnwindRow) (stk : List UnwindRow)
+    (h : r.raSigned = false) :
+    let st₁ := UnwindRow.step (r, stk) .negateRaState
+    let st₂ := UnwindRow.step st₁ .rememberState
+    let st₃ := UnwindRow.step st₂ .negateRaState
+    let st₄ := UnwindRow.step st₃ .restoreState
+    [st₁.1.raSigned, st₂.1.raSigned, st₃.1.raSigned, st₄.1.raSigned] = [true, true, false, true] ∧
+      st₄.2 = stk := by
+  simp [UnwindRow.step, h]
 
 /-- The CFI directives at position `k` (emitted just before directive `k`), in list order. -/
 def cfiAtPos (cfi : List (Nat × CfiDirective)) (k : Nat) : List CfiDirective :=

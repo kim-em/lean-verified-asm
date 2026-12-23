@@ -488,7 +488,7 @@ theorem fits_enter (cfg : FrameConfig) (lbl : Kraken.Label) :
 /-- **A prologue instruction ignores memory**: from two states that differ only in memory
 (`noMem`), its steps go to the same pc and to states that differ only in memory. Stores change
 only memory and the writeback, the probe changes nothing, the rest is register-only. -/
-theorem ProOp.Runs.noMem {G : Geometry} {o : ProOp} {g : ProGhost} {ins : Instr}
+theorem ProOp.Runs.noMem [PACFunction] {G : Geometry} {o : ProOp} {g : ProGhost} {ins : Instr}
     (hrun : o.Runs G g ins) {L : Kraken.Labels} {R : SymbolResolver} {q : Std.Rco Int64}
     {pc' : Int64} {s s₂ : MachineData} (hs : Touch.noMem s = Touch.noMem s₂) {ns ns₂ : List Node}
     {st st₂ : MachineState} (hp : Path (T L R (.instr ins) s q pc') ns (.next st))
@@ -531,12 +531,12 @@ theorem ProOp.Runs.noMem {G : Geometry} {o : ProOp} {g : ProGhost} {ins : Instr}
   | branch => exact touchFree_noMem hrun hs hp hp₂
 
 /-- A determined step has a resolution, to its state. -/
-theorem path_of_stepToAt {R : SymbolResolver} {p : Code} [Layout p] {k k' : Nat}
+theorem path_of_stepToAt [PACFunction] {R : SymbolResolver} {p : Code} [Layout p] {k k' : Nat}
     {s s' : MachineData} (h : StepToAt R p k k' s s') :
-    ∃ ns, Path (effA (Executable.withResolver p.toExecutable R) ⟨s, p.toExecutable.addrOf k⟩) ns
+    ∃ ns, Path (effA R p.toExecutable ⟨s, p.toExecutable.addrOf k⟩) ns
       (.next ⟨s', p.toExecutable.addrOf k'⟩) := by
   obtain ⟨ns, o, hp⟩ := path_exists
-    (effA (Executable.withResolver p.toExecutable R) ⟨s, p.toExecutable.addrOf k⟩)
+    (effA R p.toExecutable ⟨s, p.toExecutable.addrOf k⟩)
   cases o with
   | reject => exact (VerifiedAsm.step_not_reject (M := machine) h hp.resolvesTo).elim
   | next st =>
@@ -574,23 +574,23 @@ theorem proPc_of_ge (c : CheckedFrameConfig) (lbl : Kraken.Label) {k : Nat}
 /-- **The simulation**: a run from `t` is matched, step for step, by one from a state `t'` that
 differs only in memory and holds the frame's reservation, to states that differ only in memory,
 at the same pc. -/
-theorem enter_sim (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+theorem enter_sim [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
     {t t' : MachineData} (hm0 : Touch.noMem t' = Touch.noMem t) {ra : Int64}
     (hroom' : (geometry c.cfg).N + c.cfg.realignMax + 0 ≤ t'.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg 0 t') Std.ExtHashMap.emp ra t')
     {tr₀ : List (MachineState × List Bool)} {u₀ : MachineState}
-    (h₀ : VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+    (h₀ : VerifiedAsm.Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
       ⟨t, W.toExecutable.addrOf i⟩ tr₀ u₀) :
-    ∃ tr' u', VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+    ∃ tr' u', VerifiedAsm.Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
       ⟨t', W.toExecutable.addrOf i⟩ tr' u' ∧ tr'.length = tr₀.length ∧
       Touch.noMem u'.data = Touch.noMem u₀.data ∧ u'.pc = u₀.pc := by
-  suffices H : ∀ {tr u}, VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+  suffices H : ∀ {tr u}, VerifiedAsm.Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
       ⟨t, W.toExecutable.addrOf i⟩ tr u →
-      ∃ tr' u', VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+      ∃ tr' u', VerifiedAsm.Reach machine Rs W.toExecutable
         (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
         ⟨t', W.toExecutable.addrOf i⟩ tr' u' ∧ tr'.length = tr.length ∧
         Touch.noMem u'.data = Touch.noMem u.data ∧ u'.pc = u.pc from H h₀
@@ -627,12 +627,12 @@ executed instructions, is at the index `proPc k` with `sp` aligned and where the
 Memory may be anything, the stack unmapped included: a step that completes changes registers as
 the step of a run over owned stack (`enter_states`) does (`ProOp.Runs.noMem`), so the run is
 simulated by one from the same registers with exactly the frame's reservation in memory. -/
-theorem enter_states_free (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+theorem enter_states_free [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
     {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
     {tr : List (MachineState × List Bool)} {u : MachineState}
-    (hr : VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hr : VerifiedAsm.Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
       ⟨t, W.toExecutable.addrOf i⟩ tr u) :
     tr.length ≤ enterSteps c ∧ u.pc = W.toExecutable.addrOf (i + proPc c tr.length) ∧
@@ -670,20 +670,21 @@ theorem add_neg_ofNat_toNat {x : BitVec 64} {n : Nat} (h : n ≤ x.toNat) :
   exact below_toNat h
 
 section
-variable {p : Code} [l : WellFormedLayout p] {R : SymbolResolver} {k : Nat} {u : MachineData}
+variable [PACFunction] {p : Code} [l : WellFormedLayout p] {R : SymbolResolver} {k : Nat}
+  {u : MachineData}
 
 /-- What a directive touches is what its step at its index touches. -/
 theorem touches_at {d : Directive} (hd : p[k]? = some d) (hpos : 0 < l.size k) {as : List Nat}
     (h : Touches (T p.toExecutable.labels R d u
       ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩
       (p.toExecutable.addrOf (k + 1))) as) :
-    Touches (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩) as :=
+    Touches (effA R p.toExecutable ⟨u, p.toExecutable.addrOf k⟩) as :=
   fun ns o hp => h ns o (path_at hd hpos hp)
 
 /-- The record's push touches its two halves, `m` below `sp`. -/
 theorem touches_push {m : Nat} (hd : p[k]? = some (stpSp .X29 .X30 (-(m : Int)) (some .Pre)))
     (hm : m ≤ spN u) (h16 : 16 ≤ m) :
-    Touches (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩)
+    Touches (effA R p.toExecutable ⟨u, p.toExecutable.addrOf k⟩)
       [spN u - m, spN u - m + 8] := by
   have ha : (spAt u (.ofInt (-(m : Int))) (some .Pre)).toNat = spN u - m := by
     simp only [spAt, immAddr_pre, getRegOrSp64_sp, toBitVec_ofInt_neg]
@@ -700,7 +701,7 @@ theorem touches_push {m : Nat} (hd : p[k]? = some (stpSp .X29 .X30 (-(m : Int)) 
 /-- A save's `stp` at `[sp, #off]` touches its two halves. -/
 theorem touches_stp {a b : XReg} {off : Nat} (hd : p[k]? = some (stpSp a b (off : Int)))
     (hoff : spN u + off + 16 ≤ 2 ^ 64) :
-    Touches (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩)
+    Touches (effA R p.toExecutable ⟨u, p.toExecutable.addrOf k⟩)
       [spN u + off, spN u + off + 8] := by
   have ha : (spAt u (.ofInt (off : Int)) none).toNat = spN u + off := by
     simp only [spAt, immAddr_none, getRegOrSp64_sp, toBitVec_ofInt_nat]
@@ -715,7 +716,7 @@ theorem touches_stp {a b : XReg} {off : Nat} (hd : p[k]? = some (stpSp a b (off 
 /-- A save's `str` at `[sp, #off]` touches its address. -/
 theorem touches_str {a : XReg} {off : Nat} (hd : p[k]? = some (strSp a off))
     (hoff : spN u + off + 8 ≤ 2 ^ 64) :
-    Touches (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩)
+    Touches (effA R p.toExecutable ⟨u, p.toExecutable.addrOf k⟩)
       [spN u + off] := by
   have ha : (spAt u (.ofInt (off : Int)) none).toNat = spN u + off := by
     simp only [spAt, immAddr_none, getRegOrSp64_sp, toBitVec_ofInt_nat]
@@ -729,14 +730,14 @@ theorem touches_str {a : XReg} {off : Nat} (hd : p[k]? = some (strSp a off))
 
 /-- The probe touches `sp`. -/
 theorem touches_probe (hd : p[k]? = some probeInstr) :
-    Touches (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩)
+    Touches (effA R p.toExecutable ⟨u, p.toExecutable.addrOf k⟩)
       [spN u] :=
   touches_at hd (size_pos_of_instr hd) probe_touches
 
 /-- A register-only instruction touches nothing. -/
 theorem touches_free {i : Instr} (hd : p[k]? = some (.instr i))
     (hf : touchFree i.operation = true) :
-    Touches (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩) [] :=
+    Touches (effA R p.toExecutable ⟨u, p.toExecutable.addrOf k⟩) [] :=
   touches_at hd (size_pos_of_instr hd) (touchFree_touches hf)
 end
 
@@ -787,7 +788,7 @@ abbrev proGap (c : CheckedFrameConfig) (k : Nat) : Nat :=
 says `sp` is, with the lowest touch so far `lo` within the gap model's gap of `sp`: its touches
 `T` (along every resolution: a prefix of `T`, a rejected one included), with the stride from
 the entry `E`, within `[B, E)`, and the lowest touch within the next gap of the next `sp`. -/
-theorem step_touches (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+theorem step_touches [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
     {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat) {k : Nat}
@@ -797,7 +798,7 @@ theorem step_touches (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     {log : List Nat} (hS : Stride 4096 (spN t) log)
     (hb : ∀ a ∈ log, ((geometry c.cfg).bodySp t.regs.SP.toBitVec).toNat ≤ a ∧ a < spN t)
     (hL : lowest (spN t) log ≤ spN u + proGap c k) :
-    ∃ T, Touches (effA (Executable.withResolver W.toExecutable Rs)
+    ∃ T, Touches (effA Rs W.toExecutable
         ⟨u, W.toExecutable.addrOf (i + proPc c k)⟩) T ∧
       Stride 4096 (spN t) (log ++ T) ∧
       (∀ a ∈ log ++ T, ((geometry c.cfg).bodySp t.regs.SP.toBitVec).toNat ≤ a ∧ a < spN t) ∧
@@ -991,15 +992,15 @@ theorem proGhost_one (c : CheckedFrameConfig) (hrec : c.cfg.record = true) {E : 
 
 /-- **The prologue's run invariant**: along every raw prefix, the stride from `E`, the range
 `[B, E)`, and the lowest touch within the gap model's gap of `sp` (`proOps_spaced`). -/
-theorem enter_inv (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+theorem enter_inv [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
     {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
     {log : List Nat} {u : MachineState}
-    (hr : ReachT machine (Executable.withResolver W.toExecutable Rs)
+    (hr : ReachT machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
       ⟨t, W.toExecutable.addrOf i⟩ log u) :
-    ∃ tr, VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+    ∃ tr, VerifiedAsm.Reach machine Rs W.toExecutable
         (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
         ⟨t, W.toExecutable.addrOf i⟩ tr u ∧
       Stride 4096 (spN t) log ∧
@@ -1043,12 +1044,12 @@ room for the frame (no wrap), and any memory (the stack unmapped included), touc
 from `E` (`Stride 4096 E`). At the prologue's end, in a frame with a record (any that may call)
 `sp` is less than 1 KiB below the lowest touch, and in a dynamic or realigned frame at or above
 it. `enter_attempts` adds a last, rejected step. -/
-theorem enter_touches (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+theorem enter_touches [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
     {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
     {log : List Nat} {u : MachineState}
-    (hr : ReachT machine (Executable.withResolver W.toExecutable Rs)
+    (hr : ReachT machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
       ⟨t, W.toExecutable.addrOf i⟩ log u) :
     Stride 4096 (spN t) log ∧
@@ -1102,12 +1103,12 @@ theorem proGhost_end_value (c : CheckedFrameConfig) {E : BitVec 64} (hN : c.cfg.
 
 /-- **The prologue ends at the body's `sp`**: at the end of a raw prefix of the prologue's run
 (from an aligned entry `sp = E` with room for the frame, any memory), `sp` is the body's `B`. -/
-theorem enter_end_sp (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+theorem enter_end_sp [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
     {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
     {log : List Nat} {u : MachineState}
-    (hr : ReachT machine (Executable.withResolver W.toExecutable Rs)
+    (hr : ReachT machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
       ⟨t, W.toExecutable.addrOf i⟩ log u)
     (hu : u.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length)) :
@@ -1129,12 +1130,12 @@ theorem enter_end_sp (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
 /-- **What the prologue attempts**: `enter_touches`' stride and range over every attempted
 prefix (`ReachA`), whose last step may be rejected. A probe or a store that faults (on an
 unmapped page: the guard page doing its job) has touched its address, within the bounds. -/
-theorem enter_attempts (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+theorem enter_attempts [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
     {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
     {log : List Nat}
-    (hr : ReachA machine (Executable.withResolver W.toExecutable Rs)
+    (hr : ReachA machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
       ⟨t, W.toExecutable.addrOf i⟩ log) :
     Stride 4096 (spN t) log ∧
@@ -1160,12 +1161,12 @@ theorem enter_attempts (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
 /-- **The docs' bounds**: from any incoming touch `lo₀ ≤ E + 1024` (the caller convention), the
 prologue's first new lowest is at most 1024 + 4096 below `lo₀`, and every later one at most a
 page below the one before, over every attempted prefix, a rejected last step included. -/
-theorem enter_gaps (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+theorem enter_gaps [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
     {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
     {log : List Nat}
-    (hr : ReachA machine (Executable.withResolver W.toExecutable Rs)
+    (hr : ReachA machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
       ⟨t, W.toExecutable.addrOf i⟩ log)
     {lo₀ : Nat} (hlo : lo₀ ≤ spN t + probeMin) : Gaps (probeMin + 4096) 4096 lo₀ log :=
@@ -1190,12 +1191,12 @@ theorem CallerGuard.up {lo sp sp' : Nat} (h : CallerGuard lo sp) (hsp : sp ≤ s
 
 /-- **The guard at a static call site**: in a frame with a record, after the prologue, with
 any later touches (the body's, which does not move `sp`), `sp` is within the guard. -/
-theorem callerGuard_static (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+theorem callerGuard_static [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
     {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
     {log : List Nat} {u : MachineState}
-    (hr : ReachT machine (Executable.withResolver W.toExecutable Rs)
+    (hr : ReachT machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
       ⟨t, W.toExecutable.addrOf i⟩ log u)
     (hu : u.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length))
@@ -1215,11 +1216,11 @@ theorem CallerGuard.alloc {lo C T : Nat} {log : List Nat} (h : CallerGuard lo C)
 /-- **The guard at a dynamic call site**: a dynamic allocation's run to its end, from `sp = C`
 within the guard of the lowest touch `lo`, leaves its new `sp` within the guard of the lowest
 touch, its own touches included. -/
-theorem callerGuard_dynAlloc {lbl : String} {W : Code} [WellFormedLayout W]
+theorem callerGuard_dynAlloc [PACFunction] {lbl : String} {W : Code} [WellFormedLayout W]
     [WellFormedLayout (dynDescent lbl)] {i : Nat} (hsub : Sub (dynDescent lbl) W i)
     (Rs : SymbolResolver) {C T : Nat} (hT : T ≤ C) (hC : C < 2 ^ 64) {u : MachineData}
     (h0 : DescK C T 0 u) {log : List Nat} {st : MachineState}
-    (hr : ReachT machine (Executable.withResolver W.toExecutable Rs)
+    (hr : ReachT machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (dynDescent lbl).length))
       ⟨u, W.toExecutable.addrOf i⟩ log st)
     (hend : st.pc = W.toExecutable.addrOf (i + (dynDescent lbl).length))
@@ -1238,35 +1239,38 @@ invariant gives `Out ret C`, a run from `y` to `st` before that return, the guar
 site (`sp = C`) of the lowest of the caller's own touches from `lo`, and the caller's own
 invariant `Own` at the return, from the guard there (`sp` is back at `C`), with the same own
 touches: the callee's are not the caller's. -/
-def InCallee (X : Executable) (lo : Nat) (Own : List Nat → MachineState → Prop)
+def InCallee [PACFunction] (Rs : SymbolResolver) (X : Executable) (lo : Nat)
+    (Own : List Nat → MachineState → Prop)
     (Out : Int64 → BitVec 64 → MachineState → Prop) (log : List Nat) (st : MachineState) :
     Prop :=
   ∃ (ret : Int64) (C : BitVec 64) (K Q : MachineState → Prop) (y : MachineState)
     (tr : List (MachineState × List Bool)),
-    Guarantee machine X (Returned ret C) K Q y ∧
-    VerifiedAsm.Reach machine X (Returned ret C) y tr st ∧ ¬Returned ret C st ∧
+    Guarantee machine Rs X (Returned ret C) K Q y ∧
+    VerifiedAsm.Reach machine Rs X (Returned ret C) y tr st ∧ ¬Returned ret C st ∧
     CallerGuard (lowest lo log) C.toNat ∧ (∀ u, K u → Out ret C u) ∧
     ∀ log' st', Returned ret C st' → K st' → Q st' → CallerGuard (lowest lo log') C.toNat →
       Own log' st'
 
 /-- **A state of a callee's run before its return**: from an entry `y` with a guarantee whose
 stop is the return to `ret` at `sp = C`. -/
-def CalleeRun (X : Executable) (st : MachineState) : Prop :=
+def CalleeRun [PACFunction] (Rs : SymbolResolver) (X : Executable) (st : MachineState) : Prop :=
   ∃ (ret : Int64) (C : BitVec 64) (K Q : MachineState → Prop) (y : MachineState)
     (tr : List (MachineState × List Bool)),
-    Guarantee machine X (Returned ret C) K Q y ∧
-    VerifiedAsm.Reach machine X (Returned ret C) y tr st ∧ ¬Returned ret C st
+    Guarantee machine Rs X (Returned ret C) K Q y ∧
+    VerifiedAsm.Reach machine Rs X (Returned ret C) y tr st ∧ ¬Returned ret C st
 
-theorem InCallee.calleeRun {X : Executable} {lo : Nat} {Own : List Nat → MachineState → Prop}
+theorem InCallee.calleeRun [PACFunction] {Rs : SymbolResolver} {X : Executable} {lo : Nat}
+    {Own : List Nat → MachineState → Prop}
     {Out : Int64 → BitVec 64 → MachineState → Prop} {log : List Nat} {st : MachineState}
-    (h : InCallee X lo Own Out log st) : CalleeRun X st := by
+    (h : InCallee Rs X lo Own Out log st) : CalleeRun Rs X st := by
   obtain ⟨ret, C, K, Q, y, tr, hg, hr, hnr, -⟩ := h
   exact ⟨ret, C, K, Q, y, tr, hg, hr, hnr⟩
 
 /-- A callee's state has `Out` and is before its return. -/
-theorem InCallee.out {X : Executable} {lo : Nat} {Own : List Nat → MachineState → Prop}
+theorem InCallee.out [PACFunction] {Rs : SymbolResolver} {X : Executable} {lo : Nat}
+    {Own : List Nat → MachineState → Prop}
     {Out : Int64 → BitVec 64 → MachineState → Prop} {log : List Nat} {st : MachineState}
-    (h : InCallee X lo Own Out log st) : ∃ ret C, Out ret C st ∧ ¬Returned ret C st := by
+    (h : InCallee Rs X lo Own Out log st) : ∃ ret C, Out ret C st ∧ ¬Returned ret C st := by
   obtain ⟨ret, C, K, Q, y, tr, hg, hr, hnr, -, hK, -⟩ := h
   exact ⟨ret, C, hK _ (hg.safe.inv _ _ hr), hnr⟩
 
@@ -1278,19 +1282,20 @@ only at its return, `hout`). A callee's steps add no own touch, and its return p
 at the call site's, so the guard there holds at the return with the same own touches: the
 activation's steps (`hstep`) need only keep `Own`, or enter a callee from the guard at the
 call. -/
-theorem guard_trace {X : Executable} {stop inv post : MachineState → Prop} {x : MachineState}
-    (hG : Guarantee machine X stop inv post x) {lo : Nat} (own : MachineState → Prop)
+theorem guard_trace [PACFunction] {Rs : SymbolResolver} {X : Executable}
+    {stop inv post : MachineState → Prop} {x : MachineState}
+    (hG : Guarantee machine Rs X stop inv post x) {lo : Nat} (own : MachineState → Prop)
     (Own : List Nat → MachineState → Prop) (Out : Int64 → BitVec 64 → MachineState → Prop)
     (hown : ∀ olog st, Own olog st → own st)
     (hout : ∀ ret C st, Out ret C st → own st → Returned ret C st)
     (h0 : Own [] x)
-    (hstep : ∀ tr olog st ns st', VerifiedAsm.Reach machine X stop x tr st → inv st →
-      Own olog st → ¬stop st → Path (effA X st) ns (.next st') →
-      Own (olog ++ touched ns) st' ∨ InCallee X lo Own Out (olog ++ touched ns) st')
-    {log olog : List Nat} {st : MachineState} (hr : ReachO machine X stop own x log olog st) :
-    Own olog st ∨ InCallee X lo Own Out olog st := by
+    (hstep : ∀ tr olog st ns st', VerifiedAsm.Reach machine Rs X stop x tr st → inv st →
+      Own olog st → ¬stop st → Path (effA Rs X st) ns (.next st') →
+      Own (olog ++ touched ns) st' ∨ InCallee Rs X lo Own Out (olog ++ touched ns) st')
+    {log olog : List Nat} {st : MachineState} (hr : ReachO machine Rs X stop own x log olog st) :
+    Own olog st ∨ InCallee Rs X lo Own Out olog st := by
   have h := ReachO.induct_reach
-    (I := fun _ olog st => Own olog st ∨ InCallee X lo Own Out olog st) (.inl h0)
+    (I := fun _ olog st => Own olog st ∨ InCallee Rs X lo Own Out olog st) (.inl h0)
     (fun tr olog st ns st' hreach hI hns how hp => by
       rcases hI with hO | ⟨ret, C, K, Q, y, tr₁, hg, hr₁, hnr, -, hK, -⟩
       · exact hstep tr olog st ns st' hreach (hG.safe.inv tr st hreach) hO hns hp

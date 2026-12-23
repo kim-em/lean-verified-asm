@@ -12,8 +12,8 @@ public import Std.Data.HashSet.Basic
 # Printing programs as GNU `as` source
 
 `Program.print` writes a program as GNU assembler source. The architecture supplies the
-rendering of instructions, data words, code alignment and the CET note (`Arch.printInstr`,
-`printWord`, `printCodeAlign`, `cetNote`; for x86-64 see `X86Asm.Program.X86`); sections,
+rendering of instructions, data words, code alignment and the property note (`Arch.printInstr`,
+`printWord`, `printCodeAlign`, `featureAndNote`; for x86-64 see `X86Asm.Program.X86`); sections,
 symbol attributes, raw data, zero fill, line information, CFI and `.note.GNU-stack` are printed
 here for every architecture.
 
@@ -29,8 +29,10 @@ The output has this shape, in this order:
 4. `.size` for each symbol defined at a label, and `.comm` for each common symbol no
    `Item.comm` places (a placed one's `.comm` is printed at its item, in its section);
 5. `.section .note.GNU-stack,"",@progbits` (always);
-6. with `cet`, the architecture's CET note (for x86-64, a `.note.gnu.property` note declaring
-   IBT, and SHSTK when `shstk`).
+6. with `featureAnd = some m`, the architecture's `.note.gnu.property` note holding its
+   `*_FEATURE_1_AND` property with mask `m` (`noteLines`, from `Arch.featureAndNote`; for
+   x86-64, IBT is bit 0 and SHSTK bit 1). An architecture that declares no property prints
+   none.
 
 With `PrintOptions.declsAtUse`, step 2 is spread over the sections instead: each symbol's
 declarations are printed at the first item that mentions it, as compilers place them:
@@ -53,11 +55,12 @@ open Names
 
 /-- Printer options. -/
 structure PrintOptions where
-  /-- Emit the architecture's note declaring control-flow protection (`--cet`: IBT). -/
-  cet : Bool := false
-  /-- With `cet`, declare shadow-stack compatibility (SHSTK) in the note too. `print` in
-  `X86Asm.Interface` sets it exactly when `Hardening.shstkCompatible` holds. -/
-  shstk : Bool := false
+  /-- The mask of the architecture's `*_FEATURE_1_AND` property to declare in a
+  `.note.gnu.property` note (`VerifiedAsm.Property`), or `none` for no note. The type comes from
+  the architecture (`Arch.featureAndNote`), so a mask is the architecture's to interpret. The
+  interfaces set it from the target and their checks (x86-64's `print`: IBT under `--cet`, and
+  SHSTK when `Hardening.shstkCompatible` holds). -/
+  featureAnd : Option UInt32 := none
   /-- Print each symbol's declarations (`.globl`, `.hidden`, `.type`, …) at the first item that
   mentions it (before its label, after a reference), instead of all before the first section
   (see the module documentation). The symbols' attributes are the same either way; only their order in `as`'s
@@ -106,6 +109,22 @@ def hexByte (b : UInt8) : String :=
   let d (n : Nat) := Char.ofNat (if n < 10 then 48 + n else 87 + n)
   "0x" ++ String.ofList [d (b.toNat / 16), d (b.toNat % 16)]
 
+/-- A natural number in decimal, as `toString` writes it (tested). Defined here, by fuel, so
+that proofs about printed text reduce it (`toString`'s definition is not exposed to them). -/
+def decimal (n : Nat) : String := String.ofList (go n n [])
+where
+  /-- The digits of `n` before `acc`, with `fuel ≥` the number of digits after the first. -/
+  go (n fuel : Nat) (acc : List Char) : List Char :=
+    let acc := Char.ofNat (48 + n % 10) :: acc
+    match fuel with
+    | 0 => acc
+    | fuel + 1 => if n < 10 then acc else go (n / 10) fuel acc
+
+/-- A 32-bit word in hexadecimal, `0x` and eight lowercase digits. -/
+def hexWord (n : Nat) : String :=
+  let d (k : Nat) := Char.ofNat (if k < 10 then 48 + k else 87 + k)
+  "0x" ++ String.ofList ((List.range 8).reverse.map fun j => d (n / 16 ^ j % 16))
+
 /-- Raw bytes: as `.ascii` lines (64 bytes each) when at least half the bytes are printable,
 otherwise as `.byte` lines (16 bytes each). Either form reproduces the bytes exactly. -/
 def byteLines (b : ByteArray) : List String :=
@@ -145,6 +164,7 @@ def cfi : CfiDirective → String
   | .restore r => s!"\t.cfi_restore {r}"
   | .rememberState => "\t.cfi_remember_state"
   | .restoreState => "\t.cfi_restore_state"
+  | .negateRaState => "\t.cfi_negate_ra_state"
   | .adjustCfaOffset d => s!"\t.cfi_adjust_cfa_offset {d}"
   | .relOffset r o => s!"\t.cfi_rel_offset {r}, {o}"
 
@@ -176,6 +196,7 @@ def item {A : Arch} (s : SectionName) (it : Item A)
   | .cfi c => [cfi c]
   | .comment t => [comment A.commentPrefix t]
   | .comm l => comm l
+  | .tlsdescCall l => [s!"\t.tlsdesccall {quote l}"]
 
 /-- The lines of a section fragment (`comm` as for `item`). -/
 def «section» {A : Arch} (s : Section A) (comm : Kraken.Label → List String := fun _ => []) :
@@ -216,11 +237,11 @@ def symbolDefs (s : Symbol) : List String :=
   | some (.common size align) => [s!"\t.comm {n}, {size}, {align}"]
 
 /-- The names an item mentions, in order: the label it defines, the common symbol a `.comm`
-item defines, or the names an instruction or a data word refers to (`Arch.instrRefs`, the
-labels of `Arch.wordShape`). -/
+item defines, the symbol a TLS-descriptor call marker names, or the names an instruction or a
+data word refers to (`Arch.instrRefs`, the labels of `Arch.wordShape`). -/
 def mentions {A : Arch} : Item A → List Kraken.Label
   | .kraken (.label l) => [l]
-  | .comm l => [l]
+  | .comm l | .tlsdescCall l => [l]
   | .kraken (.instr i) => A.instrRefs i
   | .kraken (.word n e) => match A.wordShape n e with
     | some (.abs l _) | some (.pcRel l _) | some (.modified _ _ l _) => [l]
@@ -290,6 +311,17 @@ theorem item_comment {A : Arch} (s : SectionName) (t : String) (ht : commentOk t
   · exact em
   · simp only [String.toList_append, List.forall_mem_append]; exact ⟨sp, ht'⟩
 
+/-- The property note's lines: the architecture's note for the mask `opts.featureAnd`, if any
+(and if the architecture declares a property). -/
+def noteLines (A : Arch) (opts : PrintOptions) : List String :=
+  match opts.featureAnd, A.featureAndNote with
+  | some m, some n => n.print ⟨n.prType, m⟩
+  | _, _ => []
+
+/-- No mask, no note. -/
+theorem noteLines_none (A : Arch) (opts : PrintOptions) :
+    noteLines A { opts with featureAnd := none } = [] := rfl
+
 end Print
 
 /-- The program as GNU `as` AT&T source (see the module documentation for the layout). -/
@@ -306,7 +338,7 @@ def Program.print {A : Arch} (p : Program A) (opts : PrintOptions := {}) : Strin
   let defs := p.symbols.flatMap fun s =>
     if s.isCommon && placed.contains s.name then [] else Print.symbolDefs s
   let lines := files ++ body ++ defs ++ ["\t.section .note.GNU-stack,\"\",@progbits"] ++
-    (if opts.cet then A.cetNote opts.shstk else [])
+    Print.noteLines A opts
   String.join (lines.map (· ++ "\n"))
 
 end VerifiedAsm

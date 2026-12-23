@@ -17,10 +17,10 @@ permission nodes a raw path passes (`VerifiedAsm.Writes.Path`):
   execute checks are not touches).
 * `Touches t as`: every resolution of `t` to a next state touches exactly `as`, and every
   resolution, a rejected one included, a prefix of it.
-* `ReachT M e stop x log st`: `Reach` with the addresses touched so far; `ReachT.induct` is Floyd
-  induction over it, `ReachT.reach` and `Reach.reachT` relate it to `Reach`. `ReachA M e stop x
+* `ReachT M R e stop x log st`: `Reach` with the addresses touched so far; `ReachT.induct` is Floyd
+  induction over it, `ReachT.reach` and `Reach.reachT` relate it to `Reach`. `ReachA M R e stop x
   log`: a logged prefix and one more attempted step, which may be rejected (a faulting probe):
-  the bounds are stated over these too. `ReachO M e stop own x log olog st`: `ReachT` with the
+  the bounds are stated over these too. `ReachO M R e stop own x log olog st`: `ReachT` with the
   touches of the steps taken at `own` states as well (`olog`, an activation's own touches, its
   callees' excluded); every `ReachT` run has one (`ReachT.reachO`).
 * `Stride n lo l`: each address of `l` is at most `n` below the lowest address so far, from `lo`
@@ -242,31 +242,31 @@ theorem Stride.gaps {n m E lo : Nat} {l : List Nat} (h : Stride n E l) (hb : ∀
 
 /-! ## Logged prefixes -/
 
-open Writes
+open Writes ResolverMachine
 
 variable {M : Machine} [ResolverMachine M] [EffectMachine M]
 
 variable (M) in
 /-- **A raw prefix with its touches**: `Reach`, with the addresses touched so far, in order. -/
-inductive ReachT (e : Kraken.Executable M.A.Instr M.A.Const)
+inductive ReachT (R : Resolver M) (e : Kraken.Executable M.A.Instr M.A.Const)
     (stop : Kraken.MachineState M.Data → Prop) (x : Kraken.MachineState M.Data) :
     List Nat → Kraken.MachineState M.Data → Prop
-  | refl : ReachT e stop x [] x
+  | refl : ReachT R e stop x [] x
   | step {log : List Nat} {st st' : Kraken.MachineState M.Data} {ns : List Node} :
-      ReachT e stop x log st → ¬ stop st →
-      Path (eff e st) ns (.next st') → ReachT e stop x (log ++ touched ns) st'
+      ReachT R e stop x log st → ¬ stop st →
+      Path (eff R e st) ns (.next st') → ReachT R e stop x (log ++ touched ns) st'
 
-theorem ReachT.reach {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem ReachT.reach {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {stop : Kraken.MachineState M.Data → Prop} {x st : Kraken.MachineState M.Data}
-    {log : List Nat} (h : ReachT M e stop x log st) : ∃ tr, Reach M e stop x tr st := by
+    {log : List Nat} (h : ReachT M R e stop x log st) : ∃ tr, Reach M R e stop x tr st := by
   induction h with
   | refl => exact ⟨[], .refl⟩
   | step _ hns hp ih => obtain ⟨tr, h⟩ := ih; exact ⟨_, h.step hns hp.resolvesTo⟩
 
-theorem Reach.reachT {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem Reach.reachT {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {stop : Kraken.MachineState M.Data → Prop} {x st : Kraken.MachineState M.Data}
-    {tr : List (Kraken.MachineState M.Data × List Bool)} (h : Reach M e stop x tr st) :
-    ∃ log, ReachT M e stop x log st := by
+    {tr : List (Kraken.MachineState M.Data × List Bool)} (h : Reach M R e stop x tr st) :
+    ∃ log, ReachT M R e stop x log st := by
   induction h with
   | refl => exact ⟨[], .refl⟩
   | step _ hns hr ih =>
@@ -275,12 +275,12 @@ theorem Reach.reachT {e : Kraken.Executable M.A.Instr M.A.Const}
     exact ⟨_, h.step hns hp⟩
 
 /-- **Floyd induction** over prefixes with their touches. -/
-theorem ReachT.induct {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem ReachT.induct {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {stop : Kraken.MachineState M.Data → Prop} {x : Kraken.MachineState M.Data}
     {I : List Nat → Kraken.MachineState M.Data → Prop} (h0 : I [] x)
-    (hs : ∀ log st ns st', I log st → ¬ stop st → Path (eff e st) ns (.next st') →
+    (hs : ∀ log st ns st', I log st → ¬ stop st → Path (eff R e st) ns (.next st') →
       I (log ++ touched ns) st') :
-    ∀ {log st}, ReachT M e stop x log st → I log st := by
+    ∀ {log st}, ReachT M R e stop x log st → I log st := by
   intro log st h
   induction h with
   | refl => exact h0
@@ -288,14 +288,14 @@ theorem ReachT.induct {e : Kraken.Executable M.A.Instr M.A.Const}
 
 /-- **Floyd induction with the prefix's trace**: the invariant may name the `Reach` trace of
 the prefix, so that facts proved over `Reach` (a state table by step count) apply. -/
-theorem ReachT.induct_reach {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem ReachT.induct_reach {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {stop : Kraken.MachineState M.Data → Prop} {x : Kraken.MachineState M.Data}
     {I : List (Kraken.MachineState M.Data × List Bool) → List Nat →
       Kraken.MachineState M.Data → Prop} (h0 : I [] [] x)
-    (hs : ∀ tr log st ns st', Reach M e stop x tr st → I tr log st → ¬ stop st →
-      Path (eff e st) ns (.next st') →
+    (hs : ∀ tr log st ns st', Reach M R e stop x tr st → I tr log st → ¬ stop st →
+      Path (eff R e st) ns (.next st') →
       I (tr ++ [(st, labelsOf ns)]) (log ++ touched ns) st') :
-    ∀ {log st}, ReachT M e stop x log st → ∃ tr, Reach M e stop x tr st ∧ I tr log st := by
+    ∀ {log st}, ReachT M R e stop x log st → ∃ tr, Reach M R e stop x tr st ∧ I tr log st := by
   intro log st h
   induction h with
   | refl => exact ⟨[], .refl, h0⟩
@@ -304,10 +304,10 @@ theorem ReachT.induct_reach {e : Kraken.Executable M.A.Instr M.A.Const}
     exact ⟨_, hr.step hns hp.resolvesTo, hs _ _ _ _ _ hr hI hns hp⟩
 
 /-- Prefixes with touches compose. -/
-theorem ReachT.trans {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem ReachT.trans {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {stop : Kraken.MachineState M.Data → Prop} {x y st : Kraken.MachineState M.Data}
-    {log log' : List Nat} (h₁ : ReachT M e stop x log y) (h₂ : ReachT M e stop y log' st) :
-    ReachT M e stop x (log ++ log') st := by
+    {log log' : List Nat} (h₁ : ReachT M R e stop x log y) (h₂ : ReachT M R e stop y log' st) :
+    ReachT M R e stop x (log ++ log') st := by
   induction h₂ with
   | refl => simpa using h₁
   | step _ hns hp ih => simpa [List.append_assoc] using ih.step hns hp
@@ -316,33 +316,34 @@ variable (M) in
 /-- **A raw prefix with an activation's own touches**: `ReachT`, with also `olog`, the touches
 of the steps taken from the states `own` holds at, in order. A step from any other state (a
 callee's, for an activation whose own states `own` names) adds to the log only. -/
-inductive ReachO (e : Kraken.Executable M.A.Instr M.A.Const)
+inductive ReachO (R : Resolver M) (e : Kraken.Executable M.A.Instr M.A.Const)
     (stop : Kraken.MachineState M.Data → Prop) (own : Kraken.MachineState M.Data → Prop)
     (x : Kraken.MachineState M.Data) :
     List Nat → List Nat → Kraken.MachineState M.Data → Prop
-  | refl : ReachO e stop own x [] [] x
+  | refl : ReachO R e stop own x [] [] x
   | own {log olog : List Nat} {st st' : Kraken.MachineState M.Data} {ns : List Node} :
-      ReachO e stop own x log olog st → ¬ stop st → own st →
-      Path (eff e st) ns (.next st') →
-      ReachO e stop own x (log ++ touched ns) (olog ++ touched ns) st'
+      ReachO R e stop own x log olog st → ¬ stop st → own st →
+      Path (eff R e st) ns (.next st') →
+      ReachO R e stop own x (log ++ touched ns) (olog ++ touched ns) st'
   | other {log olog : List Nat} {st st' : Kraken.MachineState M.Data} {ns : List Node} :
-      ReachO e stop own x log olog st → ¬ stop st → ¬ own st →
-      Path (eff e st) ns (.next st') → ReachO e stop own x (log ++ touched ns) olog st'
+      ReachO R e stop own x log olog st → ¬ stop st → ¬ own st →
+      Path (eff R e st) ns (.next st') → ReachO R e stop own x (log ++ touched ns) olog st'
 
 /-- The own touches are among the touches. -/
-theorem ReachO.reachT {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem ReachO.reachT {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {stop own : Kraken.MachineState M.Data → Prop} {x st : Kraken.MachineState M.Data}
-    {log olog : List Nat} (h : ReachO M e stop own x log olog st) : ReachT M e stop x log st := by
+    {log olog : List Nat}
+    (h : ReachO M R e stop own x log olog st) : ReachT M R e stop x log st := by
   induction h with
   | refl => exact .refl
   | own _ hns _ hp ih => exact ih.step hns hp
   | other _ hns _ hp ih => exact ih.step hns hp
 
 /-- **Every logged prefix has its own touches**, for any `own`. -/
-theorem ReachT.reachO {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem ReachT.reachO {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {stop : Kraken.MachineState M.Data → Prop} (own : Kraken.MachineState M.Data → Prop)
-    {x st : Kraken.MachineState M.Data} {log : List Nat} (h : ReachT M e stop x log st) :
-    ∃ olog, ReachO M e stop own x log olog st := by
+    {x st : Kraken.MachineState M.Data} {log : List Nat} (h : ReachT M R e stop x log st) :
+    ∃ olog, ReachO M R e stop own x log olog st := by
   induction h with
   | refl => exact ⟨[], .refl⟩
   | @step _ st _ _ _ hns hp ih =>
@@ -352,17 +353,17 @@ theorem ReachT.reachO {e : Kraken.Executable M.A.Instr M.A.Const}
     · exact ⟨_, h.other hns ho hp⟩
 
 /-- **Floyd induction over prefixes with their own touches**, with the prefix's trace. -/
-theorem ReachO.induct_reach {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem ReachO.induct_reach {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {stop own : Kraken.MachineState M.Data → Prop} {x : Kraken.MachineState M.Data}
     {I : List (Kraken.MachineState M.Data × List Bool) → List Nat →
       Kraken.MachineState M.Data → Prop} (h0 : I [] [] x)
-    (hs : ∀ tr olog st ns st', Reach M e stop x tr st → I tr olog st → ¬ stop st → own st →
-      Path (eff e st) ns (.next st') →
+    (hs : ∀ tr olog st ns st', Reach M R e stop x tr st → I tr olog st → ¬ stop st → own st →
+      Path (eff R e st) ns (.next st') →
       I (tr ++ [(st, labelsOf ns)]) (olog ++ touched ns) st')
-    (ho : ∀ tr olog st ns st', Reach M e stop x tr st → I tr olog st → ¬ stop st → ¬ own st →
-      Path (eff e st) ns (.next st') → I (tr ++ [(st, labelsOf ns)]) olog st') :
-    ∀ {log olog st}, ReachO M e stop own x log olog st →
-      ∃ tr, Reach M e stop x tr st ∧ I tr olog st := by
+    (ho : ∀ tr olog st ns st', Reach M R e stop x tr st → I tr olog st → ¬ stop st → ¬ own st →
+      Path (eff R e st) ns (.next st') → I (tr ++ [(st, labelsOf ns)]) olog st') :
+    ∀ {log olog st}, ReachO M R e stop own x log olog st →
+      ∃ tr, Reach M R e stop x tr st ∧ I tr olog st := by
   intro log olog st h
   induction h with
   | refl => exact ⟨[], .refl, h0⟩
@@ -379,24 +380,24 @@ variable (M) in
 A step that faults on an access (a probe of the guard page, which is what the guard page is for)
 is an attempt whose log has the access. Every logged prefix but the empty one is an attempt
 (`ReachA.of_reachT`). -/
-inductive ReachA (e : Kraken.Executable M.A.Instr M.A.Const)
+inductive ReachA (R : Resolver M) (e : Kraken.Executable M.A.Instr M.A.Const)
     (stop : Kraken.MachineState M.Data → Prop) (x : Kraken.MachineState M.Data) :
     List Nat → Prop
   | mk {log : List Nat} {st : Kraken.MachineState M.Data} {ns : List Node}
-      {o : Outcome M.Data} : ReachT M e stop x log st → ¬ stop st → Path (eff e st) ns o →
-      ReachA e stop x (log ++ touched ns)
+      {o : Outcome M.Data} : ReachT M R e stop x log st → ¬ stop st → Path (eff R e st) ns o →
+      ReachA R e stop x (log ++ touched ns)
 
-theorem ReachA.of_reachT {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem ReachA.of_reachT {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {stop : Kraken.MachineState M.Data → Prop} {x st : Kraken.MachineState M.Data}
-    {log : List Nat} (h : ReachT M e stop x log st) : log = [] ∨ ReachA M e stop x log := by
+    {log : List Nat} (h : ReachT M R e stop x log st) : log = [] ∨ ReachA M R e stop x log := by
   cases h with
   | refl => exact .inl rfl
   | step h hns hp => exact .inr (.mk h hns hp)
 
 /-- A prefix from a stop touches nothing. -/
-theorem ReachT.of_stop {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem ReachT.of_stop {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {stop : Kraken.MachineState M.Data → Prop} {x st : Kraken.MachineState M.Data}
-    {log : List Nat} (hx : stop x) (h : ReachT M e stop x log st) : log = [] ∧ st = x := by
+    {log : List Nat} (hx : stop x) (h : ReachT M R e stop x log st) : log = [] ∧ st = x := by
   induction h with
   | refl => exact ⟨rfl, rfl⟩
   | step _ hns _ ih => exact absurd (ih.2 ▸ hx) hns

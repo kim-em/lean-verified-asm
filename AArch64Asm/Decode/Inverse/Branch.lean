@@ -29,9 +29,6 @@ class), so that the dispatch over `encodeOp` (step 19.22) can call it on each ar
   `decodeNat_system` and `system_br`, …; `udf` through `decodeNat_udf`.
 * **The fixed words** (`retaa`, `retab`, `nop`, `bti`, `paciasp`, …) decode by `decide`
   (`inverse_word`, one lemma per constructor: `inverse_reta`, `inverse_nop`, …).
-* **`blr` marked `.tlsdesccall s`** is the `blr` word with a `TLSDESC_CALL` marker, which
-  resolves only if `S` gives `s` a descriptor, and leaves the word unchanged
-  (`RelocKind.apply_tlsdescCall`): it decodes to `blr`, its normal form.
 -/
 
 @[expose] public section
@@ -195,26 +192,6 @@ theorem inverse_ret {r : RegOrZr .W64} (h : encode ⟨.W64, .RET r⟩ = .ok f)
   word_fields
   rw [zr_zrNum]
 
-/-- `blr` marked `.tlsdesccall s`: the `blr` word, which the `TLSDESC_CALL` marker leaves
-unchanged once `s`'s descriptor resolves, decodes to `blr`. -/
-theorem inverse_blrTlsdesc {s : Kraken.Label} {r : RegOrZr .W64}
-    (h : encode ⟨.W64, .BLR_tlsdesc s r⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
-    decodeBytes bs = some (normalise S pc ⟨.W64, .BLR_tlsdesc s r⟩) := by
-  rw [normalise_of_ok h hr]
-  replace h : Except.ok (wordFix (0xD63F0000 ||| zrNum r <<< 5) .tlsdescCall s 0) = .ok f := h
-  cases h
-  obtain ⟨x, -, -, -, hap⟩ := resolveWith_wordFix hr
-  rw [RelocKind.apply_tlsdescCall] at hap
-  cases hap
-  have := zrNum_lt r
-  rw [decodeBytes_le (by word_lt), decodeNat_system (by word_fields),
-    system_blr (by word_fields) (by word_fields)]
-  simp only [normaliseCore, normaliseBranch]
-  word_fields
-  rw [zr_zrNum]
-
-/-! ## Fixed words -/
-
 /-- `retaa` and `retab`. -/
 theorem inverse_reta {k : PACKey} (h : encode ⟨.W64, .RETA k⟩ = .ok f)
     (hr : f.resolveWith S pc = .ok bs) :
@@ -230,11 +207,11 @@ theorem inverse_nop {w : RegWidth} (h : encode ⟨w, .NOP⟩ = .ok f)
   cases w <;>
     exact inverse_word rfl (by decide) (by simp only [normaliseCore, normaliseBranch]; decide) h hr
 
-/-- `bti c`, `bti j` and `bti jc`. -/
-theorem inverse_bti {b : BTITargets} (h : encode ⟨.W64, .BTI b⟩ = .ok f)
+/-- `bti`, `bti c`, `bti j` and `bti jc`. -/
+theorem inverse_bti {b : Option BTITargets} (h : encode ⟨.W64, .BTI b⟩ = .ok f)
     (hr : f.resolveWith S pc = .ok bs) :
     decodeBytes bs = some (normalise S pc ⟨.W64, .BTI b⟩) := by
-  cases b <;>
+  rcases b with _ | _ | _ | _ <;>
     exact inverse_word rfl (by decide) (by
       simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]; decide) h hr
 
@@ -270,39 +247,41 @@ theorem inverse_mrs {d : RegOrZr .W64} (h : encode ⟨.W64, .MRS d .TPIDR_EL0⟩
   word_fields
   rw [zr_zrNum]
 
-/-- `brk #imm16` (the encoder's `inRange`). -/
-theorem inverse_brk {i : Nat} (h : encode ⟨.W64, .BRK i⟩ = .ok f)
+/-- `brk #imm16`. -/
+theorem inverse_brk {i : BitVec 16} (h : encode ⟨.W64, .BRK i⟩ = .ok f)
     (hr : f.resolveWith S pc = .ok bs) :
     decodeBytes bs = some (normalise S pc ⟨.W64, .BRK i⟩) := by
   rw [normalise_of_ok h hr]
-  replace h : (do return word (0xD4200000 ||| (← imm16 "brk" i) <<< 5)) = Except.ok f := h
-  simp only [imm16, ↓inRange_bind_ok, bind_eq_ok, pure_eq_ok] at h
-  obtain ⟨_, ⟨hi, rfl⟩, rfl⟩ := h
+  replace h : Except.ok (word (0xD4200000 ||| i.toNat <<< 5)) = Except.ok f := h
+  cases h
+  have hi := i.isLt
   rw [resolveWith_word] at hr; cases hr
   rw [decodeBytes_le (by word_lt), decodeNat_system (by word_fields),
     system_brk (by word_fields) (by word_fields)]
   simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]
   word_fields
+  rw [BitVec.ofNat_toNat, BitVec.setWidth_eq]
 
 /-- `udf #imm16`: a word that is a bare operand. -/
-theorem inverse_udf {i : Nat} (h : encode ⟨.W64, .UDF i⟩ = .ok f)
+theorem inverse_udf {i : BitVec 16} (h : encode ⟨.W64, .UDF i⟩ = .ok f)
     (hr : f.resolveWith S pc = .ok bs) :
     decodeBytes bs = some (normalise S pc ⟨.W64, .UDF i⟩) := by
   rw [normalise_of_ok h hr]
-  replace h : (do return word (← imm16 "udf" i)) = Except.ok f := h
-  simp only [imm16, ↓inRange_bind_ok, bind_eq_ok, pure_eq_ok] at h
-  obtain ⟨_, ⟨hi, rfl⟩, rfl⟩ := h
+  replace h : Except.ok (word i.toNat) = Except.ok f := h
+  cases h
+  have hi := i.isLt
   rw [resolveWith_word] at hr; cases hr
   rw [decodeBytes_le (by word_lt), decodeNat_udf (by omega)]
   simp only [AArch64Asm.Decode.udf, normaliseCore, normaliseBranch, normaliseMem, normaliseData]
   word_fields
+  rw [BitVec.ofNat_toNat, BitVec.setWidth_eq]
 
 end arms
 
 /-! ## The class -/
 
 /-- The instructions of the branch and system class: those of `encodeOp`'s arms for `b`, `bl`,
-`b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`, `br`, `blr`, `blr` marked `.tlsdesccall`,
+`b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`, `br`, `blr`,
 `ret`, `retaa`/`retab`, `nop`, `bti`, `paciasp`/`pacibsp`, `autiasp`/`autibsp`, `mrs` and
 `brk`, and `udf`. -/
 inductive Covers : Instr → Prop
@@ -315,22 +294,21 @@ inductive Covers : Instr → Prop
   | TBNZ {w : RegWidth} (r : RegOrZr w) (bit : Nat) (t : ConstExpr) : Covers ⟨w, .TBNZ r bit t⟩
   | BR (r : RegOrZr .W64) : Covers ⟨.W64, .BR r⟩
   | BLR (r : RegOrZr .W64) : Covers ⟨.W64, .BLR r⟩
-  | BLR_tlsdesc (s : Kraken.Label) (r : RegOrZr .W64) : Covers ⟨.W64, .BLR_tlsdesc s r⟩
   | RET (r : RegOrZr .W64) : Covers ⟨.W64, .RET r⟩
   | RETA (k : PACKey) : Covers ⟨.W64, .RETA k⟩
   | NOP (w : RegWidth) : Covers ⟨w, .NOP⟩
-  | BTI (b : BTITargets) : Covers ⟨.W64, .BTI b⟩
+  | BTI (b : Option BTITargets) : Covers ⟨.W64, .BTI b⟩
   | PACISP (k : PACKey) : Covers ⟨.W64, .PACISP k⟩
   | AUTISP (k : PACKey) : Covers ⟨.W64, .AUTISP k⟩
   | MRS (d : RegOrZr .W64) (s : SysReg) : Covers ⟨.W64, .MRS d s⟩
-  | BRK (i : Nat) : Covers ⟨.W64, .BRK i⟩
-  | UDF (i : Nat) : Covers ⟨.W64, .UDF i⟩
+  | BRK (i : BitVec 16) : Covers ⟨.W64, .BRK i⟩
+  | UDF (i : BitVec 16) : Covers ⟨.W64, .UDF i⟩
 
 /-- The encoder inverse for the branch and system class (step 19.21). It covers exactly the
 `Operation` constructors `B`, `BL`, `B_cond`, `CBZ`, `CBNZ`, `TBZ`, `TBNZ`, `BR`, `BLR`,
-`BLR_tlsdesc`, `RET`, `RETA`, `NOP`, `BTI`, `PACISP`,
-`AUTISP`, `MRS`, `BRK` and `UDF`, at every width and every value of their arguments (`Covers`);
-`ADR`, `ADRP` (data-processing immediate) and `PRFM` (loads and stores) are not here. -/
+`RET`, `RETA`, `NOP`, `BTI`, `PACISP`, `AUTISP`, `MRS`, `BRK` and `UDF`, at every width and every
+value of their arguments (`Covers`); `ADR`, `ADRP` (data-processing immediate) and `PRFM` (loads and
+stores) are not here. -/
 theorem inverse {i : Instr} {f : Fragment RelocKind} {S : SymMap}
     {pc : Int} {bs : List UInt8} (hc : Covers i) (h : encode i = .ok f)
     (hr : f.resolveWith S pc = .ok bs) :
@@ -345,7 +323,6 @@ theorem inverse {i : Instr} {f : Fragment RelocKind} {S : SymMap}
   | TBNZ => exact inverse_tb (.inr rfl) h hr
   | BR => exact inverse_br h hr
   | BLR => exact inverse_blr h hr
-  | BLR_tlsdesc => exact inverse_blrTlsdesc h hr
   | RET => exact inverse_ret h hr
   | RETA => exact inverse_reta h hr
   | NOP => exact inverse_nop h hr

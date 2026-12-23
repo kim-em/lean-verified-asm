@@ -54,7 +54,7 @@ def testBranch (x : Nat) : Option Instr :=
 
 /-- The fixed words and register forms of "Unconditional branch (register)", "Hints",
 "System register move" and "Exception generation" that the encoder produces: `br`, `blr`,
-`ret` (any register), `retaa`, `retab`, `nop`, `bti c`/`j`/`jc`, `paciasp`, `pacibsp`,
+`ret` (any register), `retaa`, `retab`, `nop`, `bti` and `bti c`/`j`/`jc`, `paciasp`, `pacibsp`,
 `autiasp`, `autibsp`, `mrs xN, tpidr_el0`, `brk #imm16`, `clrex` (`CRm = 1111` only) and
 `dmb` of a named option (`barrierOp`). -/
 def system (x : Nat) : Option Instr :=
@@ -65,20 +65,21 @@ def system (x : Nat) : Option Instr :=
   else if x = 0xD65F0BFF then some ⟨.W64, .RETA .A⟩
   else if x = 0xD65F0FFF then some ⟨.W64, .RETA .B⟩
   else if x = 0xD503201F then some ⟨.W64, .NOP⟩
-  else if x = 0xD503245F then some ⟨.W64, .BTI .C⟩
-  else if x = 0xD503249F then some ⟨.W64, .BTI .J⟩
-  else if x = 0xD50324DF then some ⟨.W64, .BTI .JC⟩
+  else if x = 0xD503241F then some ⟨.W64, .BTI none⟩
+  else if x = 0xD503245F then some ⟨.W64, .BTI (some .C)⟩
+  else if x = 0xD503249F then some ⟨.W64, .BTI (some .J)⟩
+  else if x = 0xD50324DF then some ⟨.W64, .BTI (some .JC)⟩
   else if x = 0xD503233F then some ⟨.W64, .PACISP .A⟩
   else if x = 0xD503237F then some ⟨.W64, .PACISP .B⟩
   else if x = 0xD50323BF then some ⟨.W64, .AUTISP .A⟩
   else if x = 0xD50323FF then some ⟨.W64, .AUTISP .B⟩
   else if x &&& 0xFFFFFFE0 = 0xD53BD040 then some ⟨.W64, .MRS (zr .W64 (field x 0 5)) .TPIDR_EL0⟩
-  else if x &&& 0xFFE0001F = 0xD4200000 then some ⟨.W64, .BRK (field x 5 16)⟩
+  else if x &&& 0xFFE0001F = 0xD4200000 then some ⟨.W64, .BRK (.ofNat 16 (field x 5 16))⟩
   else if x = 0xD5033F5F then some ⟨.W64, .CLREX⟩
   else if x &&& 0xFFFFF0FF = 0xD50330BF then (barrierOp (field x 8 4)).map fun o => ⟨.W64, .DMB o⟩
   else none
 
 /-- `UDF #imm16`: the word `imm16` (bits 31 to 16 zero). -/
-def udf (x : Nat) : Option Instr := some ⟨.W64, .UDF (field x 0 16)⟩
+def udf (x : Nat) : Option Instr := some ⟨.W64, .UDF (.ofNat 16 (field x 0 16))⟩
 
 end AArch64Asm.Decode

@@ -345,8 +345,8 @@ relocation, its non-branch directives are their own normal forms, it is label-cl
 directives are block code (`BlockDir`), it has at most 32 directives, and its labels are
 distinct. -/
 structure BlockCode (c : Code) : Prop where
-  free : ∀ d ∈ c, ∀ (L : Labels) (R₁ R₂ : SymbolResolver),
-    @Directive.interp L R₁ d = @Directive.interp L R₂ d
+  free : ∀ [PACFunction], ∀ d ∈ c, ∀ (L : Labels) (R₁ R₂ : SymbolResolver),
+    @Directive.interp L _ R₁ d = @Directive.interp L _ R₂ d
   fix : ∀ (S : SymMap), ∀ d ∈ c, branchLabel? d = none → ∀ pc, normDir S pc d = d
   closed : Program.usedLabels c ⊆ Kraken.Program.labels c
   dirs : ∀ d ∈ c, BlockDir d
@@ -438,13 +438,13 @@ theorem inside_inert {P : Code} [l : WellFormedLayout P] {k : Nat} (hk : k < P.l
   · have := P.toExecutable.sizeBefore_mono (show k + 1 ≤ i.val by omega); omega
 
 /-- Directives naming no label behave alike under any two label maps. -/
-theorem interp_labels {L₁ L₂ : Labels} {ds : List (Kraken.Sized Directive)}
+theorem interp_labels [PACFunction] {L₁ L₂ : Labels} {ds : List (Kraken.Sized Directive)}
     (h : ∀ c ∈ ds, c.directive.usedLabels = []) (R : SymbolResolver) (s : MachineData)
     (pc : Int64) (ret : Int64 → MachineData → Effects) :
-    @Directives.interp L₁ R ds s pc ret = @Directives.interp L₂ R ds s pc ret := by
+    @Directives.interp L₁ _ R ds s pc ret = @Directives.interp L₂ _ R ds s pc ret := by
   let L₀ : Labels := ⟨fun _ => none⟩
-  letI := R
-  have e (L : Labels) : @Directives.interp L₀ R ds s pc ret = @Directives.interp L R ds s pc ret :=
+  have e (L : Labels) :
+      @Directives.interp L₀ _ R ds s pc ret = @Directives.interp L _ R ds s pc ret :=
     Directives.interp_mono (L₁ := L₀) (L₂ := L) (fun _ _ h => by cases h) ds
       (fun c hc l hl => by rw [h c hc] at hl; cases hl) s pc ret
   exact (e L₁).symm.trans (e L₂)
@@ -453,7 +453,7 @@ theorem interp_labels {L₁ L₂ : Labels} {ds : List (Kraken.Sized Directive)}
 instructions (4 bytes each) and zero-size directives, each instruction naming no label, steps
 as `W` does wherever `q` has bytes, when `W` (4-byte instructions too) holds each of `q`'s
 instructions at its address. `W` may order and interleave them with anything. -/
-theorem embeds_byAddr {q W : Code} [lq : WellFormedLayout q] [lW : WellFormedLayout W]
+theorem embeds_byAddr [PACFunction] {q W : Code} [lq : WellFormedLayout q] [lW : WellFormedLayout W]
     (hcode : ∀ d ∈ q, IsCode d) (h4q : Link.A64Sized q) (h4W : Link.A64Sized W)
     (hW : ∀ (k : Nat) (ins : Instr), q[k]? = some (.instr ins) →
       ∃ k', W[k']? = some (.instr ins) ∧ W.toExecutable.addrOf k' = q.toExecutable.addrOf k)
@@ -461,8 +461,7 @@ theorem embeds_byAddr {q W : Code} [lq : WellFormedLayout q] [lW : WellFormedLay
       Directive.usedLabels (Kraken.Directive.instr ins) = []) :
     Embeds machine q W := by
   intro R st ⟨off, hoff, hpc⟩
-  show effOf (Executable.withResolver W.toExecutable R) st =
-    effOf (Executable.withResolver q.toExecutable R) st
+  show effOf R W.toExecutable st = effOf R q.toExecutable st
   have hsz : Kraken.Program.size q = q.toExecutable.sizeBefore q.length := by
     rw [← Kraken.Program.map_size_toExecutable_eq, Kraken.Executable.sizeBefore,
       List.take_of_length_le (by simp [Kraken.Layout.apply])]
@@ -499,11 +498,11 @@ theorem embeds_byAddr {q W : Code} [lq : WellFormedLayout q] [lW : WellFormedLay
     have hpq := Kraken.Program.directivesAtAddress_addrOf q hqi (by omega)
     have hpw := Kraken.Program.directivesAtAddress_addrOf W hk' (by omega)
     rw [ha'] at hpw
-    rw [effOf_withResolver, effOf_withResolver]
-    dsimp only
-    letI := R
-    rw [@Directives.interp_directivesAtAddress_of_zeroSizePrefix W.toExecutable.labels R W _ _ _ hpw,
-      @Directives.interp_directivesAtAddress_of_zeroSizePrefix q.toExecutable.labels R q _ _ _ hpq]
+    rw [effOf_eq, effOf_eq,
+      @Directives.interp_directivesAtAddress_of_zeroSizePrefix _ R W.toExecutable.labels W _ _ _
+        hpw,
+      @Directives.interp_directivesAtAddress_of_zeroSizePrefix _ R q.toExecutable.labels q _ _ _
+        hpq]
     rw [hq4, hW4]
     exact interp_labels (fun c hc => by
       simp only [List.mem_singleton] at hc; subst hc; exact hlab k ins hqi) R _ _ _
@@ -514,7 +513,7 @@ theorem embeds_byAddr {q W : Code} [lq : WellFormedLayout q] [lW : WellFormedLay
 
 /-- **A run of an embedded program is one of the unit**: its steps at its own addresses are the
 unit's (`Embeds`), and elsewhere it stutters, which a run erases. -/
-theorem run_of_embeds {q W : Code} [Layout q] [Layout W] (hemb : Embeds machine q W)
+theorem run_of_embeds [PACFunction] {q W : Code} [Layout q] [Layout W] (hemb : Embeds machine q W)
     (R : SymbolResolver) {Q : MachineState → Prop} {x : MachineState}
     (h : Step.Run R q Q x) : Step.Run R W Q x := by
   induction h with
@@ -522,11 +521,10 @@ theorem run_of_embeds {q W : Code} [Layout q] [Layout W] (hemb : Embeds machine 
   | step s mid hs _ ih =>
     by_cases hpc : Kraken.Program.ContainsAddr q s.pc
     · refine .step s mid ?_ ih
-      show (effOf _ s).All mid
-      rw [show effOf (Executable.withResolver W.toExecutable R) s =
-        effOf (Executable.withResolver q.toExecutable R) s from hemb R s hpc]
+      show (effOf R W.toExecutable s).All mid
+      rw [show effOf R W.toExecutable s = effOf R q.toExecutable s from hemb R s hpc]
       exact hs
-    · have h' : (effOf (Executable.withResolver q.toExecutable R) s).All mid := hs
+    · have h' : (effOf R q.toExecutable s).All mid := hs
       rw [effOf_inert R s (VerifiedAsm.zeroSizePrefix_nil_of_not_containsAddr hpc)] at h'
       exact ih s h'
 
@@ -655,8 +653,9 @@ end ByAddress
 
 section ByAddressRuns
 
-variable {S : SymMap} {A : Int64} {p : Code}
+variable [PACFunction] {S : SymMap} {A : Int64} {p : Code}
 
+omit [PACFunction] in
 theorem blockPc_zero : blockPc A p 0 = A := by
   simp [blockPc, Link.sizeTo]
 
@@ -704,7 +703,7 @@ theorem runs_byAddr (R : SymbolResolver) {W : Code} [WellFormedLayout W]
     {ι : Type} {P : WellFormedLayout p → ι → MachineData → Prop}
     {Q : WellFormedLayout p → ι → MachineData → MachineData → Prop}
     (hspec : ∀ (lc : WellFormedLayout p) (g : ι),
-      @Kraken.FragmentSpec _ _ _ step1 p lc (P lc g) (Q lc g)) :
+      @Kraken.FragmentSpec _ _ _ machine.step p lc (P lc g) (Q lc g)) :
     ∃ lc : WellFormedLayout p, Link.A64Layout p ∧
       (∀ j ≤ p.length, p.toExecutable.addrOf j = blockPc A p j) ∧
       ∀ g s, P lc g s → Step.Run R W
@@ -739,7 +738,7 @@ theorem progressing_byAddr {W : Code} [WellFormedLayout W]
     ∃ lc : WellFormedLayout p, Link.A64Layout p ∧
       (∀ j ≤ p.length, p.toExecutable.addrOf j = blockPc A p j) ∧
       ∀ R, req R → ∀ g s₀, P lc g s₀ →
-        Guarantee machine (Executable.withResolver W.toExecutable R) (stop lc g) (I lc g s₀)
+        Guarantee machine R W.toExecutable (stop lc g) (I lc g s₀)
           (Q lc g s₀) ⟨s₀, A⟩ := by
   letI := atWF S A hb
   obtain ⟨hemb, h4, hA⟩ := byAddr_facts h4W hb hL hW
@@ -1027,6 +1026,8 @@ theorem labels_resolve {blk : Code} (hblk : BlockAt c si sec off blk) (j : Nat) 
   have hx := labelAddr_block hsec B hblk hj
   ⟨hx, hx⟩
 
+variable [PACFunction]
+
 include hsec hbase in
 /-- **A block's terminating specification on a checked entry, in the modelled link**: for an
 atomic block located by address at offset `off` of entry `si` (`BlockAt`; comments and other
@@ -1041,7 +1042,7 @@ theorem block_runs_checked (b : InlineBlock) (hblk : BlockAt c si sec off b.prog
     (R : SymbolResolver) {ι : Type} {P : WellFormedLayout b.prog → ι → MachineData → Prop}
     {Q : WellFormedLayout b.prog → ι → MachineData → MachineData → Prop}
     (hspec : ∀ (lb : WellFormedLayout b.prog) (g : ι),
-      @Kraken.FragmentSpec _ _ _ step1 b.prog lb (P lb g) (Q lb g)) :
+      @Kraken.FragmentSpec _ _ _ machine.step b.prog lb (P lb g) (Q lb g)) :
     let S := c.symMap B G T I D
     let A := B sec.name.name + Int64.ofNat off
     letI := Link.packWF c si sec hsec (B sec.name.name)
@@ -1095,8 +1096,7 @@ theorem block_runs_progressing_checked (b : InlineBlock) {Gh : Type} (V : Progre
     ∃ lv : WellFormedLayout V.prog, Link.A64Layout V.prog ∧
       (∀ j ≤ V.prog.length, V.prog.toExecutable.addrOf j = blockPc A V.prog j) ∧
       ∀ R, V.req R → ∀ g s₀, V.pre lv g s₀ →
-        Guarantee machine (Executable.withResolver
-            (decoded S (Link.packUnit c.program si sec)).toExecutable R) (V.stop lv g)
+        Guarantee machine R (decoded S (Link.packUnit c.program si sec)).toExecutable (V.stop lv g)
           (V.inv lv g s₀) (fun st => V.post lv g s₀ st ∧ Clobbers.Agree V.clobbers s₀ st.data)
           ⟨s₀, A⟩ := by
   intro S A
@@ -1131,7 +1131,7 @@ theorem block_runs_agree (b : InlineBlock) (hblk : BlockAt c si sec off b.prog)
     (R : SymbolResolver) {ι : Type} {P : WellFormedLayout b.prog → ι → MachineData → Prop}
     {Q : WellFormedLayout b.prog → ι → MachineData → MachineData → Prop}
     (hspec : ∀ (lb : WellFormedLayout b.prog) (g : ι),
-      @Kraken.FragmentSpec _ _ _ step1 b.prog lb (P lb g) (Q lb g)) :
+      @Kraken.FragmentSpec _ _ _ machine.step b.prog lb (P lb g) (Q lb g)) :
     let A := B sec.name.name + Int64.ofNat off
     ∃ lb : WellFormedLayout b.prog, Link.A64Layout b.prog ∧
       (∀ j ≤ b.prog.length, b.prog.toExecutable.addrOf j = blockPc A b.prog j) ∧
@@ -1189,7 +1189,7 @@ theorem block_runs_progressing_agree (b : InlineBlock) {Gh : Type} (V : Progress
     ∃ lv : WellFormedLayout V.prog, Link.A64Layout V.prog ∧
       (∀ j ≤ V.prog.length, V.prog.toExecutable.addrOf j = blockPc A V.prog j) ∧
       ∀ R, V.req R → ∀ g s₀, V.pre lv g s₀ →
-        Guarantee machine (Executable.withResolver W.toExecutable R) (V.stop lv g)
+        Guarantee machine R W.toExecutable (V.stop lv g)
           (V.inv lv g s₀) (fun st => V.post lv g s₀ st ∧ Clobbers.Agree V.clobbers s₀ st.data)
           ⟨s₀, A⟩ := by
   have hb : BlockCode V.prog := hV ▸ BlockCode.of_block b

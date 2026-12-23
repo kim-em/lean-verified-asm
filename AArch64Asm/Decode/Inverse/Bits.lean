@@ -361,7 +361,7 @@ theorem system_mrs (h : field x 5 27 = 0x6A9DE82) :
   decode_dispatch hm
 
 theorem system_brk (h₁ : field x 21 11 = 0x6A1) (h₂ : field x 0 5 = 0) :
-    system x = some ⟨.W64, .BRK (field x 5 16)⟩ := by
+    system x = some ⟨.W64, .BRK (.ofNat 16 (field x 5 16))⟩ := by
   have hm : x &&& 0xFFE0001F = 0xD4200000 := by
     rw [show (0xFFE0001F : Nat) = (2 ^ 11 - 1) <<< 21 ||| (2 ^ 5 - 1) <<< 0 by decide,
       and_runs₂, h₁, h₂]; rfl

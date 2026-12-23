@@ -345,6 +345,9 @@ def blocksProgram : AArch64Asm.Program := match program samples with
 
 /-! ## Runs in Kraken's executable semantics -/
 
+/- The runs execute no pointer-authentication instruction, and their code refers to no symbol. -/
+attribute [local instance] PACFunction.unimplemented SymbolResolver.empty
+
 /-- Run `p` from `s` to its end. -/
 def run (p : Code) (s : MachineData) (fuel : Nat := 200000) : Except String MachineData := do
   let e := Program.fakeLayout p
@@ -579,7 +582,7 @@ def widen (d : Directive) : Directive :=
   else d
 
 def widenCopy (a : CopyArgs) : Except String Fragment :=
-  (copy a).map fun f => { f with prog := f.prog.map widen }
+  (copy a).map fun f => f.mapProg widen
 
 def widenRuns (a : CopyArgs) : Bool :=
   match widenCopy a, copy a with

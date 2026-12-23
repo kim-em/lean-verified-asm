@@ -117,7 +117,7 @@ theorem below_add_eq (E : BitVec 64) (d n : Nat) :
 section
 
 variable {cfg : FrameConfig} {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat} {lbl : Kraken.Label}
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat} {lbl : Kraken.Label}
 
 /-- The chain's step at an op: from the invariant at `g`, one determined step to the invariant at
 `o.apply g`. -/
@@ -397,7 +397,7 @@ theorem subSpOps_ghost {n : Nat} (hn : n < 2 ^ 64) (g : ProGhost) :
 section
 
 variable {cfg : FrameConfig} {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat} {lbl : Kraken.Label}
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat} {lbl : Kraken.Label}
 
 /-- **`movInto x16 n`**: its values in `x16`, one per instruction. -/
 private theorem movInto_gsteps {g : ProGhost} {n : Nat} (hc : CodeAt W k (movInto .X16 n)) :
@@ -453,6 +453,7 @@ private theorem subSp_gsteps {g : ProGhost} {d n : Nat} (hn : n < 2 ^ 64) (h16 :
     · rw [movScratch_ghost]; exact hsp
     · rw [movScratch_ghost]
 
+omit [PACFunction] in
 theorem le_sum_of_mem' : ∀ {L : List Nat} {x : Nat}, x ∈ L → x ≤ L.sum
   | _ :: L, _, .head _ => by simp
   | y :: L, x, .tail _ h => by have := le_sum_of_mem' h; simp; omega
@@ -510,7 +511,7 @@ end
 
 section
 
-variable {R : SymbolResolver} {W : Code} [WellFormedLayout W]
+variable [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W]
 
 /-- **The stores of `storesProg D L`** from `sp = E − D`, one pair (or odd last register) per
 step, through an invariant `P q` whose memory is `storedPart` with the first `2 q` stored (the
@@ -631,8 +632,9 @@ theorem storeOps_gps_ghost {α : Type} (l : List α) (g : ProGhost) :
 section
 
 variable {cfg : FrameConfig} {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
 
+omit [PACFunction] in
 /-- **A step that writes memory only**, to a ghost with the same `sp`, `x29` and `x16`. -/
 private theorem ProInv.withMem {g g' : ProGhost} {s : MachineData} {m : Mem 64}
     (h : ProInv cfg e Rm ra t g s) (hsp : g'.sp = g.sp) (hfp : g'.fp = g.fp)
@@ -754,7 +756,7 @@ end
 section
 
 variable {cfg : FrameConfig} {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W]
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W]
 
 /-- **The realignment** (`realignProg a kk`) from `sp = E − d`: `x16 := sp − n` (its values, one
 per instruction), then `and sp, x16, #-2^kk`, where `E − d − n` rounds down to the body's `B`. -/
@@ -888,7 +890,7 @@ theorem realignOps_ghost (d : Nat) (a : Adjust) (g : ProGhost) :
 /-- **A descent's chain**: the steps `D` (`Descends`, by `A` in all), from any ghost with
 `sp = E − d`, the 8 bytes `j` below it readable for every multiple of 16 `lo ≤ j ≤ A` (where it
 probes), along their executed indices (`DescRun`'s chain). -/
-private def DescCh (cfg : FrameConfig) (e : Nat) (Rm : Mem 64 → Prop) (ra : Int64)
+private def DescCh [PACFunction] (cfg : FrameConfig) (e : Nat) (Rm : Mem 64 → Prop) (ra : Int64)
     (t : MachineData) (R : SymbolResolver) (W : Code) [WellFormedLayout W]
     (lbl : Kraken.Label) (D : List Step) (A lo : Nat) : Prop :=
   (∀ s ∈ D, s.Descends) ∧ Step.total D = A ∧
@@ -902,7 +904,7 @@ private def DescCh (cfg : FrameConfig) (e : Nat) (Rm : Mem 64 → Prop) (ra : In
 section
 
 variable {cfg : FrameConfig} {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W] {lbl : Kraken.Label}
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W] {lbl : Kraken.Label}
 
 /-- **The probe loop's iterations**, `r` left, its head at `h`, from `sp = E − d` and `x16 = r`,
 the page below each iteration's `sp` readable. -/
@@ -1267,7 +1269,7 @@ theorem proOps_noSave {cfg : FrameConfig} (hsv : (geometry cfg).saveSlots = [])
 section
 
 variable {cfg : FrameConfig} {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W] {lbl : Kraken.Label}
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W] {lbl : Kraken.Label}
 
 /-- **A prologue with a first step**: the first step's ops, the stores at `storeDepth`, then the
 other steps', each segment's chain given. -/
@@ -1394,7 +1396,7 @@ end
 
 section
 
-variable {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
+variable [PACFunction] {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
   {R : SymbolResolver} {W : Code} [WellFormedLayout W] {lbl : Kraken.Label}
 
 /-- **The realigned prologue's last two steps** from `sp = E − d`, with `d` and the realignment's
@@ -1451,7 +1453,7 @@ end
 
 section
 
-variable {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
+variable [PACFunction] {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
   {R : SymbolResolver} {W : Code} [WellFormedLayout W] {lbl : Kraken.Label}
 
 /-- **The realigned prologue after its push**, from `sp = E − P`: `add x29, sp, #0`, the descent
@@ -1959,7 +1961,8 @@ caller's reservation (`EnterContract`'s premises): the prefix takes at most the 
 executed instructions (`enterSteps`), and its last state is at the index of the next
 (`proPc`), aligned, in `ProAt` of its length. Any stop holding at the prologue's end (`hS`) will
 do. -/
-theorem enter_states (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
+theorem enter_states [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W]
     {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog) {e : Nat}
     {R : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
@@ -1967,7 +1970,7 @@ theorem enter_states (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [
     (hS : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length) →
       S st)
     {tr : List (MachineState × List Bool)} {u : MachineState}
-    (hr : VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs) S
+    (hr : VerifiedAsm.Reach machine Rs W.toExecutable S
       ⟨t, W.toExecutable.addrOf i⟩ tr u) :
     tr.length ≤ enterSteps c ∧ u.pc = W.toExecutable.addrOf (i + proPc c tr.length) ∧
       SpAligned u.data ∧ ProAt c e R ra t tr.length u.data := by
@@ -1987,7 +1990,8 @@ theorem enter_states (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [
 /-- **The prologue's next step**: from the state of a raw prefix of the prologue after
 `k < enterSteps` instructions (`enter_states`), the instruction at `proPc k` steps exactly to
 one state, at `proPc (k + 1)`. -/
-theorem enter_next (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
+theorem enter_next [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W]
     {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog) {e : Nat}
     {R : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
@@ -1995,7 +1999,7 @@ theorem enter_next (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [We
     (hS : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length) →
       S st)
     {tr : List (MachineState × List Bool)} {u : MachineState}
-    (hr : VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs) S
+    (hr : VerifiedAsm.Reach machine Rs W.toExecutable S
       ⟨t, W.toExecutable.addrOf i⟩ tr u) (hk : tr.length < enterSteps c) :
     ∃ s', StepToAt Rs W (i + proPc c tr.length) (i + proPc c (tr.length + 1)) u.data s' := by
   have hN : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega

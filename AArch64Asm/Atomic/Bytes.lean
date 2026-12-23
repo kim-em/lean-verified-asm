@@ -204,12 +204,12 @@ theorem add_disp (a b : Int64) : a + (Int64.ofInt b.toInt - Int64.ofInt a.toInt)
 
 /-- **A branch by a displacement behaves as the branch to its label** when the displacement
 reaches the label's address from the branch's own address. -/
-theorem interp_withTarget {L : Labels} {R : SymbolResolver} {d : Directive} {l : Kraken.Label}
-    (h : branchLabel? d = some l) {v : Int64} {q : Std.Rco Int64}
+theorem interp_withTarget [PACFunction] {L : Labels} {R : SymbolResolver} {d : Directive}
+    {l : Kraken.Label} (h : branchLabel? d = some l) {v : Int64} {q : Std.Rco Int64}
     (ha : q.lower + v = @Kraken.Labels.label! L l) (s : MachineData)
     (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects) :
-    @Directive.interp L R (withTarget d (.int64 v)) s q next jmp =
-      @Directive.interp L R d s q next jmp := by
+    @Directive.interp L _ R (withTarget d (.int64 v)) s q next jmp =
+      @Directive.interp L _ R d s q next jmp := by
   unfold branchLabel? at h
   split at h <;> cases h <;>
     simp only [withTarget, Directive.interp, Instr.interp, Operation.interp,
@@ -219,8 +219,9 @@ theorem interp_withTarget {L : Labels} {R : SymbolResolver} {d : Directive} {l :
 
 section Transfer
 
-variable {p q : Kraken.AArch64.Program}
+variable [PACFunction] {p q : Kraken.AArch64.Program}
 
+omit [PACFunction] in
 /-- Two programs of the same length laid out with the same directive sizes and start have the
 same directive addresses. -/
 theorem addrOf_eq [lp : Layout p] [lq : Layout q] (hlen : q.length = p.length)
@@ -246,15 +247,14 @@ theorem eff_transfer (R : SymbolResolver) [lp : WellFormedLayout p]
     (hstart : lq.start = lp.start)
     (hI : ∀ k (hk : k < p.length) (s : MachineData) (next : MachineData → Effects)
       (jmp : Int64 → MachineData → Effects),
-      @Directive.interp q.toExecutable.labels R (q[k]'(hlen ▸ hk)) s
+      @Directive.interp q.toExecutable.labels _ R (q[k]'(hlen ▸ hk)) s
           ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf k + .ofNat (lp.size k)⟩ next jmp =
-        @Directive.interp p.toExecutable.labels R p[k] s
+        @Directive.interp p.toExecutable.labels _ R p[k] s
           ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf k + .ofNat (lp.size k)⟩ next jmp)
     (st : MachineState) :
-    effOf (Executable.withResolver q.toExecutable R) st =
-      effOf (Executable.withResolver p.toExecutable R) st := by
+    effOf R q.toExecutable st = effOf R p.toExecutable st := by
   have hA := addrOf_eq (lp := lp.toLayout) (lq := lq.toLayout) hlen hsize hstart
-  rw [effOf_withResolver, effOf_withResolver]
+  rw [effOf_eq, effOf_eq]
   by_cases hpos : ∃ k, ∃ hk : k < p.length, p.toExecutable.addrOf k = st.pc ∧ 0 < lp.size k
   · obtain ⟨k, hk, ha, hz⟩ := hpos
     have hkq : k < q.length := hlen ▸ hk
@@ -269,17 +269,17 @@ theorem eff_transfer (R : SymbolResolver) [lp : WellFormedLayout p]
       Kraken.Program.directivesAtAddress_addrOf q (List.getElem?_eq_getElem hkq) hzq
     rw [hA k] at hq
     rw [← ha]
-    have e₁ : @Directives.interp p.toExecutable.labels R
+    have e₁ : @Directives.interp p.toExecutable.labels _ R
         (p.toExecutable.directivesAtAddress (p.toExecutable.addrOf k)) st.data
           (p.toExecutable.addrOf k) (fun pc s => .done ⟨s, pc⟩) =
-        @Directives.interp p.toExecutable.labels R [{ directive := p[k], size := lp.size k }]
+        @Directives.interp p.toExecutable.labels _ R [{ directive := p[k], size := lp.size k }]
           st.data (p.toExecutable.addrOf k) (fun pc s => .done ⟨s, pc⟩) := by
       letI := p.toExecutable.labels
       exact Directives.interp_directivesAtAddress_of_zeroSizePrefix hp _ _
-    have e₂ : @Directives.interp q.toExecutable.labels R
+    have e₂ : @Directives.interp q.toExecutable.labels _ R
         (q.toExecutable.directivesAtAddress (p.toExecutable.addrOf k)) st.data
           (p.toExecutable.addrOf k) (fun pc s => .done ⟨s, pc⟩) =
-        @Directives.interp q.toExecutable.labels R [{ directive := q[k], size := lq.size k }]
+        @Directives.interp q.toExecutable.labels _ R [{ directive := q[k], size := lq.size k }]
           st.data (p.toExecutable.addrOf k) (fun pc s => .done ⟨s, pc⟩) := by
       letI := q.toExecutable.labels
       exact Directives.interp_directivesAtAddress_of_zeroSizePrefix hq _ _
@@ -297,15 +297,15 @@ theorem eff_transfer (R : SymbolResolver) [lp : WellFormedLayout p]
         show lq.size i = 0
         rw [hsize]
         exact Nat.eq_zero_of_not_pos fun h => hpos ⟨i, hi', (hA i).symm.trans hi, h⟩⟩
-    have e₁ : @Directives.interp p.toExecutable.labels R
+    have e₁ : @Directives.interp p.toExecutable.labels _ R
         (p.toExecutable.directivesAtAddress st.pc) st.data st.pc (fun pc s => .done ⟨s, pc⟩) =
-        @Directives.interp p.toExecutable.labels R [] st.data st.pc
+        @Directives.interp p.toExecutable.labels _ R [] st.data st.pc
           (fun pc s => .done ⟨s, pc⟩) := by
       letI := p.toExecutable.labels
       exact Directives.interp_directivesAtAddress_of_zeroSizePrefix hzp _ _
-    have e₂ : @Directives.interp q.toExecutable.labels R
+    have e₂ : @Directives.interp q.toExecutable.labels _ R
         (q.toExecutable.directivesAtAddress st.pc) st.data st.pc (fun pc s => .done ⟨s, pc⟩) =
-        @Directives.interp q.toExecutable.labels R [] st.data st.pc
+        @Directives.interp q.toExecutable.labels _ R [] st.data st.pc
           (fun pc s => .done ⟨s, pc⟩) := by
       letI := q.toExecutable.labels
       exact Directives.interp_directivesAtAddress_of_zeroSizePrefix hzq _ _
@@ -320,18 +320,18 @@ theorem eventually_transfer (R : SymbolResolver) [lp : WellFormedLayout p]
     (hstart : lq.start = lp.start)
     (hI : ∀ k (hk : k < p.length) (s : MachineData) (next : MachineData → Effects)
       (jmp : Int64 → MachineData → Effects),
-      @Directive.interp q.toExecutable.labels R (q[k]'(hlen ▸ hk)) s
+      @Directive.interp q.toExecutable.labels _ R (q[k]'(hlen ▸ hk)) s
           ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf k + .ofNat (lp.size k)⟩ next jmp =
-        @Directive.interp p.toExecutable.labels R p[k] s
+        @Directive.interp p.toExecutable.labels _ R p[k] s
           ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf k + .ofNat (lp.size k)⟩ next jmp)
     {post : MachineState → Prop} {init : MachineState}
-    (h : Eventually (step1 (Executable.withResolver p.toExecutable R)) post init) :
-    Eventually (step1 (Executable.withResolver q.toExecutable R)) post init := by
+    (h : Eventually (@step1 _ R p.toExecutable) post init) :
+    Eventually (@step1 _ R q.toExecutable) post init := by
   induction h with
   | done s hp => exact .done s hp
   | step s mid hstep _ ih =>
     refine .step s mid ?_ ih
-    show (effOf (Executable.withResolver q.toExecutable R) s).All mid
+    show (effOf R q.toExecutable s).All mid
     rw [eff_transfer R hlen hsize hstart hI s]
     exact hstep
 
@@ -439,6 +439,8 @@ theorem labels_induced [lq : Layout q] (hN : IsNormal S p q) :
     simp only [Option.map_some, isLabel_normDir, addrOf_induced hN]; rfl
   · rw [List.getElem?_eq_none h, List.getElem?_eq_none (hN.1 ▸ h : q.length ≤ k)]; rfl
 
+variable [PACFunction]
+
 /-- **The decoded image behaves as the program**, directive by directive: at the address of
 directive `k`, `q`'s directive under `q`'s labels does what `p`'s does under the labels of the
 layout `q` induces on `p`. A non-branch directive is its own normal form (`hfix`); a branch to
@@ -450,8 +452,8 @@ theorem interp_normal [lq : Layout q] (R : SymbolResolver) (hN : IsNormal S p q)
       BranchResolves S l (@Kraken.Labels.label! q.toExecutable.labels l).toInt)
     (k : Nat) (hk : k < p.length) (e : Std.Rco Int64) (he : e.lower = q.toExecutable.addrOf k)
     (s : MachineData) (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects) :
-    @Directive.interp q.toExecutable.labels R (q[k]'(hN.1 ▸ hk)) s e next jmp =
-      @Directive.interp ((induced p q).apply p).labels R p[k] s e next jmp := by
+    @Directive.interp q.toExecutable.labels _ R (q[k]'(hN.1 ▸ hk)) s e next jmp =
+      @Directive.interp ((induced p q).apply p).labels _ R p[k] s e next jmp := by
   have hq : q[k]'(hN.1 ▸ hk) = normDir S (pcOf q k) p[k] :=
     Option.some.inj ((List.getElem?_eq_getElem _).symm.trans (hN.2 k hk))
   rw [hq, labels_induced hN]
@@ -466,19 +468,20 @@ at the layout `q` induces on it, is one of `q`, `p`'s decoded image (`IsNormal`)
 against any `R`: the same states at the same addresses. -/
 theorem runs_normal [lq : WellFormedLayout q] (R : SymbolResolver) (hN : IsNormal S p q)
     (hfree : ∀ d ∈ p, ∀ (L : Labels) (R₁ R₂ : SymbolResolver),
-      @Directive.interp L R₁ d = @Directive.interp L R₂ d)
+      @Directive.interp L _ R₁ d = @Directive.interp L _ R₂ d)
     (hfix : ∀ k (hk : k < p.length) pc, branchLabel? p[k] = none → normDir S pc p[k] = p[k])
     (hS : ∀ k (hk : k < p.length) l, branchLabel? p[k] = some l →
       BranchResolves S l (@Kraken.Labels.label! q.toExecutable.labels l).toInt)
     {P : MachineData → Prop} {Q : MachineData → MachineData → Prop}
-    (h : @Kraken.FragmentSpec _ _ _ step1 p (inducedWF p q hN) P Q) (s : MachineData)
+    (h : @Kraken.FragmentSpec _ _ _ machine.step p (inducedWF p q hN) P Q) (s : MachineData)
     (hs : P s) :
-    Eventually (step1 (Executable.withResolver q.toExecutable R))
+    Eventually (@step1 _ R q.toExecutable)
       (fun st => st.pc = q.toExecutable.addrOf q.length ∧ Q s st.data)
       ⟨s, q.toExecutable.startAddr⟩ := by
   letI lp : WellFormedLayout p := inducedWF p q hN
   have h1 := h s hs
-  rw [← step1_withResolver_of_free R hfree] at h1
+  change Eventually (@step1 _ SymbolResolver.empty _) _ _ at h1
+  rw [← step1_of_free R hfree] at h1
   have h2 := eventually_transfer (p := p) (q := q) R hN.1 (fun k => (size_induced hN k).symm) rfl
     (fun k hk s next jmp => interp_normal R hN hfix hS k hk _ (addrOf_induced hN k).symm s next
       jmp) h1
@@ -494,8 +497,7 @@ theorem eff_normal [lq : WellFormedLayout q] (R : SymbolResolver) (hN : IsNormal
       BranchResolves S l (@Kraken.Labels.label! q.toExecutable.labels l).toInt)
     (st : MachineState) :
     letI := inducedWF p q hN
-    effOf (Executable.withResolver q.toExecutable R) st =
-      effOf (Executable.withResolver p.toExecutable R) st := by
+    effOf R q.toExecutable st = effOf R p.toExecutable st := by
   letI lp : WellFormedLayout p := inducedWF p q hN
   exact eff_transfer (p := p) (q := q) R hN.1 (fun k => (size_induced hN k).symm) rfl
     (fun k hk s next jmp => interp_normal R hN hfix hS k hk _ (addrOf_induced hN k).symm s next
@@ -511,8 +513,8 @@ theorem guarantee_normal [lq : WellFormedLayout q] (R : SymbolResolver) (hN : Is
       BranchResolves S l (@Kraken.Labels.label! q.toExecutable.labels l).toInt)
     {stop inv post : MachineState → Prop} {x : MachineState}
     (h : letI := inducedWF p q hN
-      Guarantee machine (Executable.withResolver p.toExecutable R) stop inv post x) :
-    Guarantee machine (Executable.withResolver q.toExecutable R) stop inv post x :=
+      Guarantee machine R p.toExecutable stop inv post x) :
+    Guarantee machine R q.toExecutable stop inv post x :=
   letI := inducedWF p q hN
   h.transfer (inside := fun _ => True) (fun st _ => eff_normal R hN hfix hS st)
     (fun _ _ _ _ => trivial)
@@ -714,6 +716,8 @@ theorem unit_normal [WellFormedLayout (before ++ (code ++ rest))]
     rw [← hA k (by omega)] at this
     exact this
 
+variable [PACFunction]
+
 /-- **The execution bridge** for closed, resolver-free code `c` whose non-branch directives are
 their own normal forms: when the link unit `before ++ (code ++ rest)`'s image matches `c` at
 `code`'s place (`ImageMatchL`) and `S` resolves `c`'s labels to their places there
@@ -727,7 +731,7 @@ a run that falls through by 8.
 -/
 theorem runs_unit (R : SymbolResolver) [WellFormedLayout (before ++ (code ++ rest))]
     (hfree : ∀ d ∈ c, ∀ (L : Labels) (R₁ R₂ : SymbolResolver),
-      @Directive.interp L R₁ d = @Directive.interp L R₂ d)
+      @Directive.interp L _ R₁ d = @Directive.interp L _ R₂ d)
     (hfix : ∀ d ∈ c, branchLabel? d = none → ∀ pc, normDir S pc d = d)
     (hclosed : Program.usedLabels c ⊆ Kraken.Program.labels c) (hlen : code.length = c.length)
     (himg : ImageMatchL S img (before ++ (code ++ rest)) before.length c)
@@ -736,7 +740,7 @@ theorem runs_unit (R : SymbolResolver) [WellFormedLayout (before ++ (code ++ res
     {ι : Type} {P : WellFormedLayout c → ι → MachineData → Prop}
     {Q : WellFormedLayout c → ι → MachineData → MachineData → Prop}
     (hspec : ∀ (lc : WellFormedLayout c) (g : ι),
-      @Kraken.FragmentSpec _ _ _ step1 c lc (P lc g) (Q lc g)) :
+      @Kraken.FragmentSpec _ _ _ machine.step c lc (P lc g) (Q lc g)) :
     ∃ lc : WellFormedLayout c, Link.A64Layout c ∧
       (∀ k ≤ c.length, c.toExecutable.addrOf k =
         (before ++ (code ++ rest)).toExecutable.addrOf (before.length + k)) ∧
@@ -799,8 +803,8 @@ theorem closed_prog : Program.usedLabels b.prog ⊆ Kraken.Program.labels b.prog
   InlineSpec.closed b.path b.spec
 
 /-- The block reads no relocation (`resolverFreeB_prog`). -/
-theorem free_prog : ∀ d ∈ b.prog, ∀ (L : Labels) (R₁ R₂ : SymbolResolver),
-    @Directive.interp L R₁ d = @Directive.interp L R₂ d :=
+theorem free_prog [PACFunction] : ∀ d ∈ b.prog, ∀ (L : Labels) (R₁ R₂ : SymbolResolver),
+    @Directive.interp L _ R₁ d = @Directive.interp L _ R₂ d :=
   resolverFree_of_resolverFreeB (InlineSpec.resolverFreeB_prog b.path b.spec)
 
 /-- The block's non-branch directives are their own normal forms (`normDir_prog`). -/
@@ -830,7 +834,7 @@ theorem block_branch [Layout W] (himg : ImageMatchL S img W i b.prog)
       W[i + j]? = some (withTarget b.prog[j] (disp (pcOf W (i + j)) (pcOf W (i + j')))) :=
   himg.branch hL (closed_prog b) hj hb
 
-variable {before code rest : Kraken.AArch64.Program}
+variable [PACFunction] {before code rest : Kraken.AArch64.Program}
 
 /-- **The execution bridge for an atomic block** (`runs_unit`): a terminating specification
 (`Kraken.FragmentSpec`) the block's code meets at every layout holds of the decoded image in its
@@ -844,7 +848,7 @@ theorem block_runs (R : SymbolResolver) [WellFormedLayout (before ++ (code ++ re
     {P : WellFormedLayout b.prog → ι → MachineData → Prop}
     {Q : WellFormedLayout b.prog → ι → MachineData → MachineData → Prop}
     (hspec : ∀ (lb : WellFormedLayout b.prog) (g : ι),
-      @Kraken.FragmentSpec _ _ _ step1 b.prog lb (P lb g) (Q lb g)) :
+      @Kraken.FragmentSpec _ _ _ machine.step b.prog lb (P lb g) (Q lb g)) :
     ∃ lb : WellFormedLayout b.prog, Link.A64Layout b.prog ∧
       (∀ k ≤ b.prog.length, b.prog.toExecutable.addrOf k =
         (before ++ (code ++ rest)).toExecutable.addrOf (before.length + k)) ∧

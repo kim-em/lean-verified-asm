@@ -42,6 +42,10 @@ open Kraken.AArch64 VerifiedAsm AArch64Asm AArch64Asm.Jump A64JumpSample
 
 namespace A64JumpHarness
 
+-- The generator uses the fragments' code only, which does not depend on the PAC algorithm their
+-- specifications are stated at: any `PACFunction` will do, Kraken's `PACFunction.unimplemented`.
+attribute [local instance] PACFunction.unimplemented
+
 /-! ## Random numbers (xorshift64) -/
 
 abbrev Rand := StateM UInt64

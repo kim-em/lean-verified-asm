@@ -183,7 +183,8 @@ end Mem
 
 section Instrs
 
-variable {L : Kraken.Labels} {R : SymbolResolver} {q : Std.Rco Int64} {s : MachineData}
+variable [PACFunction] {L : Kraken.Labels} {R : SymbolResolver} {q : Std.Rco Int64}
+  {s : MachineData}
   {pc' : Int64}
 
 /-- The register-only forms the frame code emits: they touch no memory. -/
@@ -192,6 +193,7 @@ def touchFree : {w : RegWidth} → Operation w → Bool
   | _, .MOVK .. | _, .CBZ .. | _, .CBNZ .. | _, .B_cond .. | _, .B _ | _, .BRK _ => true
   | _, _ => false
 
+omit [PACFunction] in
 /-- A tree whose every resolution touches nothing. -/
 theorem Touches.of_nil {t : Effects} (h : ∀ ns o, Path t ns o → touched ns = []) :
     Touches t [] :=
@@ -256,11 +258,13 @@ theorem touchFreeD_touches {d : Directive} (h : touchFreeD d = true) :
   | label lbl => exact label_touches lbl
   | _ => simp [touchFreeD] at h
 
+omit [PACFunction] in
 theorem touchFreeB_append {c c' : Code} (h : touchFreeB c = true) (h' : touchFreeB c' = true) :
     touchFreeB (c ++ c') = true := by
   simp only [touchFreeB, List.all_append, Bool.and_eq_true] at h h' ⊢
   exact ⟨h, h'⟩
 
+omit [PACFunction] in
 theorem touchFreeB_movInto (r : XReg) (n : Nat) : touchFreeB (movInto r n) = true := by
   unfold movInto
   split
@@ -337,6 +341,7 @@ theorem stpSp_touches {a b : RegOrZr .W64} {c : Int64} {i : Option Index}
     · exact ⟨⟨[_], rfl⟩, fun _ h => by cases h⟩
   · exact ⟨List.nil_prefix, fun _ h => by cases h⟩
 
+omit [PACFunction] in
 /-- States that differ only in memory, with the same registers written, still do. -/
 theorem noMem_withRegs {a b : MachineData} (h : noMem a = noMem b) (f : Reg64s → Reg64s) :
     noMem { a with regs := f a.regs } = noMem { b with regs := f b.regs } := by

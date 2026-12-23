@@ -85,7 +85,7 @@ linked against any resolver; `table_jumps`, the contract at `pfx ++ prog ++ rest
 `table_jumps_aligned`, the same under `alignedStep` for a frame body (`Linked.toAligned`: the
 dispatch never writes `sp`); `toBr_runs` and `br_lands`, the dispatch split at its `br`, for a
 frame body's `BodyInv`; and `checked_traps`, an out-of-range index into a trapping arm
-(`Terminal.run_in_withResolver`). `Resolves` holds for a label anywhere, so `table_jumps` gives
+(`Terminal.run_in_linked`). `Resolves` holds for a label anywhere, so `table_jumps` gives
 only the address; `case_aligned` derives the alignment of a label followed by an instruction from
 the AArch64 layout, and `table_jumps_placed` combines the two.
 
@@ -141,6 +141,10 @@ section Steps
 variable {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
   {post : MachineState → Prop} {s : MachineData}
 
+section
+
+variable [PACFunction]
+
 /-- **The table's address**: `adrp` and `add :lo12:` at `k` leave the address `a` of `jt` in
 `tmp` (`Link.pageAddr_at`). -/
 theorem adrpBase_runs (jt : Kraken.Label) (tmp : XReg)
@@ -194,6 +198,8 @@ theorem br_runs {tmp : XReg} (hk : W[k]? = some (brDir tmp))
     Step.Run R W post ⟨s, W.toExecutable.addrOf k⟩ :=
   Step.br hk (by simpa [Frame.xz] using h)
 
+end
+
 end Steps
 
 /-! ## The dispatch -/
@@ -215,6 +221,10 @@ def Post (cases : List Kraken.Label) (r : Regs) (A : Kraken.Label → Int64) (s 
 theorem getD_eq {cs : List Kraken.Label} {i : Nat} (hi : i < cs.length) :
     cs.getD i "" = cs[i] := by
   simp [List.getD_eq_getElem?_getD, hi]
+
+section
+
+variable [PACFunction]
 
 /-- **The dispatch up to its `br`** (`toBr_runs`): from an in-bounds index, the first four
 instructions at `k` reach the `br` (index `k + 4`) with `tmp` holding the indexed case's address,
@@ -279,7 +289,7 @@ inductive Bti where
 
 /-- What a case label's code must start with: `bti j` under `Bti.on`, nothing otherwise. -/
 def caseEntry : Bti → Code
-  | .on => [ins (.BTI .J)]
+  | .on => [ins (.BTI (some .J))]
   | .off => []
 
 /-- The labels the dispatch reaches by `br` that BTI tracks: the cases under `Bti.on`. -/
@@ -318,8 +328,7 @@ theorem table_jumps (Rs : SymbolResolver) (bti : Bti) (jt : Kraken.Label)
     (hadrp : AdrpFits (A jt)
       ((pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable.addrOf pfx.length))
     (hmem : s.dmem =⋆ DataImage A (entries cases) (A jt) ⋆ Rm) :
-    Eventually (step1 (Executable.withResolver
-        (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable Rs))
+    Eventually (@step1 _ Rs (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable)
       (fun st => st.pc = A cases[i] ∧ memory st.data = memory s ∧ (clobbers r).Agree s st.data)
       ⟨s, (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable.addrOf pfx.length⟩ := by
   have hsub := Sub.middle pfx (table bti jt cases r).prog rest
@@ -334,8 +343,14 @@ theorem table_jumps (Rs : SymbolResolver) (bti : Bti) (jt : Kraken.Label)
   refine ⟨?_, hm, ha⟩
   rw [hpc, hidx, getD_eq hi]
 
+end
+
 /-- The dispatch never writes `sp`. -/
 theorem keepsSp_code (jt : Kraken.Label) (r : Regs) : keepsSpB (code jt r) = true := rfl
+
+section
+
+variable [PACFunction]
 
 /-- **`Jump.table` in an aligned run** (a frame body's): `table_jumps` under `alignedStep`, from
 an aligned state, with `sp` unchanged (`Linked.toAligned`). -/
@@ -348,8 +363,7 @@ theorem table_jumps_aligned (Rs : SymbolResolver) (bti : Bti) (jt : Kraken.Label
     (hadrp : AdrpFits (A jt)
       ((pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable.addrOf pfx.length))
     (hmem : s.dmem =⋆ DataImage A (entries cases) (A jt) ⋆ Rm) (ha : SpAligned s) :
-    Eventually (alignedStep (Executable.withResolver
-        (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable Rs))
+    Eventually (alignedStep Rs (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable)
       (fun st => st.pc = A cases[i] ∧ memory st.data = memory s ∧ (clobbers r).Agree s st.data ∧
         st.data.regs.SP = s.regs.SP)
       ⟨s, (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable.addrOf pfx.length⟩ := by
@@ -370,11 +384,13 @@ theorem table_jumps_aligned (Rs : SymbolResolver) (bti : Bti) (jt : Kraken.Label
 address there, the dispatch's `br` lands on a case. -/
 theorem br_lands (R : SymbolResolver) {W : Code} [WellFormedLayout W] {k : Nat} {tmp : XReg}
     (hk : W[k]? = some (brDir tmp)) (s : MachineData) (ha : SpAligned s) :
-    alignedStep (Executable.withResolver W.toExecutable R) ⟨s, W.toExecutable.addrOf k⟩
+    alignedStep R W.toExecutable ⟨s, W.toExecutable.addrOf k⟩
       (fun st => st.pc = (s.regs.getXReg tmp).toInt64 ∧ st.data = s) := by
   refine ⟨ha, ?_⟩
   rw [Step.step1_at R hk, Interp.br]
   exact ⟨by simp [Frame.xz], rfl⟩
+
+end
 
 /-- **A case label followed by an instruction is 4-aligned** under the AArch64 layout: past
 zero-size directives, its address is the instruction's (`Feasibility.JumpTable.startsWithInstr`). -/
@@ -394,6 +410,10 @@ theorem case_aligned {W : Code} [Kraken.Layout W] (hl : Link.A64Layout W) {k : N
   rw [← he]
   exact hl.2 _ ins hn
 
+section
+
+variable [PACFunction]
+
 /-- **`Jump.table` reaches an aligned instruction**: `table_jumps` for a unit under the AArch64
 layout (`Link.A64Layout`, which `AArch64Asm.check`'s layout gives) whose first definition of the
 selected case label is followed, past zero-size directives, by an instruction (what
@@ -412,8 +432,7 @@ theorem table_jumps_placed (Rs : SymbolResolver) (bti : Bti) (jt : Kraken.Label)
     (hfirst : (pfx ++ ((table bti jt cases r).prog ++ rest)).findIdx? (·.isLabel cases[i]) = some kc)
     (hstart : Feasibility.JumpTable.startsWithInstr
       ((pfx ++ ((table bti jt cases r).prog ++ rest)).drop (kc + 1)) = true) :
-    Eventually (step1 (Executable.withResolver
-        (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable Rs))
+    Eventually (@step1 _ Rs (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable)
       (fun st => st.pc = (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable.addrOf kc ∧
         st.pc.toBitVec.toNat % 4 = 0 ∧ memory st.data = memory s ∧ (clobbers r).Agree s st.data)
       ⟨s, (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable.addrOf pfx.length⟩ := by
@@ -432,6 +451,8 @@ theorem table_jumps_placed (Rs : SymbolResolver) (bti : Bti) (jt : Kraken.Label)
   exact ⟨hpc, hpc ▸ case_aligned hl hk hstart, hm, ha⟩
 
 /-! ## The bounds-checked variant -/
+
+end
 
 /-- `movInto` below `2 ^ 32`: a `movz` of the low halfword, and a `movk` of the high one unless it
 is zero. -/
@@ -509,6 +530,10 @@ section Steps
 variable {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
   {post : MachineState → Prop} {s : MachineData}
 
+section
+
+variable [PACFunction]
+
 /-- **The comparison with the table's length `n`** (`n < 2 ^ 32`) at `k`: it leaves the carry
 flag meaning `n ≤ idx` (what `b.hs` tests), `idx` and memory unchanged, and changes only `tmp`
 and NZCV. -/
@@ -558,6 +583,8 @@ theorem bound_runs (r : Regs) {n : Nat} (hn : n < 2 ^ 32)
       · simp [Frame.xz, getXReg_setXReg_ne _ _ hne.symm]
       · exact (((Clobbers.Agree.refl _ s).setXReg (by simp) _).setXReg (by simp) _).status rfl _
 
+end
+
 end Steps
 
 /-- The bounds-checked dispatch's precondition: the selected entry fits when the index is in
@@ -577,6 +604,10 @@ def CheckedPost (cases : List Kraken.Label) (dflt : Kraken.Label) (r : Regs)
 
 /-- The bounds-checked dispatch's clobbers: the dispatch's, and NZCV. -/
 def checkedClobbers (r : Regs) : Clobbers := { xregs := [r.idx, r.tmp], nzcv := true }
+
+section
+
+variable [PACFunction]
 
 /-- **The bounds-checked dispatch's run**, from the first instruction of `checkCode` (`W`'s index
 `k`): an index below the table's length reaches its case, any other `dflt`. The run starts at
@@ -657,7 +688,7 @@ def tableChecked (bti : Bti) (jt dflt : Kraken.Label) (cases : List Kraken.Label
 
 /-- **A trapping default**: when `dflt` is the start of a terminal fragment `t` of the unit
 (`Sub t.prog W j`, say `Builtin.trap`), an out-of-range index runs the bounds-checked dispatch
-into `t`'s `brk` (`Terminal.run_in_withResolver`), given `t`'s precondition in every state the
+into `t`'s `brk` (`Terminal.run_in_linked`), given `t`'s precondition in every state the
 check can leave (only `idx`, `tmp` and NZCV changed, memory unchanged). -/
 theorem checked_traps {G : Type} (R : SymbolResolver) (jt dflt : Kraken.Label)
     (cases : List Kraken.Label) (r : Regs) (hn : cases.length < 2 ^ 32) (W : Code)
@@ -678,7 +709,7 @@ theorem checked_traps {G : Type} (R : SymbolResolver) (jt dflt : Kraken.Label)
   simp only [Nat.not_lt.mpr hout, ite_false, hd] at hpc
   subst hpc
   refine eventually_weaken _ _ _ _ ?_
-    (Terminal.run_in_withResolver t R hrf hsub g d (ht d ha hm))
+    (Terminal.run_in_linked t R hrf hsub g d (ht d ha hm))
   rintro st ⟨h1, h2, h3, h4⟩
   exact ⟨h1, h2, d, ha, h3, h4⟩
 
@@ -751,5 +782,7 @@ must be a `.L` label of the body too, as every direct branch's target. -/
 def tableCheckedPart (bti : Bti) (jt dflt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) :
     Except String Frame.FnPart :=
   (tableChecked? bti jt dflt cases r).map fun t => .dispatch t.toFragment cases
+
+end
 
 end AArch64Asm.Jump

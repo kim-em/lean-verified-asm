@@ -680,43 +680,47 @@ def accepted : List (Instr × Expect) := [
 /-! ## TLS
 
 The eight TLS relocation kinds (milestone 20, step 20.7), each with GNU `as` 2.46's word and
-relocation for the printed form (`objdump -dr`, the same source as `known`). Kraken's printer
-writes only bare-symbol TLS operands, so the addends are written as constructors; GNU `as`
-gives `tv+0x10` and `tv+0x1000` for them. A 32-bit `add` takes the TLS `:lo12:` forms too,
-with the same relocation, as GNU `as` does. -/
+relocation for the printed form (`objdump -dr`, the same source as `known`), with the
+addends of `:tprel_lo12_nc:tv+16` and `:tprel_hi12:tv+4096` as GNU `as` gives them
+(`tv+0x10`, `tv+0x1000`). A 32-bit `add` takes the TLS low-12 forms too, with the same
+relocation, as GNU `as` does. The eighth kind, `TLSDESC_CALL`, belongs to the `.tlsdesccall`
+marker item, not to an instruction: it is checked after the list. -/
 
 def tls : List (Instr × Expect) := [
-  (⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .gottprel "tv"))⟩,
+  (⟨.W64, .ADRP .X0 (.got_entry .gottprel "tv")⟩,
     .fix 0x90000000 .tlsieAdrGottprelPage21 "tv" 0),
-  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .gottprel "tv"), none⟩⟩)⟩,
+  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .gottprel "tv", none⟩⟩)⟩,
     .fix 0xf9400000 .tlsieLd64GottprelLo12Nc "tv" 0),
-  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.hi12 (.sym .tprel "tv"), .S12⟩)⟩,
+  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.tprel_hi12 "tv" 0, .S12⟩)⟩,
     .fix 0x91400020 .tlsleAddTprelHi12 "tv" 0),
-  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.lo12 (.sym .tprel "tv"), .S0⟩)⟩,
+  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.tprel_lo12_nc "tv" 0, .S0⟩)⟩,
     .fix 0x91000020 .tlsleAddTprelLo12Nc "tv" 0),
-  (⟨.W32, .ADD_e .W0 .W1 (.imm ⟨.lo12 (.sym .tprel "tv"), .S0⟩)⟩,
+  (⟨.W32, .ADD_e .W0 .W1 (.imm ⟨.tprel_lo12_nc "tv" 0, .S0⟩)⟩,
     .fix 0x11000020 .tlsleAddTprelLo12Nc "tv" 0),
-  (⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.lo12 (.add (.sym .tprel "tv") (.int64 16)), .S0⟩)⟩,
+  (⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.tprel_lo12_nc "tv" 16, .S0⟩)⟩,
     .fix 0x91000062 .tlsleAddTprelLo12Nc "tv" 16),
-  (⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.hi12 (.add (.sym .tprel "tv") (.int64 4096)), .S12⟩)⟩,
+  (⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.tprel_hi12 "tv" 4096, .S12⟩)⟩,
     .fix 0x91400062 .tlsleAddTprelHi12 "tv" 4096),
-  (⟨.W64, .ADD_e .SP .SP (.imm ⟨.lo12 (.sym .tprel "tv"), .S0⟩)⟩,
+  (⟨.W64, .ADD_e .SP .SP (.imm ⟨.tprel_lo12_nc "tv" 0, .S0⟩)⟩,
     .fix 0x910003ff .tlsleAddTprelLo12Nc "tv" 0),
-  (⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .tlsdesc "tv"))⟩, .fix 0x90000000 .tlsdescAdrPage21 "tv" 0),
-  (⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .tlsdesc "tv"), none⟩⟩)⟩,
+  (⟨.W64, .ADRP .X0 (.got_entry .tlsdesc "tv")⟩, .fix 0x90000000 .tlsdescAdrPage21 "tv" 0),
+  (⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .tlsdesc "tv", none⟩⟩)⟩,
     .fix 0xf9400001 .tlsdescLd64Lo12 "tv" 0),
-  (⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.lo12 (.sym .tlsdesc "tv"), .S0⟩)⟩,
+  (⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.got_entry_lo12 .tlsdesc "tv", .S0⟩)⟩,
     .fix 0x91000000 .tlsdescAddLo12 "tv" 0),
-  (⟨.W32, .ADD_e .W0 .W0 (.imm ⟨.lo12 (.sym .tlsdesc "tv"), .S0⟩)⟩,
-    .fix 0x11000000 .tlsdescAddLo12 "tv" 0),
-  -- `.tlsdesccall tv` then `blr x1`: the marker relocation on the `blr`.
-  (⟨.W64, .BLR_tlsdesc "tv" .X1⟩, .fix 0xd63f0020 .tlsdescCall "tv" 0)]
+  (⟨.W32, .ADD_e .W0 .W0 (.imm ⟨.got_entry_lo12 .tlsdesc "tv", .S0⟩)⟩,
+    .fix 0x11000000 .tlsdescAddLo12 "tv" 0)]
 
 /-- info: [] -/
 #guard_msgs in
 #eval failing tls
 
-#guard tls.length = 13
+#guard tls.length = 12
+
+-- `.tlsdesccall tv` then `blr x1`: the descriptor call is a plain `blr`, and the marker's
+-- relocation (`tlsdescCallFixup`) sits at the marker's offset, which is the `blr`'s.
+#guard expect ⟨.W64, .BLR .X1⟩ = .word 0xd63f0020
+#guard tlsdescCallFixup "tv" = { offset := 0, kind := .tlsdescCall, symbol := "tv", addend := 0 }
 
 /-! ## Refused forms -/
 
@@ -772,14 +776,13 @@ def refused : List (Instr × Expect) := [
   (⟨.W32, .SBFM .W0 .W1 0 32⟩, .unencodable),
   (⟨.W32, .EXTR .W0 .W1 .W2 32⟩, .unencodable),
   (⟨.W64, .EXTR .X0 .X1 .X2 64⟩, .unencodable),
-  -- Test bits, conditional compares, exception immediates.
+  -- Test bits, conditional compares. (The exception immediates are `BitVec 16`, so `brk` and
+  -- `udf` have no out-of-range form.)
   (⟨.W32, .TBZ .W0 32 (.int64 8)⟩, .unencodable),
   (⟨.W64, .TBNZ .X0 64 (.int64 8)⟩, .unencodable),
   (⟨.W64, .CCMP_imm .X1 32 0 .NE⟩, .unencodable),
   (⟨.W64, .CCMN_reg .X1 .X2 16 .NE⟩, .unencodable),
   (⟨.W32, .CCMP_imm .W1 0 16 .AL⟩, .unencodable),
-  (⟨.W64, .BRK 65536⟩, .unencodable),
-  (⟨.W64, .UDF 65536⟩, .unencodable),
   -- Literal displacements: multiples of 4 (of 4096 for `adrp`), in range.
   (⟨.W64, .B (.int64 2)⟩, .unencodable),
   (⟨.W64, .B (.int64 134217728)⟩, .unencodable),
@@ -819,58 +822,59 @@ def refused : List (Instr × Expect) := [
   (⟨.W64, .ADR .X0 (.pg_hi21 (.label "s"))⟩, .unsupported),
   (⟨.W64, .ADRP .X0 (.lo12 (.label "s"))⟩, .unsupported),
   (⟨.W64, .ADRP .X0 (.pg_hi21 (.int64 4096))⟩, .unsupported),
-  -- The GOT modifier outside `adrp Xd, :got:s` and a 64-bit `ldr Xt, [Xn, :got_lo12:s]`
-  -- (unsigned offset), and with an addend.
-  (⟨.W64, .STR .X0 ⟨.X0, .imm ⟨.lo12 (.sym .got "foo"), none⟩⟩⟩, .unsupported),
-  (⟨.W32, .LDR .W0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "foo"), none⟩⟩)⟩, .unsupported),
-  (⟨.W64, .LDRSW .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "foo"), none⟩⟩)⟩, .unsupported),
-  (⟨.W32, .LDRB .W0 ⟨.X0, .imm ⟨.lo12 (.sym .got "foo"), none⟩⟩⟩, .unsupported),
-  (⟨.W64, .PRFM .pldl1keep ⟨.X0, .imm ⟨.lo12 (.sym .got "foo"), none⟩⟩⟩, .unsupported),
-  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "foo"), some .Pre⟩⟩)⟩, .unsupported),
-  (⟨.W64, .LDP .X0 .X1 ⟨.X2, .imm ⟨.lo12 (.sym .got "foo"), none⟩⟩⟩, .unsupported),
-  (⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.lo12 (.sym .got "foo"), .S0⟩)⟩, .unsupported),
-  (⟨.W64, .ADRP .X0 (.lo12 (.sym .got "foo"))⟩, .unsupported),
-  (⟨.W64, .ADRP .X0 (.sym .got "foo")⟩, .unsupported),
-  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.pg_hi21 (.sym .got "foo"), none⟩⟩)⟩, .unsupported),
-  (⟨.W64, .ADRP .X0 (.pg_hi21 (.add (.sym .got "foo") (.int64 8)))⟩, .unsupported),
-  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.add (.sym .got "foo") (.int64 8)), none⟩⟩)⟩,
+  -- The GOT operators outside `adrp Xd, :got:s` and a 64-bit `ldr Xt, [Xn, :got_lo12:s]`
+  -- (unsigned offset), inside a page operator, and with an addend.
+  (⟨.W64, .STR .X0 ⟨.X0, .imm ⟨.got_entry_lo12 .got "foo", none⟩⟩⟩, .unsupported),
+  (⟨.W32, .LDR .W0 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .got "foo", none⟩⟩)⟩, .unsupported),
+  (⟨.W64, .LDRSW .X0 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .got "foo", none⟩⟩)⟩, .unsupported),
+  (⟨.W32, .LDRB .W0 ⟨.X0, .imm ⟨.got_entry_lo12 .got "foo", none⟩⟩⟩, .unsupported),
+  (⟨.W64, .PRFM .pldl1keep ⟨.X0, .imm ⟨.got_entry_lo12 .got "foo", none⟩⟩⟩, .unsupported),
+  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .got "foo", some .Pre⟩⟩)⟩, .unsupported),
+  (⟨.W64, .LDP .X0 .X1 ⟨.X2, .imm ⟨.got_entry_lo12 .got "foo", none⟩⟩⟩, .unsupported),
+  (⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.got_entry_lo12 .got "foo", .S0⟩)⟩, .unsupported),
+  (⟨.W64, .ADRP .X0 (.got_entry_lo12 .got "foo")⟩, .unsupported),
+  (⟨.W64, .ADRP .X0 (.pg_hi21 (.got_entry .got "foo"))⟩, .unsupported),
+  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.got_entry .got "foo", none⟩⟩)⟩, .unsupported),
+  (⟨.W64, .ADRP .X0 (.add (.got_entry .got "foo") (.int64 8))⟩, .unsupported),
+  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.add (.got_entry_lo12 .got "foo") (.int64 8), none⟩⟩)⟩,
     .unsupported),
   -- The TLS modifiers only where `tls` lists them: `:tprel_hi12:` with `lsl #12`, the
   -- `:tprel_lo12_nc:` and `:tlsdesc_lo12:` adds without it, never in `adds` or `sub` (GNU `as`
   -- refuses those too); `:gottprel_lo12:` and `:tlsdesc_lo12:` loads only in a 64-bit `ldr Xt`
   -- (GNU `as` also takes a `ldr Wt` or `str`, with the 64-bit relocation); the GOT-indirect and
   -- descriptor forms with a bare symbol (their relocations take no addend).
-  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.lo12 (.sym .tprel "tv"), .S12⟩)⟩, .unsupported),
-  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.lo12 (.sym .tlsdesc "tv"), .S12⟩)⟩, .unsupported),
-  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.hi12 (.sym .tprel "tv"), .S0⟩)⟩, .unsupported),
-  (⟨.W64, .ADDS_e .X0 .X1 (.imm ⟨.lo12 (.sym .tprel "tv"), .S0⟩)⟩, .unsupported),
-  (⟨.W64, .SUB_e .X0 .X1 (.imm ⟨.lo12 (.sym .tprel "tv"), .S0⟩)⟩, .unsupported),
-  (⟨.W64, .SUB_e .X0 .X1 (.imm ⟨.hi12 (.sym .tprel "tv"), .S12⟩)⟩, .unsupported),
-  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.hi12 (.label "tv"), .S12⟩)⟩, .unsupported),
-  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.hi12 (.sym .tlsdesc "tv"), .S12⟩)⟩, .unsupported),
-  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.lo12 (.sym .gottprel "tv"), .S0⟩)⟩, .unsupported),
-  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.lo12 (.add (.sym .tprel "a") (.sym .tprel "b")), .S0⟩)⟩,
+  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.tprel_lo12_nc "tv" 0, .S12⟩)⟩, .unsupported),
+  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.got_entry_lo12 .tlsdesc "tv", .S12⟩)⟩, .unsupported),
+  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.tprel_hi12 "tv" 0, .S0⟩)⟩, .unsupported),
+  (⟨.W64, .ADDS_e .X0 .X1 (.imm ⟨.tprel_lo12_nc "tv" 0, .S0⟩)⟩, .unsupported),
+  (⟨.W64, .SUB_e .X0 .X1 (.imm ⟨.tprel_lo12_nc "tv" 0, .S0⟩)⟩, .unsupported),
+  (⟨.W64, .SUB_e .X0 .X1 (.imm ⟨.tprel_hi12 "tv" 0, .S12⟩)⟩, .unsupported),
+  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.pg_hi21 (.label "tv"), .S12⟩)⟩, .unsupported),
+  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.got_entry .tlsdesc "tv", .S12⟩)⟩, .unsupported),
+  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.got_entry_lo12 .gottprel "tv", .S0⟩)⟩, .unsupported),
+  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.add (.tprel_lo12_nc "a" 0) (.tprel_lo12_nc "b" 0), .S0⟩)⟩,
     .unsupported),
-  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.lo12 (.add (.sym .tlsdesc "tv") (.int64 8)), .S0⟩)⟩,
+  (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.add (.got_entry_lo12 .tlsdesc "tv") (.int64 8), .S0⟩)⟩,
     .unsupported),
-  (⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .tprel "tv"))⟩, .unsupported),
-  (⟨.W64, .ADRP .X0 (.pg_hi21 (.add (.sym .gottprel "tv") (.int64 8)))⟩, .unsupported),
-  (⟨.W64, .ADRP .X0 (.hi12 (.sym .tprel "tv"))⟩, .unsupported),
-  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .tprel "tv"), none⟩⟩)⟩, .unsupported),
-  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.hi12 (.sym .tprel "tv"), none⟩⟩)⟩, .unsupported),
-  (⟨.W32, .LDR .W0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .gottprel "tv"), none⟩⟩)⟩, .unsupported),
-  (⟨.W64, .STR .X1 ⟨.X0, .imm ⟨.lo12 (.sym .gottprel "tv"), none⟩⟩⟩, .unsupported),
-  (⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .tlsdesc "tv"), some .Pre⟩⟩)⟩, .unsupported),
-  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.add (.sym .tlsdesc "tv") (.int64 8)), none⟩⟩)⟩,
+  (⟨.W64, .ADRP .X0 (.pg_hi21 (.tprel_lo12_nc "tv" 0))⟩, .unsupported),
+  (⟨.W64, .ADRP .X0 (.add (.got_entry .gottprel "tv") (.int64 8))⟩, .unsupported),
+  (⟨.W64, .ADRP .X0 (.tprel_hi12 "tv" 0)⟩, .unsupported),
+  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.tprel_lo12_nc "tv" 0, none⟩⟩)⟩, .unsupported),
+  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.tprel_hi12 "tv" 0, none⟩⟩)⟩, .unsupported),
+  (⟨.W32, .LDR .W0 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .gottprel "tv", none⟩⟩)⟩, .unsupported),
+  (⟨.W64, .STR .X1 ⟨.X0, .imm ⟨.got_entry_lo12 .gottprel "tv", none⟩⟩⟩, .unsupported),
+  (⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .tlsdesc "tv", some .Pre⟩⟩)⟩, .unsupported),
+  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.add (.got_entry_lo12 .tlsdesc "tv") (.int64 8), none⟩⟩)⟩,
     .unsupported),
-  -- The rest of the addend forms GNU `as` accepts (`:gottprel:tv+8` and so on), refused for
-  -- good (`GTPREL` and `GTLSDESC` take no addend): each operator, both signs, either order.
-  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.add (.sym .gottprel "tv") (.int64 8)), none⟩⟩)⟩,
+  -- The rest of the addend forms GNU `as` accepts (`:gottprel:tv+8` and so on): a GOT-entry
+  -- operator under `+`/`-`, refused for good (`GTPREL` and `GTLSDESC` take no addend), each
+  -- operator, both signs, either order.
+  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.add (.got_entry_lo12 .gottprel "tv") (.int64 8), none⟩⟩)⟩,
     .unsupported),
-  (⟨.W64, .ADRP .X0 (.pg_hi21 (.add (.sym .tlsdesc "tv") (.int64 8)))⟩, .unsupported),
-  (⟨.W64, .ADRP .X0 (.pg_hi21 (.sub (.sym .gottprel "tv") (.int64 8)))⟩, .unsupported),
-  (⟨.W64, .ADRP .X0 (.pg_hi21 (.add (.int64 8) (.sym .tlsdesc "tv")))⟩, .unsupported),
-  (⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.lo12 (.sub (.sym .tlsdesc "tv") (.int64 8)), .S0⟩)⟩,
+  (⟨.W64, .ADRP .X0 (.add (.got_entry .tlsdesc "tv") (.int64 8))⟩, .unsupported),
+  (⟨.W64, .ADRP .X0 (.sub (.got_entry .gottprel "tv") (.int64 8))⟩, .unsupported),
+  (⟨.W64, .ADRP .X0 (.add (.int64 8) (.got_entry .tlsdesc "tv"))⟩, .unsupported),
+  (⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.sub (.got_entry_lo12 .tlsdesc "tv") (.int64 8), .S0⟩)⟩,
     .unsupported),
   -- Literal loads (decision D6).
   (⟨.W64, .LDR .X0 (.lit (.addr ⟨"label"⟩))⟩, .unsupported),
@@ -952,7 +956,7 @@ def refused : List (Instr × Expect) := [
 #guard_msgs in
 #eval failing refused
 
-#guard refused.length = 174
+#guard refused.length = 172
 
 -- The diagnostics name what GNU `as` would have done instead.
 #guard mentions ⟨.W64, .LDR .X0 (.addr (at_ .X1 4))⟩ "ldur/stur"
@@ -1039,8 +1043,8 @@ def resolveGotFails (i : Instr) (pc a g : Int) (what : String) : Bool :=
     | .ok _ => false
   | .error _ => false
 
-def gotPage : Instr := ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .got "s"))⟩
-def gotLo12 : Instr := ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "s"), none⟩⟩)⟩
+def gotPage : Instr := ⟨.W64, .ADRP .X0 (.got_entry .got "s")⟩
+def gotLo12 : Instr := ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .got "s", none⟩⟩)⟩
 
 -- The GOT kinds measure to the slot, not the symbol (here 0x7000, far from the slot).
 #guard resolvedGot gotPage 0x1004 0x7000 0x3010 == some 0xd0000000
@@ -1085,12 +1089,12 @@ def mixed : Fragment RelocKind :=
   { bytes := VerifiedAsm.Elf.le 4 0x90000000 ++ VerifiedAsm.Elf.le 4 0x90000001,
     fixups := [{ offset := 0, kind := .adrPrelPgHi21, symbol := "s", addend := 0 },
       { offset := 4, kind := .adrGotPage, symbol := "s", addend := 0 }] }
-#guard (match encode ⟨.W64, .ADRP .X0 (.pg_hi21 (.label "s"))⟩, encode ⟨.W64, .ADRP .X1 (.pg_hi21 (.sym .got "s"))⟩ with
+#guard (match encode ⟨.W64, .ADRP .X0 (.pg_hi21 (.label "s"))⟩, encode ⟨.W64, .ADRP .X1 (.got_entry .got "s")⟩ with
   | .ok a, .ok b => a.bytes ++ b.bytes == mixed.bytes && a.fixups.map (·.kind) ++ b.fixups.map (·.kind) == mixed.fixups.map (·.kind)
   | _, _ => false)
 #guard (mixed.resolveWith (withGot (at' "s" 0x7000) (at' "s" 0x3010)) 0x1000).toOption ==
   some (VerifiedAsm.Elf.le 4 (resolved ⟨.W64, .ADRP .X0 (.pg_hi21 (.label "s"))⟩ 0x1000 0x7000).get! ++
-    VerifiedAsm.Elf.le 4 (resolvedGot ⟨.W64, .ADRP .X1 (.pg_hi21 (.sym .got "s"))⟩ 0x1004 0 0x3010).get!)
+    VerifiedAsm.Elf.le 4 (resolvedGot ⟨.W64, .ADRP .X1 (.got_entry .got "s")⟩ 0x1004 0 0x3010).get!)
 #guard (mixed.resolveWith (withGot (at' "s" 0x7000) (at' "s" 0x3010)) 0x1000).toOption.map
   (fun bs => (readLe (bs.take 4), readLe (bs.drop 4))) == some (0xd0000020, 0xd0000001)
 #guard (mixed.resolve (at' "s" 0x7000) 0x1000).toOption.isNone
@@ -1202,9 +1206,13 @@ def tlsLink (t i d : Option Int) : RelocKind → Kraken.Label → Option Int :=
   withLink (at' "s" 0x7000) (fun _ => none) (fun x => if x == "s" then t else none)
     (fun x => if x == "s" then i else none) (fun x => if x == "s" then d else none)
 
+def tlsResolveFrag (f : Fragment RelocKind) (pc : Int) (t ig d : Option Int) :
+    Except String Nat :=
+  (f.resolveWith (tlsLink t ig d) pc).map readLe
+
 def tlsResolve (i : Instr) (pc : Int) (t ig d : Option Int) : Except String Nat :=
   match encode i with
-  | .ok f => (f.resolveWith (tlsLink t ig d) pc).map readLe
+  | .ok f => tlsResolveFrag f pc t ig d
   | .error e => .error (toString e)
 
 def tlsResolved (i : Instr) (pc : Int) (t ig d : Option Int) : Option Nat :=
@@ -1220,14 +1228,18 @@ def tlsFails (i : Instr) (pc : Int) (t ig d : Option Int) (what : String) : Bool
   | .error e => (e.splitOn what).length > 1
   | .ok _ => false
 
-def tprelHi : Instr := ⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.hi12 (.sym .tprel "s"), .S12⟩)⟩
-def tprelLo : Instr := ⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.lo12 (.sym .tprel "s"), .S0⟩)⟩
-def gottprelPage : Instr := ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .gottprel "s"))⟩
-def gottprelLd : Instr := ⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .gottprel "s"), none⟩⟩)⟩
-def descPage : Instr := ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .tlsdesc "s"))⟩
-def descLd : Instr := ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .tlsdesc "s"), none⟩⟩)⟩
-def descAdd : Instr := ⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.lo12 (.sym .tlsdesc "s"), .S0⟩)⟩
-def descCall : Instr := ⟨.W64, .BLR_tlsdesc "s" .X1⟩
+def tprelHi : Instr := ⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.tprel_hi12 "s" 0, .S12⟩)⟩
+def tprelLo : Instr := ⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.tprel_lo12_nc "s" 0, .S0⟩)⟩
+def gottprelPage : Instr := ⟨.W64, .ADRP .X0 (.got_entry .gottprel "s")⟩
+def gottprelLd : Instr := ⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .gottprel "s", none⟩⟩)⟩
+def descPage : Instr := ⟨.W64, .ADRP .X0 (.got_entry .tlsdesc "s")⟩
+def descLd : Instr := ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .tlsdesc "s", none⟩⟩)⟩
+def descAdd : Instr := ⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.got_entry_lo12 .tlsdesc "s", .S0⟩)⟩
+/-- `.tlsdesccall s` then `blr x1`: the `blr`'s word with the marker's fixup at offset 0. -/
+def descCall : Fragment RelocKind :=
+  match encode ⟨.W64, .BLR .X1⟩ with
+  | .ok f => { f with fixups := tlsdescCallFixup "s" :: f.fixups }
+  | .error _ => default
 
 -- `TLSLE_ADD_TPREL_HI12`: bits 23 to 12 of `TPREL(S) + A`, checked `0 ≤ X < 2^24`; both ends,
 -- and one past each.
@@ -1238,14 +1250,14 @@ def descCall : Instr := ⟨.W64, .BLR_tlsdesc "s" .X1⟩
   "R_AARCH64_TLSLE_ADD_TPREL_HI12 against s at offset 0: 16777216 is out of range"
 #guard tlsFails tprelHi 0 (some (-1)) none none "out of range"
 -- With an addend: `TPREL(S) + A`, here 0x1000 + 0x1000 (page 2).
-#guard (match encode ⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.hi12 (.add (.sym .tprel "s") (.int64 4096)), .S12⟩)⟩ with
+#guard (match encode ⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.tprel_hi12 "s" 4096, .S12⟩)⟩ with
   | .ok f => (f.resolveWith (tlsLink (some 0x1000) none none) 0).toOption.map readLe
   | .error _ => none) == some 0x91400862
 -- `TLSLE_ADD_TPREL_LO12_NC`: bits 11 to 0, unchecked (`_NC`), with an addend.
 #guard tlsResolved tprelLo 0 (some 0x123456) none none == some 0x91115820
 #guard tlsResolved tprelLo 0 (some (2 ^ 24 + 5)) none none == some 0x91001420
 #guard tlsResolved tprelLo 0 (some (-1)) none none == some 0x913ffc20
-#guard (match encode ⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.lo12 (.add (.sym .tprel "s") (.int64 16)), .S0⟩)⟩ with
+#guard (match encode ⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.tprel_lo12_nc "s" 16, .S0⟩)⟩ with
   | .ok f => (f.resolveWith (tlsLink (some 0x10) none none) 0).toOption.map readLe
   | .error _ => none) == some 0x91008062
 -- The place doesn't matter to the TP-relative kinds.
@@ -1265,13 +1277,15 @@ def descCall : Instr := ⟨.W64, .BLR_tlsdesc "s" .X1⟩
 #guard tlsResolved descLd 0 none none (some 0x3010) == some 0xf9400801
 #guard tlsFails descLd 0 none none (some 0x3014) "not a multiple of 8"
 #guard tlsResolved descAdd 0 none none (some 0x3014) == some 0x91005000
-#guard tlsResolved descCall 0 none none (some 0x3010) == some 0xd63f0020
+#guard (tlsResolveFrag descCall 0 none none (some 0x3010)).toOption == some 0xd63f0020
 -- Each kind needs its own table: an entry in another doesn't do.
 #guard tlsError tprelLo 0 none (some 0) (some 0) ==
   some "no thread-pointer offset for s"
 #guard tlsError gottprelLd 0 (some 0) none (some 0) ==
   some "no GOT slot of a thread-pointer offset for s"
-#guard tlsError descCall 0 (some 0) (some 0) none == some "no TLS descriptor for s"
+#guard (match tlsResolveFrag descCall 0 (some 0) (some 0) none with
+  | .error e => e == "no TLS descriptor for s"
+  | .ok _ => false)
 #guard tlsError descAdd 0 (some 0) (some 0) none == some "no TLS descriptor for s"
 -- `withGot L G` has no TLS tables; `resolve` and `Fixup.value` (one address per symbol)
 -- refuse every TLS fixup, the marker too.
@@ -1280,7 +1294,9 @@ def descCall : Instr := ⟨.W64, .BLR_tlsdesc "s" .X1⟩
   | .error _ => false)
 #guard resolveFails tprelLo 0 0x7000 "R_AARCH64_TLSLE_ADD_TPREL_LO12_NC against s at offset 0: a fixup against a thread-pointer offset, which Fragment.resolve (one address per symbol) can't resolve: use Fragment.resolveWith (withLink L G T I D), with a thread-pointer offset at T"
 #guard resolveFails gottprelPage 0 0x7000 "with a GOT slot of a thread-pointer offset at I"
-#guard resolveFails descCall 0 0x7000 "with a TLS descriptor at D"
+#guard (match descCall.resolve (at' "s" 0x7000) 0 with
+  | .error e => (e.splitOn "with a TLS descriptor at D").length > 1
+  | .ok _ => false)
 #guard (match encode descAdd with
   | .ok { fixups := [x], .. } =>
     (match x.value (at' "s" 0x7000) 0 with
@@ -1299,12 +1315,11 @@ def descFixup (a : Int) : Fragment RelocKind :=
   | .ok _ => false
 #guard ((descFixup 8).relocs 0).toOption.isNone
 -- The object writer's records: the TP-relative addend kept, the call marker's type.
-#guard (match encode ⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.lo12 (.add (.sym .tprel "s") (.int64 16)), .S0⟩)⟩ with
+#guard (match encode ⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.tprel_lo12_nc "s" 16, .S0⟩)⟩ with
   | .ok f => (f.relocs 8).toOption.map (·.map fun r => (r.offset, r.type, r.addend))
   | .error _ => none) == some [(8, 551, 16)]
-#guard (match encode descCall with
-  | .ok f => (f.relocs 0).toOption.map (·.map fun r => (r.offset, r.type, r.addend))
-  | .error _ => none) == some [(0, 569, 0)]
+#guard (descCall.relocs 0).toOption.map (·.map fun r => (r.offset, r.type, r.addend)) ==
+  some [(0, 569, 0)]
 
 /-! ## Logical immediates
 
@@ -1354,7 +1369,7 @@ def classOf (fs : FeatureSet) (i : Instr) : String :=
 #guard classOf [.pauth] ⟨.W64, .RETA .B⟩ == "ok"
 -- The hint-space instructions need no feature.
 #guard classOf [] ⟨.W64, .PACISP .A⟩ == "ok"
-#guard classOf [] ⟨.W64, .BTI .JC⟩ == "ok"
+#guard classOf [] ⟨.W64, .BTI (some .JC)⟩ == "ok"
 #guard classOf [] ⟨.W64, .LDR .X0 (.lit (.addr ⟨"label"⟩))⟩ == "unsupported"
 #guard classOf [.pauth] ⟨.W64, .LDR .X0 (.addr (at_ .X1 4))⟩ == "unencodable"
 #guard Feature.parse? "PAuth" == some .pauth
@@ -1390,7 +1405,7 @@ def statusZrSp : List (Instr × Nat) := [
 #guard statusZrSp.length == 8 && (statusZrSp.map (·.2)).eraseDups.length == 8
 -- The encoder accepts each, with `as`'s word, and the printer writes that word.
 #guard statusZrSp.all fun (i, n) => expect i == .word n &&
-  AArch64.printInstr i == s!".inst {AArch64.hexWord n}\t// {Print.instr i}"
+  AArch64.printInstr i == s!".inst {VerifiedAsm.Print.hexWord n}\t// {Print.instr i}"
 #guard AArch64.printInstr ⟨.W64, .STXR .WZR .X1 ⟨.SP⟩⟩ == ".inst 0xc81f7fe1\t// stxr wzr, x1, [sp]"
 -- The clean twins print as Kraken prints them: another status register, another base, the
 -- pairs, and the other forms with a zero register beside `sp` (which `as` accepts silently).

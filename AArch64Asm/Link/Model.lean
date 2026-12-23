@@ -64,9 +64,9 @@ documentation) over AArch64's definitions (`Def`: an address and the core's thre
   that allocates the block and changes the loader's memory).
 
 `LinkModel.resolver` gives Kraken's AArch64 `SymbolResolver` (the `:got:` modifier from `got`,
-and the TLS modifiers from `tprel`, `gottprel` and `tlsdesc`), so linked code is run with
-`Kraken.AArch64.Executable.withResolver`, and `LinkModel.symValue` and `gotValue` give the
-encoder's `Fixup.valueWith` the values of `S` (see `AArch64Asm.Link.Range` for
+and the TLS modifiers from `tprel`, `gottprel` and `tlsdesc`), so linked code is run with it as
+Kraken's `SymbolResolver` instance (`@step1 _ M.resolver`), and `LinkModel.symValue` and
+`gotValue` give the encoder's `Fixup.valueWith` the values of `S` (see `AArch64Asm.Link.Range` for
 representability). They are run-time values: for a relocation the static linker patches, the
 value it writes; for one it turns into a dynamic relocation (an `ABS64` word to a preemptible
 name in a PIE or shared object), the value the word holds after loading, not the bytes `ld`
@@ -140,25 +140,29 @@ theorem tlsAddr_of_tprel {M : LinkModel} {th : ThreadTls} (hth : th.Wf M.toLinkC
     M.tlsAddr th l = some (th.tp + o) :=
   hth.static l o ho
 
-/-- The values of relocation modifiers: Kraken's AArch64 `SymbolResolver`. `:got:` and
-`:got_lo12:` reach the GOT slot, `:gottprel:` and `:gottprel_lo12:` the slot holding the
-symbol's `TPREL`, `:tlsdesc:` and `:tlsdesc_lo12:` its descriptor, and `:tprel_hi12:` and
-`:tprel_lo12_nc:` take its `TPREL` itself. -/
+/-- The values of relocation modifiers: Kraken's AArch64 `SymbolResolver`. The GOT-entry
+modifiers give the entry's address, `G(e(S))`: `:got:` and `:got_lo12:` reach the GOT slot,
+`:gottprel:` and `:gottprel_lo12:` the slot holding the symbol's `TPREL`, `:tlsdesc:` and
+`:tlsdesc_lo12:` its descriptor; `:tprel_hi12:` and `:tprel_lo12_nc:` take its `TPREL`
+itself. -/
 @[instance_reducible] def resolver : Kraken.AArch64.SymbolResolver where
   symbol?
-    | .got, l => M.got l
-    | .gottprel, l => M.gottprel l
-    | .tlsdesc, l => M.tlsdesc l
+    | .gotEntry .got, l => M.got l
+    | .gotEntry .gottprel, l => M.gottprel l
+    | .gotEntry .tlsdesc, l => M.tlsdesc l
     | .tprel, l => M.tprel l
 
-theorem resolver_got (l : Kraken.Label) : M.resolver.symbol? .got l = M.got l := rfl
+theorem resolver_got (l : Kraken.Label) :
+    @Kraken.AArch64.symbol? M.resolver (.gotEntry .got) l = M.got l := rfl
 
-theorem resolver_gottprel (l : Kraken.Label) : M.resolver.symbol? .gottprel l = M.gottprel l :=
-  rfl
+theorem resolver_gottprel (l : Kraken.Label) :
+    @Kraken.AArch64.symbol? M.resolver (.gotEntry .gottprel) l = M.gottprel l := rfl
 
-theorem resolver_tlsdesc (l : Kraken.Label) : M.resolver.symbol? .tlsdesc l = M.tlsdesc l := rfl
+theorem resolver_tlsdesc (l : Kraken.Label) :
+    @Kraken.AArch64.symbol? M.resolver (.gotEntry .tlsdesc) l = M.tlsdesc l := rfl
 
-theorem resolver_tprel (l : Kraken.Label) : M.resolver.symbol? .tprel l = M.tprel l := rfl
+theorem resolver_tprel (l : Kraken.Label) :
+    @Kraken.AArch64.symbol? M.resolver .tprel l = M.tprel l := rfl
 
 /-- `S` for a relocation against the symbol: the bound definition at run time (for a name that
 is not remote, the unit's own one). For a word `ld` leaves to a dynamic relocation it is the

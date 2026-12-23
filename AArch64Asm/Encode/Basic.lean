@@ -19,22 +19,22 @@ errors.
 A field's value comes from a Kraken `ConstExpr`. `Value.ofConstExpr` accepts exactly a
 constant (folded with Kraken's 64-bit arithmetic) or `sym + k` (`sym - k`, `k + sym`), with
 every label it names occurring once and added; anything else (label differences, even ones
-that cancel, such as `8 + (l - l)`, the instruction's position, the relocation modifiers `ConstExpr.sym`,
-the operators `pg_hi21`, `lo12`, `hi12`) is `EncodeError.unsupportedExpr`. The operators are
-recognised by the encoder where an instruction field takes them (`:lo12:` in `add` and in a
-load or store's unsigned offset, `:pg_hi21:` in `adrp`), never inside an expression. So are the
-two GOT forms (milestone 16), each of a bare symbol: `:got:s` (`pg_hi21 (sym got s)`) as an
-`adrp` target, and `:got_lo12:s` (`lo12 (sym got s)`) as the unsigned offset of a 64-bit `ldr`.
-Their relocation's addend is 0, as AAELF64's `GDAT(S + A)` needs for a slot of `S` itself (and
-Kraken's printer writes only these two forms as `:got:`/`:got_lo12:`). So are the TLS forms
-(milestone 20): `:gottprel:s` and `:tlsdesc:s` as an `adrp` target, `:gottprel_lo12:s` and
-`:tlsdesc_lo12:s` as the unsigned offset of a 64-bit `ldr`, and in `add` without `lsl #12`
-`:tlsdesc_lo12:s` (`lo12 (sym tlsdesc s)`), each of a bare symbol, with addend 0 (AAELF64's
-`GTPREL(S)` and `GTLSDESC(S)` take none); and the local-exec ones, `:tprel_lo12_nc:(s + k)` in
-`add` without `lsl #12` and `:tprel_hi12:(s + k)` in `add` with it (`lo12`, `hi12` of
-`sym tprel s + k`, `tprelOf`), whose addend is `k`, since `TPREL(S + A)` is `TPREL(S) + A`. A
-`blr` marked `.tlsdesccall s` is the `blr` word with a `TLSDESC_CALL` marker against `s`. Every
-other use of a modifier is `unsupportedExpr`.
+that cancel, such as `8 + (l - l)`, the instruction's position, the operators `pg_hi21` and
+`lo12`, and the relocation operators `got_entry`, `got_entry_lo12`, `tprel_hi12` and
+`tprel_lo12_nc`) is `EncodeError.unsupportedExpr`. The operators are recognised by the encoder
+where an instruction field takes them (`:lo12:` in `add` and in a load or store's unsigned
+offset, `:pg_hi21:` in `adrp`), never inside an expression. So are the GOT entry operators
+(milestones 16 and 20), each of a symbol and with addend 0, as AAELF64's `G(GDAT(S))`,
+`G(GTPREL(S))` and `G(GTLSDESC(S))` need for the entries of `S` itself: `:got:s`, `:gottprel:s`
+and `:tlsdesc:s` (`got_entry e s`) as an `adrp` target (`RelocKind.gotPage`), `:got_lo12:s`,
+`:gottprel_lo12:s` and `:tlsdesc_lo12:s` (`got_entry_lo12 e s`) as the unsigned offset of a
+64-bit `ldr` (`RelocKind.gotLd64`), and `:tlsdesc_lo12:s` in `add` without `lsl #12`. So are
+the local-exec ones, `:tprel_lo12_nc:s+k` (`tprel_lo12_nc s k`) in `add` without `lsl #12` and
+`:tprel_hi12:s+k` (`tprel_hi12 s k`) in `add` with it, whose addend is `k`, since
+`TPREL(S + A)` is `TPREL(S) + A`. Every other use of a relocation operator is `unsupportedExpr`.
+The TLS-descriptor call marker (`.tlsdesccall s`) is not an instruction: it is an item
+(`VerifiedAsm.Item.tlsdescCall`), and the object writer puts its `TLSDESC_CALL` relocation
+(`RelocKind.tlsdescCall`) at the next instruction.
 -/
 
 @[expose] public section
@@ -314,23 +314,20 @@ instance : RelocInfo RelocKind where
   addendZero := RelocKind.addendZero
   apply := RelocKind.apply
 
-/-- The `adrp` kind of a modifier's page (`pg_hi21 (sym m s)`): `:got:s` (`ADR_GOT_PAGE`),
-`:gottprel:s` (`TLSIE_ADR_GOTTPREL_PAGE21`) and `:tlsdesc:s` (`TLSDESC_ADR_PAGE21`); `TPREL`
-has no page. -/
-def RelocKind.modPage : SymModifier → Option RelocKind
-  | .got => some .adrGotPage
-  | .gottprel => some .tlsieAdrGottprelPage21
-  | .tlsdesc => some .tlsdescAdrPage21
-  | .tprel => none
+/-- The `adrp` kind of a GOT entry's page (`got_entry e s`): `:got:s` (`ADR_GOT_PAGE`),
+`:gottprel:s` (`TLSIE_ADR_GOTTPREL_PAGE21`) and `:tlsdesc:s` (`TLSDESC_ADR_PAGE21`). -/
+def RelocKind.gotPage : GotEntry → RelocKind
+  | .got => .adrGotPage
+  | .gottprel => .tlsieAdrGottprelPage21
+  | .tlsdesc => .tlsdescAdrPage21
 
-/-- The kind of a modifier's low 12 bits as a 64-bit `ldr`'s offset (`lo12 (sym m s)`):
+/-- The kind of a GOT entry's low 12 bits as a 64-bit `ldr`'s offset (`got_entry_lo12 e s`):
 `:got_lo12:s` (`LD64_GOT_LO12_NC`), `:gottprel_lo12:s` (`TLSIE_LD64_GOTTPREL_LO12_NC`) and
-`:tlsdesc_lo12:s` (`TLSDESC_LD64_LO12`); `:tprel_lo12_nc:` is an `add`'s only. -/
-def RelocKind.modLd64 : SymModifier → Option RelocKind
-  | .got => some .ld64GotLo12Nc
-  | .gottprel => some .tlsieLd64GottprelLo12Nc
-  | .tlsdesc => some .tlsdescLd64Lo12
-  | .tprel => none
+`:tlsdesc_lo12:s` (`TLSDESC_LD64_LO12`). -/
+def RelocKind.gotLd64 : GotEntry → RelocKind
+  | .got => .ld64GotLo12Nc
+  | .gottprel => .tlsieLd64GottprelLo12Nc
+  | .tlsdesc => .tlsdescLd64Lo12
 
 /-- The `:lo12:` kind of a load or store of `2 ^ size` bytes. -/
 def RelocKind.ldstLo12 : Nat → RelocKind
@@ -349,7 +346,7 @@ inductive EncodeError where
   /-- Outside the supported set: literal loads. -/
   | unsupported (what : String)
   /-- A constant expression no field of this instruction takes: a label difference, the
-  instruction's position, a relocation modifier, an operator where the field takes none, a
+  instruction's position, a relocation operator or an operator where the field takes none, a
   symbol in a plain immediate, or an integer branch target other than a literal (which Kraken
   reads as absolute). -/
   | unsupportedExpr (e : ConstExpr)
@@ -441,31 +438,6 @@ def symOf (outer e : ConstExpr) : Except EncodeError (Kraken.Label × Int) :=
   match Value.ofConstExpr e with
   | .ok (.sym s a) => .ok (s, a)
   | .ok (.const _) | .error _ => .error (.unsupportedExpr outer)
-
-/-- The linear form of a local-exec operand: a constant and its occurrences of `TPREL` of a
-label (`sym tprel l`), each with its sign, as `lin` (which refuses every modifier) gives
-labels; `none` for anything else, a plain label included. -/
-def linTprel : ConstExpr → Option (Int × List (Kraken.Label × Int))
-  | .int64 i => some (i.toInt, [])
-  | .sym .tprel l => some (0, [(l, 1)])
-  | .add a b => do
-    let (k, s) ← linTprel a
-    let (k', s') ← linTprel b
-    return (k + k', s ++ s')
-  | .sub a b => do
-    let (k, s) ← linTprel a
-    let (k', s') ← linTprel b
-    return (k - k', s ++ s'.map fun (l, c) => (l, -c))
-  | _ => none
-
-/-- The symbol and addend of a local-exec operator's operand (`:tprel_hi12:`,
-`:tprel_lo12_nc:`): `TPREL(s) + k` (`sym tprel s + k`, `sym tprel s - k`, `k + sym tprel s`),
-`TPREL(s)` occurring once and added, the constant folded in 64-bit arithmetic as
-`Value.ofConstExpr` folds it, since `TPREL(S + A)` is `TPREL(S) + A`. Anything else is refused. -/
-def tprelOf (outer e : ConstExpr) : Except EncodeError (Kraken.Label × Int) :=
-  match linTprel e with
-  | some (k, [(l, 1)]) => .ok (l, Int.bmod k (2 ^ 64))
-  | _ => .error (.unsupportedExpr outer)
 
 /-- A PC-relative target (branches, `adr`, `adrp`): a literal `.int64 k` is the displacement
 `k`, which is how both Kraken (`ConstExpr.evalBranchTarget`) and GNU `as` read it; `sym + k` is

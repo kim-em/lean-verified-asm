@@ -51,7 +51,6 @@ def testArch : Arch where
   cfiOffsetAlign := 8
   cfiInitialCfaOffset := 0
   commentPrefix := "//"
-  cetNote _ := []
 
 instance codec : JsonFmt.Codec testArch := codecOf testArch rfl rfl
 
@@ -70,10 +69,12 @@ def sp (w : RegWidth) : RegOrSp w := .low .SP w
 /-- Every constructor of `ConstExpr`, every modifier among them. -/
 def consts : List ConstExpr :=
   [.int64 0, .int64 (-9223372036854775808), .int64 9223372036854775807, .label "l",
-   .sym .got "g", .sym .gottprel "t", .sym .tlsdesc "t", .sym .tprel "t",
+   .got_entry .got "g", .got_entry .gottprel "t", .got_entry .tlsdesc "t",
+   .got_entry_lo12 .got "g", .got_entry_lo12 .gottprel "t", .got_entry_lo12 .tlsdesc "t",
+   .tprel_hi12 "t" 0, .tprel_lo12_nc "t" 16, .tprel_hi12 "t" (-8),
    .before_current_instruction, .after_current_instruction,
    .add (.label "l") (.int64 4), .sub (.label "a") (.label "b"),
-   .pg_hi21 (.add (.label "g") (.int64 8)), .lo12 (.sym .got "g"), .hi12 (.sym .tprel "t")]
+   .pg_hi21 (.add (.label "g") (.int64 8)), .lo12 (.label "g")]
 
 def aImm : AddrExpr := { base := .X1, off := .imm { imm := .int64 8, index := none } }
 def aPre : AddrExpr := { base := .SP, off := .imm { imm := .int64 (-16), index := some .Pre } }
@@ -95,7 +96,8 @@ def u1 : UnscaledAddrExpr := { base := .SP, imm := .int64 255 }
 def unscaled : List UnscaledAddrExpr := [u0, u1]
 
 def addrOrLits : List AddrOrLit :=
-  addrs.map .addr ++ [.lit (.addr { label := "lit" }), .lit (.pool { expr := .label "g" })]
+  addrs.map .addr ++ [.lit (.addr { label := "lit" }), .lit (.pool { expr := .label "g" }),
+   .lit (.got_entry .got "g")]
 
 def bSp : BaseAddrExpr := { base := sp .W64 }
 def bX1 : BaseAddrExpr := { base := rs .W64 .X1 }
@@ -218,8 +220,9 @@ def fixed64 : List (Operation .W64) :=
       .SMSUBL .X0 .W1 .W2 .X3, .UMSUBL .X0 .W1 .W2 .X3, .REV32 .X0 .X1,
       .MOVZ .X0 (.int64 1) .LSL32, .MOVK .X0 (.int64 2) .LSL48,
       .ADR .X0 (.label "l"), .ADRP .X1 (.pg_hi21 (.label "g")),
-      .B (.label "l"), .BL (.label "f"), .BLR .X16, .BLR_tlsdesc "t" .X1, .BR .X17, .RET .X30,
-      .RET .XZR, .RETA .A, .RETA .B, .BTI .C, .BTI .J, .BTI .JC, .PACISP .A, .PACISP .B,
+      .B (.label "l"), .BL (.label "f"), .BLR .X16, .BR .X17, .RET .X30,
+      .RET .XZR, .RETA .A, .RETA .B, .BTI none, .BTI (some .C), .BTI (some .J),
+      .BTI (some .JC), .PACISP .A, .PACISP .B,
       .AUTISP .A, .AUTISP .B, .MRS .X0 .TPIDR_EL0, .BRK 0, .BRK 65535, .UDF 1,
       .PRFM .pldl1keep aReg, .CLREX],
      barriers.map .DMB,
@@ -241,14 +244,15 @@ open Elab Command in
   let names := info.ctors.map fun n => n.componentsRev.head!.toString
   let missing := names.filter (!covered.contains ·)
   let extra := covered.filter (!names.contains ·)
-  unless missing.isEmpty && extra.isEmpty && names.length == 136 do
+  unless missing.isEmpty && extra.isEmpty && names.length == 135 do
     throwError "allInstrs: missing {missing}, unknown {extra}, {names.length} constructors"
 
-/-- A program with every instruction in `.text`, and every constant in a data word. -/
+/-- A program with every instruction and the TLS-descriptor call marker in `.text`, and every
+constant in a data word. -/
 def allProgram : Program testArch :=
   { symbols := [{ name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lend")) }],
     sections := [{ name := .text, items := [.label "f"] ++ allInstrs.map (.kraken ∘ .instr) ++
-                    [.label ".Lend"] },
+                    [.tlsdescCall "t", .label ".Lend"] },
                  { name := .data, items := consts.map (.kraken ∘ .word 8) }] }
 
 /-! ## Tests -/

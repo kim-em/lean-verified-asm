@@ -8,8 +8,8 @@
     {"name": ".text", "items": [
       {"label": "main"},
       {"comment": "initial-exec: the offset of _ZN3app7counterE (C++'s app::counter) from its GOT slot, plus the thread pointer"},
-      {"instr": {"op": "ADRP", "dst": "x2", "target": ["pg_hi21", {"sym": "_ZN3app7counterE", "modifier": "gottprel"}]}},
-      {"instr": {"op": "LDR", "size": 64, "dst": "x2", "src": {"base": "x2", "imm": ["lo12", {"sym": "_ZN3app7counterE", "modifier": "gottprel"}]}}},
+      {"instr": {"op": "ADRP", "dst": "x2", "target": {"got_entry": "_ZN3app7counterE", "entry": "gottprel"}}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x2", "src": {"base": "x2", "imm": {"got_entry_lo12": "_ZN3app7counterE", "entry": "gottprel"}}}},
       {"instr": {"op": "MRS", "dst": "x3", "sysreg": "tpidr_el0"}},
       {"instr": {"op": "ADD_s", "size": 64, "dst": "x0", "src1": "x2", "src2": "x3"}},
       {"instr": {"op": "LDR", "size": 32, "dst": "w0", "src": {"base": "x0", "imm": 0}}},

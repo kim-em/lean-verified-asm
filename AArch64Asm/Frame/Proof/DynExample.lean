@@ -40,21 +40,20 @@ namespace AArch64Asm.Frame.DynExample
 
 /-- **The body invariant at an instruction that is neither a call nor a `br`**: `BodyInvD` at
 its address from the unwind state (`UnwindOk`) and the reservation (`InReserve`). -/
-theorem bodyInvD_at_instr {cfg : FrameConfig} {e : Nat} {ra : Int64} {t : MachineData} {W : Code}
-    [WellFormedLayout W] {R : SymbolResolver} {InBody : Int64 → Prop}
+theorem bodyInvD_at_instr [PACFunction] {cfg : FrameConfig} {e : Nat} {ra : Int64}
+    {t : MachineData} {W : Code} [WellFormedLayout W] {R : SymbolResolver} {InBody : Int64 → Prop}
     {OwnF : MachineData → Int64 → MachineState → Prop} {ValidEntry : Int64 → Prop}
     {Targets : Int64 → Int64 → Prop} {k : Nat} {i : Instr} (hk : W[k]? = some (.instr i))
     (hcall : isCall (.instr i) = false) (hbr : isBrDir (.instr i) = false) {d : MachineData}
     (hu : UnwindOk cfg ra t d) (hr : InReserve cfg e t d) :
-    BodyInvD cfg e ra t (Executable.withResolver W.toExecutable R) InBody OwnF ValidEntry Targets
+    BodyInvD cfg e ra t R W.toExecutable InBody OwnF ValidEntry Targets
       ⟨d, W.toExecutable.addrOf k⟩ := by
   intro _ _
   have hnot : ∀ (f : Kraken.Directive Instr ConstExpr → Bool), f (.instr i) = false →
       (∀ c : Kraken.Directive Instr ConstExpr, (∀ i', c ≠ .instr i') → f c = false) →
-      ¬∃ c ∈ (Executable.withResolver W.toExecutable R).directivesAtAddress
+      ¬∃ c ∈ W.toExecutable.directivesAtAddress
         (W.toExecutable.addrOf k), f c.directive = true := by
     rintro f hfi hfo ⟨c, hc', hf⟩
-    rw [Executable.directivesAtAddress_withResolver] at hc'
     cases hd : c.directive with
     | instr i' =>
       have := instr_of_mem_dirs hk hc' hd
@@ -97,13 +96,13 @@ theorem exd_epilogue_head :
 `AAPCS64.Call` with room for the frame, the function returns to `ra` with `sp` aligned,
 `AAPCS64.Ret` and `x0` as on entry. It is `function_correct_dyn`, with the body premise met at
 the body's start, its only exit. -/
-theorem exd_correct (before after : Code)
+theorem exd_correct [PACFunction] (before after : Code)
     [WellFormedLayout (before ++ (fnProg exdCfg "exd_fn" [] ++ after))] (Rs : SymbolResolver)
     (e : Nat) (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
     (hroom : (geometry exdCfg.cfg).N + exdCfg.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed exdCfg.cfg e t) R ra t) :
     let W := before ++ (fnProg exdCfg "exd_fn" [] ++ after)
-    Eventually (alignedStep (Executable.withResolver W.toExecutable Rs))
+    Eventually (alignedStep Rs W.toExecutable)
       (fun st => st.pc = ra ∧ SpAligned st.data ∧
         AAPCS64.Ret (stackNeed exdCfg.cfg e t) R ra t st.data ∧ st.data.regs.X0 = t.regs.X0)
       ⟨t, W.toExecutable.addrOf before.length⟩ := by

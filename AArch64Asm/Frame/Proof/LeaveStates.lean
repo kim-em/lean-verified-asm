@@ -45,7 +45,7 @@ theorem pairs_map {α β : Type} (f : α → β) : ∀ l : List α,
 
 section
 
-variable {R : SymbolResolver} {W : Code} [WellFormedLayout W]
+variable [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W]
 
 /-- **The reloads of `reloadsProg D L`** from `sp = E − D`, one pair (or odd last register) per
 step, from the top: through an invariant `P q` whose memory holds `L`'s cells (`v` of each
@@ -196,7 +196,7 @@ theorem below_add' (E : BitVec 64) {d n : Nat} (h : n ≤ d) :
 section
 
 variable {cfg : FrameConfig} {ra : Int64} {t s : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
 
 /-- The chain's step at an op. -/
 private abbrev EpiStep (cfg : FrameConfig) (ra : Int64) (t s : MachineData) (R : SymbolResolver)
@@ -266,7 +266,7 @@ end
 section
 
 variable {cfg : FrameConfig} {e : Nat} {R' : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
 
 /-- **`ldp x29, x30, [sp], #n`** at the record, `E − n`: `x29` and `x30` get the caller's `x29`
 and `ra` from the record (`FrameInv`'s `RecordCell`), `sp` is back at `E`. -/
@@ -377,7 +377,7 @@ theorem addSpOps_ghost (n : Nat) (g : EpiGhost) :
 section
 
 variable {cfg : FrameConfig} {ra : Int64} {t s : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
 
 /-- **`movInto x16 n`**: its values in `x16`, one per instruction. -/
 private theorem movInto_egsteps {g : EpiGhost} {n : Nat} (hc : CodeAt W k (movInto .X16 n)) :
@@ -501,7 +501,7 @@ theorem CalleeSaved.xreg_inj {a b : CalleeSaved} (h : a.xreg = b.xreg) : a = b :
 section
 
 variable {cfg : FrameConfig} {e : Nat} {R' : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
 
 /-- **The reloads** (`reloadProg`), from `sp = E − storeDepth`, none run yet: each saved register
 reloaded gets its entry value from its slot (`FrameInv`'s `SaveArea`). -/
@@ -637,8 +637,9 @@ theorem ups_eghost (f : Nat) : ∀ (L : List Nat) (g : EpiGhost),
 section
 
 variable {cfg : FrameConfig} {e : Nat} {R' : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W]
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W]
 
+omit [PACFunction] in
 /-- **The exit state** is in the chain's invariant at the epilogue's start. -/
 private theorem EpiInv.entry (hs : FrameInv cfg e R' ra t s) :
     EpiInv cfg ra t s (geometry cfg).epiStart s := by
@@ -699,7 +700,7 @@ end
 section
 
 variable {e : Nat} {R' : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W]
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W]
 
 /-- **The epilogue's chain**, shape by shape: from the exit, through its ghost, to the `ret`. -/
 private theorem leave_gsteps (c : CheckedFrameConfig) {i : Nat}
@@ -1093,12 +1094,12 @@ end
 the return (`Returned ra E`) ends at the epilogue's index of its length, aligned, in `EpiAt` of
 it; or is the return after the `ret`, aligned, with the `ret`'s state in `EpiAt` of the
 epilogue's end (the `ret` changes only `pc`). -/
-theorem leave_states (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
-    {i : Nat} (hW : CodeAt W i (leave c).prog)
+theorem leave_states [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {i : Nat} (hW : CodeAt W i (leave c).prog)
     (hk : W[i + (leave c).prog.length]? = some retInstr) {e : Nat} {R' : Mem 64 → Prop}
     {ra : Int64} {t s : MachineData} (hs : FrameInv c.cfg e R' ra t s)
     {tr : List (MachineState × List Bool)} {u : MachineState}
-    (hr : VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hr : VerifiedAsm.Reach machine Rs W.toExecutable
       (Returned ra t.regs.SP.toBitVec) ⟨s, W.toExecutable.addrOf i⟩ tr u) :
     (tr.length ≤ (leave c).prog.length ∧ u.pc = W.toExecutable.addrOf (i + tr.length) ∧
         SpAligned u.data ∧ EpiAt c ra t s tr.length u.data) ∨
@@ -1108,7 +1109,7 @@ theorem leave_states (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [
   unfold GSteps at h
   rw [epiOps_length, show (geometry c.cfg).leaveProg = (leave c).prog from rfl] at h
   have h0 := EpiInv.entry hs
-  suffices H : ∀ {tr u}, VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+  suffices H : ∀ {tr u}, VerifiedAsm.Reach machine Rs W.toExecutable
       (Returned ra t.regs.SP.toBitVec) ⟨s, W.toExecutable.addrOf i⟩ tr u →
       (tr.length ≤ (leave c).prog.length ∧ u.pc = W.toExecutable.addrOf (i + tr.length) ∧
         SpAligned u.data ∧ EpiAt c ra t s tr.length u.data) ∨

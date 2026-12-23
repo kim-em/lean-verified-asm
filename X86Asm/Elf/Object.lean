@@ -24,8 +24,9 @@ with x86-64's parameters `X86Asm.Elf.elfArch`.
 **Sections.** The entries of a section name are concatenated in program order into one ELF
 section. `.text`, `.data` and `.bss` always exist and come first (as in `as`'s output); the other
 sections follow in order of first appearance, each followed by its `.rela` section when it has
-relocations, then `.note.GNU-stack` (always), the `.note.gnu.property` note under `cet` (IBT, and
-SHSTK under `shstk`), the line information sections, `.eh_frame`, `.symtab` and `.strtab`
+relocations, then `.note.GNU-stack` (always), the `.note.gnu.property` note when `featureAnd`
+gives a mask (`propertyNotes`: IBT, and SHSTK when compatible), the line information sections,
+`.eh_frame`, `.symtab` and `.strtab`
 (`VerifiedAsm.Elf.writeObject`). A section's alignment is the largest of its alignment items
 (at least 1).
 
@@ -116,12 +117,13 @@ namespace X86Asm.Elf
 
 open Encode
 
-/-- Options of the object writer: the CET note (as in `PrintOptions`), and the compilation
-directory recorded in the line information (`DW_AT_comp_dir`; `as` records its working
-directory). -/
+/-- Options of the object writer: the CET note (`featureAnd`, as in `PrintOptions`), and the
+compilation directory recorded in the line information (`DW_AT_comp_dir`; `as` records its
+working directory). -/
 structure ObjOptions where
-  cet : Bool := false
-  shstk : Bool := false
+  /-- The `GNU_PROPERTY_X86_FEATURE_1_AND` mask of the property note (`X86.cetMask`), or `none`
+  for no note. -/
+  featureAnd : Option UInt32 := none
   compDir : Option String := none
   /-- Keep every label as a local symbol, as `as -L` does (`.L` labels included). -/
   keepLocals : Bool := false
@@ -392,7 +394,7 @@ def shape (a : Asm) (si : Nat) (it : Item) : Except String Shape := do
       match encodeAs i (fixedBranchSize i) with
       | .ok f => return .fixed f.size
       | .error e => throw (cannotEncode i e)
-  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ => return .fixed 0
+  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ | .tlsdescCall _ => return .fixed 0
   | .kraken (.byteArray b) => return .fixed b.size
   | .kraken (.word n _) => return .fixed n
   | .zero n => return .fixed n
@@ -627,7 +629,7 @@ def jumpTableEntries (items : Array Item) (sh : Array Shape) :
       table := match it with
         | .kraken (.label t) => some (t, 0)
         -- A comment or a `.comm` adds no bytes: the run goes on after it.
-        | .comment _ | .comm _ => table
+        | .comment _ | .comm _ | .tlsdescCall _ => table
         | _ => none
   return out
 
@@ -780,7 +782,7 @@ def assemble (a : Asm) (p : Program) : Except String Assembled := do
       | .loc f l c => if l != 0 then locs := locs.push (f, l, c)
       -- A comment is only text: nothing in the object. A `.comm` adds nothing to the section it
       -- is in (a local common symbol's place is `allocCommons`').
-      | .comment _ | .comm _ => pure ()
+      | .comment _ | .comm _ | .tlsdescCall _ => pure ()
       | .cfi .startproc => fde := some (o, [], none)
       | .cfi .endproc =>
         match fde with
@@ -800,15 +802,30 @@ def assemble (a : Asm) (p : Program) : Except String Assembled := do
   let sizes := lay.map fun (_, _, o) => o.back!
   return { data, sizes, aligns, pending, labelOff, rows, fdes }
 
-/-- The `.note.gnu.property` note of `X86.cetNote`: `GNU_PROPERTY_X86_FEATURE_1_AND` with IBT
-and, when `shstk`, SHSTK. -/
-def cetNote (shstk : Bool) : Elf.Section :=
-  let d := ByteArray.empty
-  let d := ((d.pushLe 4 4).pushLe 4 16).pushLe 4 5
-  let d := d.pushList [0x47, 0x4e, 0x55, 0]
-  let d := ((d.pushLe 4 0xc0000002).pushLe 4 4).pushLe 4 (if shstk then 3 else 1)
-  { name := ".note.gnu.property", type := shtNote, flags := shfAlloc, addralign := 8,
-    data := d.pushLe 4 0 }
+/-- The object's notes after `.note.GNU-stack` for the mask `featureAnd` (`ObjOptions`): the
+section of the payload `print`'s note (`X86.propertyNote`) assembles to, if any. -/
+def propertyNotes (featureAnd : Option UInt32) : Array Elf.Section :=
+  match featureAnd with
+  | some m => #[Elf.propertyNote ⟨X86.featureAndType, m⟩]
+  | none => #[]
+
+/-- **The object's notes are the ones before the shared payload** (milestone 21, step 21.1):
+under the mask `cetFeatureAnd cet shstk`, the CET note section the writer added for `cet` and
+`shstk` (name, type, flags, alignment and the 32 bytes, every other field its default), and no
+note without `cet`. -/
+theorem propertyNotes_cet (cet shstk : Bool) :
+    (propertyNotes (X86.cetFeatureAnd cet shstk)).toList.map
+        (fun s => (s.name, s.type, s.flags, s.addralign, s.entsize, s.link, s.info,
+          s.nobitsSize, s.data.data.toList)) =
+      if cet then
+        [(".note.gnu.property", shtNote, shfAlloc, 8, 0, 0, 0, 0,
+          [4, 0, 0, 0, 16, 0, 0, 0, 5, 0, 0, 0, 0x47, 0x4e, 0x55, 0, 2, 0, 0, 0xc0, 4, 0, 0, 0,
+            if shstk then 3 else 1, 0, 0, 0, 0, 0, 0, 0])]
+      else [] := by
+  cases cet
+  · rfl
+  · show [(_, _, _, _, _, _, _, _, (Property.payload _).toArray.toList)] = _
+    rw [List.toList_toArray, X86.cetPayload_eq]; rfl
 
 /-- Every name an item refers to. -/
 def itemRefs : Item → List Kraken.Label
@@ -874,7 +891,7 @@ def _root_.X86Asm.Program.encodeObject (p : Program) (opts : ObjOptions := {}) :
   writeObject elfArch p itemRefs
     { secs := a.secs.map (·.name), data := asm.data, sizes, aligns, labelOff, relocs, keepLabels,
       rows := asm.rows, fdes := asm.fdes, bss := 2,
-      notes := if opts.cet then #[cetNote opts.shstk] else #[],
+      notes := propertyNotes opts.featureAnd,
       gotSym := if p.sections.any (·.items.any usesGot) then some "_GLOBAL_OFFSET_TABLE_" else none,
       compDir := opts.compDir, keepLocals := opts.keepLocals, typedImports := opts.typedImports }
 

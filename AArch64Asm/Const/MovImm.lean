@@ -33,10 +33,11 @@ code; `tests/A64BuiltinTests.lean` checks it).
 
 **The contract**, for every width, register and value and every well-formed layout: `Result dst
 v`, and only `dst` changes. `movImm_run` states it as a run against any resolver (`Step.Run R`),
-and `movImm_spec` as a `FragmentSpec` under the program's own `step1`. The proof follows the bits: after the first
-instruction and any prefix of the `movk`s, every bit of the register outside the halfwords still
-to be set is `v`'s (`Inv`), because the halfwords that are never set are the background, which
-the first instruction leaves there (`getLsbD_movz`, `getLsbD_movn`, `getLsbD_movk`).
+and `movImm_spec` as a `FragmentSpec` of the unlinked machine (`machine.step`). The proof follows
+the bits: after the first instruction and any prefix of the `movk`s, every bit of the register
+outside the halfwords still to be set is `v`'s (`Inv`), because the halfwords that are never set
+are the background, which the first instruction leaves there (`getLsbD_movz`, `getLsbD_movn`,
+`getLsbD_movk`).
 -/
 
 open Kraken (WellFormedLayout)
@@ -230,6 +231,10 @@ theorem testBit_background {n : Nat} {v : BitVec n} {neg : Bool} {j : Nat}
 def Inv {w : RegWidth} (v x : BitVec w.bits) (rest : List Nat) : Prop :=
   ∀ j < w.bits, j / 16 ∉ rest → x.getLsbD j = v.getLsbD j
 
+section
+
+variable [PACFunction]
+
 /-- **The `movk`s.** From a state where `dst` holds `x` with the invariant for `l`, the `movk`s of
 `l` at index `k` of `p` (the program's last directives) end with `dst = v`. -/
 theorem movks_run (R : SymbolResolver) {p : Kraken.AArch64.Program} [WellFormedLayout p]
@@ -265,6 +270,8 @@ theorem movks_run (R : SymbolResolver) {p : Kraken.AArch64.Program} [WellFormedL
       · rename_i he
         exact hinv j hj (by simp only [List.mem_cons, not_or]; exact ⟨he, hn⟩)
 
+end
+
 theorem mem_nonBg {w : RegWidth} {v : BitVec w.bits} {neg : Bool} {i : Nat} :
     i ∈ nonBg w v neg ↔ i < halfwords w ∧ halfword v i ≠ background neg := by
   simp [nonBg]
@@ -292,6 +299,10 @@ theorem split_spec (w : RegWidth) (v : BitVec w.bits) (neg : Bool) :
     apply Classical.byContradiction
     intro hne
     exact absurd ((hmem i).mpr ⟨hi, hne⟩) (by simp [split] at h1 h2; simp [h1, h2])
+
+section
+
+variable [PACFunction]
 
 theorem movProg_run (R : SymbolResolver) (w : RegWidth) (dst : XReg) (v : BitVec w.bits)
     [WellFormedLayout (movProg w dst v)] (s : MachineData) :
@@ -338,6 +349,8 @@ theorem movProg_run (R : SymbolResolver) (w : RegWidth) (dst : XReg) (v : BitVec
       simp only [Bool.not_eq_true] at hneg
       simp only [halfword_window, he, ite_false, hneg]
 
+end
+
 /-- The immediate of `orr dst, xzr, #v`, read back. -/
 theorem ofInt_orrImm (w : RegWidth) (v : BitVec w.bits) :
     BitVec.ofInt w.bits (Int64.ofBitVec (v.setWidth 64)).toInt = v := by
@@ -348,6 +361,10 @@ theorem ofInt_orrImm (w : RegWidth) (v : BitVec w.bits) :
       BitVec.ofInt_natCast, BitVec.ofNat_toNat, setWidth_setWidth_low _ (by decide)]
   · show BitVec.ofInt 64 (v.setWidth 64).toInt = v
     rw [BitVec.setWidth_eq, BitVec.ofInt_toInt]
+
+section
+
+variable [PACFunction]
 
 theorem orrProg_run (R : SymbolResolver) (w : RegWidth) (dst : XReg) (v : BitVec w.bits)
     [WellFormedLayout (orrProg w dst v)] (s : MachineData) :
@@ -378,9 +395,11 @@ theorem movImm_run (R : SymbolResolver) (w : RegWidth) (dst : XReg) (v : BitVec 
 
 theorem movImm_spec (w : RegWidth) (dst : XReg) (v : BitVec w.bits)
     [WellFormedLayout (movImmProg w dst v)] :
-    Kraken.FragmentSpec step1 (movImmProg w dst v) (fun _ => True)
+    Kraken.FragmentSpec machine.step (movImmProg w dst v) (fun _ => True)
       (fun s s' => Result dst v s s' ∧ (dstClobbers dst).Agree s s') :=
   spec_of_run fun s _ => movImm_run _ w dst v s
+
+end
 
 theorem movImm_resolverFree (w : RegWidth) (dst : XReg) (v : BitVec w.bits) :
     resolverFreeB (movImmProg w dst v) = true := by
@@ -411,6 +430,10 @@ theorem movImm_closed (w : RegWidth) (dst : XReg) (v : BitVec w.bits) :
     rw [List.nil_append, List.flatMap_eq_nil_iff]
     intro _ _; rfl
 
+section
+
+variable [PACFunction]
+
 /-- `dst := v`, the `w`-bit constant zero-extended. -/
 def movImm (w : RegWidth) (dst : XReg) (v : BitVec w.bits) : Verified Unit where
   prog := movImmProg w dst v
@@ -418,6 +441,8 @@ def movImm (w : RegWidth) (dst : XReg) (v : BitVec w.bits) : Verified Unit where
   pre _ _ _ := True
   post _ _ s s' := Result dst v s s'
   closed := closed_of_nil (movImm_closed w dst v)
-  spec l _ := @movImm_spec w dst v l
+  spec l _ := @movImm_spec _ w dst v l
+
+end
 
 end AArch64Asm.Const

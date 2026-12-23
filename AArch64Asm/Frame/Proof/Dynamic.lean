@@ -69,18 +69,21 @@ open Emit (ins)
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat}
   {post : MachineState → Prop} {s : MachineData}
 
+omit [PACFunction] in
 theorem getRegOrZr64_xz (rs : Reg64s) (r : XReg) :
     rs.getRegOrZr64 (xz r).base = (rs.getXReg r).toBitVec := by
   simp [xz, RegOrZr.base]
 
 /-- `subs d, sp, m, uxtx`: `d := sp − m`, and the flags of the subtraction. -/
-theorem subsSpX_interp (d m : XReg) (s : MachineData) {L : Kraken.Labels} {R : SymbolResolver}
+theorem subsSpX_interp (d m : XReg) (s : MachineData) {L : Kraken.Labels}
+    {R : SymbolResolver}
     (q : Std.Rco Int64) (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
     (P : MachineState → Prop) :
-    (@Directive.interp L R (ins (.SUBS_e (xz d) spReg (extX m))) s q next jmp).All P =
+    (@Directive.interp L _ R (ins (.SUBS_e (xz d) spReg (extX m))) s q next jmp).All P =
       (next { s with
         regs := s.regs.setXReg d (s.regs.SP.toBitVec - (s.regs.getXReg m).toBitVec),
         status := StatusFlags.subs (s.regs.SP.toBitVec - (s.regs.getXReg m).toBitVec)
@@ -98,7 +101,7 @@ theorem subsE_sp_carry (d m : XReg) (s : MachineData) :
       st.z = decide (s.regs.SP = s.regs.getXReg m) ∧
       ∀ {L : Kraken.Labels} {R : SymbolResolver} q (next : MachineData → Effects)
         (jmp : Int64 → MachineData → Effects) (P : MachineState → Prop),
-        (@Directive.interp L R (ins (.SUBS_e (xz d) spReg (extX m))) s q next jmp).All P =
+        (@Directive.interp L _ R (ins (.SUBS_e (xz d) spReg (extX m))) s q next jmp).All P =
           (next { s with
             regs := s.regs.setXReg d (s.regs.SP.toBitVec - (s.regs.getXReg m).toBitVec),
             status := st }).All P := by
@@ -383,7 +386,8 @@ def dynAllocClobbers : Clobbers := { xregs := [.X16, .X17], sp := true, nzcv := 
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat}
   {post : MachineState → Prop} {s : MachineData}
 
 theorem arun_idx {st : MachineData} {j j' : Nat}
@@ -392,9 +396,11 @@ theorem arun_idx {st : MachineData} {j j' : Nat}
   e ▸ h
 
 omit [WellFormedLayout p] in
+omit [PACFunction] in
 theorem CodeAt.idx {c : Code} {k' : Nat} (h : CodeAt p k c) (e : k = k') : CodeAt p k' c :=
   e ▸ h
 
+omit [PACFunction] in
 theorem spAligned_setXReg {s : MachineData} (ha : SpAligned s) (r : XReg) (v : BitVec 64) :
     SpAligned { s with regs := s.regs.setXReg r v } := by
   simpa [SpAligned] using ha
@@ -445,6 +451,7 @@ theorem subsOut_run {O : Nat} (hc : CodeAt p k (subsOut O)) (ha : SpAligned s)
     · simp
     · rfl
 
+omit [PACFunction] in
 theorem dynCheck_length (size : DynSize) (kk O : Nat) (lbl : String) :
     (dynCheck size kk O lbl).length = size.prep.length + 3 + (subsOut O).length + 4 := by
   simp [dynCheck]; omega
@@ -634,7 +641,8 @@ theorem dynDescent_length (lbl : String) : (dynDescent lbl).length = 14 := rfl
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat}
   {post : MachineState → Prop} {s : MachineData}
 
 /-- **The rest of the distance**, `r = x17` (a multiple of 16): nothing for `r = 0`, else
@@ -784,9 +792,11 @@ end
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat}
   {post : MachineState → Prop} {s : MachineData}
 
+omit [PACFunction] in
 theorem dynAllocProg_length (size : DynSize) (kk O : Nat) (lbl : String) :
     (dynAllocProg size kk O lbl).length = (dynCheck size kk O lbl).length + 14 := by
   simp [dynAllocProg, dynDescent_length]
@@ -826,6 +836,7 @@ theorem dynAllocProg_run {size : DynSize} {kk O : Nat} {lbl : String} (hkk4 : 4 
     · simp [dynAllocProg_length, dynDescent_length, Nat.add_assoc]
 
 omit [WellFormedLayout p] in
+omit [PACFunction] in
 /-- The trap's `brk` is at `dynTrapIdx size O`. -/
 theorem dynTrap_brk {size : DynSize} {kk O : Nat} {lbl : String}
     (hc : CodeAt p k (dynAllocProg size kk O lbl)) :
@@ -879,8 +890,8 @@ theorem dynResult_run {O : Nat} {dst : XReg} (hc : CodeAt p k (dynResult O dst))
 end
 
 /-- **`dynResult_spec`**: `dst := sp + O`, and nothing else changed. -/
-theorem dynResult_spec (O : Nat) (dst : XReg) [WellFormedLayout (dynResult O dst)] :
-    Kraken.FragmentSpec alignedStep (dynResult O dst) SpAligned
+theorem dynResult_spec [PACFunction] (O : Nat) (dst : XReg) [WellFormedLayout (dynResult O dst)] :
+    Kraken.FragmentSpec (alignedStep SymbolResolver.empty) (dynResult O dst) SpAligned
       (fun s s' => OnlyChanges { xregs := [dst] } s s' ∧ SpAligned s' ∧
         (s'.regs.getXReg dst).toBitVec = s.regs.SP.toBitVec + .ofNat 64 O) :=
   fragmentSpec_of_run fun s ha =>
@@ -909,12 +920,12 @@ theorem reserve_lo {C : BitVec 64} {d : Nat} (hdC : d ≤ C.toNat) :
 reservation `Reserve d C` the target is in, the allocation sequence ends with
 `sp = dynTarget C N kk O` (aligned), memory unchanged, and only `x16`, `x17`, `sp` and NZCV
 changed (`OnlyChanges dynAllocClobbers`). -/
-theorem dynAllocProg_spec (size : DynSize) (kk O : Nat) (lbl : String)
+theorem dynAllocProg_spec [PACFunction] (size : DynSize) (kk O : Nat) (lbl : String)
     [WellFormedLayout (dynAllocProg size kk O lbl)] (C N : BitVec 64) (d : Nat)
     (F : Mem 64 → Prop) (hkk4 : 4 ≤ kk) (hkk : kk < 64) (hO16 : O % 16 = 0)
     (hN : N.toNat ≤ C.toNat) (hA : O ≤ (dynBlock C N kk).toNat) (hdC : d ≤ C.toNat)
     (hTd : C.toNat - d ≤ (dynTarget C N kk O).toNat) :
-    Kraken.FragmentSpec alignedStep (dynAllocProg size kk O lbl)
+    Kraken.FragmentSpec (alignedStep SymbolResolver.empty) (dynAllocProg size kk O lbl)
       (fun s => SpAligned s ∧ s.regs.SP.toBitVec = C ∧ size.value s.regs = N ∧
         (s.dmem =⋆ Reserve d C ⋆ F))
       (fun s s' => OnlyChanges dynAllocClobbers s s' ∧ SpAligned s' ∧
@@ -954,7 +965,8 @@ theorem addr_fp_below (rs : Reg64s) (m : Nat) :
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat}
   {post : MachineState → Prop} {s : MachineData} {Rest : Mem 64 → Prop}
 
 /-- `stur src, [x29, #-m]` over an owned cell: the new memory is the old with the cell
@@ -1128,6 +1140,7 @@ theorem release_run {m : Nat} {lbl : String} {A : BitVec 64} {v : UInt64} {F : M
       (r := .X16) (by simp) _) (by simpa [SpAligned] using ha) (by simp)) (by omega)
 
 omit [WellFormedLayout p] in
+omit [PACFunction] in
 /-- The release's trap `brk` is at `relTrapIdx m`. -/
 theorem relTrap_brk {m : Nat} {lbl : String} (hc : CodeAt p k (releaseProg m lbl)) :
     p[k + relTrapIdx m]? = some trapInstr := by
@@ -1158,7 +1171,8 @@ end
 release of the mark, from `sp = C`: the final memory is the initial one with `C` stored in the
 mark's cell (at `A = x29 − m`) and nothing else changed, `sp` is back at `C`, `dst` holds the
 block, and only `x16`, `x17`, `dst` and NZCV changed. -/
-theorem mark_dynAlloc_release (m : Nat) (size : DynSize) (kk O : Nat) (lbl lbl' : String)
+theorem mark_dynAlloc_release [PACFunction] (m : Nat) (size : DynSize) (kk O : Nat)
+    (lbl lbl' : String)
     (dst : XReg) [WellFormedLayout (markProg m ++ (dynAllocProg size kk O lbl ++
       (dynResult O dst ++ releaseProg m lbl')))]
     (C N A : BitVec 64) (d : Nat) (F : Mem 64 → Prop) (hsz : size.ok) (hkk4 : 4 ≤ kk)
@@ -1166,7 +1180,8 @@ theorem mark_dynAlloc_release (m : Nat) (size : DynSize) (kk O : Nat) (lbl lbl' 
     (hA : O ≤ (dynBlock C N kk).toNat) (hdC : d ≤ C.toNat)
     (hTd : C.toNat - d ≤ (dynTarget C N kk O).toNat) (hdst : dst ≠ .X16 ∧ dst ≠ .X17)
     (hdst29 : dst ≠ .X29) :
-    Kraken.FragmentSpec alignedStep (markProg m ++ (dynAllocProg size kk O lbl ++
+    Kraken.FragmentSpec (alignedStep SymbolResolver.empty)
+      (markProg m ++ (dynAllocProg size kk O lbl ++
         (dynResult O dst ++ releaseProg m lbl')))
       (fun s => SpAligned s ∧ s.regs.SP.toBitVec = C ∧ size.value s.regs = N ∧
         (s.regs.getXReg .X29).toBitVec - .ofNat 64 m = A ∧
@@ -1331,12 +1346,12 @@ theorem dynAlloc_ok {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : Str
 the frame's `O = outPad`), over a reservation `Reserve d C` the target is in, the fragment ends
 with `sp` at the target, `dst` holding the block, memory unchanged and only the fragment's
 clobbers (`dynClobbers dst`) changed. If a check fails it traps instead (`dynAlloc_trap`). -/
-theorem dynAlloc_spec {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : String}
+theorem dynAlloc_spec [PACFunction] {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : String}
     {la : Nat} {f : Fragment} (hf : dynAlloc cfg size dst lbl la = .ok f)
     [WellFormedLayout f.prog] (C N : BitVec 64) (d : Nat) (F : Mem 64 → Prop)
     (hN : N.toNat ≤ C.toNat) (hA : cfg.outPad ≤ (dynBlock C N (max 4 la)).toNat)
     (hdC : d ≤ C.toNat) (hTd : C.toNat - d ≤ (dynTarget C N (max 4 la) cfg.outPad).toNat) :
-    Kraken.FragmentSpec alignedStep f.prog
+    Kraken.FragmentSpec (alignedStep SymbolResolver.empty) f.prog
       (fun s => SpAligned s ∧ s.regs.SP.toBitVec = C ∧ size.value s.regs = N ∧
         (s.dmem =⋆ Reserve d C ⋆ F))
       (fun s s' => OnlyChanges f.clobbers s s' ∧ SpAligned s' ∧

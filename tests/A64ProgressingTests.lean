@@ -37,18 +37,19 @@ namespace A64ProgressingTests
 open Kraken.AArch64 AArch64Asm AArch64Asm.Frame AArch64Asm.Emit
 
 /-- The prologue over the raw machine keeps `sp` aligned at every state of every run. -/
-example (c : CheckedFrameConfig) (l g s st) : (enterProgressing c).inv l g s st = SpAligned st.data :=
+example [PACFunction] (c : CheckedFrameConfig) (l g s st) :
+    (enterProgressing c).inv l g s st = SpAligned st.data :=
   rfl
 
 /-- The epilogue's first stop is its end. -/
-example (c : CheckedFrameConfig) (l g st) :
+example [PACFunction] (c : CheckedFrameConfig) (l g st) :
     (leaveProgressing c).stop l g st ↔ st.pc = addrIn (leave c).prog l (leave c).prog.length :=
   Iff.rfl
 
 /-- **The epilogue and its `ret`** as the whole unit `leave ++ [ret]`, for every checked
 configuration: from `FrameInv`, the first stop at `ra` (off the epilogue, and not the `ret`'s
 address), with `AfterLeave`. -/
-theorem leaveRet_unit (c : CheckedFrameConfig) (R : SymbolResolver)
+theorem leaveRet_unit [PACFunction] (c : CheckedFrameConfig) (R : SymbolResolver)
     [l : Kraken.WellFormedLayout ((leave c).prog ++ [retInstr])] (g : FrameGhost)
     (hra : ¬ @Kraken.Program.ContainsAddr _ _ (leave c).prog (layoutLeft l).toLayout g.ra)
     (hret : g.ra ≠ ((leave c).prog ++ [retInstr]).toExecutable.addrOf (leave c).prog.length) :
@@ -66,7 +67,7 @@ open AArch64Asm.Link VerifiedAsm.Link
 
 /-- **A static thread-local block in every unit**: `localExec`'s raw guarantees, its first stop
 its end, from its `Linked` contract (closed, no external label, falling through). -/
-theorem localExec_progressing (M : LinkModel) (R : SymbolResolver)
+theorem localExec_progressing [PACFunction] (M : LinkModel) (R : SymbolResolver)
     (hreq : (localExec M "tv" .X3 0).req R) (W : Code) [Kraken.WellFormedLayout W] (i : Nat)
     (lv : Kraken.WellFormedLayout (localExec M "tv" .X3 0).prog)
     (hsub : @Sub _ _ (localExec M "tv" .X3 0).prog lv.toLayout W _ i) (A : Kraken.Label → Int64)
@@ -78,7 +79,10 @@ theorem localExec_progressing (M : LinkModel) (R : SymbolResolver)
   Linked.toProgressing _ (fun lv _ _ st => st.pc = addrIn (localExec M "tv" .X3 0).prog lv 3)
     (fun _ _ _ _ _ h => h.1)
     (Linked.firstStop_of_closed _
-      (show machine.Closed (Emit.localExecSeq "tv" .X3 0) by decide) rfl (localExec_fallsThrough M "tv" .X3 0))
+      (show machine.Closed (Emit.localExecSeq "tv" .X3 0) from
+        (by decide : (Emit.localExecSeq "tv" .X3 0).flatMap Directive.usedLabels ⊆
+          Kraken.Program.labels (Emit.localExecSeq "tv" .X3 0)))
+      rfl (localExec_fallsThrough M "tv" .X3 0))
     R hreq W i lv hsub A th hres
 
 /-! ### The budgeted store-exclusive -/
@@ -136,26 +140,26 @@ def exit : MachineData :=
 precondition that holds at `movLayout` and `entry` (`x0 = 1`) for a resolver satisfying its
 requirement: the step from the entry reaches the end, a first stop, with `x0 = 0`, so the
 postcondition's clobber agreement fails there. -/
-theorem no_movz_without_clobbers (a : Progressing machine Unit) (hp : a.prog = movProg)
-    (hc : a.clobbers = {})
+theorem no_movz_without_clobbers [PACFunction] (a : Progressing machine Unit)
+    (hp : a.prog = movProg) (hc : a.clobbers = {})
     (hstop : ∀ l g st, a.stop l g st ↔ st.pc = addrIn a.prog l a.prog.length)
     (R : SymbolResolver) (hreq : a.req R) (hpre : a.pre (hp ▸ movLayout) () entry) : False := by
-  obtain ⟨⟨prog, cfi, clobbers⟩, pre, inv, post, stop, req, spec⟩ := a
+  obtain ⟨⟨prog, cfi, tlsdescCalls, _, clobbers⟩, pre, inv, post, stop, req, spec⟩ := a
   dsimp only at hp hc hstop hreq hpre spec
   subst hp hc
   letI := movLayout
   have h := (spec R hreq movLayout () entry hpre).safe
   have hns : ¬ stop movLayout () ⟨entry, movProg.toExecutable.addrOf 0⟩ := by
     rw [hstop]
-    decide
-  have hstep : machine.step (ResolverMachine.withResolver movProg.toExecutable R)
+    exact of_decide_eq_true rfl
+  have hstep : ResolverMachine.stepWith (M := machine) R movProg.toExecutable
       ⟨entry, movProg.toExecutable.addrOf 0⟩ (· = ⟨exit, movProg.toExecutable.addrOf 1⟩) := by
-    show step1 (Executable.withResolver movProg.toExecutable R) _ _
+    show @step1 _ R movProg.toExecutable _ _
     rw [Step.step1_at R (p := movProg) (k := 0) rfl, Interp.movz]
     rfl
   have hy : stop movLayout () ⟨exit, movProg.toExecutable.addrOf 1⟩ := (hstop _ _ _).mpr rfl
   have hx0 := (h.post_of_step hns hstep hy).2.1 .X0 (by simp)
   revert hx0
-  decide
+  exact of_decide_eq_true rfl
 
 end A64ProgressingTests

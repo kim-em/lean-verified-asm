@@ -111,6 +111,10 @@ abbrev passD (s : MachineData) (A : BitVec 64) (x : BitVec 128) (st : XReg) : Ma
 abbrev failD (s : MachineData) (st : XReg) : MachineData :=
   { s with excl := .openAccess, regs := s.regs.setXReg st 1 }
 
+section
+
+variable [PACFunction]
+
 /-- **The pair store and the back edge**, `st{l}xp st, X, [a]; cbnz st, retry` at `K` and
 `K + 1`, ending the program, with `retry` its first directive, for an invariant `J` of the data:
 a pass reaches the end, where `J`, `Q` and `Agree` must hold of the passing state, and a failure
@@ -156,9 +160,11 @@ theorem pairTail (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : WellForm
 
 /-! ## The 16-byte load -/
 
+end
+
 section Load
 
-variable {o : Order} {a st : XReg} {dst : Pair} {retry : Kraken.Label} {c : Clobbers}
+variable [PACFunction] {o : Order} {a st : XReg} {dst : Pair} {retry : Kraken.Label} {c : Clobbers}
 
 /-- **One iteration of the 16-byte load loop**, from its head with budget `n`. -/
 theorem load16_body (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : WellFormedLayout p]
@@ -228,7 +234,8 @@ end Load
 
 section Swap
 
-variable {o : Order} {a st t : XReg} {src res : Pair} {retry : Kraken.Label} {c : Clobbers}
+variable [PACFunction] {o : Order} {a st t : XReg} {src res : Pair} {retry : Kraken.Label}
+  {c : Clobbers}
 
 /-- **One iteration of the 16-byte exchange loop**. -/
 theorem swap16_body (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : WellFormedLayout p]
@@ -391,8 +398,8 @@ theorem _root_.AArch64Asm.Clobbers.Agree.op16 {c : Clobbers} {s₀ s : MachineDa
 
 section Rmw
 
-variable {op : RmwOp} {o : Order} {a st : XReg} {src res tmp : Pair} {retry : Kraken.Label}
-  {c : Clobbers}
+variable [PACFunction] {op : RmwOp} {o : Order} {a st : XReg} {src res tmp : Pair}
+  {retry : Kraken.Label} {c : Clobbers}
 
 /-- **One iteration of the 16-byte fetch-op loop**: `ld{a}xp res`, `op16` (the invariant at each
 of its intermediate states), then the store of `tmp` and the back edge. -/
@@ -529,8 +536,8 @@ local macro "distinct" : tactic =>
 
 section Seg
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [l : WellFormedLayout p] {k : Nat}
-  {I : MachineState → Prop} {Φ : MachineState × Nat → Prop} {s : MachineData} {n : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [l : WellFormedLayout p]
+  {k : Nat} {I : MachineState → Prop} {Φ : MachineState × Nat → Prop} {s : MachineData} {n : Nat}
 
 /-- `cmpP x y` under a budget: the flags `cmpPFlags`, with the invariant after its first
 instruction. -/
@@ -600,6 +607,8 @@ def Cas16Head (c : Clobbers) (a e : XReg) (exp : Pair) (s₀ : MachineData) (g :
     Known s (xval s₀ a) 16 ∧
     (s.dmem =⋆ Cell .W128 (xval s₀ a) g.cur ⋆ Cell .W128 (xval s₀ e) g.exp ⋆ g.F) ∧
     c.Agree s₀ s
+
+variable [PACFunction]
 
 /-- **One iteration of the 16-byte compare-exchange loop**, from its head: the end with
 `Cas16Post` (equal: `b.eq` to `done`; unequal: `stp obs, [e]`), or the head again with less
@@ -823,7 +832,7 @@ section Lse
 
 open AArch64Asm.Step (Run)
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
   {post : MachineState → Prop} {s₀ s : MachineData} {c : Clobbers}
 
 /-- **The `ldp` guess and its copy**, `ldp res, [a]; retry:; mov cpy, res` at directives 0–3:
@@ -896,7 +905,7 @@ there; either way `dst` gets the object's value. -/
 theorem load16Casp_spec (o : Order) (a : XReg) (dst : Pair) (c : Clobbers)
     (hlo : dst.lo ∈ c.xregs) (hhi : dst.hi ∈ c.xregs) (h12 : dst.lo ≠ dst.hi) (g : CellG .W128)
     [WellFormedLayout (load16Casp o a dst)] :
-    Kraken.FragmentSpec step1 (load16Casp o a dst) (fun s => g.HoldsX (xval s a) s)
+    Kraken.FragmentSpec machine.step (load16Casp o a dst) (fun s => g.HoldsX (xval s a) s)
       (fun s s' => Load16Post g dst s s' ∧ c.Agree s s') :=
   Block.spec_of_run fun s ⟨⟨_, hal, _⟩, hm⟩ =>
     Step.casp16 (k := 0) rfl hal hm
@@ -914,7 +923,7 @@ theorem swap16Casp_spec (o : Order) (a : XReg) (src res cpy : Pair) (retry : Kra
     (hrl : res.lo ∈ c.xregs) (hrh : res.hi ∈ c.xregs) (hcl : cpy.lo ∈ c.xregs)
     (hch : cpy.hi ∈ c.xregs) (hnz : c.nzcv = true) (g : CellG .W128)
     [WellFormedLayout (swap16Casp o a src res cpy retry)] :
-    Kraken.FragmentSpec step1 (swap16Casp o a src res cpy retry)
+    Kraken.FragmentSpec machine.step (swap16Casp o a src res cpy retry)
       (fun s => g.HoldsX (xval s a) s)
       (fun s s' => Exchange16Post g a src res s s' ∧ c.Agree s s') := by
   apply Block.spec_of_run
@@ -943,7 +952,7 @@ theorem rmw16Casp_spec (op : RmwOp) (o : Order) (a : XReg) (src res tmp cpy : Pa
     (hth : tmp.hi ∈ c.xregs) (hcl : cpy.lo ∈ c.xregs) (hch : cpy.hi ∈ c.xregs)
     (hnz : c.nzcv = true) (g : CellG .W128)
     [WellFormedLayout (rmw16Casp op o a src res tmp cpy retry)] :
-    Kraken.FragmentSpec step1 (rmw16Casp op o a src res tmp cpy retry)
+    Kraken.FragmentSpec machine.step (rmw16Casp op o a src res tmp cpy retry)
       (fun s => g.HoldsX (xval s a) s)
       (fun s s' => FetchOp16Post op g a src res s s' ∧ c.Agree s s') := by
   apply Block.spec_of_run
@@ -1047,7 +1056,7 @@ theorem cas16Casp_spec (sOrd : Order) (a e : XReg) (des exp obs : Pair) (res : X
     (hxl : exp.lo ∈ c.xregs) (hxh : exp.hi ∈ c.xregs) (hol : obs.lo ∈ c.xregs)
     (hoh : obs.hi ∈ c.xregs) (hres : res ∈ c.xregs) (hnz : c.nzcv = true) (g : CasG .W128)
     [WellFormedLayout (cas16Casp sOrd a e des exp obs res done)] :
-    Kraken.FragmentSpec step1 (cas16Casp sOrd a e des exp obs res done)
+    Kraken.FragmentSpec machine.step (cas16Casp sOrd a e des exp obs res done)
       (fun s => g.Holds (xval s a) (xval s e) s)
       (fun s s' => Cas16Post g a e des obs res s s' ∧ c.Agree s s') := by
   apply Block.spec_of_run
@@ -1087,8 +1096,7 @@ theorem cas16Casp_spec (sOrd : Order) (a e : XReg) (des exp obs : Pair) (res : X
       (g.exp = g.cur → (m =⋆ Cell .W128 (xval s a) (pval s des) ⋆ Cell .W128 (xval s e) g.exp ⋆
         g.F)) →
       (g.exp ≠ g.cur → (m =⋆ Cell .W128 (xval s e) g.exp ⋆ (Cell .W128 (xval s a) g.cur ⋆ g.F))) →
-      Run (Executable.resolver (cas16Casp sOrd a e des exp obs res done).toExecutable)
-        (cas16Casp sOrd a e des exp obs res done)
+      Run SymbolResolver.empty (cas16Casp sOrd a e des exp obs res done)
         (fun st => st.pc = (cas16Casp sOrd a e des exp obs res done).toExecutable.addrOf
           (cas16Casp sOrd a e des exp obs res done).length ∧
           Cas16Post g a e des obs res s st.data ∧ c.Agree s st.data)
@@ -1163,6 +1171,10 @@ local macro "clob" hp:term : tactic =>
     InlineSpec.exclusive, $hp:term, Pair.regs, ↓reduceIte, Bool.false_eq_true, Bool.not_false,
     Bool.true_or, List.cons_append, List.nil_append, List.append_assoc, List.mem_cons,
     List.not_mem_nil, or_false, not_or, or_true, true_or]; repeat' constructor) <;> distinct)
+
+section
+
+variable [PACFunction]
 
 /-- **The 16-byte `atomic_load` on a path without `lse`** (`load16Loop`), as a `Progressing`
 fragment with the rely `FinFail`: from `CellG.HoldsX`, every run keeps memory and agrees with
@@ -1452,5 +1464,7 @@ theorem compareExchange16P_eq_ok {p : Path} {b : InlineBlock} (hp : p.lse = fals
   obtain ⟨rfl, hs⟩ := inlineBlock_eq_ok_iff.mp hb
   exact ⟨hs ▸ b.valid, by simp only [InlineBlock.toFragment, InlineBlock.prog,
     InlineBlock.clobbers, hs]; rfl⟩
+
+end
 
 end AArch64Asm.Atomic

@@ -58,11 +58,16 @@ theorem closed_entry {cfg : Cfg} {sh : Shape} {S : List AState} (h : Closed cfg 
   simp only [Closed, Bool.and_eq_true, List.contains_iff_mem] at h
   exact h.1
 
-theorem closed_step {cfg : Cfg} {sh : Shape} {S : List AState} (h : Closed cfg sh S = true)
+theorem closed_steps {cfg : Cfg} {sh : Shape} {S : List AState} (h : Closed cfg sh S = true) :
+    StepClosed cfg sh S = true := by
+  simp only [Closed, Bool.and_eq_true] at h
+  exact h.2
+
+theorem closed_step {cfg : Cfg} {sh : Shape} {S : List AState} (h : StepClosed cfg sh S = true)
     {a : AState} (ha : a ∈ S) (hne : a.pc ≠ sh.length) :
     ∃ succs, step cfg sh a = some succs ∧ ∀ b ∈ succs, b ∈ S := by
-  simp only [Closed, Bool.and_eq_true, List.all_eq_true] at h
-  have := h.2 a ha
+  simp only [StepClosed, List.all_eq_true] at h
+  have := h a ha
   have hae : Mapping.atEnd sh a = false := by simp [Mapping.atEnd, hne]
   rw [hae, Bool.false_or] at this
   split at this
@@ -92,10 +97,10 @@ abbrev Ctx.addr (X : Ctx) (L' : Mapping.Labels) [Kraken.Layout (render X.sh X.ρ
     Nat → Int64 :=
   (render X.sh X.ρ L').toExecutable.addrOf
 
-/-- The rendered block's executable, under the resolver `R`. -/
-abbrev Ctx.exe (X : Ctx) (L' : Mapping.Labels) [Kraken.Layout (render X.sh X.ρ L')]
-    (R : SymbolResolver) : Kraken.AArch64.Executable :=
-  Executable.withResolver (render X.sh X.ρ L').toExecutable R
+/-- The rendered block's executable. -/
+abbrev Ctx.exe (X : Ctx) (L' : Mapping.Labels) [Kraken.Layout (render X.sh X.ρ L')] :
+    Kraken.AArch64.Executable :=
+  (render X.sh X.ρ L').toExecutable
 
 /-- The end of the block. -/
 abbrev Ctx.atEnd (X : Ctx) (L' : Mapping.Labels) [Kraken.Layout (render X.sh X.ρ L')]
@@ -138,12 +143,12 @@ theorem addr_ne_end {i : Nat} {l : Line} (h : X.sh[i]? = some l) (hnl : l.isLabe
   exact this
 
 /-- **A line's step** is its rendering's interpretation (L3). -/
-theorem eff_line {i : Nat} {l : Line} (h : X.sh[i]? = some l) (hnl : l.isLabel = false)
-    (d : MachineData) :
-    EffectMachine.eff (M := machine) (X.exe L' R) ⟨d, X.addr L' i⟩ =
+theorem eff_line [PACFunction] {i : Nat} {l : Line} (h : X.sh[i]? = some l)
+    (hnl : l.isLabel = false) (d : MachineData) :
+    EffectMachine.eff (M := machine) R (X.exe L') ⟨d, X.addr L' i⟩ =
       Tl X (render X.sh X.ρ L').toExecutable.labels R L' (X.addr L') l d
         ⟨X.addr L' i, X.addr L' (i + 1)⟩ i :=
-  effOf_at_withResolver R (render_getElem? h) (size_pos h hnl) d
+  effOf_at R (render_getElem? h) (size_pos h hnl) d
 
 /-- **The traversal's invariant**: every performed write so far is allowed, and the state is
 abstracted by a certificate state, at its line or inside the macro it starts. -/
@@ -154,7 +159,7 @@ def Ctx.Inv (X : Ctx) (addr : Nat → Int64) (S : List AState) (log : List Span)
 
 /-- **Labels take no step**: a certificate state at a label moves to the next line at the same
 address, until an instruction or the end. -/
-theorem skip (hS : Closed X.cfg X.sh S = true) :
+theorem skip (hS : StepClosed X.cfg X.sh S = true) :
     ∀ n (a : AState), X.sh.length - a.pc = n → a ∈ S → ∀ {log t}, X.Gamma (X.addr L') a log t →
       ∃ a' ∈ S, X.Gamma (X.addr L') a' log t ∧
         (a'.pc = X.sh.length ∨ ∃ l, X.sh[a'.pc]? = some l ∧ l.isLabel = false) := by
@@ -197,11 +202,15 @@ theorem allowed_append {log : List Span} {ns : List Node} (hl : ∀ sp ∈ log, 
   · exact hl sp h
   · exact hr sp (performed_sub_required ns sp h)
 
+section
+
+variable [PACFunction]
+
 /-- **One step keeps the invariant**, and every write its raw path requires is allowed. -/
-theorem inv_step (H : X.Hyp) (hS : Closed X.cfg X.sh S = true) {log : List Span}
+theorem inv_step (H : X.Hyp) (hS : StepClosed X.cfg X.sh S = true) {log : List Span}
     {st : MachineState} (hI : X.Inv (X.addr L') S log st) (hns : ¬ X.atEnd L' st) {ns : List Node}
     {o : Outcome MachineData}
-    (hp : Writes.Path (EffectMachine.eff (M := machine) (X.exe L' R) st) ns o) :
+    (hp : Writes.Path (EffectMachine.eff (M := machine) R (X.exe L') st) ns o) :
     (∀ sp ∈ required ns, X.Allowed sp) ∧
       ∀ t', o = .next t' → X.Inv (X.addr L') S (log ++ performed ns) t' := by
   obtain ⟨hlog, a, ha, hI⟩ := hI
@@ -250,6 +259,7 @@ theorem inv_step (H : X.Hyp) (hS : Closed X.cfg X.sh S = true) {log : List Span}
     · exact ⟨a, ha, .inr ⟨m, j, hm, hj⟩⟩
     · exact ⟨b, hsS b hb, .inl hγb⟩
 
+omit [PACFunction] in
 /-- The entry state is abstracted by the analyzer's entry. -/
 theorem gamma_entry (hc : X.Cells X.s₀.dmem) :
     X.Gamma (X.addr L') entry [] ⟨X.s₀, X.addr L' 0⟩ :=
@@ -260,15 +270,29 @@ theorem gamma_entry (hc : X.Cells X.s₀.dmem) :
 its entry is abstracted by the certificate. -/
 theorem analyze_sound (H : X.Hyp) (hS : Closed X.cfg X.sh S = true) (hc : X.Cells X.s₀.dmem)
     {log : List Span} {st : MachineState}
-    (hr : ReachW machine (X.exe L' R) (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st) :
+    (hr : ReachW machine R (X.exe L') (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st) :
     X.Inv (X.addr L') S log st := by
   refine ReachW.induct (I := X.Inv (X.addr L') S) ?_ ?_ hr
   · exact ⟨fun _ h => (by cases h), entry, closed_entry hS, .inl (gamma_entry hc)⟩
   · intro log st ns st' hI hns hp
-    exact (inv_step H hS hI hns hp).2 st' rfl
+    exact (inv_step H (closed_steps hS) hI hns hp).2 st' rfl
+
+/-- **The analyzer is sound from any abstracted state** (the suffix form of `analyze_sound`):
+from a state the invariant holds of, for a step-closed set, every logged prefix of the run
+keeps it, with the writes appended. -/
+theorem analyze_from (H : X.Hyp) (hS : StepClosed X.cfg X.sh S = true) {log₁ : List Span}
+    {st₁ : MachineState} (hI : X.Inv (X.addr L') S log₁ st₁) {log : List Span}
+    {st : MachineState} (hr : ReachW machine R (X.exe L') (X.atEnd L') st₁ log st) :
+    X.Inv (X.addr L') S (log₁ ++ log) st := by
+  refine ReachW.induct (I := fun log st => X.Inv (X.addr L') S (log₁ ++ log) st) ?_ ?_ hr
+  · simpa using hI
+  · intro log st ns st' hI hns hp
+    simpa [List.append_assoc] using (inv_step H hS hI hns hp).2 st' rfl
+
+end
 
 /-- **At the end**, the state is abstracted by an end state of the certificate. -/
-theorem Inv.exit (hS : Closed X.cfg X.sh S = true) {log : List Span} {st : MachineState}
+theorem Inv.exit (hS : StepClosed X.cfg X.sh S = true) {log : List Span} {st : MachineState}
     (hI : X.Inv (X.addr L') S log st) (hend : X.atEnd L' st) :
     ∃ a ∈ S, a.pc = X.sh.length ∧ X.Gamma (X.addr L') a log st := by
   obtain ⟨-, a, ha, hI⟩ := hI
@@ -280,6 +304,34 @@ theorem Inv.exit (hS : Closed X.cfg X.sh S = true) {log : List Span} {st : Machi
   · obtain ⟨a', hpc, hγ'⟩ := InMacro.gamma hI
     obtain ⟨l, hl, hnl⟩ := InMacro.line hm hI
     exact absurd ((hpc ▸ hγ'.pc).symm.trans hend) (addr_ne_end hl hnl)
+
+/-- Two instruction lines at one address are one line. -/
+theorem addr_inj {i k : Nat} {l l' : Line} (hl : X.sh[i]? = some l) (hnl : l.isLabel = false)
+    (hl' : X.sh[k]? = some l') (hnl' : l'.isLabel = false) (h : X.addr L' i = X.addr L' k) :
+    i = k := by
+  rcases Nat.lt_trichotomy i k with hik | rfl | hki
+  · exact absurd h.symm (addrOf_ne_of_lt (render_getElem? hl) (size_pos hl hnl) hik)
+  · rfl
+  · exact absurd h (addrOf_ne_of_lt (render_getElem? hl') (size_pos hl' hnl') hki)
+
+/-- **At an instruction line**, the invariant's abstract state is at that line, or a macro's
+start `j` lines before it. -/
+theorem Inv.locate (hS : StepClosed X.cfg X.sh S = true) {log : List Span} {st : MachineState}
+    (hI : X.Inv (X.addr L') S log st) {i : Nat} {l : Line} (hl : X.sh[i]? = some l)
+    (hnl : l.isLabel = false) (hpc : st.pc = X.addr L' i) :
+    (∃ a ∈ S, a.pc = i ∧ X.Gamma (X.addr L') a log st) ∨
+      ∃ a ∈ S, ∃ m j, macroAt X.cfg X.sh a.pc = some m ∧ a.pc + j = i ∧
+        X.InMacro (X.addr L') a m j log st := by
+  obtain ⟨-, a, ha, hI⟩ := hI
+  rcases hI with hγ | ⟨m, j, hm, hI⟩
+  · obtain ⟨a', ha', hγ', hend⟩ := skip hS _ a rfl ha hγ
+    rcases hend with hend | ⟨l', hl', hnl'⟩
+    · exact absurd (hpc.symm.trans (hγ'.pc.trans (by rw [hend]))) (addr_ne_end hl hnl)
+    · exact .inl ⟨a', ha', addr_inj hl' hnl' hl hnl (hγ'.pc.symm.trans hpc), hγ'⟩
+  · obtain ⟨a', hpc', hγ'⟩ := InMacro.gamma hI
+    obtain ⟨l', hl', hnl'⟩ := InMacro.line hm hI
+    exact .inr ⟨a, ha, m, j, hm,
+      addr_inj hl' hnl' hl hnl ((hpc' ▸ hγ'.pc).symm.trans hpc), hI⟩
 
 end Traversal
 
@@ -314,27 +366,30 @@ theorem Inv.gamma' {addr : Nat → Int64} {log : List Span} {st : MachineState}
   · obtain ⟨a', -, hγ⟩ := InMacro.gamma hI
     exact ⟨a', hγ⟩
 
+variable [PACFunction]
+
 /-- **Every prefix**: its performed writes are allowed, the state agrees with the entry outside
 the clobbers and outside the object and the slot, and every write the next step's raw paths
 require is allowed. -/
 theorem prefix_ok (H : X.Hyp) (hS : Closed X.cfg X.sh S = true) (hc : X.Cells X.s₀.dmem)
     {log : List Span} {st : MachineState}
-    (hr : ReachW machine (X.exe L' R) (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st) :
+    (hr : ReachW machine R (X.exe L') (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st) :
     (∀ sp ∈ log, X.Allowed sp) ∧ X.c.Agree X.s₀ st.data ∧ X.MemFrame st.data ∧
       (¬ X.atEnd L' st → ∀ ns o,
-        Writes.Path (EffectMachine.eff (M := machine) (X.exe L' R) st) ns o →
+        Writes.Path (EffectMachine.eff (M := machine) R (X.exe L') st) ns o →
           ∀ sp ∈ required ns, X.Allowed sp) := by
   have hI := analyze_sound H hS hc hr
   obtain ⟨a, hγ⟩ := Inv.gamma' hI
-  exact ⟨hI.1, hγ.agree, hγ.memFrame H, fun hns _ _ hp => (inv_step H hS hI hns hp).1⟩
+  exact ⟨hI.1, hγ.agree, hγ.memFrame H,
+    fun hns _ _ hp => (inv_step H (closed_steps hS) hI hns hp).1⟩
 
 /-- **Every exit** holds of an exit of the certificate. -/
 theorem exit_ok (H : X.Hyp) (hS : Closed X.cfg X.sh S = true) (hc : X.Cells X.s₀.dmem)
     {m : List AExit} (hm : ∀ a ∈ S, a.pc = X.sh.length → ∃ y ∈ m, (toExit a).refines y = true)
     {log : List Span} {st : MachineState}
-    (hr : ReachW machine (X.exe L' R) (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
+    (hr : ReachW machine R (X.exe L') (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
     (hend : X.atEnd L' st) : ∃ y ∈ m, y.Holds X log st := by
-  obtain ⟨a, ha, hpc, hγ⟩ := Inv.exit hS (analyze_sound H hS hc hr) hend
+  obtain ⟨a, ha, hpc, hγ⟩ := Inv.exit (closed_steps hS) (analyze_sound H hS hc hr) hend
   obtain ⟨y, hy, href⟩ := hm a ha hpc
   simp only [AExit.refines, toExit, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true,
     Option.isNone_iff_eq_none] at href
@@ -500,16 +555,16 @@ theorem hyp_of {p : Path} {s : InlineSpec} {F : DataMem → Prop} {s₀ : Machin
 
 section Blocks
 
-variable {R : SymbolResolver} {log : List Span} {st : MachineState}
+variable [PACFunction] {R : SymbolResolver} {log : List Span} {st : MachineState}
 
 theorem prefix_render {X : Ctx} {L' : Mapping.Labels} {S : List AState} {q : Code}
     [WellFormedLayout q] (hq : q = render X.sh X.ρ L') (H : X.Hyp)
     (hS : Closed X.cfg X.sh S = true) (hc : X.Cells X.s₀.dmem)
-    (hr : ReachW machine (Executable.withResolver q.toExecutable R)
+    (hr : ReachW machine R q.toExecutable
       (fun st => st.pc = q.toExecutable.addrOf q.length) ⟨X.s₀, q.toExecutable.addrOf 0⟩ log st) :
     (∀ sp ∈ log, X.Allowed sp) ∧ X.c.Agree X.s₀ st.data ∧ X.MemFrame st.data ∧
       (st.pc ≠ q.toExecutable.addrOf q.length → ∀ ns o,
-        Writes.Path (EffectMachine.eff (M := machine) (Executable.withResolver q.toExecutable R) st)
+        Writes.Path (EffectMachine.eff (M := machine) R q.toExecutable st)
           ns o → ∀ sp ∈ required ns, X.Allowed sp) := by
   subst hq
   have hlen : (render X.sh X.ρ L').length = X.sh.length := List.length_map _
@@ -520,7 +575,7 @@ theorem exit_render {X : Ctx} {L' : Mapping.Labels} {S : List AState} {q : Code}
     [WellFormedLayout q] (hq : q = render X.sh X.ρ L') (H : X.Hyp)
     (hS : Closed X.cfg X.sh S = true) (hc : X.Cells X.s₀.dmem) {m : List AExit}
     (hm : ∀ a ∈ S, a.pc = X.sh.length → ∃ y ∈ m, (toExit a).refines y = true)
-    (hr : ReachW machine (Executable.withResolver q.toExecutable R)
+    (hr : ReachW machine R q.toExecutable
       (fun st => st.pc = q.toExecutable.addrOf q.length) ⟨X.s₀, q.toExecutable.addrOf 0⟩ log st)
     (hend : st.pc = q.toExecutable.addrOf q.length) : ∃ y ∈ m, y.Holds X log st := by
   subst hq
@@ -535,14 +590,14 @@ its precondition, every write performed so far is in the object or the slot; the
 with the entry outside the clobbers, and outside the object and the slot (`MemFrame`); and,
 before the end, every write the next step's raw paths require is in the object or the slot. -/
 theorem block_prefix (hv : s.Valid p) [WellFormedLayout (s.prog p)] (hpre : RowPre p s F s₀)
-    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
       ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st) :
     (∀ sp ∈ log, (ctxOf p s F s₀).Allowed sp) ∧ (s.clobbers p).Agree s₀ st.data ∧
       (ctxOf p s F s₀).MemFrame st.data ∧
       (st.pc ≠ (s.prog p).toExecutable.addrOf (s.prog p).length → ∀ ns o,
         Writes.Path (EffectMachine.eff (M := machine)
-          (Executable.withResolver (s.prog p).toExecutable R) st) ns o →
+          R (s.prog p).toExecutable st) ns o →
           ∀ sp ∈ required ns, (ctxOf p s F s₀).Allowed sp) := by
   obtain ⟨hck, -⟩ := spec_row hv
   obtain ⟨S, hS, -⟩ := check_sound hck
@@ -555,7 +610,7 @@ precondition ends at an exit of its row's write matrix: its performed writes are
 role and in order, and the monitor, and `Res` and Z where the exit states them, are as it
 says. -/
 theorem block_exits (hv : s.Valid p) [WellFormedLayout (s.prog p)] (hpre : RowPre p s F s₀)
-    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
       ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
     (hend : st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) :

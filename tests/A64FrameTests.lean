@@ -915,6 +915,22 @@ def itemKey : AArch64Asm.Item → String
   | .cfi c => VerifiedAsm.Print.cfi c
   | _ => "other"
 
+/-- The signing state (`.cfi_negate_ra_state`) in `Frame.rowAt` and `CfiRows.interp` agree,
+through remember and restore: before directives 0–4, unsigned, signed, signed, unsigned (the
+toggle after remembering), signed again (restored). No generated frame toggles it before
+milestone 21's PAC step, so this hand-made list is the comparison's only toggle. -/
+def raStateRows : Except String Unit := do
+  let cfi : List (Nat × CfiDirective) :=
+    [(1, .negateRaState), (2, .rememberState), (3, .negateRaState), (4, .restoreState)]
+  let rows ← CfiRows.interp aCie aCie cfi 4
+  unless (rows.toList.map (·.raSigned)) == [false, true, true, false, true] do
+    throw "CfiRows.interp's signing states"
+  unless ((List.range 5).map fun j => (Frame.rowAt cfi j).raSigned) ==
+      [false, true, true, false, true] do
+    throw "Frame.rowAt's signing states"
+
+#guard raStateRows matches .ok ()
+
 /-- A body with an early return, for `rowClasses`. -/
 def rowParts : List Frame.FnPart :=
   [.code { prog := [nop] }, .earlyReturn, .code { prog := [.label ".Lrow", nop] }]
@@ -942,7 +958,7 @@ def rowClasses (c : Frame.CheckedFrameConfig) : Except String Unit := do
   for j in [0:n+1] do
     let r := Frame.rowAt f.cfi j
     unless rows[j]!.cfaReg == r.cfaReg && rows[j]!.cfaOff == r.cfaOff &&
-        rows[j]!.saved == r.saved do
+        rows[j]!.saved == r.saved && rows[j]!.raSigned == r.raSigned do
       throw s!"Frame.rowAt and CfiRows.interp differ before directive {j}"
     -- The one pass's buckets are the positions' directives, so its rows are `rowAt`'s
     -- (`rowsScan_getElem`).
@@ -1212,7 +1228,7 @@ def leaveWith (cfg : FrameConfig) (m : List (Nat × CfiDirective) → List (Nat 
 -- The realignment is evaluated: `realignedPage`'s mask `-4096` passes, and `-32` (which still
 -- assembles) is caught, as is a wrong source offset.
 def withAnd (f : AArch64Asm.Fragment) (g : Kraken.AArch64.Directive → Kraken.AArch64.Directive) :
-    AArch64Asm.Fragment := { f with prog := f.prog.map g }
+    AArch64Asm.Fragment := f.mapProg g
 def realignOk (cfg : FrameConfig) (g : Kraken.AArch64.Directive → Kraken.AArch64.Directive) :
     Bool := (enterProblems cfg (withAnd (Frame.enter (ck cfg)) g)) matches .ok _
 #guard realignOk realignedPage id
@@ -1255,6 +1271,63 @@ def fpCopy : Frame.FnPart := .code fpCopyFrag
   refused callerLocal [.code { prog := [nop], cfi := [(0, d)] }]
 -- The same body without the CFI is accepted.
 #guard !refused callerLocal [.code { fpCopyFrag with cfi := [] }]
+
+/-! ### TLS-descriptor call markers -/
+
+-- A marker past the end of a part, or at its end, cannot be built (`Fragment.tlsdescCalls_lt`):
+-- it would mark whatever directive comes next. Codex's examples (review round 4: past the end of
+-- an empty part; review round 5: `[nop]` with a marker at 2, which `Frame.concat` or `++` with
+-- `[nop, blr x1]` would have put on that part's `blr x1`).
+example : ¬∃ f : AArch64Asm.Fragment, f.prog = [] ∧ f.tlsdescCalls = [(1, "t")] := by
+  rintro ⟨f, hp, ht⟩
+  have := f.tlsdescCalls_lt (1, "t") (by simp [ht])
+  simp [hp] at this
+example : ¬∃ f : AArch64Asm.Fragment, f.prog = [nop] ∧ f.tlsdescCalls = [(2, "tv")] := by
+  rintro ⟨f, hp, ht⟩
+  have := f.tlsdescCalls_lt (2, "tv") (by simp [ht])
+  simp [hp] at this
+example : ¬∃ f : AArch64Asm.Fragment, f.prog = [nop] ∧ f.tlsdescCalls = [(1, "t")] := by
+  rintro ⟨f, hp, ht⟩
+  have := f.tlsdescCalls_lt (1, "t") (by simp [ht])
+  simp [hp] at this
+-- `++` and `Frame.concat` keep each marker on its own directive (`Fragment.marks_append`), so a
+-- marker on `a`'s `nop` still marks the `nop` after `b`'s `blr x1` is appended, and is refused.
+example (a b : AArch64Asm.Fragment) : (a ++ b).marks = a.marks ++ b.marks :=
+  VerifiedAsm.Fragment.marks_append a b
+/-- Codex's `a` with its marker on its own `nop`, and `b`. -/
+def staleA : AArch64Asm.Fragment := { prog := [nop], tlsdescCalls := [(0, "tv")] }
+def staleB : AArch64Asm.Fragment := { prog := [nop, Emit.blr .X1] }
+#guard (staleA ++ staleB).tlsdescCalls == [(0, "tv")] &&
+  (Frame.concat [staleA, staleB]).tlsdescCalls == [(0, "tv")]
+#guard refused callerLocal [.code (Frame.concat [staleA, staleB])] &&
+  refused callerLocal [.code (staleA ++ staleB)] &&
+  refused callerLocal [.code staleA, .code staleB]
+-- A part of 16000 descriptor calls is checked in one pass over its directives (review round 5:
+-- the lookup of each marker's directive walked the list).
+#guard (Frame.FnPart.markProblem
+  (Frame.concat (List.replicate 16000 ((Emit.descriptorSeq "tv" .X7).toFragment {})))).isNone
+/-- A dispatch part (`br x9`) to `.La`, with a marker on its `br`, and the part defining `.La`. -/
+def brMarked : List Frame.FnPart :=
+  [.dispatch { prog := [ins (.BR (xr .X9))], tlsdescCalls := [(0, "t")] } [".La"],
+   .code { prog := [.label ".La", nop] }]
+#guard refused callerLocal brMarked
+-- A marker must mark the descriptor call `blr x1`: not another instruction, not another `blr`,
+-- and not a label, after which `as` would attach it to the next instruction, here the next part's
+-- `blr x1` (Codex's example on #205, with a code part in place of the dynamic-area part).
+#guard match Frame.function callerLocal "f" [.code { prog := [nop], tlsdescCalls := [(0, "t")] }]
+    with
+  | .error e => e == "Frame.function f: a TLS-descriptor call marker of t at position 0, " ++
+      "which marks nop, not the descriptor call blr x1"
+  | .ok _ => false
+#guard refused callerLocal [.code { prog := [Emit.blr .X2], tlsdescCalls := [(0, "t")] }]
+#guard refused callerLocal
+  [.code { prog := [.label ".Ltail"], tlsdescCalls := [(0, "t")] }, .code { prog := [Emit.blr .X1] }]
+-- A marker on the part's own `blr x1` is accepted and emitted just before it.
+#guard match Frame.function callerLocal "f"
+    [.code { prog := [Emit.blr .X1], tlsdescCalls := [(0, "t")] }] with
+  | .ok its => (its.zip its.tail).any fun (a, b) =>
+    (a matches .tlsdescCall "t") && VerifiedAsm.Print.item .text b == ["\tblr x1"]
+  | .error _ => false
 
 /-! ### Body writes that would break the row -/
 
@@ -1364,9 +1437,9 @@ def framesProgram : AArch64Asm.Program :=
     let body := if cfg.leaf then leafBody else callerBody .nonPic
     -- Each function's labels made its own.
     let body := body.map fun
-      | .code f => Frame.FnPart.code { f with prog := f.prog.map (rename i) }
+      | .code f => Frame.FnPart.code (f.mapProg (rename i))
       | .earlyReturn => .earlyReturn
-      | .dispatch f ts => .dispatch { f with prog := f.prog.map (rename i) }
+      | .dispatch f ts => .dispatch (f.mapProg (rename i))
           (ts.map fun l => if Names.isLocalLabel l then s!"{l}_{i}" else l)
       | p => p
     match Frame.function cfg name body with

@@ -21,9 +21,9 @@ choices, such as minimum instruction length 1, follow x86-64's `as` on AArch64 t
 object:
 
 * **Sections**, in this order: the program sections, each followed by its `.rela` section when
-  it has relocations; `.note.GNU-stack`; the machine's notes (for x86-64, the CET property
-  note); the line information sections and `.eh_frame` (`VerifiedAsm.Elf.Dwarf`), each followed
-  by its `.rela`; `.symtab` and `.strtab`. A program section's ELF type and flags are its
+  it has relocations; `.note.GNU-stack`; the machine's notes (the property note,
+  `propertyNote`, when the machine declares one: for x86-64, the CET property); the line
+  information sections and `.eh_frame` (`VerifiedAsm.Elf.Dwarf`), each followed by its `.rela`; `.symtab` and `.strtab`. A program section's ELF type and flags are its
   `SectionFlags`'. Section names are distinct (an error otherwise: a note named `.text`, say).
   A relocation may target, by its section symbol, any of these but the
   `.rela` sections, `.symtab` and `.strtab` (and `.shstrtab`, last); a relocation against any
@@ -42,11 +42,13 @@ object:
   symbol-table order), at its alignment, as `as` allocates them.
 * **Call frame information**: the relative directives resolved from the CFA offset the CIE's
   initial instructions set (`CfiConvention.initialCfaOffset`), which must be the
-  architecture's `Arch.cfiInitialCfaOffset` (the checker's; an error otherwise); refused (an
+  architecture's `Arch.cfiInitialCfaOffset` (the checker's; an error otherwise), as its
+  return-address signing state column must be `Arch.cfiRaStateReg`; refused (an
   error) where the convention's code or data alignment factor does not divide a directive's
-  location or factored offset, a `restore_state` has nothing remembered, a procedure's size
-  does not fit its FDE, or the convention itself does not fit the CIE (`fdeIssue`,
-  `CfiConvention.issue`).
+  location or factored offset, a `restore_state` has nothing remembered, a directive the
+  signing state does not allow appears (`CfiConvention.raIssue`: x86-64 has no
+  `negate_ra_state`), a procedure's size does not fit its FDE, or the convention itself does
+  not fit the CIE (`fdeIssue`, `CfiConvention.issue`).
 * **Line information**: one sequence per section with rows, in the order of the sections' first
   rows (as in `as`'s output), which also orders the compilation unit's address ranges. Each
   section's rows must be in nondecreasing address order and within the section (an error
@@ -65,6 +67,13 @@ and the machine's notes are the architecture's (for x86-64, `X86Asm.Elf.Object`)
 @[expose] public section
 
 namespace VerifiedAsm.Elf
+
+/-- **The property note's section**: `.note.gnu.property` (`SHT_NOTE`, `SHF_ALLOC`, 8-byte
+aligned) holding `p.payload`, the bytes the printers' notes assemble to
+(`VerifiedAsm.Property`). -/
+def propertyNote (p : Property) : Section :=
+  { name := ".note.gnu.property", type := shtNote, flags := shfAlloc, addralign := 8,
+    data := ⟨p.payload.toArray⟩ }
 
 /-- What the generic object writer needs of a machine. -/
 structure ElfArch where
@@ -343,6 +352,9 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
   -- must be the one the checker resolves them from.
   unless m.cfi.initialCfaOffset == A.cfiInitialCfaOffset do
     throw s!"the CIE's initial CFA offset {m.cfi.initialCfaOffset} is not the architecture's ({A.cfiInitialCfaOffset})"
+  unless m.cfi.raStateReg == A.cfiRaStateReg do
+    throw (s!"the CFI convention's return-address signing state column {m.cfi.raStateReg} " ++
+      s!"is not the architecture's ({A.cfiRaStateReg})")
   -- CFI the convention's factors cannot encode exactly is refused, not rounded.
   let eh ← ehFrame m.cfi lay.fdes.toList
   let extra : List DebugSection := debug ++ eh.toList

@@ -19,7 +19,7 @@ import AArch64Asm.Decode.Inverse.Atomic
   of all five tables of `withLink L G T I D`.
 * **decode ∘ encode = normalise** on generated instances of every encoder class, at both
   widths, at the ends of every field's range and past them (the encoder refuses those), with
-  symbolic targets, `:lo12:` fields and the GOT and TLS modifiers resolved under several
+  symbolic targets, `:lo12:` fields and the GOT and TLS operators resolved under several
   layouts, and constant expressions folded.
 * **The decoder's image is the encoder's.** Every word `decode` accepts encodes back to itself,
   and its decoded instruction is already normal (`normalise` leaves it unchanged): over random
@@ -36,13 +36,13 @@ import AArch64Asm.Decode.Inverse.Atomic
   `Resolve`), on representative forms (not every field kind the class proofs meet; the logical
   immediates' bitmask, for one, is not exercised): `clz` (registers and fixed fields); `b` and
   `adr` with a literal displacement and with a symbol (`JUMP26`, `ADR_PREL_LO21`); `adrp` of a
-  modifier's page (`ADR_GOT_PAGE` and the TLS pages, `immhi:immlo`); `ldr` with `:lo12:`
-  (`LDST64_ABS_LO12_NC`, a scaled field, or under a modifier, `LD64_GOT_LO12_NC` and the TLS
-  loads); at a symbolic width, `ldr` with a literal offset, `ldrsb` with
-  `:lo12:` and `extr`; `udf` (a bare operand); and a fixed word (`nop`). Each is the full
-  statement `encode i = .ok f → f.resolveWith S pc = .ok bs →
-  decodeBytes bs = some (normalise S pc i)`, for every symbol map `S`, as a private theorem the audit checks. The `b`,
-  `udf` and `nop` ones call the class proof (`AArch64Asm.Decode.Inverse.Branch.inverse`, step
+  GOT entry's page (`ADR_GOT_PAGE` and the TLS pages, `immhi:immlo`); `ldr` with `:lo12:`
+  (`LDST64_ABS_LO12_NC`, a scaled field) and with a GOT entry's low 12 bits
+  (`LD64_GOT_LO12_NC` and the TLS loads); at a symbolic width, `ldr` with a literal offset,
+  `ldrsb` with `:lo12:` and `extr`; `udf` (a bare operand); and a fixed word (`nop`). Each is
+  the full statement `encode i = .ok f → f.resolveWith S pc = .ok bs →
+  decodeBytes bs = some (normalise S pc i)`, for every symbol map `S`, as a private theorem the
+  audit checks. The `b`, `udf` and `nop` ones call the class proof (`AArch64Asm.Decode.Inverse.Branch.inverse`, step
   19.21).
 -/
 
@@ -146,6 +146,8 @@ def knownFailures : List String :=
 #guard decode 0x78626820 == some ⟨.W32, .LDRH .W0 ⟨.X1, .reg ⟨⟨.W64, .X2⟩, ⟨.UXTX, .E0⟩⟩⟩⟩
 #guard decode 0xa9bf7bfd == some ⟨.W64, .STP .X29 .X30 ⟨.SP, .imm ⟨.int64 (-16), some .Pre⟩⟩⟩
 #guard decode 0x00000000 == some ⟨.W64, .UDF 0⟩
+-- `bti` with no targets is `BTI none`.
+#guard decode 0xd503241f == some ⟨.W64, .BTI none⟩
 -- Milestone 20's forms: `ldaxr x1, [x0]`, `stlxr w2, x1, [x0]`, `ldxp xzr, x1, [x4]`,
 -- `ldaddal x1, x2, [sp]`, `ldaprb w0, [x1]`, `casp x30, xzr, x2, x3, [x4]`, `dmb ishld`, `clrex`.
 #guard decode 0xc85ffc01 == some ⟨.W64, .LDAXR .X1 ⟨.X0⟩⟩
@@ -186,18 +188,18 @@ def S0 : SymMap :=
   ⟨.W64, .B (.label "f")⟩
 -- The GOT forms: the page displacement and the low 12 bits of the slot (at `G0`), not of the
 -- symbol (at `L0`).
-#guard normalise S0 0x40000 ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .got "f"))⟩ ==
+#guard normalise S0 0x40000 ⟨.W64, .ADRP .X0 (.got_entry .got "f")⟩ ==
   ⟨.W64, .ADRP .X0 (.int64 0x12000)⟩
-#guard normalise S0 0x40000 ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "f"), none⟩⟩)⟩ ==
+#guard normalise S0 0x40000 ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .got "f", none⟩⟩)⟩ ==
   ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.int64 0xff8, none⟩⟩)⟩
 -- No slot, or a misaligned one, or a GOT form the encoder refuses: left alone.
-#guard normalise (withGot L0 fun _ => none) 0 ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .got "f"))⟩ ==
-  ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .got "f"))⟩
+#guard normalise (withGot L0 fun _ => none) 0 ⟨.W64, .ADRP .X0 (.got_entry .got "f")⟩ ==
+  ⟨.W64, .ADRP .X0 (.got_entry .got "f")⟩
 #guard normalise (withGot L0 fun _ => some 0x52ffc) 0
-    ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "f"), none⟩⟩)⟩ ==
-  ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "f"), none⟩⟩)⟩
-#guard normalise S0 0 ⟨.W64, .STR .X1 ⟨.X0, .imm ⟨.lo12 (.sym .got "f"), none⟩⟩⟩ ==
-  ⟨.W64, .STR .X1 ⟨.X0, .imm ⟨.lo12 (.sym .got "f"), none⟩⟩⟩
+    ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .got "f", none⟩⟩)⟩ ==
+  ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.got_entry_lo12 .got "f", none⟩⟩)⟩
+#guard normalise S0 0 ⟨.W64, .STR .X1 ⟨.X0, .imm ⟨.got_entry_lo12 .got "f", none⟩⟩⟩ ==
+  ⟨.W64, .STR .X1 ⟨.X0, .imm ⟨.got_entry_lo12 .got "f", none⟩⟩⟩
 
 /-- Whether `normalise` leaves `i` unchanged (under `S` at `pc`). -/
 def unchanged (i : Instr) (S : SymMap := S0) (pc : Int := 0) : Bool :=
@@ -240,9 +242,9 @@ def amounts : List ExtendAmount := [.E0, .E1, .E2, .E3, .E4]
 def genAddSubImm : List Instr :=
   ws.flatMap fun w => r3.flatMap fun (d, n, _) =>
     [lit 0, lit 1, lit 4095, lit 1234, lit 4096, lit (-1), .add (lit 4000) (lit 95), .lo12 lbl,
-      .lo12 (symk 16), lbl, .lo12 (.sym .tprel "s"), .lo12 (.add (.sym .tprel "s") (lit 16)),
-      .hi12 (.sym .tprel "s"), .hi12 (.add (.sym .tprel "s") (lit 4096)), .hi12 lbl,
-      .lo12 (.sym .tlsdesc "s"), .lo12 (.sym .gottprel "s")].flatMap fun e =>
+      .lo12 (symk 16), lbl, .tprel_lo12_nc "s" 0, .tprel_lo12_nc "s" 16,
+      .tprel_hi12 "s" 0, .tprel_hi12 "s" 4096, .tprel_hi12 "s" (-8), .pg_hi21 lbl,
+      .got_entry_lo12 .tlsdesc "s", .got_entry_lo12 .gottprel "s"].flatMap fun e =>
       [ImmShift.S0, .S12].flatMap fun sh =>
         let i : ExtOrImmReg := .imm ⟨e, sh⟩
         [⟨w, .ADD_e (sp w d) (sp w n) i⟩, ⟨w, .ADDS_e (zr w d) (sp w n) i⟩,
@@ -343,10 +345,10 @@ def genPcRel : List Instr :=
     ([lit 0, lit 1, lit (-1), lit 4096, lit 1048575, lit (-1048576), lit 1048576, lbl, symk 12,
       .sub lbl (lit 12)].map fun t => (⟨.W64, .ADR d t⟩ : Instr)) ++
     ([lit 0, lit 4096, lit (-4096), lit (2 ^ 32 - 4096), lit (-(2 ^ 32)), lit 4095, lit (2 ^ 32),
-      lbl, .pg_hi21 lbl, .pg_hi21 (symk 16), symk 4096, .pg_hi21 (.sym .got "s"),
-      .pg_hi21 (.add (.sym .got "s") (lit 8)), .lo12 (.sym .got "s"), .pg_hi21 (.sym .gottprel "s"),
-      .pg_hi21 (.sym .tlsdesc "s"), .pg_hi21 (.sym .tprel "s"),
-      .pg_hi21 (.add (.sym .tlsdesc "s") (lit 8))].map fun t => ⟨.W64, .ADRP d t⟩)
+      lbl, .pg_hi21 lbl, .pg_hi21 (symk 16), symk 4096, .got_entry .got "s",
+      .add (.got_entry .got "s") (lit 8), .pg_hi21 (.got_entry .got "s"),
+      .got_entry_lo12 .got "s", .got_entry .gottprel "s", .got_entry .tlsdesc "s",
+      .tprel_hi12 "s" 0, .add (.got_entry .tlsdesc "s") (lit 8)].map fun t => ⟨.W64, .ADRP d t⟩)
 
 def genBranch : List Instr :=
   ([lit 0, lit 4, lit (-4), lit (2 ^ 27 - 4), lit (-(2 ^ 27)), lit (2 ^ 27), lit 2, lbl,
@@ -363,12 +365,11 @@ def genBranch : List Instr :=
 def genSystem : List Instr :=
   (rs.flatMap fun r =>
     let r := zr .W64 r
-    [⟨.W64, .BR r⟩, ⟨.W64, .BLR r⟩, ⟨.W64, .BLR_tlsdesc "s" r⟩, ⟨.W64, .RET r⟩,
-      ⟨.W64, .MRS r .TPIDR_EL0⟩]) ++
-  [⟨.W64, .RETA .A⟩, ⟨.W64, .RETA .B⟩, ⟨.W64, .NOP⟩, ⟨.W32, .NOP⟩, ⟨.W64, .BTI .C⟩,
-   ⟨.W64, .BTI .J⟩, ⟨.W64, .BTI .JC⟩, ⟨.W64, .PACISP .A⟩, ⟨.W64, .PACISP .B⟩,
-   ⟨.W64, .AUTISP .A⟩, ⟨.W64, .AUTISP .B⟩] ++
-  ([0, 1, 1000, 65535, 65536].flatMap fun i => [⟨.W64, .BRK i⟩, ⟨.W64, .UDF i⟩])
+    [⟨.W64, .BR r⟩, ⟨.W64, .BLR r⟩, ⟨.W64, .RET r⟩, ⟨.W64, .MRS r .TPIDR_EL0⟩]) ++
+  [⟨.W64, .RETA .A⟩, ⟨.W64, .RETA .B⟩, ⟨.W64, .NOP⟩, ⟨.W32, .NOP⟩, ⟨.W64, .BTI none⟩,
+   ⟨.W64, .BTI (some .C)⟩, ⟨.W64, .BTI (some .J)⟩, ⟨.W64, .BTI (some .JC)⟩,
+   ⟨.W64, .PACISP .A⟩, ⟨.W64, .PACISP .B⟩, ⟨.W64, .AUTISP .A⟩, ⟨.W64, .AUTISP .B⟩] ++
+  ([0, 1, 1000, 65535].flatMap fun i => [⟨.W64, .BRK i⟩, ⟨.W64, .UDF i⟩])
 
 /-- The single loads and stores (and `prfm`), each with its access size, transferring register
 number `rt`. -/
@@ -393,8 +394,8 @@ def addrs (size rn : Nat) : List AddrExpr :=
   let b := sp .W64 rn
   let z : Int := 2 ^ size
   ([lit 0, lit z, lit (4095 * z), lit (4096 * z), lit 1, lit (-z), .sub (lit (3 * z)) (lit z),
-    .lo12 lbl, .lo12 (symk 16), .lo12 (.sym .got "s"), .lo12 (.sym .gottprel "s"),
-    .lo12 (.sym .tlsdesc "s"), .lo12 (.sym .tprel "s")].map fun e => ⟨b, .imm ⟨e, none⟩⟩) ++
+    .lo12 lbl, .lo12 (symk 16), .got_entry_lo12 .got "s", .got_entry_lo12 .gottprel "s",
+    .got_entry_lo12 .tlsdesc "s", .tprel_lo12_nc "s" 0].map fun e => ⟨b, .imm ⟨e, none⟩⟩) ++
   ([lit 0, lit 8, lit (-256), lit 255, lit 256, lit (-257)].flatMap fun e =>
     [⟨b, .imm ⟨e, some .Pre⟩⟩, ⟨b, .imm ⟨e, some .Post⟩⟩]) ++
   ([MemExtendType.UXTW, .UXTX, .SXTW, .SXTX].flatMap fun t =>
@@ -507,10 +508,10 @@ def classStats : List (String × Nat × Nat × Nat) × List String :=
 #eval classStats.2.take 10
 
 /--
-info: [("add/sub immediate", 376, 712, 0), ("add/sub extended", 1280, 1280, 0), ("add/sub shifted", 384, 512, 0),
+info: [("add/sub immediate", 384, 768, 0), ("add/sub extended", 1280, 1280, 0), ("add/sub shifted", 384, 512, 0),
   ("logical shifted", 1024, 768, 0), ("with carry", 32, 0, 0), ("logical immediate", 360, 216, 0),
   ("move wide", 450, 270, 0), ("bitfield", 3504, 351, 0), ("extract", 40, 16, 0), ("1, 2 and 3 source", 132, 0, 0),
-  ("conditional", 2304, 768, 0), ("pc-relative", 105, 35, 0), ("branches", 618, 400, 0), ("system", 44, 2, 0),
+  ("conditional", 2304, 768, 0), ("pc-relative", 105, 40, 0), ("branches", 618, 400, 0), ("system", 40, 0, 0),
   ("single load/store", 4861, 13894, 0), ("unscaled", 195, 78, 0), ("pair", 260, 370, 0), ("atomic", 2269, 384, 0)]
 -/
 #guard_msgs in
@@ -640,17 +641,16 @@ def outside : List Nat := [
   0x54000010,
   -- Branch register: `braa` and nonzero `op4`, `eret`, `drps`.
   0xd71f0800, 0xd61f0001, 0xd69f03e0, 0xd6bf03e0,
-  -- Hints and system: `yield`, `wfe`, `bti` with no targets, `hint #1`, `xpaclri`,
-  -- `mrs x0, tpidrro_el0`, `msr tpidr_el0, x0`, `isb`, `dsb ish`, `dmb #0`, `dmb #4`,
-  -- `clrex #5`.
-  0xd503203f, 0xd503205f, 0xd503241f, 0xd503207f, 0xd50320ff, 0xd53bd060, 0xd51bd040,
+  -- Hints and system: `yield`, `wfe`, `hint #1`, `xpaclri`, `mrs x0, tpidrro_el0`,
+  -- `msr tpidr_el0, x0`, `isb`, `dsb ish`, `dmb #0`, `dmb #4`, `clrex #5`.
+  0xd503203f, 0xd503205f, 0xd503207f, 0xd50320ff, 0xd53bd060, 0xd51bd040,
   0xd5033fdf, 0xd5033b9f, 0xd50330bf, 0xd50334bf, 0xd503355f,
   -- Exception generation: `svc`, `hvc`, `hlt`, `brk` with low bits.
   0xd4000001, 0xd4000002, 0xd4400000, 0xd4200001,
   -- Reserved, above `udf`.
   0x00010000, 0x00200000]
 
-#guard outside.length == 114
+#guard outside.length == 113
 #guard outside.all fun x => decodeNat x == none
 
 /-- The table-driven checks again, for `lake test` (`tests/Tests.lean`), with larger sweeps. -/
@@ -725,36 +725,30 @@ private theorem inv_adr {d : RegOrZr .W64} {t : ConstExpr} {f : Fragment RelocKi
     word_fields
     rw [adr_hilo h1 h2, zr_zrNum]
 
-/-- `adrp` of a modifier's page (`:got:s`, `:gottprel:s`, `:tlsdesc:s`: `ADR_GOT_PAGE`,
+/-- `adrp` of a GOT entry's page (`:got:s`, `:gottprel:s`, `:tlsdesc:s`: `ADR_GOT_PAGE`,
 `TLSIE_ADR_GOTTPREL_PAGE21`, `TLSDESC_ADR_PAGE21`), each against its own table of `S`:
 `immhi:immlo` of the page number. -/
-private theorem inv_adrp_mod {d : RegOrZr .W64} {m : SymModifier} {s : Kraken.Label}
+private theorem inv_adrp_got {d : RegOrZr .W64} {g : GotEntry} {s : Kraken.Label}
     {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨.W64, .ADRP d (.pg_hi21 (.sym m s))⟩ = .ok f)
+    (h : encode ⟨.W64, .ADRP d (.got_entry g s)⟩ = .ok f)
     (hr : f.resolveWith S pc = .ok bs) :
-    decodeBytes bs = some (normalise S pc ⟨.W64, .ADRP d (.pg_hi21 (.sym m s))⟩) := by
+    decodeBytes bs = some (normalise S pc ⟨.W64, .ADRP d (.got_entry g s)⟩) := by
   rw [normalise_of_ok h hr]
-  replace h : adrp (zrNum d) (.pg_hi21 (.sym m s)) = .ok f := h
+  replace h : adrp (zrNum d) (.got_entry g s) = .ok f := h
   have hd := zrNum_lt d
-  simp only [adrp] at h
-  cases hm : RelocKind.modPage m with
-  | none => simp [hm, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
-  | some k =>
-  simp only [hm, pure_eq_ok] at h
+  simp only [adrp, pure_eq_ok] at h
   subst h
   obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
   simp only [Int.add_zero] at hap
   obtain ⟨rfl, hpm, h1, h2⟩ :=
-    apply_page (modPage_page hm) (by word_lt) (by word_fields) (by word_fields) hap
+    apply_page (gotPage_page g) (by word_lt) (by word_fields) (by word_fields) hap
   rw [decodeBytes_le (by word_lt), decodeNat_pcRel (by word_fields)]
-  simp only [AArch64Asm.Decode.pcRel, normaliseCore, normaliseBranch, adrpTarget_mod hm hx]
+  simp only [AArch64Asm.Decode.pcRel, normaliseCore, normaliseBranch, adrpTarget_got hx]
   word_fields
   rw [page_hilo hpm h1 h2, zr_zrNum]
 
 /-- `ldr` of an X register with `:lo12:` (`LDST64_ABS_LO12_NC`): a field scaled by the access
-size, whose value does not depend on the place; and under a modifier (`:got_lo12:`,
-`:gottprel_lo12:`, `:tlsdesc_lo12:`: `LD64_GOT_LO12_NC`, `TLSIE_LD64_GOTTPREL_LO12_NC`,
-`TLSDESC_LD64_LO12`), against the modifier's table. -/
+size, whose value does not depend on the place. -/
 private theorem inv_ldr_lo12 {d : RegOrZr .W64} {b : RegOrSp .W64} {e : ConstExpr}
     {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
     (h : encode ⟨.W64, .LDR d (.addr ⟨b, .imm ⟨.lo12 e, none⟩⟩)⟩ = .ok f)
@@ -763,43 +757,46 @@ private theorem inv_ldr_lo12 {d : RegOrZr .W64} {b : RegOrSp .W64} {e : ConstExp
   rw [normalise_of_ok h hr]
   have hd := zrNum_lt d; have hb := spNum_lt b
   replace h : single (sgl "ldr" 3 1 d) ⟨b, .imm ⟨.lo12 e, none⟩⟩ = .ok f := h
-  by_cases hg : ∃ m l, e = .sym m l
-  · obtain ⟨m, l, rfl⟩ := hg
-    simp only [single, sgl] at h
-    cases hmk : RelocKind.modLd64 m with
-    | none => simp [hmk, throw, throwThe, MonadExceptOf.throw] at h
-    | some k =>
-    simp only [hmk, ↓require_bind_ok, pure_eq_ok] at h
-    obtain ⟨-, rfl⟩ := h
-    obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
-    simp only [Int.add_zero] at hap
-    have hpc : k.pcrel = false := by
-      cases m <;> simp only [RelocKind.modLd64, Option.some.injEq, reduceCtorEq] at hmk <;>
-        subst hmk <;> rfl
-    obtain ⟨rfl, hm⟩ := apply_modLd64 hmk
-      (by simp only [Single.base]; word_lt) (by simp only [Single.base]; word_fields) hap
-    rw [decodeBytes_le (by simp only [Single.base]; word_lt),
-      decodeNat_singleUnsigned (by simp only [Single.base]; word_fields)]
-    simp only [AArch64Asm.Decode.singleUnsigned, Single.base, normaliseCore, normaliseBranch,
-      normaliseMem, normaliseData, regSize, normAddrOrLit, normAddr, lo12Field_mod hmk hx]
-    word_fields
-    simp only [singleOp, zr_zrNum, sp_spNum]
-    rw [lo12_mul hm, value_of_not_pcrel hpc _ pc 0]
-  · -- `simp`'s discharger reads `hn` to take the encoder's second `:lo12:` arm.
-    have hn : ∀ m l, e ≠ .sym m l := fun m l he => hg ⟨m, l, he⟩
-    simp only [single, sgl, bind_eq_ok, pure_eq_ok] at h
-    obtain ⟨⟨l, k⟩, hs, rfl⟩ := h
-    obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
-    obtain ⟨rfl, hm⟩ := apply_ldstLo12 (size := 3) (by decide)
-      (by simp only [Single.base]; word_lt) (by simp only [Single.base]; word_fields) hap
-    rw [decodeBytes_le (by simp only [Single.base]; word_lt),
-      decodeNat_singleUnsigned (by simp only [Single.base]; word_fields)]
-    simp only [AArch64Asm.Decode.singleUnsigned, Single.base, normaliseCore, normaliseBranch,
-      normaliseMem, normaliseData, regSize, normAddrOrLit, normAddr,
-      lo12Field_sym (k := RelocKind.ldstLo12 3) hs hx]
-    word_fields
-    simp only [singleOp, zr_zrNum, sp_spNum]
-    rw [lo12_mul hm, value_of_not_pcrel (ldstLo12_pcrel 3) _ pc 0]
+  simp only [single, sgl, bind_eq_ok, pure_eq_ok] at h
+  obtain ⟨⟨l, k⟩, hs, rfl⟩ := h
+  obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
+  obtain ⟨rfl, hm⟩ := apply_ldstLo12 (size := 3) (by decide)
+    (by simp only [Single.base]; word_lt) (by simp only [Single.base]; word_fields) hap
+  rw [decodeBytes_le (by simp only [Single.base]; word_lt),
+    decodeNat_singleUnsigned (by simp only [Single.base]; word_fields)]
+  simp only [AArch64Asm.Decode.singleUnsigned, Single.base, normaliseCore, normaliseBranch,
+    normaliseMem, normaliseData, regSize, normAddrOrLit, normAddr,
+    lo12Field_sym (k := RelocKind.ldstLo12 3) hs hx]
+  word_fields
+  simp only [singleOp, zr_zrNum, sp_spNum]
+  rw [lo12_mul hm, value_of_not_pcrel (ldstLo12_pcrel 3) _ pc 0]
+
+/-- `ldr` of an X register with a GOT entry's low 12 bits (`:got_lo12:`, `:gottprel_lo12:`,
+`:tlsdesc_lo12:`: `LD64_GOT_LO12_NC`, `TLSIE_LD64_GOTTPREL_LO12_NC`, `TLSDESC_LD64_LO12`),
+against the entry's table. -/
+private theorem inv_ldr_gotLo12 {d : RegOrZr .W64} {b : RegOrSp .W64} {g : GotEntry}
+    {s : Kraken.Label} {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨.W64, .LDR d (.addr ⟨b, .imm ⟨.got_entry_lo12 g s, none⟩⟩)⟩ = .ok f)
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs =
+      some (normalise S pc ⟨.W64, .LDR d (.addr ⟨b, .imm ⟨.got_entry_lo12 g s, none⟩⟩)⟩) := by
+  rw [normalise_of_ok h hr]
+  have hd := zrNum_lt d; have hb := spNum_lt b
+  replace h : single (sgl "ldr" 3 1 d) ⟨b, .imm ⟨.got_entry_lo12 g s, none⟩⟩ = .ok f := h
+  simp only [single, sgl, ↓require_bind_ok, pure_eq_ok] at h
+  obtain ⟨-, rfl⟩ := h
+  obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
+  simp only [Int.add_zero] at hap
+  have hpc : (RelocKind.gotLd64 g).pcrel = false := by cases g <;> rfl
+  obtain ⟨rfl, hm⟩ := apply_gotLd64 g
+    (by simp only [Single.base]; word_lt) (by simp only [Single.base]; word_fields) hap
+  rw [decodeBytes_le (by simp only [Single.base]; word_lt),
+    decodeNat_singleUnsigned (by simp only [Single.base]; word_fields)]
+  simp only [AArch64Asm.Decode.singleUnsigned, Single.base, normaliseCore, normaliseBranch,
+    normaliseMem, normaliseData, regSize, normAddrOrLit, normAddr, lo12Field_got hx]
+  word_fields
+  simp only [singleOp, zr_zrNum, sp_spNum]
+  rw [lo12_mul hm, value_of_not_pcrel hpc _ pc 0]
 
 /-- `ldr` at a symbolic width with a literal offset: the encoder's `require` on the offset,
 `regSize_lt` for its `size` field, and `toNat_div_mul` for the scaled unsigned offset. -/
@@ -826,8 +823,7 @@ private theorem inv_ldr_imm {w : RegWidth} {d : RegOrZr w} {b : RegOrSp .W64} {k
   cases w <;> simp [singleOp, regSize, zr_zrNum, normaliseData]
 
 /-- `ldrsb` at a symbolic width with `:lo12:`: `signedOpc_lt` for its `opc` field,
-`LDST8_ABS_LO12_NC` through `apply_ldstLo12` and `ldstLo12_pcrel`, and every modifier refused
-(only a 64-bit `ldr` takes one). -/
+and `LDST8_ABS_LO12_NC` through `apply_ldstLo12` and `ldstLo12_pcrel`. -/
 private theorem inv_ldrsb_lo12 {w : RegWidth} {d : RegOrZr w} {b : RegOrSp .W64} {e : ConstExpr}
     {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
     (h : encode ⟨w, .LDRSB d ⟨b, .imm ⟨.lo12 e, none⟩⟩⟩ = .ok f)
@@ -836,23 +832,18 @@ private theorem inv_ldrsb_lo12 {w : RegWidth} {d : RegOrZr w} {b : RegOrSp .W64}
   rw [normalise_of_ok h hr]
   have hd := zrNum_lt d; have hb := spNum_lt b; have ho := signedOpc_lt w
   replace h : single (sgl "ldrsb" 0 (signedOpc w) d) ⟨b, .imm ⟨.lo12 e, none⟩⟩ = .ok f := h
-  by_cases hg : ∃ m l, e = .sym m l
-  · obtain ⟨m, l, rfl⟩ := hg
-    cases m <;> simp [single, sgl, RelocKind.modLd64, require, Functor.map, Except.map, throw,
-      throwThe, MonadExceptOf.throw] at h
-  · have hn : ∀ m l, e ≠ .sym m l := fun m l he => hg ⟨m, l, he⟩
-    simp only [single, sgl, bind_eq_ok, pure_eq_ok] at h
-    obtain ⟨⟨l, k⟩, hs, rfl⟩ := h
-    obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
-    obtain ⟨rfl, hm⟩ := apply_ldstLo12 (size := 0) (by decide)
-      (by simp only [Single.base]; word_lt) (by simp only [Single.base]; word_fields) hap
-    rw [decodeBytes_le (by simp only [Single.base]; word_lt),
-      decodeNat_singleUnsigned (by simp only [Single.base]; word_fields)]
-    simp only [AArch64Asm.Decode.singleUnsigned, Single.base, normaliseCore, normaliseBranch,
-      normaliseMem, normAddr, lo12Field_sym (k := RelocKind.ldstLo12 0) hs hx]
-    word_fields
-    rw [lo12_mul hm, value_of_not_pcrel (ldstLo12_pcrel 0) _ pc 0, sp_spNum]
-    cases w <;> simp [singleOp, signedOpc, zr_zrNum, normaliseData]
+  simp only [single, sgl, bind_eq_ok, pure_eq_ok] at h
+  obtain ⟨⟨l, k⟩, hs, rfl⟩ := h
+  obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
+  obtain ⟨rfl, hm⟩ := apply_ldstLo12 (size := 0) (by decide)
+    (by simp only [Single.base]; word_lt) (by simp only [Single.base]; word_fields) hap
+  rw [decodeBytes_le (by simp only [Single.base]; word_lt),
+    decodeNat_singleUnsigned (by simp only [Single.base]; word_fields)]
+  simp only [AArch64Asm.Decode.singleUnsigned, Single.base, normaliseCore, normaliseBranch,
+    normaliseMem, normAddr, lo12Field_sym (k := RelocKind.ldstLo12 0) hs hx]
+  word_fields
+  rw [lo12_mul hm, value_of_not_pcrel (ldstLo12_pcrel 0) _ pc 0, sp_spNum]
+  cases w <;> simp [singleOp, signedOpc, zr_zrNum, normaliseData]
 
 /-- `extr` at a symbolic width: the encoder's `inRange` bound on `lsb` against `widthBits w`,
 read by `word_fields` and `word_lt` with `widthBits_le` in the context. -/
@@ -874,9 +865,9 @@ private theorem inv_extr {w : RegWidth} {d s1 s2 : RegOrZr w} {lsb : Nat}
   have hl : lsb < widthBits w := by omega
   simp [widthBits_width_sf, byWidth_sf, zr_zrNum, guard, hl]
 
-/-- `udf`: a word that is a bare operand (the encoder's `inRange`, and `word_lt` with no shifted
-field), by the class proof. -/
-private theorem inv_udf {i : Nat} {f : Fragment RelocKind} {S : SymMap}
+/-- `udf`: a word that is a bare operand (a `BitVec 16`, so every value is in range, and
+`word_lt` with no shifted field), by the class proof. -/
+private theorem inv_udf {i : BitVec 16} {f : Fragment RelocKind} {S : SymMap}
     {pc : Int} {bs : List UInt8} (h : encode ⟨.W64, .UDF i⟩ = .ok f)
     (hr : f.resolveWith S pc = .ok bs) :
     decodeBytes bs = some (normalise S pc ⟨.W64, .UDF i⟩) :=

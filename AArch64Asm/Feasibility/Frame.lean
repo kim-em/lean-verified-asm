@@ -143,6 +143,12 @@ theorem aligned_sub (x : BitVec 64) (N : Nat) (hx : x.toNat % 16 = 0) (hN : N % 
   rw [Nat.mod_eq_of_lt hN64, Nat.mod_mod_of_dvd _ (by decide : 16 ∣ 2 ^ 64)]
   omega
 
+/-! The proofs run at every PAC algorithm, unlinked: the resolver is the empty one, as at
+`AArch64Asm.machine`. -/
+
+variable [PACFunction]
+attribute [local instance] SymbolResolver.empty
+
 theorem prologue_spec (N e : Nat) (hN : N % 16 = 0) (_hN12 : N < 2 ^ 12)
     (hsz : N + 32 + e < 2 ^ 64)
     [WellFormedLayout (prologue N)] (R : Mem 64 → Prop) (ra : Int64) :
@@ -397,7 +403,7 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 0) (hN12 : N < 2 ^ 12)
     (fun x hx => by
       change x ∈ (prologue N).usedLabels at hx; rw [show (prologue N).usedLabels = [] from rfl] at hx
       cases hx)
-    (@prologue_spec N e hN hN12 hsz (l.take (prologue N)) R ra t hcall)
+    (@prologue_spec _ N e hN hN12 hsz (l.take (prologue N)) R ra t hcall)
   refine eventually_trans _ _ _ _ hpro ?_
   rintro ⟨s, pc⟩ ⟨hpc, hinv, hargs⟩
   dsimp only at hpc hinv hargs
@@ -425,7 +431,7 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 0) (hN12 : N < 2 ^ 12)
   subst hpc
   -- The epilogue, run inside `body ++ epilogue N`, then inside the whole procedure.
   have he := Eventually.append_right body (epilogue N) (layout := l₂) hlblE _ _
-    (@epilogue_spec N e hN hN12 hsz (l₂.drop body) R' ra t s' hinv')
+    (@epilogue_spec _ N e hN hN12 hsz (l₂.drop body) R' ra t s' hinv')
   have he' := Eventually.append_right (prologue N) (body ++ epilogue N) (layout := l) hlbl₂ _ _ he
   have hstartE := VerifiedAsm.Layout.addrOf_drop body (epilogue N) (l := l₂.toLayout) 0
   rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at hstartE
@@ -516,7 +522,7 @@ theorem incFn_correct (N e : Nat) (hN : N % 16 = 0) (hN0 : 0 < N) (hN12 : N < 2 
   frame_correct (l := l) N e hN hN12 hsz incBody (fun _ h => by cases h) R R ra
     (fun t s => s.regs.X0.toBitVec = t.regs.X0.toBitVec + 1)
     (fun _ _ _ hq ⟨hx0, _⟩ => by rw [← hq, hx0])
-    t (@incBody_spec N e hN hN0 hsz R ra
+    t (@incBody_spec _ N e hN hN0 hsz R ra
       ((WellFormedLayout.drop (p₂ := incBody ++ epilogue N) (l := l) (prologue N)).take incBody) t)
     hcall
 

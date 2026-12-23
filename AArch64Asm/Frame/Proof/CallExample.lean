@@ -209,7 +209,7 @@ theorem addr_ne [WellFormedLayout (exUnit off)] (h4 : A64Layout (exUnit off)) {a
 
 /-- **The helper returns**: from any state at its address, in `I` there and at the return, not
 stopped and aligned, its `ret` goes to `x30`, changing nothing else. -/
-theorem helper_run [WellFormedLayout (exUnit off)] (R : SymbolResolver)
+theorem helper_run [PACFunction] [WellFormedLayout (exUnit off)] (R : SymbolResolver)
     {I : MachineState → Prop} {stop : MachineState → Prop} {u : MachineData}
     (hI : I ⟨u, addr (off := off) 5⟩) (hI' : I ⟨u, Int64.ofBitVec u.regs.X30.toBitVec⟩)
     (hstop : ¬stop ⟨u, addr (off := off) 5⟩) (ha : SpAligned u) :
@@ -228,7 +228,7 @@ end Unit
 pointer as `FrameInv` has them, at the body's `sp`. The call there enters the helper (a valid
 entry, not the continuation), which returns from any state, keeping the cells and staying out
 of the body (its code is not the body's); no `br` is there. -/
-theorem bodyInv_site {off : Int64} [l : WellFormedLayout (exUnit off)]
+theorem bodyInv_site [PACFunction] {off : Int64} [l : WellFormedLayout (exUnit off)]
     (h4 : A64Layout (exUnit off)) {ra : Int64} {t : MachineData} {R : SymbolResolver}
     (hoff : addr (off := off) 2 + off = addr (off := off) 5)
     (hB : ((geometry exCfg.cfg).bodySp t.regs.SP.toBitVec).toNat % 16 = 0)
@@ -238,7 +238,7 @@ theorem bodyInv_site {off : Int64} [l : WellFormedLayout (exUnit off)]
     (hc : UnwindCells exCfg.cfg ra t d)
     (hfp : ∀ f, (geometry exCfg.cfg).fpToCfa = some f →
       d.regs.X29.toBitVec = below t.regs.SP.toBitVec f) :
-    BodyInv exCfg.cfg ra t (Executable.withResolver (exUnit off).toExecutable R) InBody OwnF
+    BodyInv exCfg.cfg ra t R (exUnit off).toExecutable InBody OwnF
       (· = addr (off := off) 5) Targets ⟨d, addr (off := off) 2⟩ := by
   intro _ hsp
   have ha : SpAligned d := by show d.regs.SP.toBitVec.toNat % 16 = 0; rw [hsp]; exact hB
@@ -270,7 +270,6 @@ theorem bodyInv_site {off : Int64} [l : WellFormedLayout (exUnit off)]
       · rintro ⟨h, -⟩
         exact addr_ne h4 (by omega) (by omega) (by omega : 5 ≠ 3) h
   · -- No `br` at the `bl`.
-    rw [Executable.directivesAtAddress_withResolver] at hc'
     cases hd : c.directive with
     | instr i' =>
       have := instr_of_mem_dirs get2 hc' hd
@@ -281,14 +280,14 @@ theorem bodyInv_site {off : Int64} [l : WellFormedLayout (exUnit off)]
 
 /-- **`BodyInv` at the final epilogue's entry**, the body run's stop: its `ldp` is neither a call
 nor a `br`, and the unwind cells and the frame pointer are `FrameInv`'s. -/
-theorem bodyInv_exit {off : Int64} [l : WellFormedLayout (exUnit off)] {ra : Int64}
+theorem bodyInv_exit [PACFunction] {off : Int64} [l : WellFormedLayout (exUnit off)] {ra : Int64}
     {t : MachineData} {R : SymbolResolver} {InBody : Int64 → Prop}
     {OwnF : MachineData → Int64 → MachineState → Prop} {ValidEntry : Int64 → Prop}
     {Targets : Int64 → Int64 → Prop} {d : MachineData}
     (hc : UnwindCells exCfg.cfg ra t d)
     (hfp : ∀ f, (geometry exCfg.cfg).fpToCfa = some f →
       d.regs.X29.toBitVec = below t.regs.SP.toBitVec f) :
-    BodyInv exCfg.cfg ra t (Executable.withResolver (exUnit off).toExecutable R) InBody OwnF
+    BodyInv exCfg.cfg ra t R (exUnit off).toExecutable InBody OwnF
       ValidEntry Targets ⟨d, addr (off := off) 3⟩ := by
   intro _ _
   obtain ⟨i, hk, hcall, hbr⟩ := get3 (off := off)
@@ -296,10 +295,9 @@ theorem bodyInv_exit {off : Int64} [l : WellFormedLayout (exUnit off)] {ra : Int
   -- neither calls nor `br`s.
   have hnot : ∀ (f : Kraken.Directive Instr ConstExpr → Bool), f (.instr i) = false →
       (∀ c : Kraken.Directive Instr ConstExpr, (∀ i', c ≠ .instr i') → f c = false) →
-      ¬∃ c ∈ (Executable.withResolver (exUnit off).toExecutable R).directivesAtAddress
-        (addr (off := off) 3), f c.directive = true := by
+      ¬∃ c ∈ (exUnit off).toExecutable.directivesAtAddress (addr (off := off) 3),
+        f c.directive = true := by
     rintro f hfi hfo ⟨c, hc', hf⟩
-    rw [Executable.directivesAtAddress_withResolver] at hc'
     cases hd : c.directive with
     | instr i' =>
       have := instr_of_mem_dirs hk hc' hd
@@ -325,7 +323,7 @@ call site resolved to it directly (`Call26At`, the site's target the helper), th
 from `AAPCS64.Call` to its return address with `AAPCS64.Ret`, `sp` aligned at every instruction
 boundary. It is `function_correct`, with the body premise met by `callRule_correct` and
 `bodyInv_of_staysOut`. -/
-theorem ex_correct (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel)
+theorem ex_correct [PACFunction] (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel)
     (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int) (e : Nat)
     (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
     (h4 : A64Layout (exUnit off))
@@ -335,7 +333,7 @@ theorem ex_correct (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkMo
     (hT : T "ex_helper" 0 (addr (off := off) 2).toInt = some (addr (off := off) 5).toInt)
     (hroom : 16 + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed exCfg.cfg e t) R ra t) :
-    Eventually (alignedStep (Executable.withResolver (exUnit off).toExecutable M.resolver))
+    Eventually (alignedStep M.resolver (exUnit off).toExecutable)
       (fun st => st.pc = ra ∧ SpAligned st.data ∧
         AAPCS64.Ret (stackNeed exCfg.cfg e t) R ra t st.data)
       ⟨t, addr (off := off) 0⟩ := by
@@ -348,7 +346,7 @@ theorem ex_correct (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkMo
     rw [he]
     exact Int64.ofInt_toInt _
   have h3 : addr (off := off) 3 = addr (off := off) 2 + 4 := addrOf_instr_succ h4.1 get2
-  have hfn := @function_correct exCfg exParts [] (exFl off) helper (castLayout hU l) M.resolver e
+  have hfn := @function_correct _ exCfg exParts [] (exFl off) helper (castLayout hU l) M.resolver e
     R R ra (fun _ _ => True) {} t "ex_fn" (· = addr (off := off) 5)
   simp only [toExecutable_cast hU l] at hfn
   refine eventually_weaken _ _ _ _ (fun _ ⟨h1, h1a, h3, _⟩ => ⟨h1, h1a, h3⟩)
@@ -416,9 +414,9 @@ theorem ex_correct (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkMo
     exact addr_ne h4 (by omega) (by omega) (by omega : 3 ≠ 2) hmem
   · intro _
     refine ⟨hsite, ?_⟩
-    show AlignedVeneerAvoiding _ (addr 2 + off) (addr 5) _ _
+    show AlignedVeneerAvoiding _ _ (addr 2 + off) (addr 5) _ _
     rw [hoff]
-    exact AlignedVeneerAvoiding.refl _ _ _ _
+    exact AlignedVeneerAvoiding.refl _ _ _ _ _
   · intro h
     simp [CodeModel.callAccess] at h
   · -- The callee: the helper returns, keeping the cells, and its code is not the body.

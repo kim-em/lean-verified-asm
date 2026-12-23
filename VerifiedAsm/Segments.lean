@@ -45,7 +45,7 @@ namespace VerifiedAsm
 open ResolverMachine
 
 variable {M : Machine} [ResolverMachine M] [EffectMachine M]
-  {e : Kraken.Executable M.A.Instr M.A.Const}
+  {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
   {stop S S' : Kraken.MachineState M.Data → Prop} {x : Kraken.MachineState M.Data}
 
 /-- `All` is monotone in its postcondition. -/
@@ -60,8 +60,8 @@ theorem all_imp {Data : Type} {t : Kraken.Effects Data} {P P' : Kraken.MachineSt
 
 /-- **A source state of a raw prefix is reached**, by a shorter prefix, and is not a stop. -/
 theorem Reach.mem_src {tr : List (Kraken.MachineState M.Data × List Bool)}
-    {st : Kraken.MachineState M.Data} (h : Reach M e stop x tr st) :
-    ∀ p ∈ tr, ∃ tr', Reach M e stop x tr' p.1 ∧ ¬ stop p.1 := by
+    {st : Kraken.MachineState M.Data} (h : Reach M R e stop x tr st) :
+    ∀ p ∈ tr, ∃ tr', Reach M R e stop x tr' p.1 ∧ ¬ stop p.1 := by
   induction h with
   | refl => simp
   | @step tr st st' ls hr hns _ ih =>
@@ -77,9 +77,9 @@ its first `S₁` state, or one to its first `S₁` state `m` followed by a prefi
 the prefix ends at `m`). -/
 theorem Reach.splitFirst {S₁ S₂ : Kraken.MachineState M.Data → Prop}
     {tr : List (Kraken.MachineState M.Data × List Bool)} {st : Kraken.MachineState M.Data}
-    (h : Reach M e S₂ x tr st) :
-    (Reach M e S₁ x tr st ∧ ¬ S₁ st) ∨
-      ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧ Reach M e S₁ x tr₁ m ∧ S₁ m ∧ Reach M e S₂ m tr₂ st := by
+    (h : Reach M R e S₂ x tr st) :
+    (Reach M R e S₁ x tr st ∧ ¬ S₁ st) ∨
+      ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧ Reach M R e S₁ x tr₁ m ∧ S₁ m ∧ Reach M R e S₂ m tr₂ st := by
   rcases h.split (S₁ := S₁) with h | h
   · by_cases hs : S₁ st
     · exact .inr ⟨tr, st, [], (List.append_nil _).symm, h, hs, .refl⟩
@@ -87,7 +87,7 @@ theorem Reach.splitFirst {S₁ S₂ : Kraken.MachineState M.Data → Prop}
   · exact .inr h
 
 /-- The empty prefix ends where it starts. -/
-theorem Reach.nil_eq {st : Kraken.MachineState M.Data} (h : Reach M e stop x [] st) : st = x := by
+theorem Reach.nil_eq {st : Kraken.MachineState M.Data} (h : Reach M R e stop x [] st) : st = x := by
   generalize hn : ([] : List (Kraken.MachineState M.Data × List Bool)) = tr at h
   cases h with
   | refl => rfl
@@ -118,16 +118,16 @@ section Always
 
 variable {I F G : Kraken.MachineState M.Data → Prop}
   {T : Kraken.MachineState M.Data → @Post (Kraken.MachineState M.Data) → Prop}
-  (hT : ∀ st P, T st P → ¬ stop st ∧ M.step e st P) (hG : ∀ st P, T st P → G st)
+  (hT : ∀ st P, T st P → ¬ stop st ∧ stepWith R e st P) (hG : ∀ st P, T st P → G st)
 include hT hG
 
 /-- **`Reach.split_always`, with the derivation's source states in `G`** (a property every step
 of the derivation has of its source, `hG`: say, not its own stop). -/
 theorem Reach.split_always_src {tr : List (Kraken.MachineState M.Data × List Bool)}
-    {st : Kraken.MachineState M.Data} (h : Reach M e stop x tr st) (hpre : Always I T F x) :
+    {st : Kraken.MachineState M.Data} (h : Reach M R e stop x tr st) (hpre : Always I T F x) :
     (Always I T F st ∧ ∀ p ∈ tr, I p.1 ∧ G p.1) ∨
-      ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧ Reach M e stop x tr₁ m ∧ (∀ p ∈ tr₁, I p.1 ∧ G p.1) ∧
-        I m ∧ F m ∧ Reach M e stop m tr₂ st := by
+      ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧ Reach M R e stop x tr₁ m ∧ (∀ p ∈ tr₁, I p.1 ∧ G p.1) ∧
+        I m ∧ F m ∧ Reach M R e stop m tr₂ st := by
   induction h with
   | refl => exact .inl ⟨hpre, by simp⟩
   | @step tr st st' ls hr hns hres ih =>
@@ -147,7 +147,7 @@ theorem Reach.split_always_src {tr : List (Kraken.MachineState M.Data × List Bo
 
 /-- **`Run.exit_always`, with the derivation's source states in `G`**: a run that never stops
 leaves the derivation at a state in `I` and `F`, every earlier state in `I` and `G`. -/
-theorem Run.exit_always_src (r : Run M e stop x) (hns : ∀ n, ¬ stop (r.st n))
+theorem Run.exit_always_src (r : Run M R e stop x) (hns : ∀ n, ¬ stop (r.st n))
     (hpre : Always I T F x) :
     ∃ n, I (r.st n) ∧ F (r.st n) ∧ ∀ m < n, I (r.st m) ∧ G (r.st m) := by
   suffices h : ∀ y, Always I T F y → ∀ j, y = r.st j → (∀ m < j, I (r.st m) ∧ G (r.st m)) →
@@ -171,9 +171,9 @@ exits the derivation at (`Reach`, its source states in `I` and `G`), not from ev
 and `F`. A state of the prefix in `F` is the continuation's. -/
 theorem Guarantee.always_then_reach {J Q : Kraken.MachineState M.Data → Kraken.MachineState M.Data → Prop}
     (hpre : Always I T F x)
-    (hk : ∀ tr m, Reach M e stop x tr m → (∀ p ∈ tr, I p.1 ∧ G p.1) → I m → F m →
-      Guarantee M e stop (J m) (Q m) m) :
-    Guarantee M e stop (fun st => (I st ∧ ¬ F st) ∨ ∃ m, I m ∧ F m ∧ J m st)
+    (hk : ∀ tr m, Reach M R e stop x tr m → (∀ p ∈ tr, I p.1 ∧ G p.1) → I m → F m →
+      Guarantee M R e stop (J m) (Q m) m) :
+    Guarantee M R e stop (fun st => (I st ∧ ¬ F st) ∨ ∃ m, I m ∧ F m ∧ J m st)
       (fun st => ∃ m, I m ∧ F m ∧ Q m st) x := by
   refine ⟨⟨fun tr st ls hr hns hrej => ?_, fun tr st hr => ?_, fun tr st hr hs => ?_⟩,
     fun r hf => ?_⟩
@@ -219,12 +219,12 @@ is not a stop and steps exactly to `c (i + 1)`. A prefix from `c 0` is strictly 
 (at `c` of its length, every source a chain state), or runs the whole chain, its first `n`
 transitions, to `c n`, then a prefix from `c n`. The cut is by count: a chain state may satisfy
 any predicate the end does. -/
-theorem Reach.chain (hc : ∀ i < n, ¬ stop (c i) ∧ M.step e (c i) (· = c (i + 1)))
+theorem Reach.chain (hc : ∀ i < n, ¬ stop (c i) ∧ stepWith R e (c i) (· = c (i + 1)))
     {tr : List (Kraken.MachineState M.Data × List Bool)} {u : Kraken.MachineState M.Data}
-    (h : Reach M e stop (c 0) tr u) :
+    (h : Reach M R e stop (c 0) tr u) :
     (tr.length < n ∧ u = c tr.length ∧ ∀ p ∈ tr, ∃ i < n, p.1 = c i) ∨
-      ∃ trS trV, tr = trS ++ trV ∧ trS.length = n ∧ Reach M e stop (c 0) trS (c n) ∧
-        (∀ p ∈ trS, ∃ i < n, p.1 = c i) ∧ Reach M e stop (c n) trV u := by
+      ∃ trS trV, tr = trS ++ trV ∧ trS.length = n ∧ Reach M R e stop (c 0) trS (c n) ∧
+        (∀ p ∈ trS, ∃ i < n, p.1 = c i) ∧ Reach M R e stop (c n) trV u := by
   induction h with
   | refl =>
     by_cases hn : n = 0
@@ -254,9 +254,9 @@ theorem Reach.chain (hc : ∀ i < n, ¬ stop (c i) ∧ M.step e (c i) (· = c (i
     · exact .inr ⟨trS, trV ++ [(st, ls)], by simp, hlen, hS, hsrc, hV.step hns hres⟩
 
 /-- **A chain's own prefix**: a raw prefix from `c 0` runs the whole chain to `c n`. -/
-theorem Reach.chain_exists (hc : ∀ i < n, ¬ stop (c i) ∧ M.step e (c i) (· = c (i + 1))) :
-    ∃ trS, trS.length = n ∧ Reach M e stop (c 0) trS (c n) ∧ ∀ p ∈ trS, ∃ i < n, p.1 = c i := by
-  suffices h : ∀ k ≤ n, ∃ tr, tr.length = k ∧ Reach M e stop (c 0) tr (c k) ∧
+theorem Reach.chain_exists (hc : ∀ i < n, ¬ stop (c i) ∧ stepWith R e (c i) (· = c (i + 1))) :
+    ∃ trS, trS.length = n ∧ Reach M R e stop (c 0) trS (c n) ∧ ∀ p ∈ trS, ∃ i < n, p.1 = c i := by
+  suffices h : ∀ k ≤ n, ∃ tr, tr.length = k ∧ Reach M R e stop (c 0) tr (c k) ∧
       ∀ p ∈ tr, ∃ i < n, p.1 = c i from h n (Nat.le_refl _)
   intro k hk
   induction k with
@@ -264,7 +264,7 @@ theorem Reach.chain_exists (hc : ∀ i < n, ¬ stop (c i) ∧ M.step e (c i) (·
   | succ k ih =>
     obtain ⟨tr, hlen, hr, hsrc⟩ := ih (by omega)
     obtain ⟨ls, st, hres, rfl⟩ :=
-      ResolvesTo.exists_of_all ((EffectMachine.step_eq _ _ _).mp (hc k (by omega)).2)
+      ResolvesTo.exists_of_all ((EffectMachine.step_eq _ _ _ _).mp (hc k (by omega)).2)
     refine ⟨tr ++ [(c k, ls)], by simp [hlen], hr.step (hc k (by omega)).1 hres, fun p hp => ?_⟩
     rcases List.mem_append.mp hp with hp | hp
     · exact hsrc p hp
@@ -273,8 +273,8 @@ theorem Reach.chain_exists (hc : ∀ i < n, ¬ stop (c i) ∧ M.step e (c i) (·
       exact ⟨k, by omega, rfl⟩
 
 /-- **A run from the start of a chain** is at `c i` for every `i ≤ n`, when it never stops. -/
-theorem Run.chain_st (hc : ∀ i < n, ¬ stop (c i) ∧ M.step e (c i) (· = c (i + 1)))
-    (r : Run M e stop (c 0)) (hs : ∀ m, ¬ stop (r.st m)) : ∀ i ≤ n, r.st i = c i
+theorem Run.chain_st (hc : ∀ i < n, ¬ stop (c i) ∧ stepWith R e (c i) (· = c (i + 1)))
+    (r : Run M R e stop (c 0)) (hs : ∀ m, ¬ stop (r.st m)) : ∀ i ≤ n, r.st i = c i
   | 0, _ => r.zero
   | i + 1, hi => by
     have h := r.step i fun m _ => hs m
@@ -284,9 +284,9 @@ theorem Run.chain_st (hc : ∀ i < n, ¬ stop (c i) ∧ M.step e (c i) (· = c (
 /-- **A chain of determined steps, then a guarantee from its end**: a guarantee from its start,
 with the chain's states in the invariant. -/
 theorem Guarantee.chain_then {I Q : Kraken.MachineState M.Data → Prop}
-    (hc : ∀ i < n, ¬ stop (c i) ∧ M.step e (c i) (· = c (i + 1)))
-    (h : Guarantee M e stop I Q (c n)) :
-    Guarantee M e stop (fun st => (∃ i < n, st = c i) ∨ I st) Q (c 0) := by
+    (hc : ∀ i < n, ¬ stop (c i) ∧ stepWith R e (c i) (· = c (i + 1)))
+    (h : Guarantee M R e stop I Q (c n)) :
+    Guarantee M R e stop (fun st => (∃ i < n, st = c i) ∨ I st) Q (c 0) := by
   refine ⟨⟨fun tr st ls hr hns hrej => ?_, fun tr st hr => ?_, fun tr st hr hs => ?_⟩,
     fun r hf => ?_⟩
   · rcases hr.chain hc with ⟨hlt, rfl, -⟩ | ⟨trS, trV, -, -, -, -, hV⟩
@@ -302,7 +302,7 @@ theorem Guarantee.chain_then {I Q : Kraken.MachineState M.Data → Prop}
     · exact hs
     · have hs' : ∀ m, ¬ stop (r.st m) := fun m h => hs ⟨m, h⟩
       have hn : r.st n = c n := Run.chain_st hc r hs' n (Nat.le_refl _)
-      have h' : Guarantee M e stop I Q (r.st n) := hn ▸ h
+      have h' : Guarantee M R e stop I Q (r.st n) := hn ▸ h
       obtain ⟨m, hm⟩ := h'.live (r.drop n fun m _ => hs' m) (hf.drop n fun m _ => hs' m)
       exact absurd hm (hs' _)
 
@@ -312,28 +312,28 @@ end Chain
 
 /-- **Add a fact of every reachable state to the invariant.** -/
 theorem Guarantee.strengthen {I Q P : Kraken.MachineState M.Data → Prop}
-    (h : Guarantee M e stop I Q x) (hP : ∀ tr st, Reach M e stop x tr st → P st) :
-    Guarantee M e stop (fun st => I st ∧ P st) Q x :=
+    (h : Guarantee M R e stop I Q x) (hP : ∀ tr st, Reach M R e stop x tr st → P st) :
+    Guarantee M R e stop (fun st => I st ∧ P st) Q x :=
   ⟨⟨h.safe.no_reject, fun tr st hr => ⟨h.safe.inv tr st hr, hP tr st hr⟩, h.safe.post⟩, h.live⟩
 
 /-- **The postcondition at every reachable stop, in the invariant.** -/
 theorem Guarantee.withPost {I Q : Kraken.MachineState M.Data → Prop}
-    (h : Guarantee M e stop I Q x) :
-    Guarantee M e stop (fun st => I st ∧ (stop st → Q st)) Q x :=
+    (h : Guarantee M R e stop I Q x) :
+    Guarantee M R e stop (fun st => I st ∧ (stop st → Q st)) Q x :=
   h.strengthen fun tr st hr hs => h.safe.post tr st hr hs
 
 /-! ## The stop -/
 
 /-- **The same stop, restated.** -/
 theorem Guarantee.congrStop {I Q : Kraken.MachineState M.Data → Prop} (hS : ∀ st, S st ↔ S' st)
-    (h : Guarantee M e S I Q x) : Guarantee M e S' I Q x := by
+    (h : Guarantee M R e S I Q x) : Guarantee M R e S' I Q x := by
   obtain rfl : S = S' := funext fun st => propext (hS st)
   exact h
 
 /-- A prefix up to `S ∨ S'` is one up to `S`. -/
 theorem Reach.of_or {tr : List (Kraken.MachineState M.Data × List Bool)}
-    {st : Kraken.MachineState M.Data} (h : Reach M e (fun st => S st ∨ S' st) x tr st) :
-    Reach M e S x tr st := by
+    {st : Kraken.MachineState M.Data} (h : Reach M R e (fun st => S st ∨ S' st) x tr st) :
+    Reach M R e S x tr st := by
   induction h with
   | refl => exact .refl
   | step _ hns hres ih => exact ih.step (fun h => hns (.inl h)) hres
@@ -341,7 +341,7 @@ theorem Reach.of_or {tr : List (Kraken.MachineState M.Data × List Bool)}
 /-- **Changing a prefix's stop**: a prefix none of whose sources is in `S'` is one up to `S'`. -/
 theorem Reach.restop {S S' : Kraken.MachineState M.Data → Prop}
     {tr : List (Kraken.MachineState M.Data × List Bool)} {st : Kraken.MachineState M.Data}
-    (h : Reach M e S x tr st) (hn : ∀ p ∈ tr, ¬ S' p.1) : Reach M e S' x tr st := by
+    (h : Reach M R e S x tr st) (hn : ∀ p ∈ tr, ¬ S' p.1) : Reach M R e S' x tr st := by
   revert hn
   induction h with
   | refl => exact fun _ => .refl
@@ -351,9 +351,9 @@ theorem Reach.restop {S S' : Kraken.MachineState M.Data → Prop}
 
 /-- A prefix up to `S` whose states before its end are not in `S'` is one up to `S ∨ S'`. -/
 theorem Reach.to_or {tr : List (Kraken.MachineState M.Data × List Bool)}
-    {st : Kraken.MachineState M.Data} (h : Reach M e S x tr st)
-    (hn : ∀ tr st, Reach M e S x tr st → ¬ S st → ¬ S' st) :
-    Reach M e (fun st => S st ∨ S' st) x tr st := by
+    {st : Kraken.MachineState M.Data} (h : Reach M R e S x tr st)
+    (hn : ∀ tr st, Reach M R e S x tr st → ¬ S st → ¬ S' st) :
+    Reach M R e (fun st => S st ∨ S' st) x tr st := by
   induction h with
   | refl => exact .refl
   | step hr hns hres ih => exact ih.step (fun h => h.elim hns (hn _ _ hr hns)) hres
@@ -361,8 +361,8 @@ theorem Reach.to_or {tr : List (Kraken.MachineState M.Data × List Bool)}
 /-- **Widening the stop**: when no reachable state before the first `S` state is in `S'`, the
 first `S ∨ S'` state is the first `S` state. -/
 theorem Guarantee.stopOr {I Q : Kraken.MachineState M.Data → Prop}
-    (h : Guarantee M e S I Q x) (hn : ∀ tr st, Reach M e S x tr st → ¬ S st → ¬ S' st) :
-    Guarantee M e (fun st => S st ∨ S' st) I Q x := by
+    (h : Guarantee M R e S I Q x) (hn : ∀ tr st, Reach M R e S x tr st → ¬ S st → ¬ S' st) :
+    Guarantee M R e (fun st => S st ∨ S' st) I Q x := by
   refine ⟨⟨fun tr st ls hr hns hrej => h.safe.no_reject tr st ls hr.of_or
       (fun h => hns (.inl h)) hrej,
     fun tr st hr => h.safe.inv tr st hr.of_or, fun tr st hr hs => ?_⟩, fun r hf => ?_⟩
@@ -374,7 +374,7 @@ theorem Guarantee.stopOr {I Q : Kraken.MachineState M.Data → Prop}
   · by_cases hs : ∃ n, S (r.st n) ∨ S' (r.st n)
     · exact hs
     · have hs' : ∀ n, ¬ (S (r.st n) ∨ S' (r.st n)) := fun n h => hs ⟨n, h⟩
-      let r' : Run M e S x := r.recast fun n _ m _ => hs' m
+      let r' : Run M R e S x := r.recast fun n _ m _ => hs' m
       obtain ⟨K, hK⟩ := hf
       obtain ⟨n, hn⟩ := h.live r'
         ⟨K, fun n _ => (Run.fails_eq r r' (fun _ => rfl) n) ▸ hK n fun m _ => hs' m⟩
@@ -383,10 +383,10 @@ theorem Guarantee.stopOr {I Q : Kraken.MachineState M.Data → Prop}
 /-- **Narrowing the stop**: when the postcondition at the first `S ∨ S'` state gives `S`, a
 run never stops at an `S'` state outside `S`, so the first `S` state is its first stop. -/
 theorem Guarantee.narrowStop {I Q : Kraken.MachineState M.Data → Prop}
-    (h : Guarantee M e (fun st => S st ∨ S' st) I Q x) (hQ : ∀ st, I st → Q st → S st) :
-    Guarantee M e S (fun st => I st ∧ ¬ (S' st ∧ ¬ S st)) Q x := by
+    (h : Guarantee M R e (fun st => S st ∨ S' st) I Q x) (hQ : ∀ st, I st → Q st → S st) :
+    Guarantee M R e S (fun st => I st ∧ ¬ (S' st ∧ ¬ S st)) Q x := by
   -- A prefix up to `S` is one up to `S ∨ S'`: no earlier state is in `S'`.
-  have hr : ∀ tr st, Reach M e S x tr st → Reach M e (fun st => S st ∨ S' st) x tr st ∧
+  have hr : ∀ tr st, Reach M R e S x tr st → Reach M R e (fun st => S st ∨ S' st) x tr st ∧
       ¬ (S' st ∧ ¬ S st) := by
     intro tr st h
     induction h with
@@ -408,7 +408,7 @@ theorem Guarantee.narrowStop {I Q : Kraken.MachineState M.Data → Prop}
       -- The run never meets `S'` either: its prefixes are prefixes up to `S`.
       have hs'' : ∀ n, ¬ S' (r.st n) := fun n h' =>
         (hr _ _ (r.reach n fun m _ => hs' m)).2 ⟨h', hs' n⟩
-      let r' : Run M e (fun st => S st ∨ S' st) x :=
+      let r' : Run M R e (fun st => S st ∨ S' st) x :=
         r.recast fun n _ m _ => hs' m
       obtain ⟨K, hK⟩ := hf
       obtain ⟨n, hn⟩ := h.live r'
@@ -425,12 +425,12 @@ open Classical in
 /-- **The failures on the transitions in `p`**: the `false` labels of the transitions among the
 first `n` whose index satisfies `p`, counted only before the run's first stop (after it, a
 `Run`'s labels are unconstrained). -/
-noncomputable def failsOn (r : Run M e stop x) (p : Nat → Prop) : Nat → Nat
+noncomputable def failsOn (r : Run M R e stop x) (p : Nat → Prop) : Nat → Nat
   | 0 => 0
   | n + 1 => failsOn r p n +
       if p n ∧ ∀ m ≤ n, ¬ stop (r.st m) then (r.lab n).count false else 0
 
-variable (r : Run M e stop x)
+variable (r : Run M R e stop x)
 
 theorem failsOn_mono {p : Nat → Prop} {m n : Nat} (h : m ≤ n) : r.failsOn p m ≤ r.failsOn p n := by
   induction n with
@@ -511,7 +511,7 @@ theorem failsOn_const {p : Nat → Prop} {a b : Nat} (hab : a ≤ b)
 
 /-- The run from `i`, cut at `H`, when every stop is an `H` state. -/
 abbrev cutAt (i : Nat) (hi : ∀ m < i, ¬ stop (r.st m)) (H : Kraken.MachineState M.Data → Prop)
-    (hH : ∀ st, stop st → H st) : Run M e H (r.st i) :=
+    (hH : ∀ st, stop st → H st) : Run M R e H (r.st i) :=
   (r.drop i hi).recast fun _ hn m hm hs => hn m hm (hH _ hs)
 
 /-- **A segment's failures are those of the run from its start**, cut at its boundary: when no
@@ -551,7 +551,7 @@ end Run
 
 /-- **Liveness by segments**: a live guarantee's run whose finitely many segments and whose rest
 each pass boundedly many failures reaches a stop. -/
-theorem Live.of_cover (h : Live M e stop x) (r : Run M e stop x) (segs : List (Nat → Prop))
+theorem Live.of_cover (h : Live M R e stop x) (r : Run M R e stop x) (segs : List (Nat → Prop))
     (hseg : ∀ c ∈ segs, ∃ K, ∀ n, r.failsOn c n ≤ K)
     (hout : ∃ K, ∀ n, r.failsOn (fun m => ∀ c ∈ segs, ¬ c m) n ≤ K) : ∃ n, stop (r.st n) :=
   h r (r.finFail_of_cover segs hseg hout)
@@ -559,7 +559,7 @@ theorem Live.of_cover (h : Live M e stop x) (r : Run M e stop x) (segs : List (N
 /-! ## The total case -/
 
 /-- **A run with no failure before its first stop meets the rely.** -/
-theorem Run.finFail_of_noFalse (r : Run M e stop x)
+theorem Run.finFail_of_noFalse (r : Run M R e stop x)
     (h : ∀ n, (∀ m ≤ n, ¬ stop (r.st m)) → false ∉ r.lab n) : r.FinFail := by
   suffices h0 : ∀ n, (∀ m < n, ¬ stop (r.st m)) → r.fails n = 0 from
     ⟨0, fun n hn => Nat.le_of_eq (h0 n hn)⟩
@@ -572,8 +572,8 @@ theorem Run.finFail_of_noFalse (r : Run M e stop x)
 
 /-- **The total case**: a guarantee's run that passes no `false` label before its first stop
 reaches a stop, with no rely. -/
-theorem Guarantee.total {I Q : Kraken.MachineState M.Data → Prop} (h : Guarantee M e stop I Q x)
-    (r : Run M e stop x) (hr : ∀ n, (∀ m ≤ n, ¬ stop (r.st m)) → false ∉ r.lab n) :
+theorem Guarantee.total {I Q : Kraken.MachineState M.Data → Prop} (h : Guarantee M R e stop I Q x)
+    (r : Run M R e stop x) (hr : ∀ n, (∀ m ≤ n, ¬ stop (r.st m)) → false ∉ r.lab n) :
     ∃ n, stop (r.st n) :=
   h.live r (r.finFail_of_noFalse hr)
 

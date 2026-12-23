@@ -631,25 +631,25 @@ def xSeed : MachineData :=
   { regs := (({} : Reg64s).setXReg .X20 0x2000#64).setXReg .X2 9#64
     dmem := cellMem .b4 0x2000 7#32 }
 
-def xP : Progressing machine (CellG .W32) :=
+def xP [PACFunction] : Progressing machine (CellG .W32) :=
   exchangeP {} rfl .b4 .seqCst .X20 .X2 .X0 .X5 A64AtomicTests.lr xValid
 
-theorem x_pre : xP.pre xLayout ⟨7#32, Std.ExtHashMap.emp⟩ xSeed := by
+theorem x_pre [PACFunction] : xP.pre xLayout ⟨7#32, Std.ExtHashMap.emp⟩ xSeed := by
   refine ⟨⟨rfl, rfl, ?_⟩, ?_⟩
   · intro i _; simp [xSeed, cellMem]
   · rw [Std.ExtHashMap.sep_emp]; rfl
 
 /-- Safety from the seed: every prefix keeps the frame, and an end has `9` in the cell and `7`
 in `res`. -/
-theorem x_safe (R : SymbolResolver) :
-    Safe machine (xP.exe xLayout R) (xP.stop xLayout ⟨7#32, Std.ExtHashMap.emp⟩)
+theorem x_safe [PACFunction] (R : SymbolResolver) :
+    Safe machine R (xP.exe xLayout) (xP.stop xLayout ⟨7#32, Std.ExtHashMap.emp⟩)
       (xP.inv xLayout ⟨7#32, Std.ExtHashMap.emp⟩ xSeed)
       (fun t => ExchangePost .b4 ⟨7#32, Std.ExtHashMap.emp⟩ .X20 .X2 .X0 xSeed t.data ∧
         machine.Agree xP.clobbers xSeed t.data) ⟨xSeed, addrIn xP.prog xLayout 0⟩ :=
   xP.safe (R := R) trivial xLayout _ x_pre
 
-theorem x_live (R : SymbolResolver) :
-    Live machine (xP.exe xLayout R) (xP.stop xLayout ⟨7#32, Std.ExtHashMap.emp⟩)
+theorem x_live [PACFunction] (R : SymbolResolver) :
+    Live machine R (xP.exe xLayout) (xP.stop xLayout ⟨7#32, Std.ExtHashMap.emp⟩)
       ⟨xSeed, addrIn xP.prog xLayout 0⟩ :=
   xP.live (R := R) trivial xLayout _ x_pre
 
@@ -673,23 +673,23 @@ def nSeed : MachineData :=
   { regs := (({} : Reg64s).setXReg .X20 0x2000#64).setXReg .X2 0xFF0F#64
     dmem := cellMem .b2 0x2000 0x1234#16 }
 
-def nP : Progressing machine (CellG .W16) :=
+def nP [PACFunction] : Progressing machine (CellG .W16) :=
   fetchOpP nPath .b2 .nand (.inr rfl) .acqRel .X20 .X2 .X0 .X8 .X5 A64AtomicTests.lr nValid
 
-theorem n_pre : nP.pre nLayout ⟨0x1234#16, Std.ExtHashMap.emp⟩ nSeed := by
+theorem n_pre [PACFunction] : nP.pre nLayout ⟨0x1234#16, Std.ExtHashMap.emp⟩ nSeed := by
   refine ⟨⟨rfl, rfl, ?_⟩, ?_⟩
   · intro i _; simp [nSeed, cellMem]
   · rw [Std.ExtHashMap.sep_emp]; rfl
 
-theorem n_safe (R : SymbolResolver) :
-    Safe machine (nP.exe nLayout R) (nP.stop nLayout ⟨0x1234#16, Std.ExtHashMap.emp⟩)
+theorem n_safe [PACFunction] (R : SymbolResolver) :
+    Safe machine R (nP.exe nLayout) (nP.stop nLayout ⟨0x1234#16, Std.ExtHashMap.emp⟩)
       (nP.inv nLayout ⟨0x1234#16, Std.ExtHashMap.emp⟩ nSeed)
       (fun t => FetchOpPost .b2 .nand ⟨0x1234#16, Std.ExtHashMap.emp⟩ .X20 .X2 .X0 nSeed t.data ∧
         machine.Agree nP.clobbers nSeed t.data) ⟨nSeed, addrIn nP.prog nLayout 0⟩ :=
   nP.safe (R := R) trivial nLayout _ n_pre
 
-theorem n_live (R : SymbolResolver) :
-    Live machine (nP.exe nLayout R) (nP.stop nLayout ⟨0x1234#16, Std.ExtHashMap.emp⟩)
+theorem n_live [PACFunction] (R : SymbolResolver) :
+    Live machine R (nP.exe nLayout) (nP.stop nLayout ⟨0x1234#16, Std.ExtHashMap.emp⟩)
       ⟨nSeed, addrIn nP.prog nLayout 0⟩ :=
   nP.live (R := R) trivial nLayout _ n_pre
 
@@ -725,7 +725,7 @@ def cSeedAt (E : BitVec 64) (cur exp : BitVec 32) : MachineData :=
 /-- The seed with the slot at `cE`. -/
 def cSeed (cur exp : BitVec 32) : MachineData := cSeedAt cE cur exp
 
-def cP : Progressing machine (CasG .W32) :=
+def cP [PACFunction] : Progressing machine (CasG .W32) :=
   compareExchangeP {} rfl .b4 .seqCst .acquire .X20 .X21 .X2 .X12 .X10 .X5 .X0 A64AtomicTests.lr
     A64AtomicTests.lf A64AtomicTests.ld cValid
 
@@ -743,7 +743,7 @@ theorem c_cells_disjoint {E : BitVec 64} (h1 : 0x2004 ≤ E.toNat) (h2 : E.toNat
   omega
 
 /-- The precondition at a slot `E` above the object whose span is untagged. -/
-theorem c_preAt {E : BitVec 64} (h1 : 0x2004 ≤ E.toNat) (hE : SlotUntagged E 4)
+theorem c_preAt [PACFunction] {E : BitVec 64} (h1 : 0x2004 ≤ E.toNat) (hE : SlotUntagged E 4)
     (cur exp : BitVec 32) : cP.pre cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩ (cSeedAt E cur exp) := by
   have ha : xval (cSeedAt E cur exp) .X20 = 0x2000#64 := rfl
   have he : xval (cSeedAt E cur exp) .X21 = E := rfl
@@ -756,19 +756,19 @@ theorem c_preAt {E : BitVec 64} (h1 : 0x2004 ≤ E.toNat) (hE : SlotUntagged E 4
     exact ⟨_, _, rfl, c_cells_disjoint h1 (by unfold SlotUntagged at hE; omega) cur exp, rfl,
       rfl⟩
 
-theorem c_pre (cur exp : BitVec 32) :
+theorem c_pre [PACFunction] (cur exp : BitVec 32) :
     cP.pre cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩ (cSeed cur exp) :=
   c_preAt (by decide) (by decide) cur exp
 
 /-- **The slot-span boundary**: the precondition holds with the slot's last byte at
 `2 ^ 56 - 1`, and fails one byte higher, where the slot's start is still untagged but its span
 is not. -/
-theorem c_pre_top (cur exp : BitVec 32) :
+theorem c_pre_top [PACFunction] (cur exp : BitVec 32) :
     cP.pre cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩
       (cSeedAt (BitVec.ofNat 64 (2 ^ 56 - 4)) cur exp) :=
   c_preAt (by decide) (by decide) cur exp
 
-theorem c_pre_over (cur exp : BitVec 32) :
+theorem c_pre_over [PACFunction] (cur exp : BitVec 32) :
     ¬ cP.pre cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩
       (cSeedAt (BitVec.ofNat 64 (2 ^ 56 - 3)) cur exp) := by
   intro h
@@ -778,8 +778,8 @@ theorem c_pre_over (cur exp : BitVec 32) :
 -- The start of that slot is untagged: only the span check rejects it.
 #guard !tagged (BitVec.ofNat 64 (2 ^ 56 - 3)) && tagged (BitVec.ofNat 64 (2 ^ 56))
 
-theorem c_safe (R : SymbolResolver) (cur exp : BitVec 32) :
-    Safe machine (cP.exe cLayout R) (cP.stop cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩)
+theorem c_safe [PACFunction] (R : SymbolResolver) (cur exp : BitVec 32) :
+    Safe machine R (cP.exe cLayout) (cP.stop cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩)
       (cP.inv cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩ (cSeed cur exp))
       (fun t => CasPost .b4 ⟨cur, exp, Std.ExtHashMap.emp⟩ .X20 .X21 .X2 .X10 .X0 (cSeed cur exp)
           t.data ∧ machine.Agree cP.clobbers (cSeed cur exp) t.data)
@@ -792,13 +792,13 @@ def cSet : BitVec 32 := BitVec.ofNat 32 (fx .b4).set
 def cClear : BitVec 32 := BitVec.ofNat 32 (fx .b4).clear
 
 /-- Equal values (both the set one) and unequal (the set one against the clear one). -/
-theorem c_live_eq (R : SymbolResolver) :
-    Live machine (cP.exe cLayout R) (cP.stop cLayout ⟨cSet, cSet, Std.ExtHashMap.emp⟩)
+theorem c_live_eq [PACFunction] (R : SymbolResolver) :
+    Live machine R (cP.exe cLayout) (cP.stop cLayout ⟨cSet, cSet, Std.ExtHashMap.emp⟩)
       ⟨cSeed cSet cSet, addrIn cP.prog cLayout 0⟩ :=
   cP.live (R := R) trivial cLayout _ (c_pre _ _)
 
-theorem c_live_ne (R : SymbolResolver) :
-    Live machine (cP.exe cLayout R) (cP.stop cLayout ⟨cSet, cClear, Std.ExtHashMap.emp⟩)
+theorem c_live_ne [PACFunction] (R : SymbolResolver) :
+    Live machine R (cP.exe cLayout) (cP.stop cLayout ⟨cSet, cClear, Std.ExtHashMap.emp⟩)
       ⟨cSeed cSet cClear, addrIn cP.prog cLayout 0⟩ :=
   cP.live (R := R) trivial cLayout _ (c_pre _ _)
 
@@ -814,6 +814,10 @@ theorem x_ok : inlineBlock {} xReq = .ok xBlock := inlineBlock_eq_ok_iff.mpr ⟨
 theorem n_ok : inlineBlock nPath nReq = .ok nBlock := inlineBlock_eq_ok_iff.mpr ⟨rfl, rfl⟩
 theorem c_ok : inlineBlock {} cReq = .ok cBlock := inlineBlock_eq_ok_iff.mpr ⟨rfl, rfl⟩
 
+section
+
+variable [PACFunction]
+
 theorem x_tie :
     ∃ h, (exchangeP {} rfl .b4 .seqCst .X20 .X2 .X0 .X5 A64AtomicTests.lr h).toFragment =
       xBlock.toFragment :=
@@ -826,5 +830,7 @@ theorem n_tie : ∃ h, (fetchOpP nPath .b2 .nand (.inr rfl) .acqRel .X20 .X2 .X0
 theorem c_tie : ∃ h, (compareExchangeP {} rfl .b4 .seqCst .acquire .X20 .X21 .X2 .X12 .X10 .X5
     .X0 A64AtomicTests.lr A64AtomicTests.lf A64AtomicTests.ld h).toFragment = cBlock.toFragment :=
   compareExchangeP_eq_ok rfl c_ok
+
+end
 
 end A64AtomicLoopTests

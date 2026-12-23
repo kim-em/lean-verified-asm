@@ -29,7 +29,8 @@ and erases them from `unknownMem` (Kraken's `MachineData.write`), so a fragment 
 hit bytes of its footprint that are not UNKNOWN (`AArch64Asm.Known`, in `AArch64Asm.Step`) changes
 no UNKNOWN byte.
 
-`machine` is the AArch64 instance of `VerifiedAsm.Machine`: Kraken's AArch64 `step1`, the
+`machine` is the AArch64 instance of `VerifiedAsm.Machine`, for every PAC algorithm (Kraken's
+`PACFunction`, an instance argument): Kraken's AArch64 `step1` with the empty resolver, the
 directives' used labels, these clobber sets, and Kraken's `Eventually.append_left`/
 `append_right` as the lift laws. `VerifiedAsm.Verified machine G` is an AArch64 verified
 fragment.
@@ -238,11 +239,13 @@ it (a store makes its bytes known and erases them from `unknownMem`; a mismatche
 moves its bytes from `dmem` to `unknownMem`). -/
 def MemApart (s : MachineData) : Prop := ∀ a, a ∈ s.unknownMem → a ∉ s.dmem
 
-/-- The AArch64 machine: Kraken's AArch64 semantics, with `Clobbers`. -/
-abbrev machine : Machine where
+/-- The AArch64 machine at the PAC algorithm of the `PACFunction` instance: Kraken's AArch64
+semantics with the empty resolver (`SymbolResolver.empty`: an unlinked run resolves no relocation
+operator), with `Clobbers`. -/
+abbrev machine [PACFunction] : Machine where
   A := aarch64
   Data := MachineData
-  step := step1
+  step := @step1 _ SymbolResolver.empty
   usedLabels := Directive.usedLabels
   Clob := Clobbers
   instUnion := inferInstance
@@ -254,11 +257,13 @@ abbrev machine : Machine where
   agree_trans := Clobbers.Agree.trans
   agree_mono := Clobbers.Agree.mono
   frame := Clobbers.frame
-  lift_left p₁ p₂ l hc post init h := @Eventually.append_left p₁ p₂ l hc post init h
-  lift_right p₁ p₂ l hc post init h := @Eventually.append_right p₁ p₂ l hc post init h
+  lift_left p₁ p₂ l hc post init h :=
+    @Eventually.append_left _ SymbolResolver.empty p₁ p₂ l hc post init h
+  lift_right p₁ p₂ l hc post init h :=
+    @Eventually.append_right _ SymbolResolver.empty p₁ p₂ l hc post init h
 
 /-- An AArch64 fragment with a proved contract (`VerifiedAsm.Verified`), as x86-64's
 `X86Asm.Verified`. Its operations (`seq`, `seqFrame`, `weaken`, `comap`) are the core's. -/
-abbrev Verified (G : Type) := VerifiedAsm.Verified machine G
+abbrev Verified [PACFunction] (G : Type) := VerifiedAsm.Verified machine G
 
 end AArch64Asm

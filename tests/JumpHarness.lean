@@ -194,7 +194,8 @@ def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"FAIL {name}: check rejects it: {(es.toList.take 3).map toString}"
           bad := true
           pure p
-      ElfOut.writeProgram s!"{dir}/{name}" out { cet := cet != .off } (keepLocals := true)
+      ElfOut.writeProgram s!"{dir}/{name}" out
+        { featureAnd := X86.cetFeatureAnd (cet != .off) false } (keepLocals := true)
   IO.FS.writeFile s!"{dir}/sw-harness.c" (switchHarness sws)
   IO.FS.writeFile s!"{dir}/sw-tables.txt" <| String.join <|
     sws.zipIdx.map fun (sw, k) => s!"{tableLabel k} {sw.cases.length}\n"
@@ -209,12 +210,13 @@ def main (args : List String) : IO UInt32 := do
       bad := true
     -- +0.0 is `xorps %x, %x`, not a pool load.
     let nz := (loads.filter (Const.isPosZero ·.c)).length
-    let nx := ((p.print { cet }).splitOn "\txorps ").length - 1
+    let txt := p.print { featureAnd := X86.cetFeatureAnd cet false }
+    let nx := (txt.splitOn "\txorps ").length - 1
     unless nx == nz do
       IO.eprintln s!"FAIL pool: {nx} xorps for {nz} loads of +0.0"
       bad := true
-    ElfOut.writeProgram s!"{dir}/pool{if cet then "-cet" else ""}" (← peepholeChecked { cet } p) { cet }
-      (keepLocals := true)
+    ElfOut.writeProgram s!"{dir}/pool{if cet then "-cet" else ""}" (← peepholeChecked { cet } p)
+      { featureAnd := X86.cetFeatureAnd cet false } (keepLocals := true)
   IO.FS.writeFile s!"{dir}/pool-harness.c" (poolHarness loads)
   -- The switch and pool samples name their code labels in tables, so the pass refuses them;
   -- this CET sample has no table: an exported helper `jh_helper(a, b) = a + b` with a self-move,
@@ -239,7 +241,7 @@ def main (args : List String) : IO UInt32 := do
     let mut out := c
     if let some cfg ← peepholeFromEnv then
       out := peephole c cfg
-      let txt := out.program.print { cet := true }
+      let txt := out.program.print { featureAnd := some (X86Asm.X86.cetMask false) }
       if (txt.splitOn "%rbx, %rbx").length > 1 then
         IO.eprintln "FAIL helper: peephole kept the self-move under CET"
         bad := true
@@ -254,7 +256,8 @@ def main (args : List String) : IO UInt32 := do
       if !cfg.abiFlags && (lea || !movAdd) then
         IO.eprintln s!"FAIL helper: peephole changed mov; add without abiFlags:\n{txt}"
         bad := true
-    ElfOut.writeProgram s!"{dir}/helper" out.program { cet := true } (keepLocals := true)
+    ElfOut.writeProgram s!"{dir}/helper" out.program
+      { featureAnd := some (X86Asm.X86.cetMask false) } (keepLocals := true)
   IO.FS.writeFile s!"{dir}/helper-harness.c" helperHarness
   let pool := poolOf loads
   let n4 := (pool.consts.filter (·.size == 4)).length

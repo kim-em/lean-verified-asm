@@ -26,7 +26,8 @@ in every layout, so branch relaxation never rewrites it; the `bl` may be linked 
 displacement (`LinkedAs`), and the run stops at it.
 
 **The guard.** glibc's `__stack_chk_guard` is reached through its GOT slot: under a resolver with
-`R.symbol? .got __stack_chk_guard = some slot`, `GuardCells slot g G` says the slot holds the
+`@symbol? R (.gotEntry .got) __stack_chk_guard = some slot`, `GuardCells slot g G` says the slot
+holds the
 guard's address `g` (`LinkModel.GotFilled`) and the guard holds `G` (a `Cell`). In a frame entered
 with `sp = E`, the canary is the top 8 bytes of the body area (`canaryAddr`, `canary_top`), and
 `CanaryBody cfg E v` is the body area with the canary holding `v`.
@@ -200,13 +201,14 @@ def GuardCells (slot g : Int64) (G : UInt64) : Mem 64 → Prop :=
 
 section Steps
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat}
   {post : MachineState → Prop} {s : MachineData} {Rest : Mem 64 → Prop}
 
 /-- **`adrp` and `ldr` through `sym`'s GOT slot** (`Emit.gotLoad`) leave the slot's contents `a`
 in `r`, and change nothing else. -/
 theorem gotLoad_run (sym : Kraken.Label) (r : XReg) {slot a : Int64}
-    (hslot : R.symbol? .got sym = some slot) (hc : CodeAt p k (Emit.gotLoad sym r))
+    (hslot : @symbol? R (.gotEntry .got) sym = some slot) (hc : CodeAt p k (Emit.gotLoad sym r))
     (ha : SpAligned s) (hm : s.dmem =⋆ LinkModel.GotFilled slot a ⋆ Rest)
     (h : ARun R p post ⟨{ s with regs := s.regs.setXReg r a.toBitVec },
       p.toExecutable.addrOf (k + 2)⟩) :
@@ -286,7 +288,8 @@ theorem canaryRegs_getXReg (co : Nat) (regs : Reg64s) {r : XReg} (hr : r ≠ .X1
 
 section Runs
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat}
   {post : MachineState → Prop} {s : MachineData} {Rest : Mem 64 → Prop} {co : Nat}
 
 /-- `canaryAddrProg co`: nothing within the scaled range, `x16 := sp + co` beyond it. -/
@@ -304,10 +307,12 @@ theorem canaryAddr_run (hc : CodeAt p k (canaryAddrProg co)) (ha : SpAligned s)
     refine addX16_run (CodeAt.head (CodeAt.right hc)) (by simpa [SpAligned] using ha) ?_
     simpa [xs, spReg, setXReg_overwrite, Nat.add_assoc] using h
 
+omit [PACFunction] in
 theorem immAddr_sp_nat (regs : Reg64s) (co : Nat) :
     immAddr regs .SP (.ofInt co) none = regs.SP.toBitVec + .ofNat 64 co := by
   rw [immAddr_none, getRegOrSp64_sp, toBitVec_ofInt_nat]
 
+omit [PACFunction] in
 theorem immAddr_reg_zero (regs : Reg64s) (r : XReg) :
     immAddr regs (.reg r) 0 none = (regs.getXReg r).toBitVec := by
   simp [getRegOrSp64_reg]
@@ -349,10 +354,12 @@ theorem canaryLdr_run {a : XReg} {v : UInt64}
 
 /-! ## The store and the check -/
 
+omit [PACFunction] in
 theorem canaryStoreProg_length (co : Nat) :
     (canaryStoreProg co).length = (canaryAddrProg co).length + 5 := by
   simp [canaryStoreProg, guardAddrProg, Emit.gotLoad]
 
+omit [PACFunction] in
 theorem canaryCmpProg_length (co : Nat) :
     (canaryCmpProg co).length = (canaryAddrProg co).length + 7 := by
   simp [canaryCmpProg, guardAddrProg, Emit.gotLoad]
@@ -361,8 +368,8 @@ theorem canaryCmpProg_length (co : Nat) :
 slot holding its address `g` and the guard `G`, and 8 owned bytes `co` above `sp`: the canary
 then holds `G`, `x17` is cleared, and nothing but `x16` and `x17` changes. -/
 theorem canaryStore_spec {slot g : Int64} {G : UInt64}
-    (hslot : R.symbol? .got stackChkGuard = some slot) (hc : CodeAt p k (canaryStoreProg co))
-    (ha : SpAligned s)
+    (hslot : @symbol? R (.gotEntry .got) stackChkGuard = some slot)
+    (hc : CodeAt p k (canaryStoreProg co)) (ha : SpAligned s)
     (hm : s.dmem =⋆ GuardCells slot g G ⋆ Owned 8 (s.regs.SP.toBitVec + .ofNat 64 co) ⋆ Rest)
     (h : ∀ s', storeClobbers.Agree s s' → s'.regs.X17 = 0 →
       (s'.dmem =⋆ GuardCells slot g G ⋆ Cell G (s.regs.SP.toBitVec + .ofNat 64 co) ⋆ Rest) →
@@ -417,8 +424,8 @@ def CheckOut (v G : UInt64) (s s' : MachineData) : Prop :=
 /-- **The canary comparison** (`canaryCmpProg co`), with the canary `co` above `sp` holding `v`
 and the guard `G` reached through its GOT slot: `CheckOut v G`. -/
 theorem canaryCheck_spec {slot g : Int64} {G v : UInt64}
-    (hslot : R.symbol? .got stackChkGuard = some slot) (hc : CodeAt p k (canaryCmpProg co))
-    (ha : SpAligned s)
+    (hslot : @symbol? R (.gotEntry .got) stackChkGuard = some slot)
+    (hc : CodeAt p k (canaryCmpProg co)) (ha : SpAligned s)
     (hm : s.dmem =⋆ GuardCells slot g G ⋆ Cell v (s.regs.SP.toBitVec + .ofNat 64 co) ⋆ Rest)
     (h : ∀ s', CheckOut v G s s' →
       ARun R p post ⟨s', p.toExecutable.addrOf (k + (canaryCmpProg co).length)⟩) :
@@ -468,7 +475,7 @@ theorem canaryCheck_spec {slot g : Int64} {G v : UInt64}
 here any instruction `i`, the call as linked, and `ok:`): past `ok` with `CheckOut` when the
 canary is intact, at the call with `CheckOut` when it is not. -/
 theorem canaryCheck_contract {ok : Kraken.Label} {i : Instr} {slot g : Int64} {G v : UInt64}
-    (hslot : R.symbol? .got stackChkGuard = some slot)
+    (hslot : @symbol? R (.gotEntry .got) stackChkGuard = some slot)
     (hc : CodeAt p k (canaryCmpProg co ++ [beqOk ok, .instr i, .label ok]))
     (ha : SpAligned s)
     (hm : s.dmem =⋆ GuardCells slot g G ⋆ Cell v (s.regs.SP.toBitVec + .ofNat 64 co) ⋆ Rest)
@@ -786,20 +793,21 @@ and at the chosen exit, not at the states between (an `Eventually` run). That th
 fixed for the whole run, and that `__stack_chk_fail` does not return, is the link's
 responsibility (assumption A7 of milestone 21), not established here: the run stops at the
 call. -/
-theorem function_correct_sp (c : CheckedFrameConfig) (hsp : c.cfg.stackProtector = true)
+theorem function_correct_sp [PACFunction] (c : CheckedFrameConfig)
+    (hsp : c.cfg.stackProtector = true)
     (parts : List FnPart) (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (slot g : Int64) (G : UInt64) (e : Nat) (R R' : Mem 64 → Prop)
     (ra : Int64) (Q : MachineData → MachineData → Prop) (d : Clobbers) (t : MachineData)
     (name : String) (K : UInt64 → Prop) :
     let W := before ++ (fl ++ after)
-    let X := Executable.withResolver W.toExecutable Rs
+    let X := W.toExecutable
     let base := before.length + (enter c).prog.length + (canaryStore c).prog.length
     let atExit : MachineState → Prop := fun st =>
       ∃ j ∈ exitsSP c name parts, st.pc = W.toExecutable.addrOf (base + j)
     let atFail : MachineState → Prop := fun st =>
       ∃ j ∈ exitsSP c name parts,
         st.pc = W.toExecutable.addrOf (base + j + (canaryCmpProg c.cfg.canaryOff).length + 1)
-    Rs.symbol? .got stackChkGuard = some slot →
+    @symbol? Rs (.gotEntry .got) stackChkGuard = some slot →
     LinkedAs (fnProgSP c name parts) fl →
     d.disjoint (geometry c.cfg).leaveClobbers = true →
     d.disjoint checkClobbers = true →
@@ -807,14 +815,14 @@ theorem function_correct_sp (c : CheckedFrameConfig) (hsp : c.cfg.stackProtector
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat →
     (∀ s, FrameInvS c.cfg e (CanaryBody c.cfg t.regs.SP.toBitVec G) (GuardCells slot g G ⋆ R)
         ra t s → SameArgs t s →
-      Eventually (alignedStep X)
+      Eventually (alignedStep Rs X)
         (fun st => atExit st ∧ ∃ v, K v ∧
           CanaryExit c.cfg t.regs.SP.toBitVec slot g G v st.data ∧
           (v = G → FrameInvS c.cfg e (CanaryBody c.cfg t.regs.SP.toBitVec G)
             (GuardCells slot g G ⋆ R') ra t st.data ∧ Q t st.data))
         ⟨s, W.toExecutable.addrOf base⟩) →
     AAPCS64.Call (stackNeed c.cfg e t) (GuardCells slot g G ⋆ R) ra t →
-    Eventually (alignedStep X)
+    Eventually (alignedStep Rs X)
       (fun st => ∃ v, K v ∧
         ((v = G ∧ st.pc = ra ∧ SpAligned st.data ∧
             AAPCS64.Ret (stackNeed c.cfg e t) (GuardCells slot g G ⋆ R') ra t st.data ∧
@@ -965,17 +973,18 @@ theorem function_correct_sp (c : CheckedFrameConfig) (hsp : c.cfg.stackProtector
 /-- **A body that keeps the canary and the frame returns.** `function_correct_sp` with the body
 leaving the canary holding the guard `G` in `FrameInvS`: the function goes from `AAPCS64.Call`
 to `ra` with `AAPCS64.Ret` and `Q`. -/
-theorem function_correct_sp_intact (c : CheckedFrameConfig) (hsp : c.cfg.stackProtector = true)
+theorem function_correct_sp_intact [PACFunction] (c : CheckedFrameConfig)
+    (hsp : c.cfg.stackProtector = true)
     (parts : List FnPart) (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (slot g : Int64) (G : UInt64) (e : Nat) (R R' : Mem 64 → Prop)
     (ra : Int64) (Q : MachineData → MachineData → Prop) (d : Clobbers) (t : MachineData)
     (name : String) :
     let W := before ++ (fl ++ after)
-    let X := Executable.withResolver W.toExecutable Rs
+    let X := W.toExecutable
     let base := before.length + (enter c).prog.length + (canaryStore c).prog.length
     let atExit : MachineState → Prop := fun st =>
       ∃ j ∈ exitsSP c name parts, st.pc = W.toExecutable.addrOf (base + j)
-    Rs.symbol? .got stackChkGuard = some slot →
+    @symbol? Rs (.gotEntry .got) stackChkGuard = some slot →
     LinkedAs (fnProgSP c name parts) fl →
     d.disjoint (geometry c.cfg).leaveClobbers = true →
     d.disjoint checkClobbers = true →
@@ -983,12 +992,12 @@ theorem function_correct_sp_intact (c : CheckedFrameConfig) (hsp : c.cfg.stackPr
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat →
     (∀ s, FrameInvS c.cfg e (CanaryBody c.cfg t.regs.SP.toBitVec G) (GuardCells slot g G ⋆ R)
         ra t s → SameArgs t s →
-      Eventually (alignedStep X)
+      Eventually (alignedStep Rs X)
         (fun st => atExit st ∧ FrameInvS c.cfg e (CanaryBody c.cfg t.regs.SP.toBitVec G)
           (GuardCells slot g G ⋆ R') ra t st.data ∧ Q t st.data)
         ⟨s, W.toExecutable.addrOf base⟩) →
     AAPCS64.Call (stackNeed c.cfg e t) (GuardCells slot g G ⋆ R) ra t →
-    Eventually (alignedStep X)
+    Eventually (alignedStep Rs X)
       (fun st => st.pc = ra ∧ SpAligned st.data ∧
         AAPCS64.Ret (stackNeed c.cfg e t) (GuardCells slot g G ⋆ R') ra t st.data ∧ Q t st.data)
       ⟨t, W.toExecutable.addrOf before.length⟩ := by

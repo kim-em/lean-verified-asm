@@ -34,13 +34,14 @@ namespace AArch64Asm.Frame
 
 /-- **A prologue state**, the end of a raw prefix to the prologue's end that is not there: at the
 prologue's index of its executed-instruction count (`proPc`), aligned, in `ProAt` of it. -/
-theorem pro_stateAt (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
+theorem pro_stateAt [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W]
     {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog) {e : Nat}
     {R : Mem 64 → Prop} {ra : Int64}
     {t : MachineData} (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t) {tr : List (MachineState × List Bool)}
     {u : MachineState}
-    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hr : Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c).prog.length))
       ⟨t, W.toExecutable.addrOf i⟩ tr u)
     (hne : ¬u.pc = W.toExecutable.addrOf (i + (enter c).prog.length)) :
@@ -59,17 +60,17 @@ theorem pro_stateAt (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [W
 `fl` at `before`, entered in `t` with `FunctionContractP`'s premises, `FnSegments` gives
 `FnStates`: each prologue state in `ProAt` at its index, and each epilogue state in `EpiAt` at
 its index or the return after the `ret`. -/
-theorem FnSegments.states (c : CheckedFrameConfig) (parts : List FnPart) {before fl after : Code}
-    [WellFormedLayout (before ++ (fl ++ after))] {Rs : SymbolResolver} {e : Nat}
-    {R R' : Mem 64 → Prop} {ra : Int64} {Q : MachineData → MachineData → Prop}
+theorem FnSegments.states [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart)
+    {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))] {Rs : SymbolResolver}
+    {e : Nat} {R R' : Mem 64 → Prop} {ra : Int64} {Q : MachineData → MachineData → Prop}
     {t : MachineData} {I : MachineState → Prop} {Jb : MachineData → MachineState → Prop}
     {name : String} (hlink : LinkedAs (fnProg c name parts) fl)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t)
-    (h : FnSegments c parts (before ++ (fl ++ after)) before.length
-      (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) e R R' ra Q t I Jb) :
-    FnStates c parts (before ++ (fl ++ after)) before.length
-      (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) e R R' ra Q t I Jb := by
+    (h : FnSegments c parts (before ++ (fl ++ after)) before.length Rs
+      (before ++ (fl ++ after)).toExecutable e R R' ra Q t I Jb) :
+    FnStates c parts (before ++ (fl ++ after)) before.length Rs
+      (before ++ (fl ++ after)).toExecutable e R R' ra Q t I Jb := by
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
   -- The unit, `W`, with the prologue `P`.
   generalize hP : (enter c (probeLabel name)).prog = P at *
@@ -82,7 +83,7 @@ theorem FnSegments.states (c : CheckedFrameConfig) (parts : List FnPart) {before
   -- An epilogue state, from the exit state `m'` at exit `j`.
   have epi : ∀ j ∈ exits c parts, ∀ m' : MachineState, FrameInv c.cfg e R' ra t m'.data →
       m'.pc = W.toExecutable.addrOf (before.length + (enter c).prog.length + j) →
-      ∀ tr u, Reach machine (Executable.withResolver W.toExecutable Rs)
+      ∀ tr u, Reach machine Rs W.toExecutable
         (Returned ra t.regs.SP.toBitVec) m' tr u →
       EpiStateAt c W before.length j ra t m'.data u := by
     intro j hj m' hs hpc tr u hr

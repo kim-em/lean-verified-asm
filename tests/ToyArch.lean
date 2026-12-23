@@ -60,7 +60,6 @@ def toy : Arch where
   cfiOffsetAlign := 8
   cfiInitialCfaOffset := 0
   commentPrefix := "//"
-  cetNote _ := ["# no property note"]
 
 /-- A function `f` calling `g`, and a data word holding `f`'s address. -/
 def good : Program toy :=
@@ -76,7 +75,8 @@ def good : Program toy :=
   "\t.globl f\n\t.type f, @function\n\t.globl g\n\t.section .text,\"ax\",@progbits\nf:\n\
   \tcall @g\n\tret\n.Lf_end:\n\t.section .data,\"aw\",@progbits\n\t.8byte f\n\
   \t.size f, .Lf_end-f\n\t.section .note.GNU-stack,\"\",@progbits\n"
-#guard good.print { cet := true } == good.print ++ "# no property note\n"
+-- The toy declares no property, so a mask prints no note.
+#guard good.print { featureAnd := some 1 } == good.print
 
 /-- An instruction referring to an undefined local label, and one in a data section. -/
 def bad : Program toy :=
@@ -795,6 +795,30 @@ def refusesCfi (cfi : CfiConvention) (what : String) : Bool :=
   ".text+12: a .cfi_restore_state with no state remembered"
 #guard (writeObject aarch64Elf callG toyObject.refOf' (withOps [(4, .rememberState), (8, .restoreState)])).toOption.isSome
 #guard refuses (withOps [(4, .endproc)]) "among a procedure's CFI directives"
+-- `.cfi_negate_ra_state` (`DW_CFA_AARCH64_negate_ra_state`, `0x2d`): refused without the
+-- return-address signing state (the toy's convention, like x86-64's, has none), even in a
+-- raw layout the checker never saw; with it (column 34), encoded in the FDE, and any other rule
+-- for the column refused; never among the CIE's initial instructions (a procedure starts
+-- unsigned); and the convention's column must be the architecture's.
+#guard refuses (withOps [(4, .negateRaState)])
+  ".text+4: a DW_CFA_AARCH64_negate_ra_state on a machine without the return-address signing state"
+#guard refusesCfi { aarch64Elf.cfi with initial := aarch64Elf.cfi.initial ++ [.negateRaState] }
+  "toggle the return-address signing state"
+#guard refusesArch { aarch64Elf with cfi := { aarch64Elf.cfi with raStateReg := some 34 } }
+  "return-address signing state column (some 34) is not the architecture's (none)"
+/-- The toy's convention with AArch64's signing state. -/
+def raCfi : CfiConvention := { aarch64Elf.cfi with raStateReg := some 34 }
+#guard match ehFrame raCfi (withOps [(4, .negateRaState)]).fdes.toList with
+  | .ok (some d) => d.data.toList.contains 0x2d
+  | _ => false
+#guard match ehFrame raCfi (withOps [(4, .negateRaState), (8, .restore 34)]).fdes.toList with
+  | .error e => (e.splitOn "a rule for the return-address signing state's column 34").length > 1
+  | .ok _ => false
+#guard match ehFrame { raCfi with initial := raCfi.initial ++ [.offset 34 (-8)] }
+    (withOps [(4, .negateRaState)]).fdes.toList with
+  | .error e => (e.splitOn "the CIE's initial instructions: the CFI directive").length > 1
+  | .ok _ => false
+#guard !foldable .negateRaState
 #guard refuses (withOps [(0, .startproc)]) "among a procedure's CFI directives"
 
 -- Positive CFA offsets are not factored, and any is accepted.

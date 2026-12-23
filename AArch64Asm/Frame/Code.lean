@@ -84,9 +84,9 @@ part, a code part that declares the labels its `br`s reach (a jump table's cases
 branch's must, and `FunctionContract` requires that every `br` of the body lands on one of
 the targets its own part declares (`BodyInv`); no CFI directive is in a code
 part, so the row at each generated epilogue is the one `Geometry` predicts; and in a leaf
-configuration no call (`isCall`: `bl`, `blr`, `blr` of a TLS descriptor) is in the body. A code part is a
-`Fragment`, a list of Kraken directives, so it cannot switch section or hold the core's
-`.zero`/`.align` items.
+configuration no call (`isCall`: `bl` or `blr`, a TLS descriptor call's included) is in the
+body. A code part is a `Fragment`, a list of Kraken directives, so it cannot switch section or
+hold the core's `.zero`/`.align` items.
 
 The body must also keep the row valid at every instruction boundary, which `FnPart.ok` checks
 syntactically by what each instruction writes (`Writes.ofInstr`: destination registers, and the
@@ -309,51 +309,108 @@ def stepClobbers : Step → Clobbers
 def piece (c : Code) (w : Clobbers) (d : List CfiDirective := []) : Fragment :=
   { prog := c, cfi := d.map (c.length, ·), clobbers := w }
 
-/-- Fragments one after another, in one pass: each fragment's directives and CFI are copied
-once, its CFI shifted by the running length, and the clobbers are the union (as `++` does,
-without rebuilding the prefix): the registers are pushed onto one array, and the rest of each
-fragment's clobbers (`sp`, NZCV, the monitor, and any field added later) is joined with `∪`. -/
-def concat (l : List Fragment) : Fragment := Id.run do
-  let mut prog : Array Directive := #[]
-  let mut cfi : Array (Nat × CfiDirective) := #[]
-  let mut xregs : Array XReg := #[]
-  let mut rest : Clobbers := {}
-  for f in l do
-    let n := prog.size
-    cfi := f.cfi.foldl (fun a (k, d) => a.push (k + n, d)) cfi
-    prog := f.prog.foldl Array.push prog
-    xregs := f.clobbers.xregs.foldl Array.push xregs
-    rest := rest ∪ { f.clobbers with xregs := [] }
-  return { prog := prog.toList, cfi := cfi.toList,
-           clobbers := { rest with xregs := xregs.toList } }
-
 theorem foldl_push_toList {α : Type} (b : Array α) (xs : List α) :
     (xs.foldl Array.push b).toList = b.toList ++ xs := by
   induction xs generalizing b with
   | nil => simp
   | cons x xs ih => simp
 
-theorem concat_aux (l : List Fragment) (a : Array Directive)
-    (b : Array (Nat × VerifiedAsm.CfiDirective)) (c : Array XReg) (d : Clobbers) :
+/-- The arrays of `concat`, the fragments one after another in one pass: each fragment's
+directives, CFI and TLS-descriptor call markers are copied once, the CFI and the markers shifted
+by the running length, and the clobbers are the union (as `++` does, without rebuilding the
+prefix): the registers are pushed onto one array, and the rest of each fragment's clobbers
+(`sp`, NZCV, the monitor, and any field added later) is joined with `∪`. -/
+def concatArrays (l : List Fragment) :
+    Array Directive × Array (Nat × CfiDirective) × Array (Nat × Kraken.Label) × Array XReg ×
+      Clobbers := Id.run do
+  let mut prog : Array Directive := #[]
+  let mut cfi : Array (Nat × CfiDirective) := #[]
+  let mut tls : Array (Nat × Kraken.Label) := #[]
+  let mut xregs : Array XReg := #[]
+  let mut rest : Clobbers := {}
+  for f in l do
+    let n := prog.size
+    cfi := f.cfi.foldl (fun a (k, d) => a.push (k + n, d)) cfi
+    tls := f.tlsdescCalls.foldl (fun a (k, s) => a.push (k + n, s)) tls
+    prog := f.prog.foldl Array.push prog
+    xregs := f.clobbers.xregs.foldl Array.push xregs
+    rest := rest ∪ { f.clobbers with xregs := [] }
+  return (prog, cfi, tls, xregs, rest)
+
+theorem foldl_push_map_toList {α β : Type} (g : α → β) (xs : List α) (b : Array β) :
+    (xs.foldl (fun a x => a.push (g x)) b).toList = b.toList ++ xs.map g := by
+  induction xs generalizing b with
+  | nil => simp
+  | cons x xs ih => simp
+
+theorem concat_tls_aux (l : List Fragment) (a : Array Directive)
+    (b : Array (Nat × VerifiedAsm.CfiDirective)) (t : Array (Nat × Kraken.Label))
+    (c : Array XReg) (d : Clobbers) (ht : ∀ m ∈ t.toList, m.1 < a.size) :
     let r := List.foldl
       (fun b a =>
         (List.foldl Array.push b.fst a.prog,
           List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.fst a.cfi,
-          List.foldl Array.push b.snd.snd.fst a.clobbers.xregs,
-          b.snd.snd.snd ∪ { a.clobbers with xregs := [] }))
-      (a, b, c, d) l
+          List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.snd.fst
+            a.tlsdescCalls,
+          List.foldl Array.push b.snd.snd.snd.fst a.clobbers.xregs,
+          b.snd.snd.snd.snd ∪ { a.clobbers with xregs := [] }))
+      (a, b, t, c, d) l
+    ∀ m ∈ r.2.2.1.toList, m.1 < r.1.size := by
+  induction l generalizing a b t c d with
+  | nil => exact ht
+  | cons f l ih =>
+    simp only [List.foldl_cons]
+    apply ih
+    intro m hm
+    rw [foldl_push_map_toList, List.mem_append, List.mem_map] at hm
+    have hs : (f.prog.foldl Array.push a).size = a.size + f.prog.length := by
+      rw [← Array.length_toList, foldl_push_toList]; simp
+    rw [hs]
+    rcases hm with hm | ⟨⟨k, s⟩, hk, rfl⟩
+    · exact Nat.lt_add_right _ (ht m hm)
+    · have := f.tlsdescCalls_lt _ hk
+      simp only at this ⊢
+      omega
+
+/-- `concatArrays`' markers mark its directives. -/
+theorem concatArrays_lt (l : List Fragment) :
+    ∀ m ∈ (concatArrays l).2.2.1.toList, m.1 < (concatArrays l).1.toList.length := by
+  unfold concatArrays
+  simp only [Id.run, List.forIn_pure_yield_eq_foldl, Array.length_toList]
+  exact concat_tls_aux l #[] #[] #[] #[] {} (by simp)
+
+/-- Fragments one after another, in one pass (`concatArrays`). Its markers mark its directives
+(`concatArrays_lt`), as `++`'s do. -/
+def concat (l : List Fragment) : Fragment :=
+  let r := concatArrays l
+  { prog := r.1.toList, cfi := r.2.1.toList, tlsdescCalls := r.2.2.1.toList,
+    tlsdescCalls_lt := concatArrays_lt l, clobbers := { r.2.2.2.2 with xregs := r.2.2.2.1.toList } }
+
+
+theorem concat_aux (l : List Fragment) (a : Array Directive)
+    (b : Array (Nat × VerifiedAsm.CfiDirective)) (t : Array (Nat × Kraken.Label))
+    (c : Array XReg) (d : Clobbers) :
+    let r := List.foldl
+      (fun b a =>
+        (List.foldl Array.push b.fst a.prog,
+          List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.fst a.cfi,
+          List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.snd.fst
+            a.tlsdescCalls,
+          List.foldl Array.push b.snd.snd.snd.fst a.clobbers.xregs,
+          b.snd.snd.snd.snd ∪ { a.clobbers with xregs := [] }))
+      (a, b, t, c, d) l
     r.1.toList = a.toList ++ l.flatMap (·.prog) ∧
-      r.2.2.1.toList = c.toList ++ l.flatMap (·.clobbers.xregs) ∧
-      ∀ xs, { r.2.2.2 with xregs := xs } =
+      r.2.2.2.1.toList = c.toList ++ l.flatMap (·.clobbers.xregs) ∧
+      ∀ xs, { r.2.2.2.2 with xregs := xs } =
         { d ∪ l.foldr (fun f c => f.clobbers ∪ c) {} with xregs := xs } := by
-  induction l generalizing a b c d with
+  induction l generalizing a b t c d with
   | nil =>
     refine ⟨by simp, by simp, fun xs => ?_⟩
     simp [Union.union]
   | cons f l ih =>
     simp only [List.foldl_cons]
     obtain ⟨h1, h2, h3⟩ :=
-      ih (List.foldl Array.push a f.prog) _ (List.foldl Array.push c f.clobbers.xregs) _
+      ih (List.foldl Array.push a f.prog) _ _ (List.foldl Array.push c f.clobbers.xregs) _
     refine ⟨?_, ?_, fun xs => ?_⟩
     · rw [h1, foldl_push_toList]; simp
     · rw [h2, foldl_push_toList]; simp
@@ -362,9 +419,9 @@ theorem concat_aux (l : List Fragment) (a : Array Directive)
 
 /-- **`concat` is `++`** on the code. -/
 theorem concat_prog (l : List Fragment) : (concat l).prog = l.flatMap (·.prog) := by
-  unfold concat
+  unfold concat concatArrays
   simp only [Id.run, List.forIn_pure_yield_eq_foldl]
-  exact (concat_aux l #[] #[] #[] {}).1
+  exact (concat_aux l #[] #[] #[] #[] {}).1
 
 theorem foldr_union_xregs (l : List Fragment) :
     (l.foldr (fun f c => f.clobbers ∪ c) ({} : Clobbers)).xregs = l.flatMap (·.clobbers.xregs) := by
@@ -375,34 +432,37 @@ theorem foldr_union_xregs (l : List Fragment) :
 /-- **`concat`'s clobbers are the union of its parts'**, as `++`'s are. -/
 theorem concat_clobbers (l : List Fragment) :
     (concat l).clobbers = l.foldr (fun f c => f.clobbers ∪ c) {} := by
-  unfold concat
+  unfold concat concatArrays
   simp only [Id.run, List.forIn_pure_yield_eq_foldl]
-  obtain ⟨-, h2, h3⟩ := concat_aux l #[] #[] #[] {}
+  obtain ⟨-, h2, h3⟩ := concat_aux l #[] #[] #[] #[] {}
   simp only [pure, bind] at h2 h3 ⊢
   rw [h3, h2, ← foldr_union_xregs l]
   simp [Union.union]
 
 theorem concat_shape_aux : ∀ (l l' : List Fragment) (a a' : Array Directive)
-    (b : Array (Nat × VerifiedAsm.CfiDirective)) (c c' : Array XReg) (d d' : Clobbers),
+    (b : Array (Nat × VerifiedAsm.CfiDirective)) (t t' : Array (Nat × Kraken.Label))
+    (c c' : Array XReg) (d d' : Clobbers),
     l.map (fun f => (f.prog.length, f.cfi)) = l'.map (fun f => (f.prog.length, f.cfi)) →
     a.size = a'.size →
-    let F := fun (b : Array Directive × Array (Nat × VerifiedAsm.CfiDirective) × Array XReg ×
-        Clobbers) (a : Fragment) =>
+    let F := fun (b : Array Directive × Array (Nat × VerifiedAsm.CfiDirective) ×
+        Array (Nat × Kraken.Label) × Array XReg × Clobbers) (a : Fragment) =>
       (List.foldl Array.push b.fst a.prog,
         List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.fst a.cfi,
-        List.foldl Array.push b.snd.snd.fst a.clobbers.xregs,
-        b.snd.snd.snd ∪ { a.clobbers with xregs := [] })
-    (List.foldl F (a, b, c, d) l).1.size = (List.foldl F (a', b, c', d') l').1.size ∧
-      (List.foldl F (a, b, c, d) l).2.1 = (List.foldl F (a', b, c', d') l').2.1
-  | [], [], _, _, _, _, _, _, _, _, ha => ⟨ha, rfl⟩
-  | [], _ :: _, _, _, _, _, _, _, _, h, _ | _ :: _, [], _, _, _, _, _, _, _, h, _ => by
+        List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.snd.fst a.tlsdescCalls,
+        List.foldl Array.push b.snd.snd.snd.fst a.clobbers.xregs,
+        b.snd.snd.snd.snd ∪ { a.clobbers with xregs := [] })
+    (List.foldl F (a, b, t, c, d) l).1.size = (List.foldl F (a', b, t', c', d') l').1.size ∧
+      (List.foldl F (a, b, t, c, d) l).2.1 = (List.foldl F (a', b, t', c', d') l').2.1
+  | [], [], _, _, _, _, _, _, _, _, _, _, ha => ⟨ha, rfl⟩
+  | [], _ :: _, _, _, _, _, _, _, _, _, _, h, _
+  | _ :: _, [], _, _, _, _, _, _, _, _, _, h, _ => by
     simp at h
-  | f :: l, f' :: l', a, a', b, c, c', d, d', h, ha => by
+  | f :: l, f' :: l', a, a', b, t, t', c, c', d, d', h, ha => by
     simp only [List.map_cons, List.cons.injEq, Prod.mk.injEq] at h
     obtain ⟨⟨hl, hc⟩, h⟩ := h
     simp only [List.foldl_cons]
     rw [hc, ha]
-    refine concat_shape_aux l l' _ _ _ _ _ _ _ h ?_
+    refine concat_shape_aux l l' _ _ _ _ _ _ _ _ _ h ?_
     rw [← Array.length_toList, ← Array.length_toList, foldl_push_toList, foldl_push_toList]
     simp [hl, ha]
 
@@ -410,9 +470,9 @@ theorem concat_shape_aux : ∀ (l l' : List Fragment) (a a' : Array Directive)
 theorem concat_shape {l l' : List Fragment}
     (h : l.map (fun f => (f.prog.length, f.cfi)) = l'.map (fun f => (f.prog.length, f.cfi))) :
     (concat l).prog.length = (concat l').prog.length ∧ (concat l).cfi = (concat l').cfi := by
-  unfold concat
+  unfold concat concatArrays
   simp only [Id.run, List.forIn_pure_yield_eq_foldl]
-  obtain ⟨h1, h2⟩ := concat_shape_aux l l' #[] #[] #[] #[] #[] {} {} h rfl
+  obtain ⟨h1, h2⟩ := concat_shape_aux l l' #[] #[] #[] #[] #[] #[] #[] {} {} h rfl
   simp only [pure, bind] at h1 h2 ⊢
   exact ⟨by simpa using h1, by rw [h2]⟩
 
@@ -795,7 +855,7 @@ def ofAddrOrLit : AddrOrLit → Writes
 
 /-- What an operation writes: its destination registers, the base register of a pre- or
 post-indexed access (unscaled `ldur`/`stur` forms have no writeback), `x30` for `bl`, `blr`,
-`pacisp` and `autisp`, and `x0` and `x30` for a TLS descriptor call. Milestone 20's atomic forms
+`pacisp` and `autisp` (a TLS descriptor call is a `blr`). Milestone 20's atomic forms
 write their destinations: a load's, a store-exclusive's status, the old value of an atomic memory
 operation, and a compare and swap's comparison registers. Flags, memory, the exclusive monitor
 and the `pc` are not counted. -/
@@ -853,7 +913,6 @@ def ofOp {w : RegWidth} : Operation w → Writes
   | .ADR d _ | .ADRP d _ => ofZr d
   | .B _ | .B_cond _ _ => {}
   | .BL _ | .BLR _ => { xregs := [.X30] }
-  | .BLR_tlsdesc _ _ => { xregs := [.X0, .X30] }
   | .BR _ | .RET _ | .RETA _ => {}
   | .CBZ _ _ | .CBNZ _ _ | .TBZ _ _ _ | .TBNZ _ _ _ => {}
   | .NOP | .PRFM _ _ | .BTI _ => {}

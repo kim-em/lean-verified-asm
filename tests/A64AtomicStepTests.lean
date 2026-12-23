@@ -98,8 +98,9 @@ def Post (A : BitVec 64) (v d : BitVec 32) (F : DataMem → Prop) (st : MachineS
 
 /-- **One iteration**: from the head with budget `n`, the run reaches the end with the cell
 updated (the store-exclusive passed), or the head again with less budget (it failed). -/
-theorem body (R : SymbolResolver) {A : BitVec 64} {v d : BitVec 32} {F : DataMem → Prop}
-    (hal : Aligned A 4) (htag : tagged A = false) (n : Nat) (x : MachineState)
+theorem body [PACFunction] (R : SymbolResolver) {A : BitVec 64} {v d : BitVec 32}
+    {F : DataMem → Prop} (hal : Aligned A 4) (htag : tagged A = false) (n : Nat)
+    (x : MachineState)
     (hx : Head A v d F x) :
     Seg R loop Stop (fun _ => True)
       (fun y => (Stop y.1 ∧ Post A v d F y.1) ∨ (Head A v d F y.1 ∧ y.2 < n)) (x, n) := by
@@ -150,7 +151,7 @@ theorem body (R : SymbolResolver) {A : BitVec 64} {v d : BitVec 32} {F : DataMem
 /-- **The retry loop is `Progressing`** from its first directive, under every resolver: from
 `Pre`, every run reaches the end, with the cell holding its old value plus `w2`, provided the
 invocation's store-exclusives fail only finitely often. -/
-theorem loop_progressing (R : SymbolResolver) {A : BitVec 64} {v d : BitVec 32}
+theorem loop_progressing [PACFunction] (R : SymbolResolver) {A : BitVec 64} {v d : BitVec 32}
     {F : DataMem → Prop} (hal : Aligned A 4) (htag : tagged A = false) :
     ProgressingAt machine R loop 0 (Pre A v d F) (fun _ _ => True) Stop
       (fun _ st => Post A v d F st) :=
@@ -174,8 +175,8 @@ theorem loop_pre_seed : Pre 0x1000#64 7#32 5#32 Std.ExtHashMap.emp seed := by
 
 /-- **A guarantee from the seed**: the theorem's precondition holds there, so its conclusion is
 a real guarantee about a run. -/
-theorem loop_seed (R : SymbolResolver) :
-    Guarantee machine (ResolverMachine.withResolver (M := machine) loop.toExecutable R) Stop
+theorem loop_seed [PACFunction] (R : SymbolResolver) :
+    Guarantee machine R loop.toExecutable Stop
       (fun _ => True) (fun st => Post 0x1000#64 7#32 5#32 Std.ExtHashMap.emp st)
       ⟨seed, loop.toExecutable.addrOf 0⟩ :=
   loop_progressing (F := Std.ExtHashMap.emp) R (by decide) (by decide) seed loop_pre_seed
@@ -200,14 +201,15 @@ abbrev b (a : XReg) : BaseAddrExpr := ⟨.low (.reg a) .W64⟩
 /-- 20.15's `sh r`. -/
 abbrev sh {w : RegWidth} (x : XReg) : ShiftRegExpr w := ⟨r w x, 0, .LSL⟩
 
-variable {L : Kraken.Labels} {R : SymbolResolver} {s : MachineData} {q : Std.Rco Int64}
+variable [PACFunction] {L : Kraken.Labels} {R : SymbolResolver} {s : MachineData}
+  {q : Std.Rco Int64}
   {next : MachineData → Effects} {jmp : Int64 → MachineData → Effects}
   {P : MachineState → Prop} {A : BitVec 64} {bs : List UInt8} {Rest : DataMem → Prop}
 
 /-- `ldxW .b1 false`: `ldxrb w1, [x0]`. -/
 theorem shape_LDXRB (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 1)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDXRB (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDXRB (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, 1, false, true⟩
         regs := s.regs.setRegOrZr (r .W32 .X1)
@@ -217,7 +219,7 @@ theorem shape_LDXRB (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : A
 /-- `ldxW .b2 true`: `ldaxrh w1, [x0]`. -/
 theorem shape_LDAXRH (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 2)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDAXRH (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDAXRH (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, 2, false, true⟩
         regs := s.regs.setRegOrZr (r .W32 .X1)
@@ -227,7 +229,7 @@ theorem shape_LDAXRH (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : 
 /-- `ldxW .b8 false`: `ldxr x1, [x0]`. -/
 theorem shape_LDXR (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 8)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 8) :
-    (@Directive.interp L R (.instr ⟨.W64, .LDXR (r .W64 .X1) (b .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W64, .LDXR (r .W64 .X1) (b .X0)⟩) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, 8, false, true⟩
         regs := s.regs.setRegOrZr (r .W64 .X1) (BitVec.ofInt 64 (Int.ofBytes bs)) }).All P :=
@@ -237,7 +239,7 @@ theorem shape_LDXR (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Al
 theorem shape_STLXRB (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 1)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) (hkn : Known s A 1)
     (hres : Reserved (b .X0) 1 false s) :
-    (@Directive.interp L R (.instr ⟨.W32, .STLXRB (r .W32 .X3) (r .W32 .X1) (b .X0)⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W32, .STLXRB (r .W32 .X3) (r .W32 .X1) (b .X0)⟩) s q next
         jmp).All P =
       ((next { s with
           excl := .openAccess
@@ -252,7 +254,7 @@ theorem shape_STLXRB (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : 
 theorem shape_STXR (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 8)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 8) (hkn : Known s A 8)
     (hres : Reserved (b .X0) 8 false s) :
-    (@Directive.interp L R (.instr ⟨.W64, .STXR (r .W32 .X3) (r .W64 .X1) (b .X0)⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W64, .STXR (r .W32 .X3) (r .W64 .X1) (b .X0)⟩) s q next
         jmp).All P =
       ((next { s with
           excl := .openAccess
@@ -266,7 +268,7 @@ theorem shape_STXR (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Al
 /-- `stxW .b4 true`: `stlxr w3, w1, [x0]`, with the monitor open: the failure alone. -/
 theorem shape_STLXR_open (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 4)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 4) (hexcl : s.excl = .openAccess) :
-    (@Directive.interp L R (.instr ⟨.W32, .STLXR (r .W32 .X3) (r .W32 .X1) (b .X0)⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W32, .STLXR (r .W32 .X3) (r .W32 .X1) (b .X0)⟩) s q next
         jmp).All P =
       (next { s with
         excl := .openAccess
@@ -276,7 +278,7 @@ theorem shape_STLXR_open (hA : (b .X0).eval s = A) (htag : tagged A = false) (ha
 /-- `casW .b2`: `cash w1, w2, [x0]`: the match stores, the mismatch does not. -/
 theorem shape_CASH (o : AtomicOrder) (hA : (b .X0).eval s = A) (hal : Aligned A 2)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .CASH o (r .W32 .X1) (r .W32 .X2) (b .X0)⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W32, .CASH o (r .W32 .X1) (r .W32 .X2) (b .X0)⟩) s q next
         jmp).All P =
       if BitVec.ofInt 16 (Int.ofBytes bs) = (s.regs.getRegOrZr (r .W32 .X1)).take 16 then
         (next { s with
@@ -291,7 +293,7 @@ theorem shape_CASH (o : AtomicOrder) (hA : (b .X0).eval s = A) (hal : Aligned A 
 /-- `casW .b8`: `cas x1, x2, [x0]`. -/
 theorem shape_CAS (o : AtomicOrder) (hA : (b .X0).eval s = A) (hal : Aligned A 8)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 8) :
-    (@Directive.interp L R (.instr ⟨.W64, .CAS o (r .W64 .X1) (r .W64 .X2) (b .X0)⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W64, .CAS o (r .W64 .X1) (r .W64 .X2) (b .X0)⟩) s q next
         jmp).All P =
       if BitVec.ofInt 64 (Int.ofBytes bs) = s.regs.getRegOrZr (r .W64 .X1) then
         (next { s with
@@ -305,7 +307,7 @@ theorem shape_CAS (o : AtomicOrder) (hA : (b .X0).eval s = A) (hal : Aligned A 8
 theorem shape_ATOMICB
     (op : AtomicOp) (o : AtomicOrder) (hA : (b .X0).eval s = A) (hal : Aligned A 1)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .ATOMICB op o (r .W32 .X2) (r .W32 .X1) (b .X0)⟩) s q
+    (@Directive.interp L _ R (.instr ⟨.W32, .ATOMICB op o (r .W32 .X2) (r .W32 .X1) (b .X0)⟩) s q
         next jmp).All P =
       (next { s with
         dmem := Mem.storeInt s.dmem A 1 (op.apply (BitVec.ofInt 8 (Int.ofBytes bs))
@@ -317,7 +319,7 @@ theorem shape_ATOMICB
 /-- `lseW .b8`: `ldadd x2, x1, [x0]`. -/
 theorem shape_ATOMIC (op : AtomicOp) (o : AtomicOrder) (hA : (b .X0).eval s = A) (hal : Aligned A 8)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 8) :
-    (@Directive.interp L R (.instr ⟨.W64, .ATOMIC op o (r .W64 .X2) (r .W64 .X1) (b .X0)⟩) s q
+    (@Directive.interp L _ R (.instr ⟨.W64, .ATOMIC op o (r .W64 .X2) (r .W64 .X1) (b .X0)⟩) s q
         next jmp).All P =
       (next { s with
         dmem := Mem.storeInt s.dmem A 8 (op.apply (BitVec.ofInt 64 (Int.ofBytes bs))
@@ -329,7 +331,7 @@ theorem shape_ATOMIC (op : AtomicOp) (o : AtomicOrder) (hA : (b .X0).eval s = A)
 theorem shape_LDARH
     (hA : (b .X0).eval s = A) (hal : Aligned A 2) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest)
     (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDARH (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDARH (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
         ((BitVec.ofInt 16 (Int.ofBytes bs)).zeroExtend 32)) }).All P :=
   Interp.ldarh _ hA nofun hal hm hl
@@ -338,7 +340,7 @@ theorem shape_LDARH
 theorem shape_LDAPRB
     (hA : (b .X0).eval s = A) (hal : Aligned A 1) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest)
     (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDAPRB (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDAPRB (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
         ((BitVec.ofInt 8 (Int.ofBytes bs)).zeroExtend 32)) }).All P :=
   Interp.ldaprb _ hA nofun hal hm hl
@@ -347,7 +349,7 @@ theorem shape_LDAPRB
 theorem shape_STLR
     (hA : (b .X0).eval s = A) (hal : Aligned A 8) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest)
     (hl : bs.length = 8) :
-    (@Directive.interp L R (.instr ⟨.W64, .STLR (r .W64 .X1) (b .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W64, .STLR (r .W64 .X1) (b .X0)⟩) s q next jmp).All P =
       (next { s with
         dmem := Mem.storeInt s.dmem A 8 (s.regs.getRegOrZr (r .W64 .X1)).toInt }).All P :=
   Interp.stlr _ hA nofun hal hm hl
@@ -355,7 +357,7 @@ theorem shape_STLR
 /-- `store16Loop`'s `ldaxp xzr, x2, [x0]`: the halves, the low one discarded. -/
 theorem shape_LDAXP (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 16)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 16) :
-    (@Directive.interp L R (.instr ⟨.W64, .LDAXP (zr .W64) (r .W64 .X2) (b .X0)⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W64, .LDAXP (zr .W64) (r .W64 .X2) (b .X0)⟩) s q next
         jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, 16, true, true⟩
@@ -369,7 +371,7 @@ address), and the failure. -/
 theorem shape_STXP (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 16)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 16) (hkn : Known s A 16)
     (hres : Reserved (b .X0) 16 true s) :
-    (@Directive.interp L R (.instr ⟨.W64, .STXP (r .W32 .X3) (r .W64 .X4) (r .W64 .X5) (b .X0)⟩)
+    (@Directive.interp L _ R (.instr ⟨.W64, .STXP (r .W32 .X3) (r .W64 .X4) (r .W64 .X5) (b .X0)⟩)
         s q next jmp).All P =
       ((next { s with
           excl := .openAccess
@@ -385,7 +387,7 @@ theorem shape_STXP (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Al
 load the halves into `x2`, `x3`. -/
 theorem shape_CASP (o : AtomicOrder) (hA : (b .X0).eval s = A) (hal : Aligned A 16)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 16) :
-    (@Directive.interp L R (.instr ⟨.W64, .CASP o (r .W64 .X2) (r .W64 .X3) (r .W64 .X4)
+    (@Directive.interp L _ R (.instr ⟨.W64, .CASP o (r .W64 .X2) (r .W64 .X3) (r .W64 .X4)
         (r .W64 .X5) (b .X0)⟩) s q next jmp).All P =
       if (BitVec.ofInt 128 (Int.ofBytes bs)).extractLsb' 0 64 = s.regs.getRegOrZr (r .W64 .X2) ∧
           (BitVec.ofInt 128 (Int.ofBytes bs)).extractLsb' 64 64 =
@@ -407,7 +409,7 @@ side is itself the equation the blocks' proofs use. -/
 
 /-- `cmpW .b1`: `cmp w1, w2, uxtb`. -/
 theorem shape_SUBS_e
-    : (@Directive.interp L R (.instr ⟨.W32, .SUBS_e (zr .W32) (.low (.reg .X1) .W32)
+    : (@Directive.interp L _ R (.instr ⟨.W32, .SUBS_e (zr .W32) (.low (.reg .X1) .W32)
     (.ext { reg := ⟨.W32, r .W32 .X2⟩, ext := { type := .UXTB, amount := .E0 } })⟩) s q next
       jmp).All P =
     (next { s with
@@ -421,7 +423,7 @@ theorem shape_SUBS_e
 
 /-- `cmpW .b8`: `cmp x1, x2`. -/
 theorem shape_SUBS_s
-    : (@Directive.interp L R (.instr ⟨.W64, .SUBS_s (zr .W64) (r .W64 .X1) (sh .X2)⟩) s q
+    : (@Directive.interp L _ R (.instr ⟨.W64, .SUBS_s (zr .W64) (r .W64 .X1) (sh .X2)⟩) s q
     next jmp).All P =
     (next { s with
       status := StatusFlags.subs (s.regs.getRegOrZr (r .W64 .X1) - (sh .X2).interp s.regs q)
@@ -430,7 +432,7 @@ theorem shape_SUBS_s
 
 /-- `cmpP`'s `ccmp x1, x2, #0, eq`. -/
 theorem shape_CCMP_reg
-    : (@Directive.interp L R (.instr ⟨.W64, .CCMP_reg (r .W64 .X1) (r .W64 .X2) 0 .EQ⟩) s q
+    : (@Directive.interp L _ R (.instr ⟨.W64, .CCMP_reg (r .W64 .X1) (r .W64 .X2) 0 .EQ⟩) s q
     next jmp).All P =
     (next { s with status := (if CondCode.EQ.interp s.status then
       StatusFlags.subs (s.regs.getRegOrZr (r .W64 .X1) - s.regs.getRegOrZr (r .W64 .X2))
@@ -440,7 +442,7 @@ theorem shape_CCMP_reg
 
 /-- `op16 .add`'s `adds x1, x2, x3`. -/
 theorem shape_ADDS_s
-    : (@Directive.interp L R (.instr ⟨.W64, .ADDS_s (r .W64 .X1) (r .W64 .X2) (sh .X3)⟩) s q
+    : (@Directive.interp L _ R (.instr ⟨.W64, .ADDS_s (r .W64 .X1) (r .W64 .X2) (sh .X3)⟩) s q
     next jmp).All P =
     (next { s with
       regs := s.regs.setRegOrZr (r .W64 .X1)
@@ -451,7 +453,7 @@ theorem shape_ADDS_s
 
 /-- `op16 .add`'s `adc x1, x2, x3`. -/
 theorem shape_ADC
-    : (@Directive.interp L R (.instr ⟨.W64, .ADC (r .W64 .X1) (r .W64 .X2) (r .W64 .X3)⟩) s q
+    : (@Directive.interp L _ R (.instr ⟨.W64, .ADC (r .W64 .X1) (r .W64 .X2) (r .W64 .X3)⟩) s q
     next jmp).All P =
     (next { s with regs := s.regs.setRegOrZr (r .W64 .X1) (s.regs.getRegOrZr (r .W64 .X2) +
       s.regs.getRegOrZr (r .W64 .X3) + BitVec.ofNat 64 s.status.c.toNat) }).All P :=
@@ -459,7 +461,7 @@ theorem shape_ADC
 
 /-- `op16 .sub`'s `sbc x1, x2, x3`. -/
 theorem shape_SBC
-    : (@Directive.interp L R (.instr ⟨.W64, .SBC (r .W64 .X1) (r .W64 .X2) (r .W64 .X3)⟩) s q
+    : (@Directive.interp L _ R (.instr ⟨.W64, .SBC (r .W64 .X1) (r .W64 .X2) (r .W64 .X3)⟩) s q
     next jmp).All P =
     (next { s with regs := s.regs.setRegOrZr (r .W64 .X1) (s.regs.getRegOrZr (r .W64 .X2) -
       s.regs.getRegOrZr (r .W64 .X3) - BitVec.ofNat 64 (!s.status.c).toNat) }).All P :=
@@ -467,7 +469,7 @@ theorem shape_SBC
 
 /-- `mvnR .W32`: `orn w1, wzr, w2`. -/
 theorem shape_ORN_s
-    : (@Directive.interp L R (.instr ⟨.W32, .ORN_s (r .W32 .X1) (zr .W32) (sh .X2)⟩) s q
+    : (@Directive.interp L _ R (.instr ⟨.W32, .ORN_s (r .W32 .X1) (zr .W32) (sh .X2)⟩) s q
     next jmp).All P =
     (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
       (s.regs.getRegOrZr (zr .W32) ||| ~~~((sh .X2).interp s.regs q))) }).All P :=
@@ -475,7 +477,7 @@ theorem shape_ORN_s
 
 /-- `.xor`: `eor w1, w2, w3`. -/
 theorem shape_EOR_s
-    : (@Directive.interp L R (.instr ⟨.W32, .EOR_s (r .W32 .X1) (r .W32 .X2) (sh .X3)⟩) s q
+    : (@Directive.interp L _ R (.instr ⟨.W32, .EOR_s (r .W32 .X1) (r .W32 .X2) (sh .X3)⟩) s q
     next jmp).All P =
     (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
       (s.regs.getRegOrZr (r .W32 .X2) ^^^ (sh .X3).interp s.regs q)) }).All P :=
@@ -483,19 +485,19 @@ theorem shape_EOR_s
 
 /-- `csetEq`: `csinc w1, wzr, wzr, ne`. -/
 theorem shape_CSINC
-    : (@Directive.interp L R (.instr ⟨.W32, .CSINC (r .W32 .X1) (zr .W32) (zr .W32) .NE⟩) s
+    : (@Directive.interp L _ R (.instr ⟨.W32, .CSINC (r .W32 .X1) (zr .W32) (zr .W32) .NE⟩) s
     q next jmp).All P =
     (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1) (if CondCode.NE.interp s.status then
       s.regs.getRegOrZr (zr .W32) else s.regs.getRegOrZr (zr .W32) + 1#32)) }).All P :=
   Interp.csinc _ _ _ _
 
 /-- The fence `dmb ishld`. -/
-theorem shape_DMB : (@Directive.interp L R (.instr ⟨.W64, .DMB .ISHLD⟩) s q next jmp).All P =
+theorem shape_DMB : (@Directive.interp L _ R (.instr ⟨.W64, .DMB .ISHLD⟩) s q next jmp).All P =
     (next s).All P :=
   Interp.dmb _
 
 /-- `clrex`. -/
-theorem shape_CLREX : (@Directive.interp L R (.instr ⟨.W64, .CLREX⟩) s q next jmp).All P =
+theorem shape_CLREX : (@Directive.interp L _ R (.instr ⟨.W64, .CLREX⟩) s q next jmp).All P =
     (next { s with excl := .openAccess }).All P :=
   Interp.clrex
 
@@ -508,7 +510,7 @@ abbrev at0 (a : XReg) : AddrExpr :=
 /-- `ldxW .b2 false`: `ldxrh w1, [x0]`. -/
 theorem shape_LDXRH (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 2)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDXRH (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDXRH (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, 2, false, true⟩
         regs := s.regs.setRegOrZr (r .W32 .X1)
@@ -518,7 +520,7 @@ theorem shape_LDXRH (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : A
 /-- `ldxW .b1 true`: `ldaxrb w1, [x0]`. -/
 theorem shape_LDAXRB (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 1)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDAXRB (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDAXRB (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, 1, false, true⟩
         regs := s.regs.setRegOrZr (r .W32 .X1)
@@ -528,7 +530,7 @@ theorem shape_LDAXRB (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : 
 /-- `ldxW .b4 true`: `ldaxr w1, [x0]`. -/
 theorem shape_LDAXR (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 4)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 4) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDAXR (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDAXR (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, 4, false, true⟩
         regs := s.regs.setRegOrZr (r .W32 .X1) (BitVec.ofInt 32 (Int.ofBytes bs)) }).All P :=
@@ -537,7 +539,7 @@ theorem shape_LDAXR (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : A
 /-- `ldxp false`: `ldxp x1, x2, [x0]`. -/
 theorem shape_LDXP (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 16)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 16) :
-    (@Directive.interp L R (.instr ⟨.W64, .LDXP (r .W64 .X1) (r .W64 .X2) (b .X0)⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W64, .LDXP (r .W64 .X1) (r .W64 .X2) (b .X0)⟩) s q next
         jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, 16, true, true⟩
@@ -564,7 +566,7 @@ abbrev fail (s : MachineData) : MachineData :=
 theorem shape_STXRB (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 1)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) (hkn : Known s A 1)
     (hres : Reserved (b .X0) 1 false s) :
-    (@Directive.interp L R (.instr ⟨.W32, .STXRB (r .W32 .X3) (r .W32 .X1) (b .X0)⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W32, .STXRB (r .W32 .X3) (r .W32 .X1) (b .X0)⟩) s q next
         jmp).All P =
       ((next (pass s A 1 ((s.regs.getRegOrZr (r .W32 .X1)).take 8))).All P ∧
         (next (fail s)).All P) :=
@@ -574,7 +576,7 @@ theorem shape_STXRB (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : A
 theorem shape_STXRH (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 2)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) (hkn : Known s A 2)
     (hres : Reserved (b .X0) 2 false s) :
-    (@Directive.interp L R (.instr ⟨.W32, .STXRH (r .W32 .X3) (r .W32 .X1) (b .X0)⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W32, .STXRH (r .W32 .X3) (r .W32 .X1) (b .X0)⟩) s q next
         jmp).All P =
       ((next (pass s A 2 ((s.regs.getRegOrZr (r .W32 .X1)).take 16))).All P ∧
         (next (fail s)).All P) :=
@@ -584,7 +586,7 @@ theorem shape_STXRH (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : A
 theorem shape_STLXRH (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 2)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) (hkn : Known s A 2)
     (hres : Reserved (b .X0) 2 false s) :
-    (@Directive.interp L R (.instr ⟨.W32, .STLXRH (r .W32 .X3) (r .W32 .X1) (b .X0)⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W32, .STLXRH (r .W32 .X3) (r .W32 .X1) (b .X0)⟩) s q next
         jmp).All P =
       ((next (pass s A 2 ((s.regs.getRegOrZr (r .W32 .X1)).take 16))).All P ∧
         (next (fail s)).All P) :=
@@ -594,7 +596,7 @@ theorem shape_STLXRH (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : 
 theorem shape_STLXR (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 8)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 8) (hkn : Known s A 8)
     (hres : Reserved (b .X0) 8 false s) :
-    (@Directive.interp L R (.instr ⟨.W64, .STLXR (r .W32 .X3) (r .W64 .X1) (b .X0)⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W64, .STLXR (r .W32 .X3) (r .W64 .X1) (b .X0)⟩) s q next
         jmp).All P =
       ((next (pass s A 8 (s.regs.getRegOrZr (r .W64 .X1)))).All P ∧ (next (fail s)).All P) :=
   Interp.stlxr _ _ hA nofun htag hal hm hl hkn hres rfl rfl
@@ -603,7 +605,7 @@ theorem shape_STLXR (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : A
 theorem shape_STLXP (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 16)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 16) (hkn : Known s A 16)
     (hres : Reserved (b .X0) 16 true s) :
-    (@Directive.interp L R
+    (@Directive.interp L _ R
         (.instr ⟨.W64, .STLXP (r .W32 .X3) (r .W64 .X4) (r .W64 .X5) (b .X0)⟩) s q next jmp).All P =
       ((next (pass s A 16
           (s.regs.getRegOrZr (r .W64 .X5) ++ s.regs.getRegOrZr (r .W64 .X4)))).All P ∧
@@ -613,7 +615,7 @@ theorem shape_STLXP (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : A
 /-- `casW .b1`: `casb w1, w2, [x0]`. -/
 theorem shape_CASB (o : AtomicOrder) (hA : (b .X0).eval s = A) (hal : Aligned A 1)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .CASB o (r .W32 .X1) (r .W32 .X2) (b .X0)⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W32, .CASB o (r .W32 .X1) (r .W32 .X2) (b .X0)⟩) s q next
         jmp).All P =
       if BitVec.ofInt 8 (Int.ofBytes bs) = (s.regs.getRegOrZr (r .W32 .X1)).take 8 then
         (next { s with
@@ -628,7 +630,7 @@ theorem shape_CASB (o : AtomicOrder) (hA : (b .X0).eval s = A) (hal : Aligned A 
 /-- `lseW .b2`: `ldaddh w2, w1, [x0]` (any operation). -/
 theorem shape_ATOMICH (op : AtomicOp) (o : AtomicOrder) (hA : (b .X0).eval s = A)
     (hal : Aligned A 2) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .ATOMICH op o (r .W32 .X2) (r .W32 .X1) (b .X0)⟩) s q
+    (@Directive.interp L _ R (.instr ⟨.W32, .ATOMICH op o (r .W32 .X2) (r .W32 .X1) (b .X0)⟩) s q
         next jmp).All P =
       (next { s with
         dmem := Mem.storeInt s.dmem A 2 (op.apply (BitVec.ofInt 16 (Int.ofBytes bs))
@@ -640,7 +642,7 @@ theorem shape_ATOMICH (op : AtomicOp) (o : AtomicOrder) (hA : (b .X0).eval s = A
 /-- `ldarW .b4`: `ldar w1, [x0]`. -/
 theorem shape_LDAR (hA : (b .X0).eval s = A) (hal : Aligned A 4)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 4) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDAR (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDAR (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
         (BitVec.ofInt 32 (Int.ofBytes bs))) }).All P :=
   Interp.ldar _ hA nofun hal hm hl
@@ -648,7 +650,7 @@ theorem shape_LDAR (hA : (b .X0).eval s = A) (hal : Aligned A 4)
 /-- `ldarW .b1`: `ldarb w1, [x0]`. -/
 theorem shape_LDARB (hA : (b .X0).eval s = A) (hal : Aligned A 1)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDARB (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDARB (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
         ((BitVec.ofInt 8 (Int.ofBytes bs)).zeroExtend 32)) }).All P :=
   Interp.ldarb _ hA nofun hal hm hl
@@ -656,7 +658,7 @@ theorem shape_LDARB (hA : (b .X0).eval s = A) (hal : Aligned A 1)
 /-- `ldaprW .b8`: `ldapr x1, [x0]`. -/
 theorem shape_LDAPR (hA : (b .X0).eval s = A) (hal : Aligned A 8)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 8) :
-    (@Directive.interp L R (.instr ⟨.W64, .LDAPR (r .W64 .X1) (b .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W64, .LDAPR (r .W64 .X1) (b .X0)⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr (r .W64 .X1)
         (BitVec.ofInt 64 (Int.ofBytes bs))) }).All P :=
   Interp.ldapr _ hA nofun hal hm hl
@@ -664,7 +666,7 @@ theorem shape_LDAPR (hA : (b .X0).eval s = A) (hal : Aligned A 8)
 /-- `ldaprW .b2`: `ldaprh w1, [x0]`. -/
 theorem shape_LDAPRH (hA : (b .X0).eval s = A) (hal : Aligned A 2)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDAPRH (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDAPRH (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
         ((BitVec.ofInt 16 (Int.ofBytes bs)).zeroExtend 32)) }).All P :=
   Interp.ldaprh _ hA nofun hal hm hl
@@ -672,7 +674,7 @@ theorem shape_LDAPRH (hA : (b .X0).eval s = A) (hal : Aligned A 2)
 /-- `stlrW .b1`: `stlrb w1, [x0]`. -/
 theorem shape_STLRB (hA : (b .X0).eval s = A) (hal : Aligned A 1)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .STLRB (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .STLRB (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
       (next { s with dmem := (Mem.storeInt s.dmem A 1
         ((s.regs.getRegOrZr (r .W32 .X1)).take 8).toInt) }).All P :=
   Interp.stlrb _ hA nofun hal hm hl
@@ -680,7 +682,7 @@ theorem shape_STLRB (hA : (b .X0).eval s = A) (hal : Aligned A 1)
 /-- `stlrW .b2`: `stlrh w1, [x0]`. -/
 theorem shape_STLRH (hA : (b .X0).eval s = A) (hal : Aligned A 2)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .STLRH (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .STLRH (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
       (next { s with dmem := (Mem.storeInt s.dmem A 2
         ((s.regs.getRegOrZr (r .W32 .X1)).take 16).toInt) }).All P :=
   Interp.stlrh _ hA nofun hal hm hl
@@ -688,7 +690,7 @@ theorem shape_STLRH (hA : (b .X0).eval s = A) (hal : Aligned A 2)
 /-- `ldrW .b4`: `ldr w1, [x0]`. -/
 theorem shape_LDR (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs (.reg .X0) 0 none)) ⋆ Rest)
     (hl : bs.length = 4) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDR (r .W32 .X1) (.addr (at0 .X0))⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDR (r .W32 .X1) (.addr (at0 .X0))⟩) s q next
         jmp).All P =
       (next { s with regs := ((immWb s.regs (.reg .X0) 0 none).setRegOrZr (r .W32 .X1)
         (BitVec.ofInt 32 (Int.ofBytes bs))) }).All P :=
@@ -697,7 +699,7 @@ theorem shape_LDR (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs (.reg .X0) 0 none)
 /-- `ldrW .b1`: `ldrb w1, [x0]`. -/
 theorem shape_LDRB (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs (.reg .X0) 0 none)) ⋆ Rest)
     (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDRB (r .W32 .X1) (at0 .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDRB (r .W32 .X1) (at0 .X0)⟩) s q next jmp).All P =
       (next { s with regs := ((immWb s.regs (.reg .X0) 0 none).setRegOrZr (r .W32 .X1)
         ((BitVec.ofInt 8 (Int.ofBytes bs)).setWidth 32)) }).All P :=
   Interp.ldrb _ _ nofun hm hl
@@ -705,7 +707,7 @@ theorem shape_LDRB (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs (.reg .X0) 0 none
 /-- `ldrW .b2`: `ldrh w1, [x0]`. -/
 theorem shape_LDRH (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs (.reg .X0) 0 none)) ⋆ Rest)
     (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDRH (r .W32 .X1) (at0 .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDRH (r .W32 .X1) (at0 .X0)⟩) s q next jmp).All P =
       (next { s with regs := ((immWb s.regs (.reg .X0) 0 none).setRegOrZr (r .W32 .X1)
         ((BitVec.ofInt 16 (Int.ofBytes bs)).setWidth 32)) }).All P :=
   Interp.ldrh _ _ nofun hm hl
@@ -713,7 +715,7 @@ theorem shape_LDRH (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs (.reg .X0) 0 none
 /-- `strW .b8`: `str x1, [x0]`. -/
 theorem shape_STR (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs (.reg .X0) 0 none)) ⋆ Rest)
     (hl : bs.length = 8) :
-    (@Directive.interp L R (.instr ⟨.W64, .STR (r .W64 .X1) (at0 .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W64, .STR (r .W64 .X1) (at0 .X0)⟩) s q next jmp).All P =
       (next { s with
         regs := immWb s.regs (.reg .X0) 0 none
         dmem := Mem.storeInt s.dmem (immAddr s.regs (.reg .X0) 0 none) 8
@@ -723,7 +725,7 @@ theorem shape_STR (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs (.reg .X0) 0 none)
 /-- `strW .b1`: `strb w1, [x0]`. -/
 theorem shape_STRB (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs (.reg .X0) 0 none)) ⋆ Rest)
     (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .STRB (r .W32 .X1) (at0 .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .STRB (r .W32 .X1) (at0 .X0)⟩) s q next jmp).All P =
       (next { s with
         regs := immWb s.regs (.reg .X0) 0 none
         dmem := Mem.storeInt s.dmem (immAddr s.regs (.reg .X0) 0 none) 1
@@ -733,7 +735,7 @@ theorem shape_STRB (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs (.reg .X0) 0 none
 /-- `strW .b2`: `strh w1, [x0]`. -/
 theorem shape_STRH (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs (.reg .X0) 0 none)) ⋆ Rest)
     (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .STRH (r .W32 .X1) (at0 .X0)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .STRH (r .W32 .X1) (at0 .X0)⟩) s q next jmp).All P =
       (next { s with
         regs := immWb s.regs (.reg .X0) 0 none
         dmem := Mem.storeInt s.dmem (immAddr s.regs (.reg .X0) 0 none) 2
@@ -745,7 +747,7 @@ theorem shape_LDP {bs₂ : List UInt8}
     (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs (.reg .X0) 0 none)) ⋆
       Eq (bs₂.At (immAddr s.regs (.reg .X0) 0 none + BitVec.ofNat 64 8)) ⋆ Rest)
     (hl : bs.length = 8) (hl₂ : bs₂.length = 8) :
-    (@Directive.interp L R (.instr ⟨.W64, .LDP (r .W64 .X2) (r .W64 .X3) (at0 .X0)⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W64, .LDP (r .W64 .X2) (r .W64 .X3) (at0 .X0)⟩) s q next
         jmp).All P =
       (next { s with regs := (((immWb s.regs (.reg .X0) 0 none).setRegOrZr (r .W64 .X2)
         (BitVec.ofInt 64 (Int.ofBytes bs))).setRegOrZr (r .W64 .X3)
@@ -757,7 +759,7 @@ theorem shape_STP {bs₂ : List UInt8}
     (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs (.reg .X0) 0 none)) ⋆
       Eq (bs₂.At (immAddr s.regs (.reg .X0) 0 none + BitVec.ofNat 64 8)) ⋆ Rest)
     (hl : bs.length = 8) (hl₂ : bs₂.length = 8) :
-    (@Directive.interp L R (.instr ⟨.W64, .STP (r .W64 .X2) (r .W64 .X3) (at0 .X0)⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W64, .STP (r .W64 .X2) (r .W64 .X3) (at0 .X0)⟩) s q next
         jmp).All P =
       (next { s with
         regs := immWb s.regs (.reg .X0) 0 none
@@ -768,21 +770,21 @@ theorem shape_STP {bs₂ : List UInt8}
   Interp.stp _ _ _ nofun hm hl hl₂
 
 /-- `opIns .add`: `add w1, w2, w3`. -/
-theorem shape_ADD_s : (@Directive.interp L R
+theorem shape_ADD_s : (@Directive.interp L _ R
     (.instr ⟨.W32, .ADD_s (r .W32 .X1) (r .W32 .X2) (sh .X3)⟩) s q next jmp).All P =
     (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
       (s.regs.getRegOrZr (r .W32 .X2) + (sh .X3).interp s.regs q)) }).All P :=
   Interp.add_reg _ _ _
 
 /-- `negR`: `sub w1, wzr, w2`. -/
-theorem shape_SUB_s : (@Directive.interp L R
+theorem shape_SUB_s : (@Directive.interp L _ R
     (.instr ⟨.W32, .SUB_s (r .W32 .X1) (zr .W32) (sh .X2)⟩) s q next jmp).All P =
     (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
       (s.regs.getRegOrZr (zr .W32) - (sh .X2).interp s.regs q)) }).All P :=
   Interp.sub_reg _ _ _
 
 /-- `op16 .sub`'s `subs x1, x2, x3`, which writes its destination. -/
-theorem shape_SUBS_s_dst : (@Directive.interp L R
+theorem shape_SUBS_s_dst : (@Directive.interp L _ R
     (.instr ⟨.W64, .SUBS_s (r .W64 .X1) (r .W64 .X2) (sh .X3)⟩) s q next jmp).All P =
     (next { s with
       regs := s.regs.setRegOrZr (r .W64 .X1)
@@ -792,28 +794,28 @@ theorem shape_SUBS_s_dst : (@Directive.interp L R
   Interp.subs_reg _ _ _
 
 /-- `opIns .and`: `and w1, w2, w3`. -/
-theorem shape_AND_s : (@Directive.interp L R
+theorem shape_AND_s : (@Directive.interp L _ R
     (.instr ⟨.W32, .AND_s (r .W32 .X1) (r .W32 .X2) (sh .X3)⟩) s q next jmp).All P =
     (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
       (s.regs.getRegOrZr (r .W32 .X2) &&& (sh .X3).interp s.regs q)) }).All P :=
   Interp.and_reg _ _ _
 
 /-- `movR`: `orr w1, wzr, w2`. -/
-theorem shape_ORR_s : (@Directive.interp L R
+theorem shape_ORR_s : (@Directive.interp L _ R
     (.instr ⟨.W32, .ORR_s (r .W32 .X1) (zr .W32) (sh .X2)⟩) s q next jmp).All P =
     (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
       (s.regs.getRegOrZr (zr .W32) ||| (sh .X2).interp s.regs q)) }).All P :=
   Interp.orr_reg _ _ _
 
 /-- The 16-byte compare-exchange's `csel x1, x2, x3, eq`. -/
-theorem shape_CSEL : (@Directive.interp L R
+theorem shape_CSEL : (@Directive.interp L _ R
     (.instr ⟨.W64, .CSEL (r .W64 .X1) (r .W64 .X2) (r .W64 .X3) .EQ⟩) s q next jmp).All P =
     (next { s with regs := (s.regs.setRegOrZr (r .W64 .X1) (if CondCode.EQ.interp s.status then
       s.regs.getRegOrZr (r .W64 .X2) else s.regs.getRegOrZr (r .W64 .X3))) }).All P :=
   Interp.csel _ _ _ _
 
 /-- `movImm`: `mov w1, #1` (`movz`). -/
-theorem shape_MOVZ : (@Directive.interp L R
+theorem shape_MOVZ : (@Directive.interp L _ R
     (.instr ⟨.W32, .MOVZ (r .W32 .X1) (.int64 (.ofNat 1)) .LSL0⟩) s q next jmp).All P =
     (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
       ((BitVec.ofInt 32 (Int64.ofNat 1).toInt &&& 0xFFFF#32) <<<
@@ -821,13 +823,13 @@ theorem shape_MOVZ : (@Directive.interp L R
   Interp.movz _ _ _
 
 /-- `bAlways`: `b done`. -/
-theorem shape_B : (@Directive.interp L R (.instr ⟨.W64, .B (.label "done")⟩) s q next jmp).All P =
+theorem shape_B : (@Directive.interp L _ R (.instr ⟨.W64, .B (.label "done")⟩) s q next jmp).All P =
     (jmp (@ConstExpr.evalBranchTarget L R (.label "done") q) s).All P :=
   Interp.b _
 
 /-- `bcond`: `b.ne fail`. -/
 theorem shape_B_cond :
-    (@Directive.interp L R (.instr ⟨.W64, .B_cond .NE (.label "fail")⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W64, .B_cond .NE (.label "fail")⟩) s q next jmp).All P =
       if CondCode.NE.interp s.status then
         (jmp (@ConstExpr.evalBranchTarget L R (.label "fail") q) s).All P
       else (next s).All P :=
@@ -835,7 +837,7 @@ theorem shape_B_cond :
 
 /-- `cbnzW`: `cbnz w3, retry`. -/
 theorem shape_CBNZ :
-    (@Directive.interp L R (.instr ⟨.W32, .CBNZ (r .W32 .X3) (.label "retry")⟩) s q next
+    (@Directive.interp L _ R (.instr ⟨.W32, .CBNZ (r .W32 .X3) (.label "retry")⟩) s q next
         jmp).All P =
       if s.regs.getRegOrZr (r .W32 .X3) ≠ 0 then
         (jmp (@ConstExpr.evalBranchTarget L R (.label "retry") q) s).All P

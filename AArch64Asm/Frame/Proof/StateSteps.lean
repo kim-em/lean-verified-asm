@@ -44,19 +44,19 @@ open VerifiedAsm
 namespace AArch64Asm.Frame
 
 /-- **The step at index `k` of `p` from `s` goes exactly to `s'`**, at the next directive. -/
-abbrev StepTo (R : SymbolResolver) (p : Kraken.AArch64.Program) [Layout p] (k : Nat)
+abbrev StepTo [PACFunction] (R : SymbolResolver) (p : Kraken.AArch64.Program) [Layout p] (k : Nat)
     (s s' : MachineData) : Prop :=
-  step1 (Executable.withResolver p.toExecutable R) ⟨s, p.toExecutable.addrOf k⟩
+  @step1 _ R p.toExecutable ⟨s, p.toExecutable.addrOf k⟩
     (· = ⟨s', p.toExecutable.addrOf (k + 1)⟩)
 
 /-- **The step at index `k` of `p` from `s` goes exactly to `s'` at index `k'`**: the next
 directive's (`StepTo`), or a taken branch's target. -/
-abbrev StepToAt (R : SymbolResolver) (p : Kraken.AArch64.Program) [Layout p] (k k' : Nat)
-    (s s' : MachineData) : Prop :=
-  step1 (Executable.withResolver p.toExecutable R) ⟨s, p.toExecutable.addrOf k⟩
+abbrev StepToAt [PACFunction] (R : SymbolResolver) (p : Kraken.AArch64.Program) [Layout p]
+    (k k' : Nat) (s s' : MachineData) : Prop :=
+  @step1 _ R p.toExecutable ⟨s, p.toExecutable.addrOf k⟩
     (· = ⟨s', p.toExecutable.addrOf k'⟩)
 
-theorem StepToAt.congr {R : SymbolResolver} {p : Kraken.AArch64.Program} [Layout p]
+theorem StepToAt.congr [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [Layout p]
     {k k' k'' : Nat} {s s' : MachineData} (h : StepToAt R p k k' s s')
     (he : p.toExecutable.addrOf k' = p.toExecutable.addrOf k'') : StepToAt R p k k'' s s' := by
   unfold StepToAt at h ⊢
@@ -64,15 +64,15 @@ theorem StepToAt.congr {R : SymbolResolver} {p : Kraken.AArch64.Program} [Layout
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
-  {s : MachineData} {Rest : Mem 64 → Prop}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat} {s : MachineData} {Rest : Mem 64 → Prop}
 
 /-- **A determined step at an instruction**: the instruction at `k` taking `s` to `s'` (for every
 continuation, `Interp.*`) steps exactly there. -/
 theorem step_at {i : Instr} (hk : p[k]? = some (.instr i)) {s' : MachineData}
     (hd : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
       (P : MachineState → Prop),
-      (@Directive.interp p.toExecutable.labels R (.instr i) s (Step.range p k) next jmp).All P =
+      (@Directive.interp p.toExecutable.labels _ R (.instr i) s (Step.range p k) next jmp).All P =
         (next s').All P) :
     StepTo R p k s s' := by
   show step1 _ _ _
@@ -281,6 +281,8 @@ theorem pop_step {n : Nat} {v29 v30 : UInt64} (hc : CodeAt p k (popProg n)) (ha 
   have h := ldp_sp_step (R := R) (CodeAt.head hc) ha (by simpa using hm)
   simpa using h
 
+end
+
 /-! ## `movInto`, with its values -/
 
 theorem mod_two_pow_add (n s : Nat) :
@@ -369,6 +371,11 @@ theorem ofInt_ofNat_halfword (v : Nat) :
     BitVec.ofInt 64 (Int64.ofNat v).toInt = BitVec.ofNat 64 v := by
   rw [ofInt_int64_toInt, Int64.toBitVec_ofNat']
 
+section
+
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat} {s : MachineData} {Rest : Mem 64 → Prop}
+
 /-- **The `j`-th instruction of `movInto r n`**, after the first `j` left their value in `r`:
 `r` then holds the first `j + 1`'s (`Adjust.movValue` of a prefix of `Adjust.movParts n`, which
 for the whole is `n`). -/
@@ -422,13 +429,13 @@ end
 /-- **`n` determined steps of straight-line code at index `i` of `W`, through `P`**: from a
 state in `P k` at index `i + k`, for `k < n`, the instruction steps exactly to a state in
 `P (k + 1)` at the next index. -/
-def Steps (R : SymbolResolver) (W : Code) [Layout W] (i n : Nat)
+def Steps [PACFunction] (R : SymbolResolver) (W : Code) [Layout W] (i n : Nat)
     (P : Nat → MachineData → Prop) : Prop :=
   ∀ k < n, ∀ s, P k s → ∃ s', StepTo R W (i + k) s s' ∧ P (k + 1) s'
 
 section
 
-variable {R : SymbolResolver} {W : Code} [WellFormedLayout W] {i : Nat}
+variable [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W] {i : Nat}
 
 theorem Steps.congr {n : Nat} {P Q : Nat → MachineData → Prop} (hPQ : ∀ k ≤ n, P k = Q k)
     (h : Steps R W i n P) : Steps R W i n Q := fun k hk s hs => by
@@ -451,7 +458,7 @@ theorem Steps.append {n₁ n₂ : Nat} {P : Nat → MachineData → Prop} (h₁ 
 transitions, is at the index of its length, in `P` of it. -/
 theorem Steps.reach_le {n : Nat} {P : Nat → MachineData → Prop} (h : Steps R W i n P)
     {x : MachineData} (h0 : P 0 x) {S : MachineState → Prop} :
-    ∀ {tr u}, VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable R) S
+    ∀ {tr u}, VerifiedAsm.Reach machine R W.toExecutable S
       ⟨x, W.toExecutable.addrOf i⟩ tr u → tr.length ≤ n →
       u.pc = W.toExecutable.addrOf (i + tr.length) ∧ P tr.length u.data := by
   intro tr u hr
@@ -475,7 +482,7 @@ the index of its length, in `P` of it. -/
 theorem Steps.reach {n : Nat} {P : Nat → MachineData → Prop} (h : Steps R W i n P)
     {x : MachineData} (h0 : P 0 x) {S : MachineState → Prop}
     (hS : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + n) → S st) :
-    ∀ {tr u}, VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable R) S
+    ∀ {tr u}, VerifiedAsm.Reach machine R W.toExecutable S
       ⟨x, W.toExecutable.addrOf i⟩ tr u →
       tr.length ≤ n ∧ u.pc = W.toExecutable.addrOf (i + tr.length) ∧ P tr.length u.data := by
   intro tr u hr
@@ -495,13 +502,13 @@ end
 
 /-- **A chain through a ghost**: `Steps` over the ops `os`, at each index `k` in `Inv` of the
 ghost after the first `k` ops from `g₀` (`ap` an op's effect). -/
-def GSteps {γ ω : Type} (R : SymbolResolver) (W : Code) [Layout W] (i : Nat)
+def GSteps [PACFunction] {γ ω : Type} (R : SymbolResolver) (W : Code) [Layout W] (i : Nat)
     (Inv : γ → MachineData → Prop) (ap : ω → γ → γ) (os : List ω) (g₀ : γ) : Prop :=
   Steps R W i os.length fun k => Inv ((os.take k).foldl (fun a o => ap o a) g₀)
 
 section
 
-variable {γ ω : Type} {R : SymbolResolver} {W : Code} [WellFormedLayout W] {i : Nat}
+variable [PACFunction] {γ ω : Type} {R : SymbolResolver} {W : Code} [WellFormedLayout W] {i : Nat}
   {Inv : γ → MachineData → Prop} {ap : ω → γ → γ}
 
 theorem GSteps.nil (g₀ : γ) : GSteps R W i Inv ap [] g₀ := fun _ hk => absurd hk (by simp)
@@ -554,7 +561,7 @@ case `pcs = range n`, `E = n` (`GSteps.toPGSteps`). -/
 /-- **A chain through a ghost along executed indices**: from a state in `Inv` of the ghost after
 the first `k` ops, at index `i + pcs[k]`, the op's instruction steps exactly to a state in `Inv`
 of the ghost after `k + 1`, at the next op's index (`i + E` after the last). -/
-def PGSteps {γ ω : Type} (R : SymbolResolver) (W : Code) [Layout W] (i : Nat)
+def PGSteps [PACFunction] {γ ω : Type} (R : SymbolResolver) (W : Code) [Layout W] (i : Nat)
     (Inv : γ → MachineData → Prop) (ap : ω → γ → γ) (os : List ω) (pcs : List Nat) (E : Nat)
     (g₀ : γ) : Prop :=
   pcs.length = os.length ∧ ∀ k < os.length, ∀ s,
@@ -585,7 +592,7 @@ theorem getD_map_add (l : List Nat) (n k E : Nat) :
 
 section
 
-variable {γ ω : Type} {R : SymbolResolver} {W : Code} [WellFormedLayout W] {i : Nat}
+variable [PACFunction] {γ ω : Type} {R : SymbolResolver} {W : Code} [WellFormedLayout W] {i : Nat}
   {Inv : γ → MachineData → Prop} {ap : ω → γ → γ}
 
 theorem PGSteps.nil (E : Nat) (g₀ : γ) : PGSteps R W i Inv ap [] [] E g₀ :=
@@ -691,7 +698,7 @@ theorem PGSteps.reach {os : List ω} {p : List Nat} {E : Nat} {g₀ : γ}
     (h : PGSteps R W i Inv ap os p E g₀) {x : MachineData} (h0 : Inv g₀ x)
     {S : MachineState → Prop}
     (hS : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + E) → S st) :
-    ∀ {tr u}, VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable R) S
+    ∀ {tr u}, VerifiedAsm.Reach machine R W.toExecutable S
       ⟨x, W.toExecutable.addrOf (i + p.getD 0 E)⟩ tr u →
       tr.length ≤ os.length ∧ u.pc = W.toExecutable.addrOf (i + p.getD tr.length E) ∧
         Inv ((os.take tr.length).foldl (fun a o => ap o a) g₀) u.data := by

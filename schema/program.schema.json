@@ -8060,6 +8060,7 @@
             "restore",
             "rememberState",
             "restoreState",
+            "negateRaState",
             "adjustCfaOffset",
             "relOffset"
           ]
@@ -8293,6 +8294,29 @@
             "properties": {
               "op": {
                 "const": "restoreState"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "negateRaState"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "negateRaState"
               }
             },
             "required": [
@@ -9153,7 +9177,7 @@
       ]
     },
     "a64Const": {
-      "description": "A constant expression (Kraken's AArch64 ConstExpr). An integer, {\"label\": l}, {\"sym\": l, \"modifier\": m}, \"before_current_instruction\" or \"after_current_instruction\", or [operator, operands...].",
+      "description": "A constant expression (Kraken's AArch64 ConstExpr), with the relocation operators got_entry (:got:, :gottprel:, :tlsdesc:), got_entry_lo12 (:got_lo12:, ...), tprel_hi12 and tprel_lo12_nc (:tprel_hi12:, :tprel_lo12_nc:; addend 0 if absent). An integer, {\"label\": l}, {\"got_entry\": l, \"entry\": e}, {\"got_entry_lo12\": l, \"entry\": e}, {\"tprel_hi12\": l, optionally \"addend\": a}, {\"tprel_lo12_nc\": l, optionally \"addend\": a}, \"before_current_instruction\" or \"after_current_instruction\", or [operator, operands...].",
       "type": [
         "integer",
         "string",
@@ -9167,16 +9191,29 @@
         "label": {
           "$ref": "#/$defs/name"
         },
-        "sym": {
+        "got_entry": {
           "$ref": "#/$defs/name"
         },
-        "modifier": {
+        "got_entry_lo12": {
+          "$ref": "#/$defs/name"
+        },
+        "tprel_hi12": {
+          "$ref": "#/$defs/name"
+        },
+        "tprel_lo12_nc": {
+          "$ref": "#/$defs/name"
+        },
+        "entry": {
           "enum": [
             "got",
             "gottprel",
-            "tlsdesc",
-            "tprel"
+            "tlsdesc"
           ]
+        },
+        "addend": {
+          "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807
         }
       },
       "additionalProperties": false,
@@ -9189,10 +9226,66 @@
         "maxProperties": 1
       },
       "else": {
-        "required": [
-          "sym",
-          "modifier"
-        ]
+        "if": {
+          "required": [
+            "got_entry"
+          ]
+        },
+        "then": {
+          "required": [
+            "entry"
+          ],
+          "propertyNames": {
+            "enum": [
+              "got_entry",
+              "entry"
+            ]
+          }
+        },
+        "else": {
+          "if": {
+            "required": [
+              "got_entry_lo12"
+            ]
+          },
+          "then": {
+            "required": [
+              "entry"
+            ],
+            "propertyNames": {
+              "enum": [
+                "got_entry_lo12",
+                "entry"
+              ]
+            }
+          },
+          "else": {
+            "if": {
+              "required": [
+                "tprel_hi12"
+              ]
+            },
+            "then": {
+              "propertyNames": {
+                "enum": [
+                  "tprel_hi12",
+                  "addend"
+                ]
+              }
+            },
+            "else": {
+              "required": [
+                "tprel_lo12_nc"
+              ],
+              "propertyNames": {
+                "enum": [
+                  "tprel_lo12_nc",
+                  "addend"
+                ]
+              }
+            }
+          }
+        }
       },
       "prefixItems": [
         {
@@ -9200,8 +9293,7 @@
             "add",
             "sub",
             "pg_hi21",
-            "lo12",
-            "hi12"
+            "lo12"
           ]
         }
       ],
@@ -9238,8 +9330,7 @@
               {
                 "enum": [
                   "pg_hi21",
-                  "lo12",
-                  "hi12"
+                  "lo12"
                 ]
               }
             ]
@@ -9435,7 +9526,7 @@
       "additionalProperties": false
     },
     "a64AddrOrLit": {
-      "description": "An address, a PC-relative literal at a label, or a literal-pool value (Kraken's AddrOrLit).",
+      "description": "An address, a PC-relative literal at a label, a literal-pool value, or a GOT entry (ldr :got:s and the like; Kraken's AddrOrLit).",
       "oneOf": [
         {
           "$ref": "#/$defs/a64Addr"
@@ -9461,6 +9552,26 @@
           },
           "required": [
             "pool"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "got_entry": {
+              "$ref": "#/$defs/name"
+            },
+            "entry": {
+              "enum": [
+                "got",
+                "gottprel",
+                "tlsdesc"
+              ]
+            }
+          },
+          "required": [
+            "got_entry",
+            "entry"
           ],
           "additionalProperties": false
         }
@@ -9561,7 +9672,6 @@
             "B_cond",
             "BL",
             "BLR",
-            "BLR_tlsdesc",
             "BR",
             "RET",
             "RETA",
@@ -12889,37 +12999,6 @@
           "if": {
             "properties": {
               "op": {
-                "const": "BLR_tlsdesc"
-              }
-            },
-            "required": [
-              "op"
-            ]
-          },
-          "then": {
-            "properties": {
-              "op": {
-                "const": "BLR_tlsdesc"
-              },
-              "sym": {
-                "$ref": "#/$defs/name"
-              },
-              "target": {
-                "$ref": "#/$defs/a64Reg64Zr"
-              }
-            },
-            "required": [
-              "op",
-              "sym",
-              "target"
-            ],
-            "additionalProperties": false
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "op": {
                 "const": "BR"
               }
             },
@@ -13243,6 +13322,7 @@
               },
               "targets": {
                 "enum": [
+                  null,
                   "c",
                   "j",
                   "jc"
@@ -13250,8 +13330,7 @@
               }
             },
             "required": [
-              "op",
-              "targets"
+              "op"
             ],
             "additionalProperties": false
           }
@@ -13366,7 +13445,9 @@
                 "const": "BRK"
               },
               "imm": {
-                "$ref": "#/$defs/nat"
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
               }
             },
             "required": [
@@ -13393,7 +13474,9 @@
                 "const": "UDF"
               },
               "imm": {
-                "$ref": "#/$defs/nat"
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
               }
             },
             "required": [
@@ -14694,7 +14777,7 @@
       ]
     },
     "a64Item": {
-      "description": "A section item of an AArch64 program: as an x86-64 one (item), with AArch64 instructions and constants.",
+      "description": "A section item of an AArch64 program: as an x86-64 one (item), with AArch64 instructions and constants, and TLS-descriptor call markers.",
       "oneOf": [
         {
           "type": "object",
@@ -14999,6 +15082,19 @@
           },
           "required": [
             "cstring"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tlsdesccall": {
+              "description": "A TLS-descriptor call marker (.tlsdesccall), immediately before the blr of a descriptor sequence: it takes no space, and the assembler writes R_AARCH64_TLSDESC_CALL against the symbol at the next instruction.",
+              "$ref": "#/$defs/name"
+            }
+          },
+          "required": [
+            "tlsdesccall"
           ],
           "additionalProperties": false
         }

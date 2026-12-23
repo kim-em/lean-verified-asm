@@ -9,8 +9,8 @@
     {"name": ".text", "items": [
       {"comment": "g's address from its GOT slot"},
       {"label": "lib_got"},
-      {"instr": {"op": "ADRP", "dst": "x0", "target": ["pg_hi21", {"sym": "g", "modifier": "got"}]}},
-      {"instr": {"op": "LDR", "size": 64, "dst": "x0", "src": {"base": "x0", "imm": ["lo12", {"sym": "g", "modifier": "got"}]}}},
+      {"instr": {"op": "ADRP", "dst": "x0", "target": {"got_entry": "g", "entry": "got"}}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x0", "src": {"base": "x0", "imm": {"got_entry_lo12": "g", "entry": "got"}}}},
       {"instr": {"op": "RET", "target": "x30"}},
       {"label": ".Llib_got_end"},
       {"comment": "g's address from a writable 8-byte word (a symbolic dynamic relocation)"},
