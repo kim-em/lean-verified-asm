@@ -5023,19 +5023,34 @@ signing, tail calls, `ret xN` through a copy, key B); and on one example of each
 its reason. Step 21.10b proves that the check passes programs of code `Frame.functionWith` emits
 with `pacRet`, under any options, that meet `Pac.Gen.PacProgram` (`Pac.Gen.pacIssues_functionWith`,
 `AArch64Asm.Frame.Proof.PacSection`):
-* each code section is a run of such functions and size labels that are no callable entry (the
-  `.Lend` of `.size f, .Lend - f`);
+* each code section is a run of chunks (`Pac.Gen.PacChunk`): generated functions, and single
+  labels `l` with `Ctx.entry l = false` anywhere among them (before, between or after the
+  functions; a size label, the `.Lend` of `.size f, .Lend - f`, is one);
 * each function's body meets the body predicate `Pac.Gen.PacBody`, which `Frame.function` does
-  not enforce: no PAC instruction, no write of `x29` (a frameless function's body may not use it
-  either), `x30` written only by calls, stores missing the record's `x30` cell where the check
-  places them, every `adrp` completed by the next instruction and the check's operand forms, a
-  reached `br` only a declared bounds-checked table's dispatch, and no label the parts define a
-  callable entry (a symbol at it, an operand other than a jump's naming it, a branch target) or
-  a symbol without a callable binding;
-* each function's probe-loop label is no callable entry, and its canary checks' labels are no
-  callable entry and no symbol without a callable binding;
-* no code section is writable, labels are defined once, and the other sections' items, the
-  verified table slots aside, have the operand forms.
+  not enforce:
+  * at every state of the body's typing before it (`Pac.Gen.Reach`, the states the check's
+    solver may compute there), each instruction of a code or dispatch part meets
+    `Pac.Gen.PacBodyAt`: no signing or authentication (`paciasp`/`pacibsp`,
+    `autiasp`/`autibsp`, `retaa`/`retab`); no write of `x29` (reading it is free, but a
+    frameless body may not use it as scratch); `x30` written only by a call (`bl`, `blr`); and
+    every store the check places (from `sp` or `x29` at a depth it knows) misses the record's
+    `x30` cell and does not store `x30` while it is still signed (`Pac.Gen.StoreOkAt`);
+  * every `adrp` is completed by the next directive (`Pac.adrpPaired` in the function's
+    directives), and every instruction has the check's operand forms (`Pac.itemRefsOk`);
+  * a `br` of a dispatch part that the typing reaches ends a declared bounds-checked table's
+    dispatch (`Pac.dispatchCases` nonempty), and every case it recognizes is among the part's
+    declared targets;
+  * no label the parts define is a callable entry (`Ctx.entry`, from `Pac.entryLabels`: a
+    symbol defined at it that is global, weak or a function, not a local non-function one; an
+    operand of an instruction other than a direct jump, in any section; a data word, outside a
+    verified table slot; a target's branch target) or names a symbol without a callable binding
+    (`Ctx.uncallable`: declared undefined weak, or common);
+* each function's emitted frame labels are no callable entry: its probe loop's label if it has
+  a probe loop, and its canary checks' labels if it has a stack protector, which also name no
+  symbol without a callable binding;
+* no code section is writable, and labels are defined once;
+* the other sections' items, except at verified table slots (`Ctx.slot`), have the operand
+  forms.
 
 The proof types each section entry by segments (the head's from the frame's exact states, the
 body's by its least typing from the prologue's end) and feeds the typing to the fixpoint's facts

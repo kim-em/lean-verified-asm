@@ -13,12 +13,13 @@ Milestone 21, step 21.10b: **`pacIssues_functionWith`**, that `Pac.pacIssues` is
 program of functions `Frame.functionWith` emits with `pacRet` (`.adjacent` or `.combined`, under
 any options, `bti` included), whose bodies meet the body predicate (`GeneratedPac`, `PacBody`).
 The premises (`PacProgram`) are the program's: each code section a run of chunks
-(`PacChunk`), each a generated function whose probe-loop label is no callable entry and whose
-canary checks' labels are no callable entry and no symbol without a callable binding (`GenFn`),
-or a label that is no callable entry (a size label, `.Lend` of `.size f, .Lend - f`); no
-writable code section; labels defined once; and the other sections' items (the verified table
-slots aside) of the operand forms. The check is unchanged: its fixpoint (decision 30) is not
-replaced by the proof's typing, and `pacIssues_sound` gives `PacSpec` from the result.
+(`PacChunk`): generated functions whose emitted frame labels are no callable entry (the probe
+loop's, if any, and the canary checks', if any, which also name no symbol without a callable
+binding: `GenFn`), and single labels `l` with `Ctx.entry l = false` anywhere among them (a size
+label, `.Lend` of `.size f, .Lend - f`, is one); no writable code section; labels defined once;
+and the other sections' items, except at verified table slots, of the operand forms. The check
+is unchanged: its fixpoint (decision 30) is not replaced by the proof's typing, and
+`pacIssues_sound` gives `PacSpec` from the result.
 
 The proof:
 * **items** (`gen_items`): a function's items are directives and notes (`fnItems_dn`), so no
@@ -126,6 +127,12 @@ theorem mem_dirsOf {items : List Item} {d : Directive} (h : Item.kraken d ∈ it
     d ∈ dirsOf items := by
   simp only [dirsOf, codeDirs, List.toList_toArray, List.mem_filterMap]
   exact ⟨_, h, rfl⟩
+
+theorem of_mem_dirsOf {items : List Item} {d : Directive} (h : d ∈ dirsOf items) :
+    Item.kraken d ∈ items := by
+  simp only [dirsOf, codeDirs, List.toList_toArray, List.mem_filterMap] at h
+  obtain ⟨it, hit, he⟩ := h
+  cases it <;> simp_all
 
 /-! ## A function's directives -/
 
@@ -273,14 +280,16 @@ theorem secChain_nil (cx : Ctx) : SecChain cx [] [] :=
   ⟨rfl, trivial, fun _ h => h, by simp, by simp, by simp, fun _ => trivial,
     fun _ _ _ _ _ _ => trivial⟩
 
-/-- **A generated function** (`GeneratedPac`) whose frame labels are no callable entry: its probe
-loop's label, and its canary checks' labels (`ok`), which the checks branch to, also naming no
-symbol without a callable binding. -/
+/-- **A generated function** (`GeneratedPac`) whose frame labels it emits are no callable entry:
+its probe loop's label, if it has a probe loop, and its canary checks' labels (`ok`), if it has a
+stack protector, which the checks branch to, also naming no symbol without a callable
+binding. -/
 def GenFn (cx : Ctx) (items : List Item) : Prop :=
   ∃ cfg name parts opts, cfg.pacRet.isSome = true ∧
     functionWith cfg name parts opts = .ok items ∧ PacBody cfg name parts cx ∧
-    cx.entry (probeLabel name) = false ∧
-    ∀ n, cx.entry (okLabel name n) = false ∧ cx.uncallable (okLabel name n) = false
+    (Item.kraken (.label (probeLabel name)) ∈ items → cx.entry (probeLabel name) = false) ∧
+    ∀ n, Item.kraken (.label (okLabel name n)) ∈ items →
+      cx.entry (okLabel name n) = false ∧ cx.uncallable (okLabel name n) = false
 
 theorem GenFn.gen {cx : Ctx} {items : List Item} (h : GenFn cx items) : GeneratedPac cx items := by
   obtain ⟨cfg, name, parts, opts, hp, hf, hpac, -⟩ := h
@@ -335,8 +344,11 @@ theorem secChain_dead {cx : Ctx} {l : Kraken.Label} (hent : cx.entry l = false) 
       (hL _ List.mem_cons_self l (by simp [deadSeg]) σ).mp h), trivial⟩
 
 theorem secChain_fn {cfg : FrameConfig} {name : String} {parts : List FnPart} {cx : Ctx}
-    {gs : List GSeg} (h : FnChain cfg name parts cx gs) (hp : cx.entry (probeLabel name) = false)
-    (hok : ∀ n, cx.entry (okLabel name n) = false ∧ cx.uncallable (okLabel name n) = false) :
+    {gs : List GSeg} (h : FnChain cfg name parts cx gs)
+    (hp : Kraken.Directive.label (probeLabel name) ∈ fnDirs cfg name parts →
+      cx.entry (probeLabel name) = false)
+    (hok : ∀ n, Kraken.Directive.label (okLabel name n) ∈ fnDirs cfg name parts →
+      cx.entry (okLabel name n) = false ∧ cx.uncallable (okLabel name n) = false) :
     SecChain cx (fnDirs cfg name parts) gs :=
   ⟨h.dirs, h.link, h.out, h.pass, h.join, h.lf, h.seam, fun ds fo L hpl hc hL =>
     h.good ds fo L hpl hc hok hp hL⟩
@@ -384,7 +396,9 @@ theorem secChain_of {cx : Ctx} :
       obtain ⟨gs₁, h₁⟩ := fnChain_exists hpr' hv hok hpac
       refine ⟨gs₁ ++ gs₂, ?_⟩
       rw [dirsOf_functionWith hp hf]
-      exact secChain_append (secChain_fn h₁ hpr hokl) h₂
+      have hd := dirsOf_functionWith hp hf
+      exact secChain_append (secChain_fn h₁ (fun h => hpr (of_mem_dirsOf (hd ▸ h)))
+        (fun n h => hokl n (of_mem_dirsOf (hd ▸ h)))) h₂
     · exact ⟨deadSeg l :: gs₂, secChain_append (secChain_dead hent) h₂⟩
 
 /-! ## The program -/

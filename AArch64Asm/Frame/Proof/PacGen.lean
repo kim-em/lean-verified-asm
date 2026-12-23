@@ -21,8 +21,8 @@ chain of interfaced segments (`Gen.GSeg`, `Gen.chain_valid`), which `fnChain_exi
   body's typing (`rpiece`, `Reach`), typed by it, and each exit's epilogue and return.
 
 The body's pieces meet their obligations (`FnIn.bodyGood`) under `FnIn`, what they read of the
-section: the function placed where it is, its labels code labels, the canary checks' labels no
-callable entry, and the section's label typing the segments' at their labels. A user part's
+section: the function placed where it is, its labels code labels, the canary checks' labels it
+emits no callable entry, and the section's label typing the segments' at their labels. A user part's
 obligations are the body predicate's (`FnIn.userOk`); a dynamic-area part's and a canary check's
 are the frame's code (`FnIn.dynOk`, `FnIn.checkOk`). The whole function's chain adds the probe
 label's typing and that it is no callable entry (`FnChain.good`).
@@ -696,7 +696,8 @@ structure FnIn (cfg : FrameConfig) (name : String) (parts : List FnPart) (cx : C
   body : PacBody cfg name parts cx
   placed : Placed ds fo (fnDirs cfg name parts)
   code : ∀ l, Kraken.Directive.label l ∈ fnDirs cfg name parts → cx.code l = true
-  okLab : ∀ n, cx.entry (okLabel name n) = false ∧ cx.uncallable (okLabel name n) = false
+  okLab : ∀ n, Kraken.Directive.label (okLabel name n) ∈ fnDirs cfg name parts →
+    cx.entry (okLabel name n) = false ∧ cx.uncallable (okLabel name n) = false
   lab : ∀ g ∈ bodySegs cfg name parts cx pr, ∀ l, Kraken.Directive.label l ∈ g.seg.D →
     ∀ σ, L l σ ↔ g.lab l σ
 
@@ -861,7 +862,7 @@ theorem FnIn.checkOk (hc : FnIn cfg name parts cx pr ds fo L) {o n : Nat}
     obtain ⟨k, hk, hke⟩ := List.mem_iff_getElem.mp hok
     have h1 := (hpos k hk).1
     rw [hke] at h1
-    exact hc.inner (List.mem_of_getElem? h1) (hc.okLab n)
+    exact hc.inner (List.mem_of_getElem? h1) (hc.okLab n (List.mem_of_getElem? h1))
   exact hc.frameOk hpos (check_in hrec)
     (fun hcl => canarySeg_ok hrec (hc.place hpos) (fun _ _ _ h => reach_fnBody hc.ok hc.body h)
       hcl hI) hTn
@@ -1151,7 +1152,8 @@ structure ProOk (cfg : FrameConfig) (cx : Ctx) (lbl : Kraken.Label) (pro : List 
     Ok (g.lab l) b → Ok (g.lab l) (join a b)
   lf : ∀ g ∈ pro, LoopFree g.seg.D
   ends : ∀ g ∈ pro, endsLab g.seg.D = false
-  good : ∀ (ds : Array Directive) (L : Kraken.Label → St → Prop), cx.entry lbl = false →
+  good : ∀ (ds : Array Directive) (L : Kraken.Label → St → Prop),
+    (Kraken.Directive.label lbl ∈ gDirs pro → cx.entry lbl = false) →
     (∀ g ∈ pro, ∀ l, Kraken.Directive.label l ∈ g.seg.D → ∀ σ, L l σ ↔ g.lab l σ) →
     ∀ off, AllAt (fun off g => Placed ds off g.seg.D → SegGood cx ds L off g) off pro
 
@@ -1227,7 +1229,7 @@ theorem proOk_exists {cfg : FrameConfig} (hv : cfg.valid = true) (cx : Ctx) (lbl
       · exact he3
     · intro ds L hent hL off
       refine ⟨fun _ => strSeg_good h1 σs_inv (fun σ h => by subst h; rfl),
-        fun hpl Tn hTn => loopSeg_ok hpl hent
+        fun hpl Tn hTn => loopSeg_ok hpl (hent (by simp [strSeg, loopSeg, loopTail]))
           (fun σ => hL _ (List.mem_cons_of_mem _ List.mem_cons_self) lbl
             (by simp [loopSeg, loopTail]) σ)
           (by rw [hpre]; rfl) (hTn _ rfl),
@@ -1247,7 +1249,7 @@ theorem canaryStore_noLabel (cfg : FrameConfig) (l : Kraken.Label) :
 entry states, its labels' typings join-closed, loop-free with no seam after a label (whatever
 precedes it), and every segment's obligations met where it is placed, for a label typing that is
 the segments' at their labels, in a section where the function is placed with code labels and the
-probe loop's and canary checks' labels no callable entry. -/
+probe loop's and canary checks' labels it emits no callable entry. -/
 structure FnChain (cfg : FrameConfig) (name : String) (parts : List FnPart) (cx : Ctx)
     (gs : List GSeg) : Prop where
   dirs : gDirs gs = fnDirs cfg name parts
@@ -1261,8 +1263,10 @@ structure FnChain (cfg : FrameConfig) (name : String) (parts : List FnPart) (cx 
   good : ∀ (ds : Array Directive) (fo : Nat) (L : Kraken.Label → St → Prop),
     Placed ds fo (fnDirs cfg name parts) →
     (∀ l, Kraken.Directive.label l ∈ fnDirs cfg name parts → cx.code l = true) →
-    (∀ n, cx.entry (okLabel name n) = false ∧ cx.uncallable (okLabel name n) = false) →
-    cx.entry (probeLabel name) = false →
+    (∀ n, Kraken.Directive.label (okLabel name n) ∈ fnDirs cfg name parts →
+      cx.entry (okLabel name n) = false ∧ cx.uncallable (okLabel name n) = false) →
+    (Kraken.Directive.label (probeLabel name) ∈ fnDirs cfg name parts →
+      cx.entry (probeLabel name) = false) →
     (∀ g ∈ gs, ∀ l, Kraken.Directive.label l ∈ g.seg.D → ∀ σ, L l σ ↔ g.lab l σ) →
     AllAt (fun off g => Placed ds off g.seg.D → SegGood cx ds L off g) fo gs
 
@@ -1329,8 +1333,9 @@ theorem fnChain_exists {cfg : FrameConfig} {name : String} {parts : List FnPart}
     refine ⟨fun _ Tn hTn => labelSeg_ok (fun σ h => hTn σ
         ((hL _ List.mem_cons_self name (by simp [nameSeg]) σ).mp h)) (hTn _ rfl),
       fun _ Tn hTn => signSeg_ok (hTn _ rfl), (allAt_append _ _ _ _).mpr
-        ⟨hpro.good ds L hent (fun g hg => hL g (by simp [hg])) _, fun hpl' Tn hTn =>
-          canarySeg_good hv hpl' hTn, ?_⟩⟩
+        ⟨hpro.good ds L (fun h => hent (by
+          rw [hpro.dirs] at h; simp [fnDirs, headDirs, h])) (fun g hg => hL g (by simp [hg])) _,
+          fun hpl' Tn hTn => canarySeg_good hv hpl' hTn, ?_⟩⟩
     have hoff : fo + (nameSeg name).seg.D.length + (signSeg pr).seg.D.length +
         (gDirs pro).length + (canarySeg cfg).seg.D.length = fo + bodyStart cfg name := by
       simp only [nameSeg, signSeg, canarySeg, strSeg, hpro.dirs, bodyStart, headDirs, hp,

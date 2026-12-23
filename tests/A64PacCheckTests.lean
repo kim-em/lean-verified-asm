@@ -437,8 +437,8 @@ theorem genProg_pac : Pac.Gen.PacProgram {} genProg where
     refine ⟨[genItems, [lb ".Lend"]], by simp, ?_⟩
     simp only [List.mem_cons, List.mem_nil_iff, or_false]
     rintro items (rfl | rfl)
-    · refine .inl ⟨genCfg, "f", genParts, {}, rfl, gen_ok, ?_, gen_entry (.inl ?_), fun n =>
-        ⟨gen_entry (.inl ?_), gen_uncallable _⟩⟩
+    · refine .inl ⟨genCfg, "f", genParts, {}, rfl, gen_ok, ?_, fun _ => gen_entry (.inl ?_),
+        fun n _ => ⟨gen_entry (.inl ?_), gen_uncallable _⟩⟩
       · have key : ∀ A q B, genParts = A ++ q :: B → q = .earlyReturn := by
           intro A q B h
           rcases A with _ | ⟨a, A⟩
