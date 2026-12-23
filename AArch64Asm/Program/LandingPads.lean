@@ -74,24 +74,26 @@ def occupying (a : Array Placed) : Array Placed := a.filter (·.2.2 != 0)
 
 /-- Every label's first definition in `p`, at the final layout: its position, and the next item
 that occupies bytes after it in its assembled section (`Program.assembled`: a label at the end of
-one entry names the first item of the next entry of the same name), if its section is allocated
-code (`none` otherwise, or when nothing follows). -/
+one entry names the first item of the next entry of the same name), if the section entry that
+defines it is allocated code (`none` otherwise, or when nothing follows). The entries of one name
+have the same flags in a program `check` accepts (`inconsistentSectionFlags`). -/
 def Program.labelNext (p : Program) : Std.HashMap Kraken.Label (Layout.ItemPos × Option Item) :=
   let F := Layout.relaxFlags p
   let L := Layout.layoutWith p F
-  let code : Std.HashMap String Bool := p.sections.foldl (init := {}) fun m s =>
-    m.insert s.name.name (s.name.isCode && s.name.flags.alloc)
-  -- Labels in program order: the first definition wins.
+  -- Labels in program order, with whether their entry is allocated code: the first definition
+  -- wins.
   let labels := p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.filterMap fun (it, ii) =>
-    match it with | .kraken (.label l) => some (l, s.name.name, (si, ii)) | _ => none
+    match it with
+    | .kraken (.label l) => some (l, s.name.isCode && s.name.flags.alloc, (si, ii))
+    | _ => none
   -- For each section name, the next occupying item after each position.
   let nexts : Std.HashMap Layout.ItemPos (Option Item) :=
     (p.assembled L (Layout.relaxedAt F)).fold (init := {}) fun m _ arr =>
       (arr.foldr (init := ((none : Option Item), m)) fun (it, pos, n) (nx, m) =>
         (if n != 0 then some it else nx, m.insert pos nx)).2
-  labels.foldl (init := {}) fun m (l, sec, pos) =>
+  labels.foldl (init := {}) fun m (l, code, pos) =>
     if m.contains l then m else
-      m.insert l (pos, if code.getD sec false then (nexts.getD pos none) else none)
+      m.insert l (pos, if code then (nexts.getD pos none) else none)
 
 /-- The next item after a label (`Program.labelNext`) is `bti j` or `bti jc`. -/
 def nextIsBtiJ : Option AArch64Asm.Item → Bool

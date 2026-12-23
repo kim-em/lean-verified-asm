@@ -137,16 +137,22 @@ x86_64   X86Asm.Frame.Code
 aarch64  AArch64Asm.Frame.Function
 type (cfg : Frame.FrameConfig) (name : String) (parts : List Frame.FnPart) : Except String (List Item)
 
+# Same signature, each architecture's options (`FnOptions`): x86-64's `endbr64` and the stack
+# protector's failure call; AArch64's BTI entry pad (`bti c`, or the signing `paciasp`), its
+# stack protector being `FrameConfig`'s. On both, `Frame.function` is `functionWith` with the
+# default options.
 == Frame.functionWith
 x86_64   X86Asm.Frame.Code
-only x86_64: its options (`FnOptions`) are `endbr64` and the stack protector's failure call; AArch64 has neither BTI nor a stack protector before milestone 21
+aarch64  AArch64Asm.Frame.Function
 type (cfg : Frame.FrameConfig) (name : String) (parts : List Frame.FnPart) (opts : Frame.FnOptions) : Except String (List Item)
 
 == Frame.FnOptions
 x86_64   X86Asm.Frame.Code
-only x86_64: `Frame.functionWith`'s options (`endbr64`, the stack protector's failure call); AArch64's come with BTI and the stack protector in milestone 21
+aarch64  AArch64Asm.Frame.Function
+differs: `Frame.functionWith`'s options: x86-64's `endbr64` and the stack protector's failure call (code model, label); AArch64's BTI entry pad (`bti`), its stack protector being `FrameConfig.stackProtector` and its failure call inline
 type : Type
-ctor mk (endbr : Bool) (codeModel : VerifiedAsm.CodeModel) (failLabel : Option Kraken.Label) : Frame.FnOptions
+ctor@x86_64 mk (endbr : Bool) (codeModel : VerifiedAsm.CodeModel) (failLabel : Option Kraken.Label) : Frame.FnOptions
+ctor@aarch64 mk (bti : Bool) : Frame.FnOptions
 
 == Frame.FnPart.ok
 aarch64  AArch64Asm.Frame.Function
