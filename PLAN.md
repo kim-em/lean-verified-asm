@@ -865,7 +865,7 @@ the scratch registers it is given, plus the ones its specification names.
   - A4: return addresses are signable: untagged, and outside the PAC
     field;
   - A5: the guard gap below the stack is page-aligned and at least
-    1024 + 4096 bytes plus the frame header;
+    1024 + 4096 bytes, the first gap's bound;
   - A6, authentication failure: Kraken faults at `autiasp` (FEAT_FPAC) or
     `retaa` (FEAT_FPACCOMBINE), while other hardware faults at the
     branch through the corrupted value. The outcome is the same, but the
@@ -2240,13 +2240,13 @@ its plan; they are done.
       authentication and no `x29` write, writes `x30` only by a call,
       stores nothing into the record's `x30` cell, and keeps the check's
       operand forms. The label premises are assumed on the check's
-      context, not derived from the program's symbols and other sections.
-      These include that no label a body defines, and none of the frame's
-      reserved names (its probe-loop and canary-check labels), is a
-      callable entry. Deriving them would mean showing, from the
-      program's symbols, branch targets and other sections, that no
-      such label is an entry. Step 21.10b stated them as premises
-      instead, and that derivation is open.
+      context, not derived from the program. These include that no
+      label a body defines, and none of the frame's reserved names (its
+      probe-loop and canary-check labels), is a callable entry. Deriving
+      them needs facts about the program's symbols, its other sections
+      and its branch targets. Those facts belong to a whole-program link
+      model, which this milestone does not build, so step 21.10b states
+      them on the check's context instead.
     - **Protected frames have no trace-level contract yet** (deferred
       from step 21.6, the probe coverage). The
       protected function's contracts, `function_correct_sp` and
@@ -2295,7 +2295,12 @@ its plan; they are done.
     - x86-64's counterpart of the probe-coverage theorems;
     - the bridge from a checked program to its linked code, which the
       checked dispatch's run needs;
-    - deriving PAC completeness's label premises from the program;
+    - deriving PAC completeness's label premises from the program, with
+      the whole-program link model their facts need;
+    - x86-64: refuse writable executable sections (parity with
+      AArch64's `noWx`). AArch64's PAC check refuses them
+      (`Pac.wxIssues`, `PacSpec.noWx`, premise P0 of the PAC check), and
+      no x86-64 check does;
     - the frame states of dynamic frames, and with them the trace
       decomposition of `FunctionContractPD`;
     - one theorem composing the prologue's and the allocations' probe

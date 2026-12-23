@@ -4093,8 +4093,8 @@ descent whatever its size (`bodyDescent`, `prologue_dyn`), so its prologue ends 
 body's `sp` `B` (`prologue_dyn_probe`): its first allocation, which probes at most a page below
 its `sp`, then keeps the stride. A probe reads 8 bytes inside the frame and
 writes nothing. The probes protect the stack under **assumption A5**: the guard gap below the
-stack is page-aligned and at least the first gap's bound (1024 + 4096 bytes) plus the frame
-header, and callers leave `sp` within 1 KiB of a touched address at every call (the caller
+stack is page-aligned and at least the first gap's bound (1024 + 4096 bytes, the first argument
+of `enter_gaps`'s `Gaps`), and callers leave `sp` within 1 KiB of a touched address at every call (the caller
 convention above). It is the platform's and the callers', not a theorem; that the guard gap takes
 the first fault is the dynamic-stack harness's guard-gap claim (step 21.13, "Dynamic frames").
 GCC probes at its 64 KiB guard size; 4 KiB is stricter.
