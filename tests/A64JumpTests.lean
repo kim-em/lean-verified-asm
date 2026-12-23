@@ -4,6 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import A64JumpSample
 import A64AgreeParts
+import AArch64Asm.Frame.Bti
+import AArch64Asm.Program.Bti
 
 /-!
 # Unit tests of the AArch64 `Jump.table`
@@ -557,5 +559,65 @@ def regPairs : List Regs := [r, ⟨.X0, .X1, by decide⟩, ⟨.X16, .X17, by dec
   match run e s [e.addrOf 4, addrOf e ".Ld"] with
   | .ok (st, _) => st.pc == (if i.toNat < 70000 then e.addrOf 4 else addrOf e ".Ld")
   | .error _ => false
+
+/-! ### BTI (milestone 21, step 21.9)
+
+The BTI check (`Bti.btiIssues`, which decides `Bti.BtiSpec`) on the switches' functions emitted
+by `Frame.functionWith` with `bti` (`Frame.btiIssues_functionWith` proves it passes for every
+such program; these guards exercise the decision procedure and its refusals). -/
+
+/-- The small switches (the 4096-case one is checked once, at the end). -/
+def bsws : List Switch := sws.take 3
+
+/-- Their target. -/
+def btgt : AArch64Asm.Target := { jumpTables := switchDecls bsws }
+
+/-- The switches' program, each function emitted by `Frame.functionWith` with `opts`, the cases
+padded (`pads`) with `bti j`, and the frame signing with `pac`. -/
+def btiProgram (opts : Frame.FnOptions) (pads : Bool := true)
+    (pac : Option Frame.PacRet := none) (extra : List AArch64Asm.Item := [])
+    (sws : List Switch := bsws) : Except String AArch64Asm.Program := do
+  let fns ← sws.zipIdx.mapM fun (sw, k) => do
+    let items ← Frame.functionWith { leaf := true, pacRet := pac } (fnName k)
+      (← sw.parts .on k pads) opts
+    return items ++ [Item.label s!".Lend_{fnName k}"]
+  return { sections := [{ name := .text, items := fns.flatten ++ extra }] ++
+             sws.zipIdx.flatMap (fun (sw, k) => (sw.block .on k).dataSections)
+           symbols := sws.zipIdx.map fun (_, k) => fnSym (fnName k) }
+
+/-- The BTI issues of `p` under `t`, or why it was not built. -/
+def btiErrs (t : AArch64Asm.Target) (p : Except String AArch64Asm.Program) : List String :=
+  match p with
+  | .ok p => (AArch64Asm.Bti.btiIssues t p).map (·.2)
+  | .error e => ["not built: " ++ e]
+
+-- Generated programs pass: `bti c` entries, or `paciasp` with signing (either return form).
+#guard btiErrs btgt (btiProgram { bti := true }) == []
+#guard btiErrs btgt (btiProgram { bti := true } (pac := some .adjacent)) == []
+#guard btiErrs btgt (btiProgram { bti := true } (pac := some .combined)) == []
+#guard btiErrs (tgt .nonPic) (btiProgram { bti := true } (sws := sws)) == []
+-- The default options add no pad: each function's entry is refused.
+#guard count "escaping code label" (btiErrs btgt (btiProgram {})) == bsws.length
+-- With signing the entry is `paciasp` already, so the default options pass too.
+#guard btiErrs btgt (btiProgram {} (pac := some .adjacent)) == []
+-- Cases without `bti j` are refused.
+#guard count "does not land on bti j" (btiErrs btgt (btiProgram { bti := true }
+  (pads := false))) > 0
+-- The same dispatches declared unchecked (`Jump.decl`) get no exemption: every `br` but the
+-- `br x16` of the second switch is refused.
+#guard count "a br through" (btiErrs
+  { jumpTables := (switchDecls bsws).map ({ · with dflt := none }) }
+  (btiProgram { bti := true })) == 2
+-- A computed `br x0` is refused, `br x16` and `br x17` are not; data in code is refused; an
+-- address with a nonzero addend into code is refused.
+#guard count "a br through" (btiErrs btgt (btiProgram { bti := true }
+  (extra := [Item.kraken (Emit.ins (.BR (.low (.reg .X0) .W64)))]))) == 1
+#guard btiErrs btgt (btiProgram { bti := true }
+  (extra := [Item.kraken (Emit.ins (.BR (.low (.reg .X16) .W64))),
+    Item.kraken (Emit.ins (.BR (.low (.reg .X17) .W64)))])) == []
+#guard count "data in a code section" (btiErrs btgt (btiProgram { bti := true }
+  (extra := [Item.kraken (.word 4 (.int64 0))]))) == 1
+#guard count "nonzero addend" (btiErrs btgt (btiProgram { bti := true }
+  (extra := [Item.kraken (Emit.adrp .X0 (.add (.label (fnName 0)) (.int64 4)))]))) == 1
 
 end A64JumpTests

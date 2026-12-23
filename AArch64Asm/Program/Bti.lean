@@ -1,0 +1,504 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+module
+
+public import AArch64Asm.Bti
+public import AArch64Asm.Interface
+
+/-!
+# The BTI check: `BtiSpec` and `btiIssues`
+
+Milestone 21, step 21.9. Under `--bti` the object's `GNU_PROPERTY_AARCH64_FEATURE_1_AND` note
+declares BTI, and the loader then maps its code as guarded pages (`PROT_BTI`): every indirect
+branch into them must land on an instruction compatible with the `BTYPE` it sets
+(`AArch64Asm.Bti.compat`), or the process gets a Branch Target exception. PLAN.md's *ELF hygiene*
+lets the bit be set only when the checker establishes this for the whole object. `BtiSpec` is
+what it establishes, stated about the program's items; `btiIssues` decides it
+(`btiIssues_eq_nil_iff`: it reports nothing exactly when `BtiSpec` holds, so `btiIssues_sound`
+and its converse). Step 21.12 sets the bit from it.
+
+**What escapes.** A code address *escapes* when the program makes it a value something else can
+branch to (`escRefs`): the address of a symbol defined here that is global, weak or of type
+`@function` (`symEsc`), and every reference to a label other than as the target of a direct
+branch or call (`b`, `bl`, `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`; `isDirect`) or as a word of a
+registered table (`tableWord`): by `adr`, `adrp`, `add :lo12:`, a load or store offset, a GOT
+form (`:got:`, `:got_lo12:`), a literal, or a data word (`instrEsc`, `wordEsc`). Each reference
+records whether it is the label itself (addend 0); a label plus a nonzero addend, a difference
+of labels' parts or any other compound form records `false`. A registered table word is
+`.4byte c + 4k - .` with `c` the `k`-th case of a declared bounds-checked table
+(`Jump.checkedDecl`): its value is an offset, which only the table's own dispatch adds to an
+address.
+
+**`BtiSpec t p`**, in every code section entry (`SectionName.isCode`) of `p`:
+1. *entries* (`BtiSpec.entries`): every label definition that escapes lands
+   (`landsOn`) on an entry pad (`isEntryPad`: `bti c`, `bti jc`, `paciasp`, `pacibsp`), and
+   escapes only with addend 0: a nonzero addend into code is refused;
+2. *cases* (`casesDefined`, `casePads`): every case of a declared bounds-checked table is defined
+   in code, and every definition lands on a jump pad (`isJumpPad`: `bti j`, `bti jc`);
+3. *`br`* (`brs`): every `br` goes through `x16`/`x17`, or ends an **exact checked dispatch**: the
+   items up to it end with a declared bounds-checked table's whole dispatch
+   (`JumpTableDecl.dispatch`, `Jump.checkCode` then `Jump.code`), item for item, so no label,
+   comment or other item inside (`DispatchEnd`). An unchecked `Jump.decl` dispatch is refused;
+4. *no data* (`noData`): no raw bytes, data word or nonzero zero fill in code (`execData`), so a
+   landing item is never data.
+
+`landsOn P rest` is `P i` for the first item of `rest` that occupies bytes, when that is an
+instruction `i`; it skips only items that never occupy bytes (`marker`: labels, CFI, comments,
+`.loc`, `.comm`, the TLS-descriptor call marker), and is `false` past the end of the entry or at
+any other item (an alignment, which may emit padding, included). So it never looks into the next
+entry of the section name (where GNU `as` would continue): such a label is refused, which is
+sound, as is a label before an alignment.
+
+**What it gives, and what it does not.** With the bit set, a branch into the object's guarded
+code is compatible when it is one of:
+* a return (`BTYPE = 00`, `compat_b00`) or a direct branch (no `BTYPE`);
+* a `blr` (`10`) or `br x16`/`br x17` (`01`) to an escaping address: an entry pad
+  (`isEntryPad_compat`), by clause 1;
+* a `br` of the object's own code through another register: only an exact checked dispatch
+  (clause 3), which reaches a case of its table or its default by `b.hs` (`Jump.checked_runs`),
+  each case a jump pad (clause 2, `isJumpPad_compat`), given the table facts `check` establishes
+  (`CheckedProgram.tables_ok`: the slots are the entries, no direct branch past the dispatch's
+  first instruction).
+
+The rest is assumption **A1** (`docs/ASM-aarch64.md`): every other indirect transfer, of this
+object's code or another's, targets an escaping address, and other code reaches it only by `blr`
+or `br x16`/`br x17` (GCC's convention); so a computed address such as `add x16, x0, #4; br x16`
+breaks A1, not the spec. And **A2**: `ld`'s own stubs (the PLT header's pad, per-symbol PLT
+entries reached only by direct branches, a far branch's `bti c` veneer). Kraken checks no
+landing pad (gap L4), so none of this is a statement about Kraken runs; enforced runs are the
+hardening harness's (step 21.14, local QEMU gate only).
+-/
+
+@[expose] public section
+
+open VerifiedAsm
+
+namespace AArch64Asm.Bti
+
+open Kraken.AArch64
+
+/-- `bti j` or `bti jc` is a jump pad: the landing-pad check for `br` targets
+(`Program.checkLandingPads`, `AArch64.isBtiJ`) is `isJumpPad`. -/
+theorem isBtiJ_eq_isJumpPad (i : Instr) : AArch64.isBtiJ i = isJumpPad i := by
+  rcases i with ⟨w, op⟩
+  cases op <;> try rfl
+  rename_i t; rcases t with _ | _ | _ | _ <;> rfl
+
+/-! ## Where a label lands -/
+
+/-- An item that never occupies bytes: a label, CFI, a comment, `.loc`, `.comm` or a
+TLS-descriptor call marker. -/
+def marker : Item → Bool
+  | .kraken (.label _) | .cfi _ | .comment _ | .loc .. | .tlsdescCall _ | .comm _ => true
+  | _ => false
+
+/-- The first item of `rest` that is not a `marker`, if any: what a label just before `rest`
+names. -/
+def landing : List Item → Option Item
+  | [] => none
+  | it :: rest => if marker it then landing rest else some it
+
+/-- **A label before `rest` lands on an instruction satisfying `P`**: the first item of `rest`
+that is not a `marker` is an instruction `i` with `P i`. -/
+def landsOn (P : Instr → Bool) (rest : List Item) : Bool :=
+  match landing rest with
+  | some (.kraken (.instr i)) => P i
+  | _ => false
+
+/-- `landing` from index `j` of an array. -/
+def landingAt (a : Array Item) (j : Nat) : Option Item :=
+  if h : j < a.size then
+    if marker a[j] then landingAt a (j + 1) else some a[j]
+  else none
+termination_by a.size - j
+
+theorem landingAt_eq (a : Array Item) (j : Nat) : landingAt a j = landing (a.toList.drop j) := by
+  unfold landingAt
+  split
+  · rename_i h
+    rw [List.drop_eq_getElem_cons (by simpa using h)]
+    simp only [landing, Array.getElem_toList]
+    split
+    · exact landingAt_eq a (j + 1)
+    · rfl
+  · rw [List.drop_eq_nil_of_le (by simp; omega)]; rfl
+termination_by a.size - j
+
+/-- `landsOn` from index `j` of an array. -/
+def landsOnAt (P : Instr → Bool) (a : Array Item) (j : Nat) : Bool :=
+  match landingAt a j with
+  | some (.kraken (.instr i)) => P i
+  | _ => false
+
+theorem landsOnAt_eq (P : Instr → Bool) (a : Array Item) (j : Nat) :
+    landsOnAt P a j = landsOn P (a.toList.drop j) := by
+  simp only [landsOnAt, landsOn, landingAt_eq]
+
+theorem landsOnAt_toArray (P : Instr → Bool) (l : List Item) (j : Nat) :
+    landsOnAt P l.toArray j = landsOn P (l.drop j) := landsOnAt_eq P l.toArray j
+
+/-! ## What escapes -/
+
+/-- A direct branch or call: `b`, `bl`, `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`. Its target does not
+escape. (`adr` is not one: it forms an address.) -/
+def isDirect : Instr → Bool
+  | ⟨_, .B _⟩ | ⟨_, .BL _⟩ | ⟨_, .B_cond _ _⟩ | ⟨_, .CBZ _ _⟩ | ⟨_, .CBNZ _ _⟩
+  | ⟨_, .TBZ _ _ _⟩ | ⟨_, .TBNZ _ _ _⟩ => true
+  | _ => false
+
+/-- The labels a constant makes values of, each with whether it is the label itself (addend 0):
+`l`, `:got:l`, `:got_lo12:l`, `:lo12:l` and `:pg_hi21:l` are `l` itself; `l ± k` has addend `k`;
+any other form names its labels with `false`. -/
+def constEsc : ConstExpr → List (Kraken.Label × Bool)
+  | .label l => [(l, true)]
+  | .got_entry _ l | .got_entry_lo12 _ l => [(l, true)]
+  | .pg_hi21 e | .lo12 e => constEsc e
+  | e => match AArch64.labelAddend e with
+    | some (l, a) => [(l, a == 0)]
+    | none => (AArch64.constRefs e).map (·, false)
+
+/-- The labels an instruction makes values of: none for a direct branch or call; otherwise
+every constant's (`constEsc`), and a literal load's label or GOT symbol. -/
+def instrEsc (i : Instr) : List (Kraken.Label × Bool) :=
+  if isDirect i then [] else
+    (AArch64.instrConsts i).flatMap (constEsc ·.2) ++
+      (AArch64.litLabels i ++ (AArch64.litEntries i).map (·.1)).map (·, true)
+
+/-- The cases of the declared bounds-checked tables (`Jump.checkedDecl`), which their dispatches
+reach by `br`. -/
+def checkedCases (t : Target) : List Kraken.Label :=
+  t.jumpTables.flatMap fun d => if d.dflt.isSome then d.cases else []
+
+/-- **A registered table word**: the 4-byte word `c + 4k - .` with `c` the `k`-th case of a
+declared bounds-checked table, slot `k`'s entry (`Jump.entries`). -/
+def tableWord (t : Target) (n : Nat) (e : ConstExpr) : Bool :=
+  n == 4 && t.jumpTables.any fun d => d.dflt.isSome &&
+    d.cases.zipIdx.any fun (c, k) => decide (AArch64.wordShape 4 e = some (.pcRel c (4 * k)))
+
+/-- The labels a data word makes values of: none for a registered table word; `l + a` and
+`l + a - .` name `l` with addend `a`; `a - b` names both labels; a constant none; any other word
+its labels with `false`. -/
+def wordEsc (t : Target) (n : Nat) (e : ConstExpr) : List (Kraken.Label × Bool) :=
+  if tableWord t n e then [] else
+    match AArch64.wordShape n e with
+    | some (.abs l a) | some (.pcRel l a) | some (.modified _ _ l a) => [(l, a == 0)]
+    | some (.diff a b) => [(a, true), (b, true)]
+    | some (.constant _) => []
+    | none => (AArch64.constRefs e).map (·, false)
+
+/-- The labels an item makes values of: an instruction's (`instrEsc`) and a data word's
+(`wordEsc`). -/
+def itemEsc (t : Target) : Item → List (Kraken.Label × Bool)
+  | .kraken (.instr i) => instrEsc i
+  | .kraken (.word n e) => wordEsc t n e
+  | _ => []
+
+/-- A symbol defined here at a label escapes when it is global, weak or a function: its
+address is then other code's to take. -/
+def symEsc (s : Symbol) : List (Kraken.Label × Bool) :=
+  match s.definition with
+  | some (.atLabel ..) =>
+    if s.binding != .local || s.type == .function then [(s.name, true)] else []
+  | _ => []
+
+/-- **Every escaping reference of the program**, with whether it has addend 0: its items'
+(`itemEsc`, in every section) and its symbols' (`symEsc`). -/
+def escRefs (t : Target) (p : Program) : List (Kraken.Label × Bool) :=
+  p.sections.flatMap (fun s => s.items.flatMap (itemEsc t)) ++ p.symbols.flatMap symEsc
+
+/-- Data in a code section: raw bytes, a data word or nonzero zero fill. -/
+def execData : Item → Bool
+  | .kraken (.byteArray _) | .kraken (.word ..) => true
+  | .zero n => n != 0
+  | _ => false
+
+/-- **The items up to a `br` end with an exact checked dispatch**: a declared bounds-checked
+table's whole dispatch (`JumpTableDecl.dispatch`), item for item. -/
+def DispatchEnd (t : Target) (L : List Item) : Prop :=
+  ∃ d ∈ t.jumpTables, d.dflt.isSome = true ∧ d.dispatch.map some <:+ L.map Interface.itemDirective
+
+/-! ## The specification -/
+
+/-- **What `--bti` needs of a program** (see the module documentation), about its items. -/
+structure BtiSpec (t : Target) (p : Program) : Prop where
+  /-- Clause 1: every escaping code label has addend 0 and lands on an entry pad. -/
+  entries : ∀ s ∈ p.sections, s.name.isCode = true → ∀ (ii : Nat) (l : Kraken.Label),
+    s.items[ii]? = some (.kraken (.label l)) → ∀ z, (l, z) ∈ escRefs t p →
+      z = true ∧ landsOn isEntryPad (s.items.drop (ii + 1)) = true
+  /-- Clause 2: every case of a declared bounds-checked table is defined in code, ... -/
+  casesDefined : ∀ c ∈ checkedCases t,
+    ∃ s ∈ p.sections, s.name.isCode = true ∧ Item.kraken (.label c) ∈ s.items
+  /-- ... and every definition of it in code lands on a jump pad. -/
+  casePads : ∀ s ∈ p.sections, s.name.isCode = true → ∀ (ii : Nat) (c : Kraken.Label),
+    s.items[ii]? = some (.kraken (.label c)) → c ∈ checkedCases t →
+      landsOn isJumpPad (s.items.drop (ii + 1)) = true
+  /-- Clause 3: every `br` goes through `x16`/`x17` or ends an exact checked dispatch. -/
+  brs : ∀ s ∈ p.sections, s.name.isCode = true → ∀ (ii : Nat) (i : Instr),
+    s.items[ii]? = some (.kraken (.instr i)) → isBr i = true →
+      isVeneerBr i = true ∨ DispatchEnd t (s.items.take (ii + 1))
+  /-- Clause 4: no data in code. -/
+  noData : ∀ s ∈ p.sections, s.name.isCode = true → ∀ it ∈ s.items, execData it = false
+
+/-! ## The check -/
+
+/-- What the check looks up, built once: the escaping labels, those escaping with a nonzero
+addend, the declared bounds-checked tables' cases, and their dispatches. -/
+structure Ctx where
+  esc : Std.HashSet Kraken.Label
+  bad : Std.HashSet Kraken.Label
+  cases : Std.HashSet Kraken.Label
+  windows : List (List (Option Directive))
+
+/-- The declared bounds-checked tables' dispatches, as items' directives. -/
+def dispatchWindows (t : Target) : List (List (Option Directive)) :=
+  (t.jumpTables.filter (·.dflt.isSome)).map (·.dispatch.map some)
+
+def Ctx.of (t : Target) (p : Program) : Ctx :=
+  let e := escRefs t p
+  { esc := .ofList (e.map (·.1)), bad := .ofList ((e.filter (!·.2)).map (·.1)),
+    cases := .ofList (checkedCases t), windows := dispatchWindows t }
+
+/-- Whether index `ii` of `a` ends one of the dispatches `ws`. -/
+def windowEnds (ws : List (List (Option Directive))) (a : Array Item) (ii : Nat) : Bool :=
+  ws.any fun w => decide (w.length ≤ ii + 1) &&
+    decide ((a.extract (ii + 1 - w.length) (ii + 1)).toList.map Interface.itemDirective = w)
+
+/-- The issues of the item `it` at index `ii` of a code section entry's items `a`. -/
+def itemIssues (cx : Ctx) (a : Array Item) (ii : Nat) (it : Item) : List String :=
+  match it with
+  | .kraken (.label l) =>
+    (if cx.esc.contains l && !landsOnAt isEntryPad a (ii + 1) then
+      [s!"the escaping code label {l} does not land on bti c, bti jc, paciasp or pacibsp \
+        (its address is a value, which a blr or br x16/x17 may reach)"] else []) ++
+    (if cx.bad.contains l then
+      [s!"the code label {l} is referenced with a nonzero addend or in a compound expression \
+        other than as a direct branch target: an address inside code is never a landing pad"]
+     else []) ++
+    (if cx.cases.contains l && !landsOnAt isJumpPad a (ii + 1) then
+      [s!"the jump-table case {l} does not land on bti j or bti jc"] else [])
+  | .kraken (.instr i) =>
+    if isBr i && !isVeneerBr i && !windowEnds cx.windows a ii then
+      ["a br through a register other than x16 or x17 that does not end an exact bounds-checked \
+        dispatch of a declared table (Jump.checkedDecl): its target would need bti j"]
+    else []
+  | it =>
+    if execData it then ["data in a code section, which a branch could land on"] else []
+
+/-- The issues of a section entry `s`, the `si`-th: none unless it is code. -/
+def sectionIssues (cx : Ctx) (si : Nat) (s : Section) : List (Pos × String) :=
+  if !s.name.isCode then [] else
+    let a := s.items.toArray
+    s.items.zipIdx.flatMap fun (it, ii) => (itemIssues cx a ii it).map (Pos.item si ii, ·)
+
+/-- The labels defined in code. -/
+def codeLabels (p : Program) : List Kraken.Label :=
+  (p.sections.filter (·.name.isCode)).flatMap fun s => s.items.filterMap fun
+    | .kraken (.label l) => some l
+    | _ => none
+
+/-- **The BTI check** (`BtiSpec`): the issues of every code section entry (`sectionIssues`),
+and every declared bounds-checked table's case not defined in code. Linear in the program but for
+the dispatch windows (each `br` is compared with each declared bounds-checked dispatch). -/
+def btiIssues (t : Target) (p : Program) : List (Pos × String) :=
+  let cx := Ctx.of t p
+  let defined : Std.HashSet Kraken.Label := .ofList (codeLabels p)
+  (p.sections.zipIdx.flatMap fun (s, si) => sectionIssues cx si s) ++
+    (checkedCases t).filterMap fun c =>
+      if defined.contains c then none
+      else some (.section 0, s!"the jump-table case {c} is not defined in a code section")
+
+/-! ## The check decides the specification -/
+
+theorem contains_ofList_iff {l : List Kraken.Label} {x : Kraken.Label} :
+    (Std.HashSet.ofList l).contains x = true ↔ x ∈ l := by
+  rw [Std.HashSet.contains_ofList, List.contains_iff_mem]
+
+theorem mem_codeLabels {p : Program} {l : Kraken.Label} :
+    l ∈ codeLabels p ↔
+      ∃ s ∈ p.sections, s.name.isCode = true ∧ Item.kraken (.label l) ∈ s.items := by
+  simp only [codeLabels, List.mem_flatMap, List.mem_filter, List.mem_filterMap]
+  constructor
+  · rintro ⟨s, ⟨hs, hc⟩, it, hit, he⟩
+    refine ⟨s, hs, hc, ?_⟩
+    rcases it with (_ | l' | _ | _) | _ | _ | _ | _ | _ | _ | _ <;> simp at he
+    exact he ▸ hit
+  · rintro ⟨s, hs, hc, hit⟩
+    exact ⟨s, ⟨hs, hc⟩, _, hit, rfl⟩
+
+/-- **The window check is the suffix relation**, at an index of the array. -/
+theorem windowEnds_iff (ws : List (List (Option Directive))) (l : List Item) {ii : Nat}
+    (hii : ii < l.length) :
+    windowEnds ws l.toArray ii = true ↔
+      ∃ w ∈ ws, w <:+ (l.take (ii + 1)).map Interface.itemDirective := by
+  simp only [windowEnds, List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq]
+  refine exists_congr fun w => and_congr_right fun _ => ?_
+  have hlen : ((l.take (ii + 1)).map Interface.itemDirective).length = ii + 1 := by
+    simp; omega
+  rw [List.suffix_iff_eq_drop, hlen, Array.toList_extract, ← List.map_drop, List.drop_take,
+    List.toList_toArray]
+  constructor
+  · rintro ⟨_, h⟩
+    exact h.symm
+  · intro h
+    have hl : w.length ≤ ii + 1 := by
+      have := congrArg List.length h
+      simp at this; omega
+    exact ⟨hl, h.symm⟩
+
+theorem mem_dispatchWindows {t : Target} {w : List (Option Directive)} :
+    w ∈ dispatchWindows t ↔ ∃ d ∈ t.jumpTables, d.dflt.isSome = true ∧ d.dispatch.map some = w := by
+  simp [dispatchWindows, List.mem_map, List.mem_filter, and_assoc]
+
+theorem mem_checkedCases {t : Target} {c : Kraken.Label} :
+    c ∈ checkedCases t ↔ ∃ d ∈ t.jumpTables, d.dflt.isSome = true ∧ c ∈ d.cases := by
+  simp only [checkedCases, List.mem_flatMap]
+  refine exists_congr fun d => and_congr_right fun _ => ?_
+  split <;> simp_all
+
+theorem esc_contains {t : Target} {p : Program} {l : Kraken.Label} :
+    (Ctx.of t p).esc.contains l = true ↔ ∃ z, (l, z) ∈ escRefs t p := by
+  simp only [Ctx.of, contains_ofList_iff, List.mem_map]
+  constructor
+  · rintro ⟨⟨l', z⟩, h, rfl⟩; exact ⟨z, h⟩
+  · rintro ⟨z, h⟩; exact ⟨_, h, rfl⟩
+
+theorem bad_contains {t : Target} {p : Program} {l : Kraken.Label} :
+    (Ctx.of t p).bad.contains l = true ↔ (l, false) ∈ escRefs t p := by
+  simp only [Ctx.of, contains_ofList_iff, List.mem_map, List.mem_filter]
+  constructor
+  · rintro ⟨⟨l', z⟩, ⟨h, hz⟩, rfl⟩
+    cases z
+    · exact h
+    · simp at hz
+  · intro h; exact ⟨_, ⟨h, rfl⟩, rfl⟩
+
+theorem cases_contains {t : Target} {p : Program} {l : Kraken.Label} :
+    (Ctx.of t p).cases.contains l = true ↔ l ∈ checkedCases t := by
+  simp only [Ctx.of, contains_ofList_iff]
+
+/-- **What the check asks of one item** of a code entry's items `items`, at index `ii`: clauses
+1–4 of `BtiSpec` for it. -/
+def ItemOk (t : Target) (p : Program) (items : List Item) (ii : Nat) (it : Item) : Prop :=
+  (∀ l, it = .kraken (.label l) →
+    (∀ z, (l, z) ∈ escRefs t p → z = true ∧ landsOn isEntryPad (items.drop (ii + 1)) = true) ∧
+    (l ∈ checkedCases t → landsOn isJumpPad (items.drop (ii + 1)) = true)) ∧
+  (∀ i, it = .kraken (.instr i) → isBr i = true →
+    isVeneerBr i = true ∨ DispatchEnd t (items.take (ii + 1))) ∧
+  execData it = false
+
+theorem itemIssues_eq_nil_iff (t : Target) (p : Program) (items : List Item) {ii : Nat}
+    {it : Item} (hit : items[ii]? = some it) :
+    itemIssues (Ctx.of t p) items.toArray ii it = [] ↔ ItemOk t p items ii it := by
+  have hii : ii < items.length := (List.getElem?_eq_some_iff.mp hit).1
+  rcases it with (i | l | b | ⟨n, e⟩) | n | _ | _ | _ | _ | _ | _
+  · simp only [itemIssues, ItemOk, reduceCtorEq, false_implies, implies_true, Item.kraken.injEq,
+      Kraken.Directive.instr.injEq, forall_eq', execData, true_and, and_true]
+    rw [ite_eq_right_iff]
+    simp only [reduceCtorEq, imp_false, Bool.and_eq_true, Bool.not_eq_true', not_and,
+      Bool.not_eq_false]
+    constructor
+    · intro h hbr
+      by_cases hv : isVeneerBr i = true
+      · exact .inl hv
+      · refine .inr ?_
+        obtain ⟨w, hw, hsuf⟩ := (windowEnds_iff _ _ hii).mp (h ⟨hbr, by simpa using hv⟩)
+        obtain ⟨d, hd, hdf, rfl⟩ := mem_dispatchWindows.mp hw
+        exact ⟨d, hd, hdf, hsuf⟩
+    · rintro h ⟨hbr, hv⟩
+      rcases h hbr with hv' | ⟨d, hd, hdf, hsuf⟩
+      · simp [hv'] at hv
+      · exact (windowEnds_iff _ _ hii).mpr ⟨_, mem_dispatchWindows.mpr ⟨d, hd, hdf, rfl⟩, hsuf⟩
+  · simp only [itemIssues, ItemOk, reduceCtorEq, false_implies, implies_true, Item.kraken.injEq,
+      Kraken.Directive.label.injEq, forall_eq', execData, and_true, List.append_eq_nil_iff,
+      landsOnAt_toArray]
+    simp only [ite_eq_right_iff, reduceCtorEq, imp_false, Bool.and_eq_true, Bool.not_eq_true',
+      not_and, Bool.not_eq_false, esc_contains, bad_contains, cases_contains]
+    constructor
+    · rintro ⟨⟨he, hb⟩, hc⟩
+      refine ⟨fun z hz => ⟨?_, he ⟨z, hz⟩⟩, hc⟩
+      cases z
+      · exact absurd hz hb
+      · rfl
+    · rintro ⟨he, hc⟩
+      refine ⟨⟨fun ⟨z, hz⟩ => (he z hz).2, fun hz => ?_⟩, hc⟩
+      simpa using (he false hz).1
+  all_goals simp [itemIssues, ItemOk, execData]
+
+/-- The issues of one code entry vanish exactly when every item is `ItemOk`. -/
+theorem sectionIssues_eq_nil_iff (t : Target) (p : Program) (si : Nat) (s : Section)
+    (hc : s.name.isCode = true) :
+    sectionIssues (Ctx.of t p) si s = [] ↔
+      ∀ (ii : Nat) (it : Item), s.items[ii]? = some it → ItemOk t p s.items ii it := by
+  simp only [sectionIssues, hc, Bool.not_true, Bool.false_eq_true, ite_false,
+    List.flatMap_eq_nil_iff, List.map_eq_nil_iff, Prod.forall, List.mem_zipIdx_iff_getElem?]
+  constructor
+  · intro h ii it hit
+    exact (itemIssues_eq_nil_iff t p s.items hit).mp (h it ii hit)
+  · intro h it ii hit
+    exact (itemIssues_eq_nil_iff t p s.items hit).mpr (h ii it hit)
+
+/-- `BtiSpec`'s clauses 1, 2 (the pads), 3 and 4 for one code entry are `ItemOk` at each item. -/
+theorem itemOk_iff (t : Target) (p : Program) (s : Section) :
+    (∀ (ii : Nat) (it : Item), s.items[ii]? = some it → ItemOk t p s.items ii it) ↔
+      (∀ (ii : Nat) (l : Kraken.Label), s.items[ii]? = some (.kraken (.label l)) →
+        ∀ z, (l, z) ∈ escRefs t p → z = true ∧ landsOn isEntryPad (s.items.drop (ii + 1)) = true) ∧
+      (∀ (ii : Nat) (c : Kraken.Label), s.items[ii]? = some (.kraken (.label c)) →
+        c ∈ checkedCases t → landsOn isJumpPad (s.items.drop (ii + 1)) = true) ∧
+      (∀ (ii : Nat) (i : Instr), s.items[ii]? = some (.kraken (.instr i)) → isBr i = true →
+        isVeneerBr i = true ∨ DispatchEnd t (s.items.take (ii + 1))) ∧
+      (∀ it ∈ s.items, execData it = false) := by
+  constructor
+  · intro h
+    refine ⟨fun ii l hl => ((h ii _ hl).1 l rfl).1, fun ii c hl => ((h ii _ hl).1 c rfl).2,
+      fun ii i hi => (h ii _ hi).2.1 i rfl, fun it hit => ?_⟩
+    obtain ⟨ii, hii⟩ := List.mem_iff_getElem?.mp hit
+    exact (h ii it hii).2.2
+  · rintro ⟨he, hc, hb, hd⟩ ii it hit
+    refine ⟨fun l hl => ?_, fun i hi => ?_, hd it (List.mem_of_getElem? hit)⟩
+    · subst hl; exact ⟨he ii l hit, hc ii l hit⟩
+    · subst hi; exact hb ii i hit
+
+/-- **`btiIssues` decides `BtiSpec`**: it reports nothing exactly when the program satisfies the
+specification. -/
+theorem btiIssues_eq_nil_iff (t : Target) (p : Program) : btiIssues t p = [] ↔ BtiSpec t p := by
+  simp only [btiIssues, List.append_eq_nil_iff, List.flatMap_eq_nil_iff, Prod.forall,
+    List.filterMap_eq_nil_iff, List.mem_zipIdx_iff_getElem?]
+  have hsec : ∀ s ∈ p.sections, s.name.isCode = true →
+      ((∀ si, p.sections[si]? = some s → sectionIssues (Ctx.of t p) si s = []) ↔
+        ∀ (ii : Nat) (it : Item), s.items[ii]? = some it → ItemOk t p s.items ii it) := by
+    intro s hs hc
+    obtain ⟨si, hsi⟩ := List.mem_iff_getElem?.mp hs
+    constructor
+    · intro h; exact (sectionIssues_eq_nil_iff t p si s hc).mp (h si hsi)
+    · intro h si' _; exact (sectionIssues_eq_nil_iff t p si' s hc).mpr h
+  have hdef : ∀ c, (if (Std.HashSet.ofList (codeLabels p)).contains c = true then
+      (none : Option (Pos × String)) else some (.section 0, s!"the jump-table case {c} is not \
+        defined in a code section")) = none ↔
+      ∃ s ∈ p.sections, s.name.isCode = true ∧ Item.kraken (.label c) ∈ s.items := by
+    intro c
+    rw [← mem_codeLabels, ← contains_ofList_iff]
+    split <;> simp_all
+  constructor
+  · rintro ⟨hs, hd⟩
+    have hall : ∀ s ∈ p.sections, s.name.isCode = true →
+        ∀ (ii : Nat) (it : Item), s.items[ii]? = some it → ItemOk t p s.items ii it :=
+      fun s hs' hc => (hsec s hs' hc).mp fun si hsi => hs s si hsi
+    have hk := fun s hs' hc => (itemOk_iff t p s).mp (hall s hs' hc)
+    exact ⟨fun s hs' hc => (hk s hs' hc).1, fun c hc => (hdef c).mp (hd c hc),
+      fun s hs' hc => (hk s hs' hc).2.1, fun s hs' hc => (hk s hs' hc).2.2.1,
+      fun s hs' hc => (hk s hs' hc).2.2.2⟩
+  · intro h
+    refine ⟨fun s si hsi => ?_, fun c hc => (hdef c).mpr (h.casesDefined c hc)⟩
+    have hs' : s ∈ p.sections := List.mem_of_getElem? hsi
+    by_cases hc : s.name.isCode = true
+    · exact (sectionIssues_eq_nil_iff t p si s hc).mpr ((itemOk_iff t p s).mpr
+        ⟨h.entries s hs' hc, h.casePads s hs' hc, h.brs s hs' hc, h.noData s hs' hc⟩)
+    · simp [sectionIssues, hc]
+
+/-- **The BTI check is sound**: a program it reports nothing for satisfies `BtiSpec`. -/
+theorem btiIssues_sound {t : Target} {p : Program} (h : btiIssues t p = []) : BtiSpec t p :=
+  (btiIssues_eq_nil_iff t p).mp h
+
+end AArch64Asm.Bti
