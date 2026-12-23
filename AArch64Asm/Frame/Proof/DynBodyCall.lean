@@ -98,7 +98,7 @@ theorem body_callP [PACFunction] {cfg : FrameConfig} {sym skip : Kraken.Label} {
     let F := dynFp cfg E
     let I := BodyInvPD cfg e ra t M.resolver X InBody OwnF ValidEntry Targets
     FrameInvD cfg e L (Owned g.out C) R ra gh t s →
-    bs'.map (·.sp) = gh.blocks.map (·.sp) →
+    bs'.map (·.sp) = gh.blocks.map (·.sp) → MresKeeps cfg Mres →
     A64Layout U → null sym = false → M.addrValue null sym = some a →
     a.toBitVec.toNat % 4 = 0 → a ≠ ret → M.Call26At null T P sym off → P + off = a →
     (∀ u, InBody u.pc → Own u) → I ⟨s, P⟩ → K ⟨s, P⟩ → ¬Stop ⟨s, P⟩ →
@@ -115,7 +115,8 @@ theorem body_callP [PACFunction] {cfg : FrameConfig} {sym skip : Kraken.Label} {
     Guarantee machine M.resolver X Stop
       (fun u => (SpAligned u.data ∧ I u ∧ K u) ∨ ∃ m, Returned ret C m ∧ Jk m u)
       (fun st => ∃ m, Returned ret C m ∧ Qk m st) ⟨s, P⟩ := by
-  intro U X P ret g E B C F I hF hbs h4 hnull hval halign hne hsite hoff hIn hI hK hS hcallee hk
+  intro U X P ret g E B C F I hF hbs hkeys h4 hnull hval halign hne hsite hoff hIn hI hK hS
+    hcallee hk
   have hnsk : ¬(false = true ∧ a = 0) := fun h => absurd h.1 (by decide)
   have hout : (Args [] C ⋆ Owned (g.out - ([] : List UInt8).length)
       (C + .ofNat 64 ([] : List UInt8).length) : Mem 64 → Prop) = Owned g.out C := by
@@ -130,7 +131,7 @@ theorem body_callP [PACFunction] {cfg : FrameConfig} {sym skip : Kraken.Label} {
       Called a ret s en := fun _ ⟨_, _, _, _, _, _, _, hE⟩ => (hE.2 hnsk).1
   have h := callRuleP_dyn_correct cfg .nonPic false sym skip off before rest M null a 0 T e []
     L L' R R' ra gh bs' t Stop Own K (· = s) Mres (fun _ _ m u => Jk m u)
-    (fun _ _ m st => Qk m st) (Nat.zero_le _) hbs (fun _ h => h ▸ hout ▸ hF)
+    (fun _ _ m st => Qk m st) (Nat.zero_le _) hbs hkeys (fun _ h => h ▸ hout ▸ hF)
     (fun _ h u hu => by subst h; rw [hseq u hu]; exact hK) (fun h => absurd h hnsk) h4 hnull
     hval (fun _ => halign) (fun _ => hne) (fun _ h u hu => by subst h; rw [hseq u hu]; exact hS)
     (fun _ => ⟨hsite, by rw [hoff]; exact AlignedVeneerAvoiding.refl _ _ _ _ _⟩)

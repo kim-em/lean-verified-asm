@@ -914,7 +914,9 @@ the `blr`'s included, where its
   record, and in `x30` without one, so `FrameInv` and `BodyInv` are over `lr`. The PAC premise
   `PacReady` (valid translation parameters, a signable `ra`, FEAT_PAuth for `retaa`), and the body
   keeps the entry's PAuth state (`KeysKept`, given at its start): the epilogue authenticates
-  with it. Without `pacRet` all of this is the unsigned contract;
+  with it. The signed contract holds under platform assumption A8, PSTATE.PACM clear at the
+  signing and the authentication, which Kraken's model builds in (`PacReady`'s docstring). Without
+  `pacRet` all of this is the unsigned contract;
 * **the conclusion**: from `AAPCS64.Call (stackNeed c.cfg e t) R ra t`, an aligned run of the
   whole unit from the function's first instruction reaches `pc = ra` (stated explicitly:
   `AAPCS64.Ret` says nothing of `pc`) with `sp` aligned, `AAPCS64.Ret`, `Q` and the entry's PAuth
@@ -1103,6 +1105,8 @@ call's stack arguments `args` at `base`:
   rest now `R' = CallReady acc slot a R₀'`; `x19`–`x29` and `sp` as at the call, `x0`–`x18`,
   `x30` and NZCV arbitrary) with the result facts `Mres t'` (about `x0`/`x1` and, through `L'`,
   memory). The returned memory is what `FrameInvS` needs back (`Geometry.bodyArea_of_parts`).
+  With `pacRet`, `Mres` must keep the PAuth state (`MresKeeps`): each call returns with the keys
+  it was called with, so a signed body's `KeysKept` holds after every call, not only at its exit.
 * **the conclusion**: from every call-site state `s` satisfying `Pre`, every guarded aligned run
   that stops at `Halt` either reaches the continuation `ret = P + callBytes` (`Returned ret B`)
   with `sp` aligned, the call skipped (a nullable `sym` with a zero slot: only `x16`, now 0,
@@ -1143,6 +1147,7 @@ def CallRule [PACFunction] (cfg : FrameConfig) : Prop :=
     let Reach : MachineData → MachineData → Prop := fun s t' =>
       acc = .gotCall → t'.regs.X16 = a.toUInt64 ∧ t'.regs.X17 = s.regs.X17 ∧ t'.status = s.status
     cfg.record = true → args.length ≤ g.out →
+    MresKeeps cfg Mres →
     (∀ s, Pre s → FrameInvS cfg e S R ra t s) →
     A64Layout U → null sym = nullable → M.addrValue null sym = some a →
     (¬skipped → a.toBitVec.toNat % 4 = 0) →

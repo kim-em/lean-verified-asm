@@ -324,7 +324,7 @@ Some of `CallRule`'s premises are requirements of the contract, not dependencies
 theorem callRule_correct [PACFunction] (cfg : FrameConfig) (hrec : cfg.record = true) :
     CallRule cfg := by
   intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra t Stop Own
-    Pre Mres U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach _ hlen hPre h4 _hnull
+    Pre Mres U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach _ hlen _ hPre h4 _hnull
     _hval halign hne hStop hbr hgot hcallee s hs
   have hF := hPre s hs
   have hcells : ∀ u : MachineData, u.dmem = s.dmem → UnwindCells cfg ra t u :=
@@ -467,7 +467,7 @@ theorem CallRule.cells [PACFunction] {cfg : FrameConfig} (h : CallRule cfg) :
     let Halt : MachineState → Prop := fun st => Returned ret B st ∨ Stop st
     let Reach : MachineData → MachineData → Prop := fun s t' =>
       acc = .gotCall → t'.regs.X16 = a.toUInt64 ∧ t'.regs.X17 = s.regs.X17 ∧ t'.status = s.status
-    cfg.record = true → args.length ≤ g.out →
+    cfg.record = true → args.length ≤ g.out → MresKeeps cfg Mres →
     (∀ s, Pre s → FrameInvS cfg e S R ra t s) →
     A64Layout U → null sym = nullable → M.addrValue null sym = some a →
     (¬skipped → a.toBitVec.toNat % 4 = 0) →
@@ -505,10 +505,10 @@ theorem CallRule.cells [PACFunction] {cfg : FrameConfig} (h : CallRule cfg) :
         ⟨s, P⟩
  := by
   intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra t Stop Pre
-    Mres U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach hrec hlen hPre h4 hnull
-    hval halign hne hStop hbr hgot hcallee s hs
+    Mres U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach hrec hlen hkeys hPre h4
+    hnull hval halign hne hStop hbr hgot hcallee s hs
   have hrule := h cm nullable sym skip off before rest M null a slot T e args L L' R₀ R₀' ra t
-    Stop (fun _ => False) Pre Mres hrec hlen hPre h4 hnull hval halign hne hStop
+    Stop (fun _ => False) Pre Mres hrec hlen hkeys hPre h4 hnull hval halign hne hStop
     (fun hb => ⟨(hbr hb).1, (hbr hb).2.mono fun _ h =>
       h.elim Or.inl fun h => h.elim Or.inr fun h => h.2.elim⟩) hgot
     (fun hsk s hs t' hc hr ha => Always.mono (fun u h => ⟨h, StaysOut.of_false _ _ u⟩)

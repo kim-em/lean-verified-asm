@@ -325,6 +325,7 @@ def CallRuleP (cfg : FrameConfig) : Prop :=
     let Routed := fun s =>
       CallRouted M.resolver X Stop (Seq s) n (seqEnd s) (CallEntry skipped a ret Reach s) ⟨s, P⟩
     cfg.record = true → args.length ≤ g.out →
+    MresKeeps cfg Mres →
     (∀ s, Pre s → FrameInvS cfg e S R ra t s) →
     (∀ s, Pre s → ∀ u, CallSeqState cm nullable P a slot s u → K u) →
     (skipped → ∀ s, Pre s → K (skipState s ret)) →

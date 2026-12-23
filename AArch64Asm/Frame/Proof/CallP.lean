@@ -617,7 +617,7 @@ theorem callRuleP_correct [PACFunction] (cfg : FrameConfig)
     (hrec : cfg.record = true) : CallRuleP cfg := by
   intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra t Stop Own K
     Pre Mres Jk Qk U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach Keep Back Seq n
-    seqEnd Routed _ hlen hPre hK hKskip h4 _hnull _hval halign hne hStop hbr hgot hcallee hcont
+    seqEnd Routed _ hlen _ hPre hK hKskip h4 _hnull _hval halign hne hStop hbr hgot hcallee hcont
     s hs
   have hF := hPre s hs
   have hcells : ∀ u : MachineData, u.dmem = s.dmem → UnwindCells cfg ra t u :=

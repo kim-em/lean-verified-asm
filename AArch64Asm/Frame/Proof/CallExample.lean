@@ -395,8 +395,8 @@ theorem ex_correct [PACFunction] (off : Int64) [l : WellFormedLayout (exUnit off
     (enter exCfg).prog ((epilogue exCfg).prog ++ helper) M null (addr (off := off) 5) 0 T e []
     (Owned (geometry exCfg.cfg).A_b ((geometry exCfg.cfg).bodyAddr t.regs.SP.toBitVec))
     (Owned (geometry exCfg.cfg).A_b ((geometry exCfg.cfg).bodyAddr t.regs.SP.toBitVec))
-    R R ra t Stop own (· = s) (fun _ _ => True) rfl (Nat.zero_le _) ?_ h4 hnull hval ?_ ?_ ?_
-    ?_ ?_ ?_ s rfl
+    R R ra t Stop own (· = s) (fun _ _ => True) rfl (Nat.zero_le _)
+    (fun h => absurd h (by decide)) ?_ h4 hnull hval ?_ ?_ ?_ ?_ ?_ ?_ s rfl
   rotate_left
   · -- The call site's state is in the frame, with no arguments.
     rintro _ rfl

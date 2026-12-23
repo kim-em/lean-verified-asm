@@ -80,7 +80,19 @@ def FrameConfig.lr [PACFunction] (cfg : FrameConfig) (pauth : Option PAuth) (ra 
 
 /-- **The PAC premise of a frame contract**, for a function with frame `cfg` entered in `t` with
 return address `ra`. With `pacRet`: valid translation parameters, a signable `ra`, and FEAT_PAuth
-when the epilogues use `retaa`. Without `pacRet`, nothing. -/
+when the epilogues use `retaa`. Without `pacRet`, nothing.
+
+**Platform assumption A8: PSTATE.PACM is clear** at the signing (`paciasp`) and at the
+authentication (`autiasp`, `retaa`). With PACM set (FEAT_PAuth_LR), `paciasp` adds the PC as a
+second modifier and `autiasp`/`retaa` use `x16`, so the pair would not match. Kraken has no PACM
+state: its PAuth semantics are those with PACM clear, so this premise cannot be a hypothesis over
+`MachineData`, and a `Prop` standing for it would be either `True` (claiming nothing) or an
+uninterpreted constant no caller could discharge. It is therefore part of every contract that
+asks `PacReady`, as an assumption of the model about the platform (`docs/ASM-aarch64.md`, "Model
+assumption: PSTATE.PACM is clear (A8)"). It holds for the code `Frame.function` emits: only the
+`PACM` hint sets PACM, for the next instruction only, and no `PACM` hint is emitted; at EL0 PACM
+also needs `SCTLR2_EL1.EnPACM0`, which Linux never sets, and Linux strips SPSR bit 35 on
+`rt_sigreturn` and ptrace. -/
 def PacReady (cfg : FrameConfig) (t : MachineData) (ra : Int64) : Prop :=
   cfg.pacRet.isSome → Pac.ValidRanges t.pauth ∧ Pac.Signable t.pauth ra ∧
     (cfg.pacRet = some .combined → t.pauth.isSome)
@@ -91,6 +103,14 @@ its entry made. Without `pacRet`, nothing. Assumption A3 of milestone 21: no cal
 disables the keys, or changes the address regime. -/
 def KeysKept (cfg : FrameConfig) (t s : MachineData) : Prop :=
   cfg.pacRet.isSome → s.pauth = t.pauth
+
+/-- **Each callee's result keeps the PAuth state**, for a call rule's result fact `Mres` in a
+function with frame `cfg`: with `pacRet`, every return `s'` from a callee entered in `s` has
+`s'.pauth = s.pauth`. Without `pacRet`, nothing. The call rules (`CallRule`, `CallRuleP`,
+`CallRuleD`, `CallRulePD`) ask it of the `Mres` they are applied with, so in a signed body every
+call, not only the body as a whole, returns with the keys it was called with (assumption A3). -/
+def MresKeeps (cfg : FrameConfig) (Mres : MachineData → MachineData → Prop) : Prop :=
+  cfg.pacRet.isSome → ∀ s s', Mres s s' → s'.pauth = s.pauth
 
 /-- **What an epilogue may change**, with its return: the epilogue's (`leaveClobbers`) and the
 return's (`retFrag`: `x30`, by `autiasp`). -/

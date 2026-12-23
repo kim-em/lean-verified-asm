@@ -230,7 +230,8 @@ theorem ex_rule (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel
     (Owned (geometry exCfg.cfg).A_b ((geometry exCfg.cfg).bodyAddr t.regs.SP.toBitVec))
     R R ra t Stop own (fun _ => True) (· = s) (fun _ _ => True)
     (fun _ _ m u => u = m) (fun _ _ m u => u = m)
-    rfl (Nat.zero_le _) ?_ (fun _ _ _ _ => trivial) (fun _ _ _ => trivial) h4 hnull hval ?_
+    rfl (Nat.zero_le _) (fun h => absurd h (by decide)) ?_ (fun _ _ _ _ => trivial)
+    (fun _ _ _ => trivial) h4 hnull hval ?_
     ?_ ?_ ?_ ?_ ?_ ?_ s rfl
   rotate_left
   · -- The call site's state is in the frame, with no arguments.

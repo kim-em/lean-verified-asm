@@ -1034,7 +1034,8 @@ theorem rd_bodyStep [PACFunction] (M : LinkModel)
       rdBefore.length + callBytes .nonPic false = addr 34 by decide +kernel,
     show (callUnit rdBefore .nonPic false rdName ".Lskip" rdOff rdRest).toExecutable.addrOf
       rdBefore.length = addr 32 from rfl, hBC] at hcp
-  have hcall := hcp hF₁ rfl rd_a64 rfl hval (by decide +kernel) (by decide +kernel) (rd_site M)
+  have hcall := hcp hF₁ rfl (fun h => absurd h (by decide)) rd_a64 rfl hval
+    (by decide +kernel) (by decide +kernel) (rd_site M)
     rd_off (fun _ h => h) hI32 hK32
     (rd_notStop_guard hFm (.inr (.inr rfl)) md' (SP_setXReg' _ _ _))
     (fun en hc => rd_calleeAt M hIH he hroom hra (s0 := s) hCsp hC hx0₁ hx29

@@ -370,6 +370,7 @@ def CallRuleD [PACFunction] (cfg : FrameConfig) : Prop :=
     let Reach : MachineData → MachineData → Prop := fun s t' =>
       acc = .gotCall → t'.regs.X16 = a.toUInt64 ∧ t'.regs.X17 = s.regs.X17 ∧ t'.status = s.status
     args.length ≤ g.out → bs'.map (·.sp) = gh.blocks.map (·.sp) →
+    MresKeeps cfg Mres →
     (∀ s, Pre s → FrameInvD cfg e L (Args args C ⋆ outRest) R ra gh t s) →
     A64Layout U → null sym = nullable → M.addrValue null sym = some a →
     (¬skipped → a.toBitVec.toNat % 4 = 0) →
@@ -447,6 +448,7 @@ def CallRulePD [PACFunction] (cfg : FrameConfig) : Prop :=
       (CallEntry skipped a ret Reach s)
       ⟨s, P⟩
     args.length ≤ g.out → bs'.map (·.sp) = gh.blocks.map (·.sp) →
+    MresKeeps cfg Mres →
     (∀ s, Pre s → FrameInvD cfg e L (Args args C ⋆ outRest) R ra gh t s) →
     (∀ s, Pre s → ∀ u, CallSeqState cm nullable P a slot s u → K u) →
     (skipped → ∀ s, Pre s → K (skipState s ret)) →

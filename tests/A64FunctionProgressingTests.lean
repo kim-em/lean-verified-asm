@@ -1183,7 +1183,8 @@ theorem rec_bodyStep [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.Thread
     (fun _ _ _ u => SpAligned u.data ∧ recI M ra t u ∧ RecJb F t s u)
     (fun _ _ _ st => recAtExit t st ∧
       FrameInv recCfg.cfg e (ObjAny (recA th o) ⋆ F) ra t st.data ∧ RecQ (recA th o) t st.data)
-    rfl (Nat.zero_le _) ?_ ?_ (fun h => absurd h hnsk) rec_a64 rfl hval
+    rfl (Nat.zero_le _) (fun h => absurd h (by decide)) ?_ ?_ (fun h => absurd h hnsk) rec_a64
+    rfl hval
     (fun _ => by decide +kernel) (fun _ => by decide +kernel) ?_ ?_
     (fun h => by simp [CodeModel.callAccess] at h) ?_ ?_ s₁ rfl
   rotate_left

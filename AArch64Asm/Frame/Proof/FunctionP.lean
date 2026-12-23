@@ -400,11 +400,14 @@ theorem retProg_instr (p : Option PacRet) {k : Nat} (hk : k < (retProg p).length
 (`hsub`), its return (`retProg`) right after, from `s` with the entry's PAuth state (`KeysKept`),
 under `PacReady`, given the epilogue's raw-run guarantee to its end (`hL`: aligned, in
 `AfterLeave` with the link-register value `lr`, memory unchanged, only its clobbers changed), a
-property `P n` of the epilogue's run's states after `n` steps (`hP`), and that no state of the
+property `P n` of the epilogue's run's states after `n` steps (`hP`), a property `Pd` of the data
+after the authentication of its end state (`hPd`; without `pacRet`, of that data itself), and
+that no state of the
 epilogue's run up to and including its final return instruction (`epiRet`) is the return (`hno`,
 `ReturnsOnce`'s epilogue clause): every raw run is aligned, at one of the epilogue's addresses up
 to that instruction's until the return (with `P n` at the epilogue's `n`-th, memory as at `s`
-past its end), and stops first at the return, in the data after the authentication
+past its end, and `Pd` at the return), and stops first at the return, in the data after the
+authentication
 (`Pac.retState`) of a state `v` in `AfterLeave` with `lr`, memory unchanged and only the
 epilogue's clobbers changed. The return is a chain of determined steps (`ret_chain`). `exitRetAt`
 (from `FrameInv`) and `exitRetAtD` (from `FrameInvD`) are its instances. -/
@@ -423,6 +426,8 @@ theorem exitRetAt_of [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver
     (hP : ∀ tr u, VerifiedAsm.Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (leave c).prog.length))
       ⟨s, W.toExecutable.addrOf i⟩ tr u → P tr.length u)
+    {Pd : MachineData → Prop}
+    (hPd : ∀ m, P (leave c).prog.length m → Pd (Pac.retState c.cfg ra m.data))
     (hkeys : KeysKept c.cfg t s) (hready : PacReady c.cfg t ra)
     (hno : ∀ tr u, VerifiedAsm.Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + epiRet c))
@@ -432,7 +437,7 @@ theorem exitRetAt_of [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver
         ((∃ n ≤ epiRet c, st.pc = W.toExecutable.addrOf (i + n) ∧
             (n ≤ (leave c).prog.length → P n st) ∧
             ((leave c).prog.length < n → memory st.data = memory s)) ∨
-          (Returned ra t.regs.SP.toBitVec st ∧ memory st.data = memory s)))
+          (Returned ra t.regs.SP.toBitVec st ∧ memory st.data = memory s ∧ Pd st.data)))
       (fun st => Returned ra t.regs.SP.toBitVec st ∧ SpAligned st.data ∧
         ∃ v, AfterLeave c.cfg e R' (c.cfg.lr t.pauth ra t.regs.SP.toBitVec) t v ∧
           memory v = memory s ∧ (leave c).clobbers.Agree s v ∧ st.data = Pac.retState c.cfg ra v)
@@ -483,7 +488,7 @@ theorem exitRetAt_of [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver
     (J := fun _ st => SpAligned st.data ∧
       ((∃ n ≤ epiRet c, st.pc = W.toExecutable.addrOf (i + n) ∧ (n ≤ L → P n st) ∧
           (L < n → memory st.data = memory s)) ∨
-        (Returned ra E st ∧ memory st.data = memory s)))
+        (Returned ra E st ∧ memory st.data = memory s ∧ Pd st.data)))
     (Q₂ := fun m st => Returned ra E st ∧ SpAligned st.data ∧
       st.data = Pac.retState c.cfg ra m.data)
     ?_ fun st h _ => h.2.2 [] st .refl).weaken ?_ ?_
@@ -534,7 +539,7 @@ theorem exitRetAt_of [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver
             rw [hd, Pac.retState_sp]; exact hsa
           · rw [retChain_pc hn, Nat.add_assoc]
           · rw [hd]; exact hmr
-      · refine ⟨?_, .inr ⟨hret, by rw [hend]; exact hmr⟩⟩
+      · refine ⟨?_, .inr ⟨hret, by rw [hend]; exact hmr, by rw [hend]; exact hPd _ hPn⟩⟩
         rw [hend]
         show (Pac.retState c.cfg ra v).regs.SP.toBitVec.toNat % 16 = 0
         rw [Pac.retState_sp]; exact hsa
@@ -579,7 +584,8 @@ theorem exitRetAt [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {
     (((Progressing.«at» (leaveProgressing c) (by exact leave_closed c)
     (R := Rs) trivial hsub ⟨e, R', _, t⟩ s hs).congrStop (atEnd_sub hsub)).weaken
       (fun _ h => h) fun _ _ ⟨⟨_, hal, hsa, hm⟩, hag⟩ => ⟨hal, hsa, hm, hag⟩)
-    (P := fun _ _ => True) (fun _ _ _ => trivial) hkeys hready hno).weaken
+    (P := fun _ _ => True) (fun _ _ _ => trivial) (Pd := fun _ => True) (fun _ _ => trivial)
+    hkeys hready hno).weaken
     (fun _ ⟨hsa, h⟩ => ⟨hsa, h.imp (fun ⟨n, hn, hpc, _⟩ => ⟨n, hn, hpc⟩) And.left⟩)
     fun _ _ h => h
 

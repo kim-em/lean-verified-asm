@@ -425,6 +425,25 @@ level (`PAuthLevel`; each level includes the ones before it):
 `bottomPACBit` is not checked by Kraken. It must be a value the architecture allows, which without
 FEAT_PAuth2 is at most 52.
 
+**Model assumption: PSTATE.PACM is clear (A8).** With FEAT_PAuth_LR, PSTATE.PACM set makes
+`paciasp` add the PC as a second modifier and `autiasp`/`retaa` use `x16`, so a signing and an
+authentication would not match. Kraken has no PACM state: its PAuth semantics are those with
+PACM clear. The signed contracts therefore hold under the platform assumption that PACM is clear
+at `paciasp`, `autiasp` and `retaa`. It is named in `PacReady`'s docstring, the premise every
+signed contract asks, and is not a Lean hypothesis: a hypothesis over `MachineData` cannot
+mention a state the model lacks, and a stand-in `Prop` would be either `True` or an
+uninterpreted constant no caller could discharge. It holds for the code `Frame.function` emits
+(decision 45, Q2 a; milestone 21's F2):
+
+* only the `PACM` hint (`hint #39`) sets PACM, and only for the next instruction; every other
+  instruction, so every branch, call and return, and every exception entry clears it;
+* the hint is never emitted (`Frame.function` has none, and 21.10's `pacIssues` refuses it in a
+  `--pac-ret` function), so PACM is clear at each signing and authentication, and no callee can
+  leave it set across its return;
+* at EL0 PACM also needs `SCTLR2_EL1.EnPACM0` (and `HCRX_EL2.PACMEn` under EL2), which Linux
+  never sets, and Linux strips SPSR bit 35 from user state on `rt_sigreturn` and ptrace, so the
+  OS does not inject it on exception return.
+
 The hardware takes an instruction abort at a non-canonical target. Kraken has no fetch fault. At an
 address where the unit has no directive, it stutters: the state does not change, and the effect
 is `.done`. At a positive-size data directive (`.word`, `.byteArray`) it rejects
@@ -3667,7 +3686,7 @@ PAC integrity are milestone 21's later steps, and the saves of `d8`–`d15` mile
 | `AArch64Asm.Frame.Code` | `Frame.enter`, `leave` and `epilogue`, with the CFI, and the body's directive checks (`FnPart.directiveProblem`) |
 | `AArch64Asm.Frame.Dynamic` | the dynamic area's blocks: `Frame.dynAlloc`, `alloca`, `mark` and `release` (step 21.4) |
 | `AArch64Asm.Frame.Function` | `FnPart`, `FnPart.ok`, the function's code and unwind rows (`fnProg`, `fnFrag`, `fnRows`, `bodyIdx`), the guard's code check (`guardCheck`, step 21.6) and `Frame.function` |
-| `AArch64Asm.Frame.Pac` | return-address signing's values and premises: `Pac.lr`, `Pac.Signable`, `Pac.ValidRanges`, `FrameConfig.lr`, `PacReady`, `KeysKept`, `exitClobbers` (step 21.8a) |
+| `AArch64Asm.Frame.Pac` | return-address signing's values and premises: `Pac.lr`, `Pac.Signable`, `Pac.ValidRanges`, `FrameConfig.lr`, `PacReady` (with platform assumption A8, PACM clear), `KeysKept`, `MresKeeps`, `exitClobbers` (step 21.8a) |
 | `AArch64Asm.Frame.Spec` | the aligned machine (`alignedMachine`), the frame invariants and the frame, call and `va_start` contracts |
 | `AArch64Asm.Frame.Proof.Pac` | the authentication lemmas over Kraken's PAuth model (`Pac.auth_lr`, `Pac.failedTarget_ne`), the signing's and the return's runs and the split states (step 21.8a) |
 | `AArch64Asm.Frame.Proof.Step`, `Proof.Mem`, `Proof.Enter`, `Proof.Varargs`, `Proof.Call`, `Proof.Function`, `Proof.Protector`, `Proof.CallExample` | the contracts' proofs, and `Frame.enterVerified`/`leaveVerified` (see "Frame and call proofs") |
@@ -4504,11 +4523,18 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   (`Pac.autiasp_step`, `Pac.retaa_step`);
 * the entry premise `PacReady`: valid translation parameters, a signable `ra` (`Pac.Signable`:
   bit 55, the top byte and the lower range's PAC field clear), and FEAT_PAuth when `retaa` is used;
-* the body keeps the entry's PAuth state (`KeysKept`, assumption A3: no `prctl` resets or disables
-  the keys, and the address regime is fixed): it is given at the body's start, the body premise
-  returns it at the exit, and the contract returns it at the return. Kraken keeps the keys
-  constant in a run, but a callee's contract is an assumption, so a body with calls takes it
-  from its callees' result facts (`CallRule`'s `Mres`);
+* the body keeps the entry's PAuth state (`KeysKept`): it is given at the body's start, the body
+  premise returns it at the exit, and the contract returns it at the return. No Kraken
+  instruction writes the PAuth state, so only a call can change it. The call rules (`CallRule`,
+  `CallRuleP`, `CallRuleD`, `CallRulePD`) ask, with `pacRet`, that the callee's result fact
+  `Mres` keep it (`MresKeeps`), so each call returns with the keys it was called with, and a
+  later callee cannot restore keys an earlier one changed. What is proved is this at each
+  callee's return. **Assumption A3** is what justifies such an `Mres` for a real callee: no
+  `prctl` (`PR_PAC_RESET_KEYS`, `PR_PAC_SET_ENABLED_KEYS`) resets or disables the keys, and the
+  address regime does not change, while a signed `lr` is live. A callee that changes the keys
+  and restores them before it returns is not excluded by the contracts (they see the state at
+  the return only), and needs none: the caller's signed `lr` is authenticated only after the
+  return;
 * `Q` must be disjoint from `exitClobbers`, which adds `x30` (written by `autiasp`) to
   `leaveClobbers`.
 

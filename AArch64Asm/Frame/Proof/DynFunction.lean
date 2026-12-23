@@ -330,8 +330,8 @@ theorem exitRetAtD [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) 
         obtain rfl := List.length_eq_zero_iff.mp h0
         obtain rfl := hr.nil_eq
         rfl⟩)
-    hkeys hready hno).weaken ?_ fun _ _ h => h
-  rintro st ⟨hsa, ⟨n, hn, hpc, hP, hM⟩ | ⟨hr, hm⟩⟩
+    (Pd := fun _ => True) (fun _ _ => trivial) hkeys hready hno).weaken ?_ fun _ _ h => h
+  rintro st ⟨hsa, ⟨n, hn, hpc, hP, hM⟩ | ⟨hr, hm, -⟩⟩
   · by_cases hnl : n ≤ (leave c).prog.length
     · exact ⟨hsa, (hP hnl).1, .inl ⟨n, hn, hpc, (hP hnl).2⟩⟩
     · exact ⟨hsa, hmem _ (hM (by omega)), .inl ⟨n, hn, hpc, fun h => absurd h (by omega)⟩⟩
