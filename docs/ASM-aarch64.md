@@ -3700,7 +3700,8 @@ PAC integrity are milestone 21's later steps, and the saves of `d8`–`d15` mile
 | `AArch64Asm.Frame.Layout` | the derived flags, the sizes, the five shapes, `Geometry`/`geometry`, `FrameLayout`/`layout`, `FrameConfig.check` and `CheckedFrameConfig`, and the layout theorems |
 | `AArch64Asm.Frame.Code` | `Frame.enter`, `leave` and `epilogue`, with the CFI, and the body's directive checks (`FnPart.directiveProblem`) |
 | `AArch64Asm.Frame.Dynamic` | the dynamic area's blocks: `Frame.dynAlloc`, `alloca`, `mark` and `release` (step 21.4) |
-| `AArch64Asm.Frame.Function` | `FnPart`, `FnPart.ok`, the function's code and unwind rows (`fnProg`, `fnFrag`, `fnRows`, `bodyIdx`), the guard's code check (`guardCheck`, step 21.6) and `Frame.function` |
+| `AArch64Asm.Frame.Ghost` | the frame code's ghosts, where `sp` and `x29` are at each executed instruction of the prologue and the epilogue (`SpAt`, `ProGhost`, `proGhost`, `proGhosts`, `EpiGhost`, `epiGhost`), syntactic, read by `boundaryRows` and by `AArch64Asm.Frame.States` |
+| `AArch64Asm.Frame.Function` | `FnPart`, `FnPart.ok`, the function's code and unwind rows (`fnProg`, `fnFrag`, `fnRows`, `bodyIdx`, `cieIdx`, `signedIdx`), the guard's code check (`guardCheck`, step 21.6), the boundary rows' check (`boundaryRows`, step 21.8b) and `Frame.function` |
 | `AArch64Asm.Frame.Pac` | return-address signing's values and premises: `Pac.lr`, `Pac.Signable`, `Pac.ValidRanges`, `FrameConfig.lr`, `PacReady` (with platform assumption A8, PACM clear), `KeysKept`, `exitClobbers` (step 21.8a) |
 | `AArch64Asm.Frame.Spec` | the aligned machine (`alignedMachine`), the frame invariants and the frame, call and `va_start` contracts |
 | `AArch64Asm.Frame.Proof.Pac` | the authentication lemmas over Kraken's PAuth model (`Pac.auth_lr`, `Pac.failedTarget_ne`), the signing's and the return's runs and the split states (step 21.8a) |
@@ -4109,6 +4110,19 @@ syntactic obligations (`FnPart.ok`):
   What an instruction writes is `Writes.ofInstr`: its destination registers, the base of a pre-
   or post-indexed access, and `x30` for `bl`, `blr` (a TLS descriptor call's included), `pacisp`
   and `autisp`.
+
+After these, `Frame.function` runs two whole-function checks, each read back as a theorem from
+the function's emission: the body's code is in the shape the caller's guard is proved for
+(`guardCheck`, `function_guard`; see "Probe coverage"), and a frame with a stack (`N > 0`) is
+at the unwind rows the signed entry boundary is proved for (`boundaryRows`,
+`function_boundaryRows`: unsigned CIE rows at the entry and, with `autiasp; ret`, the `ret`;
+CIE rows signed as `pacRet` says where the prologue has `sp` at the entry's and has not set
+`x29`, and at each epilogue's return instruction; `sp` strictly below the entry's, by at most
+`N + realignMax`, at every other prologue and epilogue instruction). A frame with no stack
+(`N = 0`, a leaf) has no such rows to check. Neither check refuses a function the checks above
+accept, in the tests (for `boundaryRows`, every configuration of `tests/A64FrameTests.lean`
+with each `pacRet`, `dynamic` and `stackProtector`, three bodies each); that they refuse none at
+all is not proved.
 
 Two obligations are semantic, and are the body's premises in the frame contracts below rather
 than checks: the body leaves the frame record and the saved registers' slots in memory alone
@@ -4579,10 +4593,13 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   `Pac.lr none` is `ret`, and without `pacRet` no row is signed, so the unsigned boundary is
   unchanged (proved: `signedIdx_nil`, for every function `Frame.function` emits, and
   `ownState_unsigned`). `OwnState InFn InCie Signed s ret` exempts a CIE-row state that is `NestedAt` under
-  its row's signing state. `boundaryRows` (decided for a concrete function) checks the rows at
-  the states where an activation is at its entry `sp`, and `FnStates.boundary`
+  its row's signing state. `boundaryRows` checks the rows at the states where an activation is
+  at its entry `sp`; `Frame.function` runs it for every frame with a stack (`N > 0`), in one
+  pass linear in the function's length, and `function_boundaryRows` reads it back from a
+  function's emission. `FnStates.boundary`
   (`AArch64Asm.Frame.Proof.Boundary`) proves from the trace decomposition with its frame
-  states that every such state is the return or a `NestedAt` boundary at a CIE-row address;
+  states that every such state of a function `Frame.function` emits with a stack is the return
+  or a `NestedAt` boundary at a CIE-row address;
   `FnStates.staysOut` discharges a recursive call's `StaysOut`, and `FnStates.within` keeps the
   callee's `sp` at or below its entry's and its memory frame at every state
   (`tests/A64CallAlignedTests.lean`: `recSCfg` and `recRCfg`, both return forms, with and

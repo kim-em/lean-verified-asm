@@ -2713,9 +2713,12 @@ this library at `076f3f98` (the milestone-13 split):
   activations are admitted (21.8b, the signed entry boundary): `cieIdx` ignores the RA-state
   bit, `signedCode` reads it, and `NestedAt` at a signed CIE row asks `x30` the continuation
   signed with key A and the call site's `sp` (`Pac.lr`), what an unwinder authenticates with
-  the CFA; `FnStates.boundary` and `FnStates.staysOut` (`AArch64Asm.Frame.Proof.Boundary`, over
-  the rows `boundaryRows` checks) discharge a recursive call's `StaysOut` from the callee's trace
-  contract, and `FnStates.within` its `sp` bound and kept frame; a signed recursive function is
+  the CFA; `FnStates.boundary` and `FnStates.staysOut` (`AArch64Asm.Frame.Proof.Boundary`, for
+  every function `Frame.function` emits with a stack: `Frame.function` checks the rows, in one
+  linear pass, `boundaryRows`, read back by `function_boundaryRows`; it refuses none of the
+  functions the other checks accept in the tests, which is not proved) discharge a recursive
+  call's `StaysOut` from the callee's trace contract, and `FnStates.within` its `sp` bound and
+  kept frame; a signed recursive function is
   proved at every depth, keys on and off (`tests/A64PacRecursionTests.lean`, `pr_correct`), and
   so is the dynamic self-call with a live block, signed, with either return form
   (`tests/A64DynPacRecursionTests.lean`, `sd_correct`). A tampered record value faults at the
@@ -2734,6 +2737,24 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **The signed entry boundary's rows, checked on emission (milestone 21, step 21.8b).** No
+  statement of 21.5b–21.8a changes.
+  - Changed: `Frame.function` checks, after `guardCheck`, that a frame with a stack (`N > 0`)
+    is at the unwind rows the signed entry boundary is proved for (`boundaryRows`), and refuses
+    a function that fails with "the frame's code is not at the unwind rows the signed entry
+    boundary is proved for". None of the tests' functions fails it, nor any of a sweep of every
+    configuration of `tests/A64FrameTests.lean` with each `pacRet`, `dynamic` and
+    `stackProtector` and three bodies; that none fails it is not proved. `boundaryRows` runs in
+    one pass linear in the function's length (`cieRowIn`, `cieRowIn_eq`).
+  - Moved: the frame code's ghosts (`SpAt`, `X16`, `ProOp`, `ProGhost`, `proGhost`,
+    `proGhosts`, `EpiOp`, `EpiGhost`, `epiGhost` and their lemmas) from
+    `AArch64Asm.Frame.States` to the new `AArch64Asm.Frame.Ghost`, and `cieRowAt`,
+    `SpAt.strictlyBelow` and `boundaryRows` to `AArch64Asm.Frame.Function`; `Frame.States`
+    imports `Frame.Ghost` and keeps `SpAt.value` and `X16.value`. `Geometry.proGhosts` is a
+    `foldl` (`proGhosts_eq_scanl`), so a kernel `decide` unfolds it.
+  - Changed: `FnStates.boundary`, `FnStates.staysOut` and `FnStates.within` take the
+    function's emission (`Frame.function c.cfg name parts = .ok items`) and `0 < N` in place of
+    `boundaryRows c parts = true` (`function_boundaryRows`).
 - **Probe coverage of AArch64 frames (milestone 21, step 21.6).** No statement of 21.5b
   changes.
   - Changed: `Frame.function` checks every body's code, static or dynamic, against the shape

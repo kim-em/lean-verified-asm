@@ -152,10 +152,13 @@ theorem exs_problem : ∀ p ∈ exsParts,
 
 theorem exs_guard : guardCheck exsCfg "exs_fn" exsParts = true := by decide +kernel
 
+/-- The emission's boundary-rows check accepts the function (`boundaryRows`, evaluated). -/
+theorem exs_rows : boundaryRows exsCfg exsParts = true := by decide +kernel
+
 theorem exs_function : ∃ items, Frame.function exsCfg.cfg "exs_fn" exsParts = .ok items := by
   have h := exs_problem
-  simp only [Frame.function, FrameConfig.checked_cfg, bind, Except.bind, exs_guard,
-    Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  simp only [Frame.function, FrameConfig.checked_cfg, bind, Except.bind, exs_guard, exs_rows,
+    Bool.or_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   generalize FnPart.Ctx.of exsCfg.cfg "exs_fn" exsParts = cx at h ⊢
   simp only [exsParts, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
     forall_eq] at h

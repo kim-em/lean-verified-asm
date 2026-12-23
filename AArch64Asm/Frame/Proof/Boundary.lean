@@ -19,10 +19,12 @@ entry and the `ret` (`signedCode`), and unwinds there to the call site (`NestedA
 continuation, or under a signed row the continuation signed with key A and `E`, and `x19`–`x29`
 the entry's.
 
+* `function_boundaryRows`: a function `Frame.function` emits with a stack (`0 < N`) has the
+  rows `boundaryRows` checks, which `Frame.function` checks on emission;
 * `FnStates.boundary`: from the activation's trace decomposition with its frame states
   (`FnStates`), every state of every raw prefix from the entry at the entry `sp` is the return or
-  such a boundary state, given the rows `boundaryRows` checks (decided for a concrete function)
-  and a body whose own invariant keeps `sp` off `E`;
+  such a boundary state, for a function `Frame.function` emits with a stack and a body whose own
+  invariant keeps `sp` off `E`;
 * `FnStates.staysOut`: so a recursive callee stays out of its caller's own states
   (`StaysOut … OwnState`), the premise `EntersValidCallee` asks at the recursive call;
 * `signedIdx_nil` and `ownState_unsigned`: without `pacRet` no row of an emitted function is
@@ -32,13 +34,14 @@ The rows are read from the function's code (`fnFrag`, at the default probe label
 states' addresses from the linked unit: distinct instructions of the function have distinct
 addresses (`idx_addr_inj`), the probe loop's label aside (`fnFrag_kinds`).
 
-`boundaryRows` stays a per-function decision. It is false for a frame with no stack (`N = 0`,
-the `.empty` shape, a leaf, which makes no call to recurse through), and a theorem for every other
-emitted function would need what the library does not have: the rows of the generated CFI at
-the prologue's and the epilogues' instructions (`rowAt` of `enterFrag`, `leaveFrag` and
-`epilogueFrag`) for every shape, probe loop, realignment and protector, matched against
-`proGhost` and `epiGhost`. Only the signing bit's absence without `pacRet` is proved
-(`signedIdx_nil`).
+`boundaryRows` is part of `Frame.function`'s checked emission, not a theorem for every emitted
+function: it is false for a frame with no stack (`N = 0`, the `.empty` shape, a leaf, which makes
+no call to recurse through, and which the emission lets through unchecked), and a theorem would
+need what the library does not have: the rows of the generated CFI at the prologue's and the
+epilogues' instructions (`rowAt` of `enterFrag`, `leaveFrag` and `epilogueFrag`) for every shape,
+probe loop, realignment and protector, matched against `proGhost` and `epiGhost`. The check is
+linear in the function's length (`boundaryRows`), and its row queries are `cieRowAt`'s
+(`cieRowIn_eq`). Only the signing bit's absence without `pacRet` is proved (`signedIdx_nil`).
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -221,7 +224,37 @@ theorem SpAt.value_ne {cfg : FrameConfig} {E : BitVec 64} {m : Nat} {sp : SpAt}
 
 /-! ## The boundary -/
 
-/-- What `boundaryRows` says, unpacked. -/
+/-- **An index's membership in `idxWhere`**, read from the function's code and rows. -/
+theorem idxWhere_contains (c : CheckedFrameConfig) (parts : List FnPart)
+    (ok : UnwindRow → Bool) (j : Nat) :
+    (idxWhere c parts ok).contains j =
+      ((match (fnFrag c parts).prog.toArray[j]? with | some (.instr _) => true | _ => false) &&
+        ok ((fragRows (fnFrag c parts))[j]?.getD cieRow)) := by
+  rw [Bool.eq_iff_iff, List.contains_iff_mem]
+  unfold idxWhere
+  simp only [List.mem_filter, List.mem_range]
+  constructor
+  · exact And.right
+  · intro h
+    refine ⟨?_, h⟩
+    refine Classical.byContradiction fun hj => ?_
+    rw [Array.getElem?_eq_none (by omega)] at h
+    simp at h
+
+/-- **The emitted check's row query is `cieRowAt`**: two lookups in the function's code and rows,
+built once. -/
+theorem cieRowIn_eq (c : CheckedFrameConfig) (parts : List FnPart) (i : Nat) (b : Bool) :
+    cieRowIn (fnFrag c parts).prog.toArray (fragRows (fnFrag c parts)) (bodyRow c) i b =
+      cieRowAt c parts i b := by
+  simp only [cieRowIn, cieRowAt, cieIdx, signedIdx]
+  rw [idxWhere_contains, idxWhere_contains]
+  cases (fnFrag c parts).prog.toArray[i]? with
+  | none => simp
+  | some d => cases d <;> simp
+
+/-- **What `boundaryRows` says, unpacked**: its row queries are `cieRowAt`'s (`cieRowIn_eq`), its
+ghosts and executed indices read from the scans are `proGhost`'s and `proPc`'s, and its exits are
+`exits`' (`exitsW_eq`). -/
 theorem boundaryRows_spec {c : CheckedFrameConfig} {parts : List FnPart}
     (h : boundaryRows c parts = true) :
     let G := geometry c.cfg
@@ -238,18 +271,50 @@ theorem boundaryRows_spec {c : CheckedFrameConfig} {parts : List FnPart}
         cieRowAt c parts (headLen c + j + L) sg = true ∧
         (c.cfg.pacRet = some .adjacent →
           cieRowAt c parts (headLen c + j + L + 1) false = true) := by
+  have hlen := proOps_length c.cfg
   simp only [boundaryRows, Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, beq_iff_eq,
-    List.all_eq_true, List.mem_range, bne_iff_ne, ne_eq] at h
-  obtain ⟨⟨⟨hN, hS⟩, hpro⟩, hepi⟩ := h
+    List.all_eq_true, List.mem_range, bne_iff_ne, ne_eq, List.size_toArray] at h
+  obtain ⟨⟨⟨⟨hN, hS⟩, hpro⟩, hepiK⟩, hepi⟩ := h
+  have hex : exitsW (epilogue c false).prog.length 0 parts = exits c parts := exitsW_eq c 0 parts
+  simp only [cieRowIn_eq c parts, hex] at hS hpro hepi
+  have hgs : ∀ n < enterSteps c,
+      ((geometry c.cfg).proGhosts.toArray[n]?.getD {}) = (geometry c.cfg).proGhost n := by
+    intro n hn
+    have hk : n ≤ (geometry c.cfg).proOps.length := by rw [hlen]; exact Nat.le_of_lt hn
+    rw [List.getElem?_toArray, Geometry.proGhosts_getElem?]
+    simp only [hk, ↓reduceIte, Option.getD_some]
+  have hpcs : ∀ n < enterSteps c,
+      ((geometry c.cfg).proPcs.toArray[n]?.getD 0) = proPc c n := by
+    intro n hn
+    have hn' : n < (geometry c.cfg).proPcs.length := hn
+    simp only [proPc, Geometry.proPc, List.getElem?_toArray, List.getD_eq_getElem?_getD,
+      List.getElem?_eq_getElem hn', Option.getD_some]
   refine ⟨hN, fun hpos => hS.resolve_left (by omega), fun n hn h0 => ?_, fun n hn h0 => ?_,
     fun j hj => ?_⟩
   · have := hpro n hn
+    rw [hgs n hn, hpcs n hn] at this
     simp only [h0, ↓reduceIte, Bool.and_eq_true, Option.isNone_iff_eq_none] at this
     exact this
   · have := hpro n hn
+    rw [hgs n hn] at this
     simpa only [h0, ↓reduceIte] using this
-  · obtain ⟨⟨hk, hr⟩, ha⟩ := hepi j hj
-    exact ⟨hk, hr, fun hadj => ha.resolve_left fun h => h hadj⟩
+  · obtain ⟨hr, ha⟩ := hepi j hj
+    exact ⟨hepiK, hr, fun hadj => ha.resolve_left fun h => h hadj⟩
+
+/-- **Emission checks the boundary rows**: a function that `Frame.function` emits with a stack
+(`0 < N`) has the rows `boundaryRows` checks. -/
+theorem function_boundaryRows {cfg : FrameConfig} {name : String} {parts : List FnPart}
+    {items : List Item} (hf : Frame.function cfg name parts = .ok items)
+    {c : CheckedFrameConfig} (hc : cfg.checked = .ok c) (hN : 0 < (geometry c.cfg).N) :
+    boundaryRows c parts = true := by
+  cases hb : boundaryRows c parts
+  · exfalso
+    have hN0 : ((geometry c.cfg).N == 0) = false := by simpa using Nat.ne_of_gt hN
+    simp only [Frame.function, hc, hb, hN0, Bool.or_false, Bool.not_false, ↓reduceIte, bind,
+      Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at hf
+    repeat' split at hf
+    all_goals cases hf
+  · rfl
 
 /-- A register holding `ra`'s bits is `ra`. -/
 theorem toInt64_of_bits {x : UInt64} {ra : Int64} (h : x.toBitVec = ra.toBitVec) :
@@ -257,9 +322,10 @@ theorem toInt64_of_bits {x : UInt64} {ra : Int64} (h : x.toBitVec = ra.toBitVec)
   Int64.toBitVec_inj.mp (by simpa using h)
 
 /-- **The activation's boundary at its entry `sp`** (step 21.8b's signed entry boundary): for a
-function linked as `fl` at `before`, entered in `t` with room and `AAPCS64.Call`, whose rows
-`boundaryRows` accepts and whose body's own invariant `Jb` keeps `sp` off the entry's `E`, its
-trace decomposition with its frame states (`FnStates`) gives: every state of every raw prefix
+function `Frame.function` emits with a stack (`0 < N`; its rows are then those `boundaryRows`
+checks, `function_boundaryRows`), linked as `fl` at `before`, entered in `t` with room and
+`AAPCS64.Call`, and whose body's own invariant `Jb` keeps `sp` off the entry's `E`, its trace
+decomposition with its frame states (`FnStates`) gives: every state of every raw prefix
 from the entry at `sp = E` is the return (`Returned ra E`) or at a CIE-row address (`cieCode`)
 and unwinds there, under the address's signing state (`signedCode`), to the call site with the
 continuation `ra` and `x19`–`x29` as at `t` (`NestedAt`). These states are the entry
@@ -270,8 +336,9 @@ theorem FnStates.boundary [PACFunction] (c : CheckedFrameConfig) (parts : List F
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))] {name : String}
     {Rs : SymbolResolver} {e : Nat} {R R' : Mem 64 → Prop} {ra : Int64}
     {Q : MachineData → MachineData → Prop} {t : MachineData} {I : MachineState → Prop}
-    {Jb : MachineData → MachineState → Prop}
-    (hlink : LinkedAs (fnProg c name parts) fl) (hrows : boundaryRows c parts = true)
+    {Jb : MachineData → MachineState → Prop} {items : List Item}
+    (hf : Frame.function c.cfg name parts = .ok items) (hN : 0 < (geometry c.cfg).N)
+    (hlink : LinkedAs (fnProg c name parts) fl)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t)
     (hJb : ∀ s u, Jb s u → u.data.regs.SP.toBitVec ≠ t.regs.SP.toBitVec)
@@ -285,7 +352,8 @@ theorem FnStates.boundary [PACFunction] (c : CheckedFrameConfig) (parts : List F
         (cieCode c parts (before ++ (fl ++ after)) before.length u.pc ∧
           NestedAt (signedCode c parts (before ++ (fl ++ after)) before.length u.pc) t ra u) := by
   intro tr u hr hsp
-  obtain ⟨hN, hS0, hpro0, hproB, hepi⟩ := boundaryRows_spec hrows
+  obtain ⟨-, hS0, hpro0, hproB, hepi⟩ :=
+    boundaryRows_spec (function_boundaryRows hf (FrameConfig.checked_cfg c) hN)
   have hNE : (geometry c.cfg).N ≤ t.regs.SP.toBitVec.toNat := by omega
   have hm : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat := by omega
   have h30 := toInt64_of_bits hcall.2.1
@@ -414,8 +482,9 @@ theorem FnStates.staysOut [PACFunction] (c : CheckedFrameConfig) (parts : List F
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))] {name : String}
     {Rs : SymbolResolver} {e : Nat} {R R' : Mem 64 → Prop} {ra : Int64}
     {Q : MachineData → MachineData → Prop} {t s : MachineData} {I : MachineState → Prop}
-    {Jb : MachineData → MachineState → Prop}
-    (hlink : LinkedAs (fnProg c name parts) fl) (hrows : boundaryRows c parts = true)
+    {Jb : MachineData → MachineState → Prop} {items : List Item}
+    (hf : Frame.function c.cfg name parts = .ok items) (hN : 0 < (geometry c.cfg).N)
+    (hlink : LinkedAs (fnProg c name parts) fl)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t)
     (hJb : ∀ s u, Jb s u → u.data.regs.SP.toBitVec ≠ t.regs.SP.toBitVec)
@@ -430,21 +499,23 @@ theorem FnStates.staysOut [PACFunction] (c : CheckedFrameConfig) (parts : List F
           (signedCode c parts (before ++ (fl ++ after)) before.length) s ra)
         ra t.regs.SP.toBitVec u := by
   intro tr u hr hsp hown
-  rcases FnStates.boundary c parts hlink hrows hroom hcall hJb h tr u hr hsp with hret | ⟨hc, hn⟩
+  rcases FnStates.boundary c parts hf hN hlink hroom hcall hJb h tr u hr hsp with
+    hret | ⟨hc, hn⟩
   · exact hret
   · exact absurd ⟨hc, hn.1, savedRegs_trans hs hn.2⟩ hown.2
 
 /-- **The activation stays at or below its entry `sp` and keeps its memory frame**, what a
 recursive caller asks of its callee's states besides `FnStates.staysOut`: for an activation
-entered in `t` with room and `AAPCS64.Call`, whose rows `boundaryRows` accepts and whose body's
-own invariant `Jb` says the same of its states, every state of every raw prefix from the entry
-has `sp` at most the entry's `E`, and memory holding `R` (the entry's frame) or `R'` (the exit's)
-beside the rest. -/
+entered in `t` with room and `AAPCS64.Call`, of a function `Frame.function` emits with a stack
+(`0 < N`), and whose body's own invariant `Jb` says the same of its states, every state of every
+raw prefix from the entry has `sp` at most the entry's `E`, and memory holding `R` (the entry's
+frame) or `R'` (the exit's) beside the rest. -/
 theorem FnStates.within [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart)
     {W : Code} [Layout W] {start : Nat} {Rs : SymbolResolver} {X : Executable} {e : Nat}
     {R R' : Mem 64 → Prop} {ra : Int64} {Q : MachineData → MachineData → Prop}
     {t : MachineData} {I : MachineState → Prop} {Jb : MachineData → MachineState → Prop}
-    (hrows : boundaryRows c parts = true)
+    {name : String} {items : List Item} (hf : Frame.function c.cfg name parts = .ok items)
+    (hN : 0 < (geometry c.cfg).N)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t)
     (hJb : ∀ s u, Jb s u → u.data.regs.SP.toBitVec.toNat ≤ t.regs.SP.toBitVec.toNat ∧
@@ -455,7 +526,8 @@ theorem FnStates.within [PACFunction] (c : CheckedFrameConfig) (parts : List FnP
       u.data.regs.SP.toBitVec.toNat ≤ t.regs.SP.toBitVec.toNat ∧
         ((u.data.dmem =⋆ (fun _ => True) ⋆ R) ∨ (u.data.dmem =⋆ (fun _ => True) ⋆ R')) := by
   intro tr u hr
-  obtain ⟨hN, -, -, hproB, hepi⟩ := boundaryRows_spec hrows
+  obtain ⟨-, -, -, hproB, hepi⟩ :=
+    boundaryRows_spec (function_boundaryRows hf (FrameConfig.checked_cfg c) hN)
   have hNE : (geometry c.cfg).N ≤ t.regs.SP.toBitVec.toNat := by omega
   have hm : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat := by omega
   have hneed : stackNeed c.cfg e t ≤ t.regs.SP.toBitVec.toNat :=

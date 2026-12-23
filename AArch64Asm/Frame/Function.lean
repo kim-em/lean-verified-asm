@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import AArch64Asm.Frame.Dynamic
+public import AArch64Asm.Frame.Ghost
 
 /-!
 # AArch64 function bodies
@@ -835,6 +836,70 @@ theorem FrameConfig.checked_cfg (c : CheckedFrameConfig) : c.cfg.checked = .ok c
   · rename_i e h
     simp [FrameConfig.valid, h] at hv
 
+/-! ## The activation's boundary rows
+
+Milestone 21, step 21.8b: the rows where a recursive activation is at its caller's `sp`, which
+`Frame.function` checks (`boundaryRows`), as it checks the guard's code shape (`guardCheck`). -/
+
+
+/-- **Instruction `i` of `fnProg c name parts` is at a CIE row** (`cieIdx`) whose return address
+is signed exactly when `b` (`signedIdx`). -/
+def cieRowAt (c : CheckedFrameConfig) (parts : List FnPart) (i : Nat) (b : Bool) : Bool :=
+  (cieIdx c parts).contains i && ((signedIdx c parts).contains i == b)
+
+/-- **`sp` strictly below the entry's**, by at most `m`, or at the body's `sp`. -/
+def SpAt.strictlyBelow (m : Nat) : SpAt → Bool
+  | .depth d => 0 < d && d ≤ m
+  | .body => true
+
+/-- **`cieRowAt`, from the function's code `p` and rows `rows`**, each built once, and the body's
+row `br`: two array lookups. With `p` and `rows` `fnFrag c parts`'s, it is `cieRowAt c parts`
+(`cieRowIn_eq`). -/
+def cieRowIn (p : Array Directive) (rows : Array UnwindRow) (br : UnwindRow) (i : Nat)
+    (b : Bool) : Bool :=
+  let r := rows[i]?.getD cieRow
+  (match p[i]? with | some (.instr _) => true | _ => false) && (r.isCie && r != br) &&
+    (r.raSigned == b)
+
+/-- **The rows where an activation is at its entry `sp`** (milestone 21, step 21.8b), checked
+over the function's code and its frame code's ghosts, at the indices of `fnProg c name parts`:
+the frame has a positive size; with `pacRet`, the entry, before the signing, is at an unsigned
+CIE row (`cieRowAt`); every executed instruction of the prologue whose ghost has `sp` at the
+entry's (`.depth 0`) has not set `x29` and is at a CIE row whose signing state is `pacRet`'s
+(signed after `paciasp`), and every other one has `sp` strictly below the entry's, by at most
+`N + realignMax`, or at the body's; and at every exit, every instruction of the epilogue before
+its end has `sp` so below, its end (the first return instruction: `autiasp`, `retaa` or `ret`)
+is at a CIE row whose signing state is `pacRet`'s, and with `autiasp; ret` the `ret` is at an
+unsigned CIE row. `Frame.function` checks it for every frame with a stack (`N > 0`), in one
+pass: the function's code and rows built once (`fnFrag`, `fragRows`) and each row query two
+array lookups (`cieRowIn`, which is `cieRowAt`: `cieRowIn_eq`), the prologue's ghosts and
+executed indices built once (`proGhosts`, `proPcs`), the epilogue's ghosts read once for all the
+exits, and the exits with the early epilogue built once (`exitsW`). `boundaryRows_spec` unpacks
+it, and `FnStates.boundary` reads from it that every state of the activation at the entry's `sp`
+is the return or a nested activation's boundary (`NestedAt`). -/
+def boundaryRows (c : CheckedFrameConfig) (parts : List FnPart) : Bool :=
+  let G := geometry c.cfg
+  let S := (sign c).prog.length
+  let L := (leave c).prog.length
+  let sg := c.cfg.pacRet.isSome
+  let m := G.N + c.cfg.realignMax
+  let f := fnFrag c parts
+  let p := f.prog.toArray
+  let rows := fragRows f
+  let br := bodyRow c
+  let gs := G.proGhosts.toArray
+  let pcs := G.proPcs.toArray
+  let n0 := headLen c
+  0 < G.N && (S == 0 || cieRowIn p rows br 0 false) &&
+    (List.range pcs.size).all (fun n =>
+      let g := gs[n]?.getD {}
+      if g.sp = .depth 0 then g.fp.isNone && cieRowIn p rows br (S + pcs[n]?.getD 0) sg
+      else g.sp.strictlyBelow m) &&
+    (List.range L).all (fun k => (G.epiGhost k).sp.strictlyBelow m) &&
+    (exitsW (epilogue c false).prog.length 0 parts).all fun j =>
+      cieRowIn p rows br (n0 + j + L) sg &&
+        (c.cfg.pacRet != some .adjacent || cieRowIn p rows br (n0 + j + L + 1) false)
+
 /-! ## The whole function -/
 
 /-- A whole function as program items: `name:`, `.cfi_startproc`, with `pacRet` the signing
@@ -843,7 +908,10 @@ theorem FrameConfig.checked_cfg (c : CheckedFrameConfig) : c.cfg.checked = .ok c
 `.cfi_endproc`. With a stack protector, the prologue is followed by the canary store and each
 epilogue is preceded by the canary check with its failure call (`Geometry.canaryStore`,
 `Geometry.exitFrag`), the `k`-th skipping to `okLabel name k`. The configuration must pass
-`FrameConfig.check`, and the body its control-flow obligations (`FnPart.ok`). -/
+`FrameConfig.check`, and the body its control-flow obligations (`FnPart.ok`); the body must be
+in the shape the caller's guard is proved for (`guardCheck`, read back by `function_guard`), and
+a frame with a stack (`N > 0`) must be at the unwind rows the signed entry boundary is proved for
+(`boundaryRows`, read back by `function_boundaryRows`). -/
 def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
     Except String (List Item) := do
   let c ← cfg.checked
@@ -862,6 +930,9 @@ def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
   if !guardCheck c name parts then
     throw s!"Frame.function {name}: the body is not in the shape the caller's guard is proved \
       for (Frame.guardCheck)"
+  if !((geometry c.cfg).N == 0 || boundaryRows c parts) then
+    throw s!"Frame.function {name}: the frame's code is not at the unwind rows the signed entry \
+      boundary is proved for (Frame.boundaryRows)"
   let (body, n) := parts.foldl (init := ((#[] : Array Item), 0)) fun (acc, n) p => match p with
     | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
     | .release _ _ f => (f.items.foldl Array.push acc, n)

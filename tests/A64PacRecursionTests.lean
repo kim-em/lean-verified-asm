@@ -51,7 +51,8 @@ no hand-written activation invariant: `FnStates.staysOut` (at the caller's `sp` 
 its entry, after `paciasp` with `x30` signed with the caller's `sp`, at `autiasp` with `x30`
 signed, at the `ret` with `x30` the continuation, or returned, each at a CIE row whose signing
 state `NestedAt` reads), and `FnStates.within` (`sp` never above the callee's entry, the caller's
-frame kept). `boundaryRows` is decided for the function.
+frame kept). Their rows premise comes from the function's emission (`prParts_function`, with
+`Frame.function`'s check `boundaryRows`, by `function_boundaryRows`).
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -100,10 +101,13 @@ theorem prPart_problem : prPart.problem? (FnPart.Ctx.of prCfg.cfg prName prParts
     Std.HashMap.contains_empty, Bool.or_false]
   decide +kernel
 
+/-- The emission's boundary-rows check accepts the function (`boundaryRows`, evaluated). -/
+theorem pr_rows : boundaryRows prCfg prParts = true := by decide +kernel
+
 theorem prParts_function : ∃ items, Frame.function prCfg.cfg prName prParts = .ok items := by
   have hg : guardCheck prCfg prName prParts = true := by decide +kernel
-  simp only [Frame.function, FrameConfig.checked_cfg, bind, Except.bind, hg, Bool.not_true,
-    Bool.false_eq_true, ↓reduceIte]
+  simp only [Frame.function, FrameConfig.checked_cfg, bind, Except.bind, hg, pr_rows, Bool.or_true,
+    Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   have h0 := prPart_problem
   generalize FnPart.Ctx.of prCfg.cfg prName prParts = cx at h0 ⊢
   simp only [prParts, List.forIn_cons, List.forIn_nil, h0]
@@ -181,9 +185,6 @@ theorem pr_epiRet : epiRet prCfg = 2 := by decide
 theorem pr_cieIdx : cieIdx prCfg prParts = [0, 1, 8, 9] := by decide +kernel
 theorem pr_signedIdx : signedIdx prCfg prParts = [1, 2, 3, 4, 5, 7, 8] := by decide +kernel
 theorem pr_bodyIdx : bodyIdx prCfg prParts = [3, 4, 5, 7] := by decide +kernel
-
-/-- **The rows at the activation's boundary**: the decided check `FnStates.boundary` reads. -/
-theorem pr_rows : boundaryRows prCfg prParts = true := by decide +kernel
 
 /-- The entry's address is no other instruction's. -/
 theorem pr_addr_ne0 : ∀ j, 0 < j → j < (prFl prOff).length →
@@ -548,10 +549,12 @@ theorem pr_calleeAt [PACFunction] (M : LinkModel) {n : Nat} (hIH : PrContract M 
     have hr' : Reach machine M.resolver prW.toExecutable (Returned (addr 6) md.regs.SP.toBitVec)
         ⟨md, prW.toExecutable.addrOf ([] : Code).length⟩ tr u := by
       rw [prW_exe]; exact hr
-    obtain ⟨hle, hk⟩ := FnStates.within prCfg prParts pr_rows hroom' hcallE
+    obtain ⟨items, hf⟩ := prParts_function
+    have hN : 0 < (geometry prCfg.cfg).N := by rw [pr_N]; decide
+    obtain ⟨hle, hk⟩ := FnStates.within prCfg prParts hf hN hroom' hcallE
       (fun s' u h => ⟨Nat.le_of_lt (hJb s' u h).1, .inl (hJb s' u h).2⟩) hst' tr u hr'
     refine ⟨⟨hle, hk.elim id id⟩, ?_⟩
-    exact FnStates.staysOut prCfg prParts (prParts_linked prOff) pr_rows hroom' hcallE
+    exact FnStates.staysOut prCfg prParts hf hN (prParts_linked prOff) hroom' hcallE
       (fun s' u h he => absurd (congrArg BitVec.toNat he) (Nat.ne_of_lt (hJb s' u h).1)) hst'
       (savedRegs_of_keeps hkp) tr u hr'
   have hG' := (hG.strengthen hP).congrStop

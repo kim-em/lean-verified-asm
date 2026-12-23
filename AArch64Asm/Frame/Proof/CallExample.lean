@@ -148,13 +148,16 @@ abbrev exUnit (off : Int64) : Code :=
 theorem exUnit_eq (off : Int64) : exUnit off = [] ++ (exFl off ++ helper) := by
   simp [exFl, linkedCall, CodeModel.callAccess]
 
+/-- The emission's boundary-rows check accepts the function (`boundaryRows`, evaluated). -/
+theorem ex_rows : boundaryRows exCfg exParts = true := by decide +kernel
+
 theorem exParts_function : ∃ items, Frame.function exCfg.cfg "ex_fn" exParts = .ok items := by
   have hl : FnPart.bodyLabels exParts = ∅ := rfl
   have hd : FnPart.bodyDynCount exParts = ∅ := rfl
   have hg : guardCheck exCfg "ex_fn" exParts = true := by decide +kernel
   have h : (Frame.function exCfg.cfg "ex_fn" exParts).isOk = true := by
     simp only [Frame.function, FrameConfig.checked_cfg, bind, Except.bind, FnPart.Ctx.of, hl, hd,
-      hg, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      hg, ex_rows, Bool.or_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     simp [exParts, FnPart.problem?, FnPart.directiveProblem, FnPart.callProblem, CodeModel.call,
       Emit.callSeq, CodeModel.callAccess, Std.HashSet.contains_empty,
       Std.HashMap.contains_empty, Emit.bl, Emit.ins]

@@ -26,6 +26,7 @@ public import AArch64Asm.Frame.Spec
 public import AArch64Asm.Frame.DynSpec
 public import AArch64Asm.Frame.DynFunction
 public import AArch64Asm.Frame.Trace
+public import AArch64Asm.Frame.Ghost
 public import AArch64Asm.Frame.States
 public import AArch64Asm.Frame.Proof.Step
 public import AArch64Asm.Frame.Proof.Mem

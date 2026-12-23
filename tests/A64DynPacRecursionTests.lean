@@ -98,11 +98,15 @@ theorem sd_problem (pr : PacRet) : ∀ p ∈ rdParts,
 theorem sd_guard (pr : PacRet) : guardCheck (sdCfg pr) rdName rdParts = true := by
   cases pr <;> decide +kernel
 
+/-- The emission's boundary-rows check accepts the function, in both return forms. -/
+theorem sd_rows (pr : PacRet) : boundaryRows (sdCfg pr) rdParts = true := by
+  cases pr <;> decide +kernel
+
 theorem sd_function (pr : PacRet) :
     ∃ items, Frame.function (sdCfg pr).cfg rdName rdParts = .ok items := by
   have h := sd_problem pr
-  simp only [Frame.function, FrameConfig.checked_cfg, bind, Except.bind, sd_guard,
-    Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  simp only [Frame.function, FrameConfig.checked_cfg, bind, Except.bind, sd_guard, sd_rows,
+    Bool.or_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   generalize FnPart.Ctx.of (sdCfg pr).cfg rdName rdParts = cx at h ⊢
   simp only [rdParts, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
     forall_eq] at h
