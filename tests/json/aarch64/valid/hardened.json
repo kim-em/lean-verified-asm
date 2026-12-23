@@ -1,0 +1,50 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"visibility": "default", "type": "function", "name": "f", "definition": {"atLabel": {"size": {"untilLabel": ".Lf_end"}, "log2Align": 0}}, "binding": "global"},
+    {"visibility": "default", "type": "function", "name": "ext", "definition": null, "binding": "global"},
+    {"visibility": "default", "type": "object", "name": "__stack_chk_guard", "definition": null, "binding": "global"},
+    {"visibility": "default", "type": "function", "name": "__stack_chk_fail", "definition": null, "binding": "global"}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "f"},
+      {"cfi": {"op": "startproc"}},
+      {"instr": {"op": "PACISP", "key": "a"}},
+      {"cfi": {"op": "negateRaState"}},
+      {"instr": {"src2": "x30", "src1": "x29", "size": 64, "op": "STP", "dst": {"index": "pre", "imm": -16, "base": "sp"}}},
+      {"cfi": {"op": "defCfaOffset", "offset": 16}},
+      {"cfi": {"reg": 29, "op": "offset", "offset": -16}},
+      {"cfi": {"reg": 30, "op": "offset", "offset": -8}},
+      {"instr": {"src2": {"shift": 0, "imm": 16}, "src1": "sp", "size": 64, "op": "SUB_e", "dst": "sp"}},
+      {"cfi": {"op": "defCfaOffset", "offset": 32}},
+      {"instr": {"target": {"got_entry": "__stack_chk_guard", "entry": "got"}, "op": "ADRP", "dst": "x16"}},
+      {"instr": {"src": {"index": null, "imm": {"got_entry_lo12": "__stack_chk_guard", "entry": "got"}, "base": "x16"}, "size": 64, "op": "LDR", "dst": "x16"}},
+      {"instr": {"src": {"index": null, "imm": 0, "base": "x16"}, "size": 64, "op": "LDR", "dst": "x17"}},
+      {"instr": {"src": "x17", "size": 64, "op": "STR", "dst": {"index": null, "imm": 8, "base": "sp"}}},
+      {"instr": {"size": 64, "shift": 0, "op": "MOVZ", "imm": 0, "dst": "x17"}},
+      {"instr": {"target": {"label": "ext"}, "op": "BL"}},
+      {"instr": {"src": {"index": null, "imm": 8, "base": "sp"}, "size": 64, "op": "LDR", "dst": "x17"}},
+      {"instr": {"target": {"got_entry": "__stack_chk_guard", "entry": "got"}, "op": "ADRP", "dst": "x16"}},
+      {"instr": {"src": {"index": null, "imm": {"got_entry_lo12": "__stack_chk_guard", "entry": "got"}, "base": "x16"}, "size": 64, "op": "LDR", "dst": "x16"}},
+      {"instr": {"src": {"index": null, "imm": 0, "base": "x16"}, "size": 64, "op": "LDR", "dst": "x16"}},
+      {"instr": {"src2": {"shift": "lsl", "reg": "x16", "amount": 0}, "src1": "x17", "size": 64, "op": "SUBS_s", "dst": "xzr"}},
+      {"instr": {"size": 64, "shift": 0, "op": "MOVZ", "imm": 0, "dst": "x16"}},
+      {"instr": {"size": 64, "shift": 0, "op": "MOVZ", "imm": 0, "dst": "x17"}},
+      {"instr": {"target": {"label": ".Lssp_ok0.f"}, "op": "B_cond", "cond": "eq"}},
+      {"instr": {"target": {"label": "__stack_chk_fail"}, "op": "BL"}},
+      {"label": ".Lssp_ok0.f"},
+      {"instr": {"src2": {"shift": 0, "imm": 16}, "src1": "sp", "size": 64, "op": "ADD_e", "dst": "sp"}},
+      {"cfi": {"op": "defCfaOffset", "offset": 16}},
+      {"instr": {"src": {"index": "post", "imm": 16, "base": "sp"}, "size": 64, "op": "LDP", "dst2": "x30", "dst1": "x29"}},
+      {"cfi": {"reg": 30, "op": "restore"}},
+      {"cfi": {"reg": 29, "op": "restore"}},
+      {"cfi": {"op": "defCfaOffset", "offset": 0}},
+      {"instr": {"op": "AUTISP", "key": "a"}},
+      {"cfi": {"op": "negateRaState"}},
+      {"instr": {"target": "x30", "op": "RET"}},
+      {"cfi": {"op": "endproc"}},
+      {"label": ".Lf_end"}
+    ]}
+  ]
+}

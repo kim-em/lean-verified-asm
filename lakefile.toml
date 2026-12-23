@@ -183,6 +183,12 @@ srcDir = "tests"
 name = "A64ProtectorTests"
 srcDir = "tests"
 
+# The hardening options' interface: the CLI's exit codes, diagnostics and notes, and the
+# property note's bits (milestone 21, step 21.12).
+[[lean_lib]]
+name = "A64InterfaceTests"
+srcDir = "tests"
+
 # The AArch64 block copy and block set code (milestone 19, step 19.4).
 [[lean_lib]]
 name = "A64BlockTests"

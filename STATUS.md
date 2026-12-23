@@ -2626,8 +2626,8 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | The encoder's inverse theorem (`Decode.encode_resolve_decode`) | `X86Asm.Decode.Inverse` | done (19.17–19.22: `AArch64Asm.Decode.Inverse`, `encode_resolveWith_decode` and `checkInstr_resolveWith_decode`, for every form `encode` accepts; `tests/A64DecodeTests.lean` and the encoding oracle stay as regressions) |
 | The encoding oracle | `tests/encoding-oracle.sh` | done (15.5: `tests/aarch64/encoding-oracle.sh`) |
 | The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | done (15.7: `AArch64Asm.Json`, the schema's `aarch64` branch; the whole AST, relocation operators included) |
-| Branch relaxation, the program checker and the phase-safe API (`Target`, `check`, `CheckedProgram`, `print`) | `X86Asm.Interface` | done (15.6: `AArch64Asm.Layout`, `AArch64Asm.Interface`; the code-model rules and link check 16.4) |
-| A CLI backend | `X86Asm.Driver` | done (15.8: `AArch64Asm.Driver`, assembly source only; `--emit=obj` and `--peephole` are 22, `--stack-protector` 21, `inline-asm` unassigned; `--assume-copy-relocs` and `--assume-canonical-plt` since 16.4) |
+| Branch relaxation, the program checker and the phase-safe API (`Target`, `check`, `CheckedProgram`, `print`) | `X86Asm.Interface` | done (15.6: `AArch64Asm.Layout`, `AArch64Asm.Interface`; the code-model rules and link check 16.4; the hardening options, `print` and `emit` in `AArch64Asm.Marking`, `Target.frame` and `Target.fnOptions` 21.12) |
+| A CLI backend | `X86Asm.Driver` | done (15.8: `AArch64Asm.Driver`, assembly source only; `--emit=obj` and `--peephole` are 22, `inline-asm` unassigned; `--assume-copy-relocs` and `--assume-canonical-plt` since 16.4; `--stack-protector`, and AArch64's own `--bti` and `--pac-ret`, since 21.12) |
 | End-to-end tests linked with C and run | the harnesses | done for integer code (15.9: `tests/aarch64/e2e.sh`, non-PIC and PIE) and for the code models (16.9: the link oracle); the frames and the calls and varargs harnesses done (17.8, 17.9); the builtins and select (19.3), blocks (19.6), jump-table (19.8) and PIC and interposition (19.9) harnesses done; the other per-feature harnesses come with milestones 18, 20 and 21 |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6) | `X86Asm.Verified` | done (17.1a: `VerifiedAsm.Fragment`, `VerifiedAsm.Verified`, `AArch64Asm.Clobbers`) |
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | done for the supported non-TLS kinds (the 17 of the encoder's table): the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (`CodeModel.access`, `callAccess`, `Emit`, `CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`; TLS: 20); the relocations `as` generates for metadata (`.eh_frame` from the CFI directives) are not modelled or checked (not assigned) |
@@ -2639,7 +2639,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | done, each with its proof: `Block.copy`/`set` (19.4, 19.5: `AArch64Asm.Block.Code` and `AArch64Asm.Block.Spec`, returning a plain `Fragment` where x86-64's return the `Verified` one, tied by `copy_eq_ok`/`set_eq_ok`); `Jump.table`/`tableChecked` (19.7: `AArch64Asm.Jump.Table`, a `br` dispatch in a frame body as `Frame.FnPart.dispatch`, `bti j` landing pads checked by `AArch64Asm.Program.LandingPads`); the builtins `bswap`, `clz`, `ctz`, `trap`, `Select.gpr`/`csel` and the AArch64-only `Const.movImm` (19.2: `AArch64Asm.Builtin`, `Select`, `Const.MovImm`) |
 | Atomics and thread-local storage | `X86Asm.Atomic`, `X86Asm.Tls`, `X86Asm.Link.Tls` | 20 |
-| The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21; the property note is generic (21.1: `VerifiedAsm.Program.Property`, `Arch.featureAndNote`, `AArch64.propertyNote_bytes`) and `.cfi_negate_ra_state` is in the core (21.1: `Arch.cfiRaStateReg`), but `AArch64Asm.print` emits no note yet; the PAC check, conservative and proved sound against its rules (21.10a: `AArch64Asm.Program.Pac`; its completeness for generated code: 21.10b; the PAC bit itself: 21.12) |
+| The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21; the property note is generic (21.1: `VerifiedAsm.Program.Property`, `Arch.featureAndNote`, `AArch64.propertyNote_bytes`) and `.cfi_negate_ra_state` is in the core (21.1: `Arch.cfiRaStateReg`), and `AArch64Asm.print` writes the BTI and PAC bits the checks justify (21.12: `AArch64Asm.Marking`, `CheckedProgram.bti_bit_iff`, `pac_bit_iff`); the PAC check, conservative and proved sound against its rules (21.10a: `AArch64Asm.Program.Pac`; its completeness for generated code: 21.10b); the stack-protector check in `check` under `--stack-protector` (21.11, 21.12) |
 | The peephole pass (`Flags`, `RInstr`, the observation relation over x86-64's `step1`) | `X86Asm.Peephole` | 22 |
 | The direct object's assembler (layout, relaxation, relocation targets, the `as` fill); mapping symbols; the line program checked against AArch64 `as` | `X86Asm.Elf.Object` | 22 |
 | Inline assembly (the AT&T parser, templates, the clobber check) | `X86Asm.InlineAsm`, `X86Asm.Att` | not assigned in PLAN.md (needs Kraken's AArch64 parser; milestone 15's checker exists) |
@@ -2787,7 +2787,7 @@ this library at `076f3f98` (the milestone-13 split):
   authentication; and the supported entry and dispatch shapes: no `adr` of a local body label,
   which would make it a callable entry, and only bounds-checked tables, the dispatches
   `dispatchCases` recognizes); `tests/A64PacCheckTests.lean` runs the check on every shape
-  instead. Nothing calls the check until 21.12 sets the PAC bit from it.
+  instead. Step 21.12 sets the PAC bit from it (`AArch64Asm.Marking`).
 - **Step 21.9's deferrals.** `Bti.BtiSpec`'s soundness over runs is not a theorem (Kraken checks
   no landing pad, gap L4); it rests on assumptions BT1 (indirect transfers target escaping
   entries), BT2 (`ld`'s stubs: a veneer only for a padless target in the same link unit, not an
@@ -2816,6 +2816,43 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **The hardening interface (milestone 21, step 21.12).** New module `AArch64Asm.Marking`
+  (`docs/ASM-aarch64.md`, "The property note's bits"); the CLI's AArch64 backend gains three
+  options.
+  - Changed: `AArch64Asm.print` and `emit` move from `AArch64Asm.Interface` to
+    `AArch64Asm.Marking` (the umbrella exports both; a consumer importing `AArch64Asm.Interface`
+    alone imports `AArch64Asm.Marking` instead), and `print` writes the property note the checks
+    justify instead of none (`print_no_note` is gone). `AArch64Asm.Target` gains `bti`, `pacRet`
+    (`Option Frame.PacRet`) and `stackProtector`, all off by default, so a default target's
+    output is unchanged. `AArch64Asm.Error` gains `stackProtector`, and `checkErrors` runs
+    `Protector.protectorIssues` last, under `Target.stackProtector`. `CheckedProgram.parts` is
+    unchanged.
+  - The bits: `CheckedProgram.btiMarked` (`Target.bti` and `Bti.btiIssues = []`), `pacMarked`
+    (`Target.pacRet` and `Pac.pacIssues = []`), `featureAnd` (`AArch64.propertyMask` of the
+    two; no note when neither is set). Proved: `bti_bit_iff` and `pac_bit_iff` (the printed
+    note's bit 0 is set exactly under `bti` with the BTI check passing, bit 1 exactly under
+    `pacRet` with the PAC check passing), `featureAnd_lt` (no other bit), `featureAnd_eq_none`,
+    `noteLines_print` (the printed lines are `AArch64.propertyNote` of the mask),
+    `bti_bit_spec` (the BTI bit is printed exactly under `bti` for a program meeting `BtiSpec`),
+    `pac_bit_spec` (a printed PAC bit means `PacSpec`), `markNotes_eq_nil` (no reasons exactly
+    when every bit asked for is set), and `CheckedProgram.stackProtected`/`protectorSpec`
+    (under `stackProtector`, no stack-protector issue, so `ProtectorSpec`).
+  - An omitted bit is not an error, as x86-64's SHSTK is not: `CheckedProgram.markNotes` gives
+    the check's issues as note lines (`note: --bti: the BTI bit of the property note is not set;
+    N reason(s):`, then each position and reason), which the CLI prints on stderr with exit 0.
+    x86-64 prints nothing when it omits SHSTK.
+  - `Target.frame` (`stackProtector`, and `pacRet` unless the frame gives its own form) and
+    `Target.fnOptions` (`bti`), as x86-64's; a parity row each.
+  - CLI: `--stack-protector` on AArch64 is no longer exit 2: a return without the canary check
+    is exit 4, as on x86-64. `--bti` and `--pac-ret` are AArch64's own options (exit 1 on
+    x86-64); they check and mark the decoded program, exit 0 either way. `--pac-ret` gives the
+    target `.adjacent`, which only `Target.frame` reads. The usage text lists them.
+  - Tests: `tests/A64InterfaceTests.lean` (each option's exit code and stderr on each target,
+    the printed mask for every combination of the bits, the reasons of each omitted bit, exactly,
+    and a function `Frame.functionWith` emits for a target with all three, through the Lean API
+    and through the CLI as `tests/json/aarch64/valid/hardened.json`, which it checks is that
+    program); `tests/json/cases.json` (the new fixtures, so `tests/aarch64/cli.sh` assembles
+    marked outputs) and `tests/cli-smoke.sh`.
 - **The stack-protector check (milestone 21, step 21.11).** New modules, and one stricter frame
   check (below):
   `AArch64Asm.Program.Protector` and `AArch64Asm.Frame.Proof.ProtectorCheck`

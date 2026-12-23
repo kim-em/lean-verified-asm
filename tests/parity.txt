@@ -154,6 +154,21 @@ type : Type
 ctor@x86_64 mk (endbr : Bool) (codeModel : VerifiedAsm.CodeModel) (failLabel : Option Kraken.Label) : Frame.FnOptions
 ctor@aarch64 mk (bti : Bool) : Frame.FnOptions
 
+# The target's frame configuration and function options (milestone 21, step 21.12), as a
+# Lean backend builds frames for a `Target`. Same signature, each architecture's fields: x86-64
+# protects under `stackProtector` and pads (`endbr64`) under `cet`, with the target's code model
+# for the failure call; AArch64 protects under `stackProtector`, signs under `pacRet` (unless the
+# frame gives its own form) and pads (`bti c`, or the signing `paciasp`) under `bti`.
+== Target.frame
+x86_64   X86Asm.Interface
+aarch64  AArch64Asm.Marking
+type (t : Target) (cfg : Frame.FrameConfig) : Frame.FrameConfig
+
+== Target.fnOptions
+x86_64   X86Asm.Interface
+aarch64  AArch64Asm.Marking
+type (t : Target) : Frame.FnOptions
+
 == Frame.FnPart.ok
 aarch64  AArch64Asm.Frame.Function
 only aarch64: the body's control-flow obligations, which AArch64's `Frame.function` checks; x86-64 gets no new control-flow checks in milestone 17

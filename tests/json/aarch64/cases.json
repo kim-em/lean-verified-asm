@@ -17,6 +17,8 @@
   {"file": "valid/weak_call_lib.json", "schema": true, "decode": true, "note": "a shared library with the sequence CodeModel.call emits for a nullable name, run under --pic with -shared, wk absent and present: tests/json/cases.json"},
   {"file": "valid/pauth.json", "schema": true, "decode": true, "exit": 4, "stderr": "pauth.json: sections[0].items[1]: needs feature pauth", "line": "lean-verified-asm: 1 error(s); no output written", "note": "retaa without --features=pauth; tests/json/cases.json runs it with the feature"},
   {"file": "valid/negate_ra_state.json", "schema": true, "decode": true},
+  {"file": "valid/bti_pad.json", "schema": true, "decode": true},
+  {"file": "valid/hardened.json", "schema": true, "decode": true},
   {"file": "valid/shorthands.json", "schema": true, "decode": true},
   {"file": "valid/atomics.json", "schema": true, "decode": true, "note": "the baseline ordered, exclusive and barrier forms, no feature needed; linked and run: tests/json/cases.json"},
   {"file": "valid/lse.json", "schema": true, "decode": true, "exit": 4, "stderr": ["lse.json: sections[0].items[8]: needs feature lse", "lse.json: sections[0].items[17]: needs feature lse", "lse.json: sections[0].items[26]: needs feature lse", "lse.json: sections[0].items[35]: needs feature lse", "lse.json: sections[0].items[44]: needs feature lse", "lse.json: sections[0].items[53]: needs feature lse", "lse.json: sections[0].items[61]: needs feature lse", "lse.json: sections[0].items[70]: needs feature lse", "lse.json: sections[0].items[84]: needs feature lse"], "line": "lean-verified-asm: 9 error(s); no output written", "note": "the FEAT_LSE forms (LD<OP>, SWP, CAS, CASP) without --features=lse; tests/json/cases.json links and runs it with the feature"},

@@ -648,8 +648,8 @@ def driverFailures : IO (List String) := do
       (["inline-asm", "--target=aarch64", "nop"], 2,
         "lean-verified-asm: not yet supported: inline-asm for --target=aarch64"),
       ([a64, "-o", out.toString], 1, "no target: give --target=TARGET (targets: x86_64, aarch64)"),
-      (["--help"], 0, "  --target=aarch64\n    features: pauth, lse, rcpc\n    not yet supported: --emit=obj, \
-        --peephole, --stack-protector, inline-asm")] do
+      (["--help"], 0, "  --target=aarch64; options: --bti --pac-ret\n    features: pauth, lse, rcpc\n    \
+        not yet supported: --emit=obj, --peephole, inline-asm")] do
     if ← out.pathExists then IO.FS.removeFile out
     let (got, text) ← runDriver tool args []
     unless got == code && (text.splitOn msg).length > 1 do

@@ -4,6 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import A64LinkSample
 import A64TlsLinkSample
+import AArch64Asm.Marking
 
 /-!
 # The AArch64 link oracle (`lake exe a64-link-oracle DIR`)
