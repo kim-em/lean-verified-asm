@@ -293,9 +293,8 @@ theorem storeExclusiveOverlaps {m : BaseAddrExpr} {s : MachineData}
   · exact overlap h₀ (hst none)
   · exact hst (some x)
 
-variable [Kraken.Labels] [PACFunction] [SymbolResolver]
+variable [Kraken.Labels] [SymbolResolver]
 
-omit [PACFunction] in
 /-- A load from an address continues from its writeback's state. -/
 theorem interpLoad_eval {w : MemWidth} {m : AddrExpr} {s : MachineData} {q : Std.Rco Int64}
     {ret : w.type → MachineData → Effects} (h : ∀ v, Nexts P (ret v (m.eval s q).2)) :
@@ -306,7 +305,6 @@ theorem interpLoad_eval {w : MemWidth} {m : AddrExpr} {s : MachineData} {q : Std
   obtain ⟨addr, s'⟩ := e
   exact load_self h
 
-omit [PACFunction] in
 /-- A store to an address continues from its writeback's registers. -/
 theorem interpStore_eval {w : MemWidth} {m : AddrExpr} {s : MachineData} {q : Std.Rco Int64}
     {v : w.type} {ret : MachineData → Effects}
@@ -328,7 +326,6 @@ theorem addrOrLitLoad {w : MemWidth} {m : AddrOrLit} {s : MachineData} {q : Std.
   · exact h _ _ (RegsFrame.of_eq rfl)
   · exact load_self fun v => h v _ (RegsFrame.of_eq rfl)
 
-omit [PACFunction] in
 theorem unscaledStore_regs {w : MemWidth} {m : UnscaledAddrExpr} {s : MachineData}
     {q : Std.Rco Int64} {v : w.type} {ret : MachineData → Effects}
     (h : ∀ s', s'.regs = s.regs → Nexts P (ret s')) : Nexts P (m.interpStore s q v ret) :=
