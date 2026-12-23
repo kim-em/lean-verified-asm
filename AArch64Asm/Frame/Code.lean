@@ -645,17 +645,22 @@ end Geometry
 
 /-! ## The stack protector
 
-With `FrameConfig.stackProtector` (step 21.7, static frames), the canary is the top 8 bytes of
-the body area, at `B + bodyBase + canaryOff` (`Geometry.canaryOff`), `co` bytes above `sp` in
-the body. The guard is glibc's AArch64 `__stack_chk_guard`, data the C library defines, so it is
-reached through its GOT slot in every code model (no copy relocation):
+With `FrameConfig.stackProtector` (step 21.7), the canary is the top 8 bytes of the body area,
+at `B + bodyBase + canaryOff` (`Geometry.canaryOff`). Its slot (`CanarySlot`, `Geometry.canarySlot`)
+is where the store and the check address it: in a static frame `co` bytes above `sp`, which is
+`B` in the body (`.sp co`); in a dynamic frame, whose body moves `sp`, at `x29 − 8` (`.fp`), just
+below the frame record that `x29` points at (`FrameConfig.canary_dyn`). The guard is glibc's
+AArch64 `__stack_chk_guard`, data the C library defines, so it is reached through its GOT slot in
+every code model (no copy relocation):
 
 * **the store**, at the end of the prologue: `adrp x16, :got:__stack_chk_guard;
-  ldr x16, [x16, :got_lo12:__stack_chk_guard]; ldr x17, [x16]; str x17, [sp, #co];
-  mov x17, #0` (`canaryStoreProg`), so the guard is not left in a register;
-* **the check**, first in every epilogue, before `sp` moves: `ldr x17, [sp, #co]`, the guard's
-  value into `x16` the same way, `cmp x17, x16; mov x16, #0; mov x17, #0` (so neither register
-  holds the canary, the guard or their difference), then `b.eq ok; bl __stack_chk_fail; ok:`
+  ldr x16, [x16, :got_lo12:__stack_chk_guard]; ldr x17, [x16]`, then `str x17, [sp, #co]`
+  (`stur x17, [x29, #-8]` in a dynamic frame) and `mov x17, #0` (`canaryStoreProg`), so the
+  guard is not left in a register;
+* **the check**, first in every epilogue, before `sp` moves (in a dynamic frame, with the
+  dynamic area still live): `ldr x17, [sp, #co]` (`ldur x17, [x29, #-8]`), the guard's value
+  into `x16` the same way, `cmp x17, x16; mov x16, #0; mov x17, #0` (so neither register holds
+  the canary, the guard or their difference), then `b.eq ok; bl __stack_chk_fail; ok:`
   (`canaryCheckProg`, with `ok` the check's own `okLabel`): the failure call is inline, under
   the body's unwind row, and the `b.eq` skips exactly it. Its target is a label 8 bytes on, so
   branch relaxation never needs to rewrite it and keeps it right when other branches of the
@@ -667,10 +672,11 @@ is loaded from its GOT slot unchecked; `check` does not refuse a weak guard impo
 the caller's to keep) and `__stack_chk_fail` an imported function (not weak; `check` refuses a
 weak one); `Frame.function` does not declare them. The link must provide a guard that keeps
 its value while the function runs and a handler that does not return (assumption A7 of
-milestone 21): the contract (`function_correct_sp`) stops at the call.
+milestone 21): the contracts (`function_correct_sp`, `function_correct_dyn_sp`) stop at the call.
 
 Beyond `ldr`/`str`'s scaled range (`co > 32760`) the canary's address is put in `x16` first
-(`canaryAddrProg`: `movz`/`movk x16, #co; add x16, sp, x16, uxtx`), and accessed as `[x16]`. -/
+(`canaryAddrProg`: `movz`/`movk x16, #co; add x16, sp, x16, uxtx`), and accessed as `[x16]`.
+`x29 − 8` is always within `ldur`/`stur`'s unscaled range. -/
 
 /-- glibc's AArch64 stack guard (an object of `ld.so`, `__stack_chk_guard@@GLIBC_2.17`). -/
 def stackChkGuard : Kraken.Label := "__stack_chk_guard"
@@ -698,16 +704,56 @@ def movZero (r : XReg) : Directive := ins (.MOVZ (xz r) (.int64 0) (movShift 0))
 ldr x16, [x16, :got_lo12:__stack_chk_guard]`. -/
 def guardAddrProg : Code := Emit.gotLoad stackChkGuard .X16
 
-/-- **The canary store**, for the canary `co` bytes above `sp`: the guard's value through `x16`
-into `x17`, stored at the canary, and `x17` cleared. -/
-def canaryStoreProg (co : Nat) : Code :=
-  guardAddrProg ++ [Emit.ldr .X17 .X16 (.int64 0)] ++ canaryAddrProg co ++
-    [ins (.STR (xz .X17) (canaryMem co)), movZero .X17]
+/-- **Where the canary is addressed from**: `co` bytes above `sp` (`sp co`: a static frame,
+whose body's `sp` is `B`), or `x29 − 8` (`fp`: a dynamic frame, whose body moves `sp`). -/
+inductive CanarySlot where
+  | sp (co : Nat)
+  | fp
+  deriving DecidableEq, Repr, Inhabited
+
+/-- A slot the stack-protector check decodes (`AArch64Asm.Protector`): `co < 2 ^ 64` bytes
+above `sp`, or `x29 − 8`. -/
+def CanarySlot.Fits : CanarySlot → Prop
+  | .sp co => co < 2 ^ 64
+  | .fp => True
+
+instance : DecidablePred CanarySlot.Fits := fun sl => by
+  cases sl <;> unfold CanarySlot.Fits <;> infer_instance
+
+/-- A slot, for a message: `sp + co` or `x29 - 8`. -/
+def CanarySlot.describe : CanarySlot → String
+  | .sp co => s!"sp + {co}"
+  | .fp => "x29 - 8"
+
+/-- `[x29, #-8]`, the canary's operand in a dynamic frame (`ldur`/`stur`). -/
+def fpCanaryMem : UnscaledAddrExpr := ⟨xs .X29, .int64 (.ofInt (-8))⟩
+
+/-- The canary's address into `x16`, for a slot beyond the scaled range (`canaryAddrProg`);
+nothing otherwise. -/
+def slotAddrProg : CanarySlot → Code
+  | .sp co => canaryAddrProg co
+  | .fp => []
+
+/-- The canary's store from `x17`: `str x17, [sp, #co]` (or `[x16]`), or `stur x17, [x29, #-8]`. -/
+def canaryStr : CanarySlot → Directive
+  | .sp co => ins (.STR (xz .X17) (canaryMem co))
+  | .fp => ins (.STUR (xz .X17) fpCanaryMem)
+
+/-- The canary's load into `x17`: `ldr x17, [sp, #co]` (or `[x16]`), or `ldur x17, [x29, #-8]`. -/
+def canaryLdr : CanarySlot → Directive
+  | .sp co => ins (.LDR (xz .X17) (.addr (canaryMem co)))
+  | .fp => ins (.LDUR (xz .X17) fpCanaryMem)
+
+/-- **The canary store**, to the slot `sl`: the guard's value through `x16` into `x17`, stored at
+the canary, and `x17` cleared. -/
+def canaryStoreProg (sl : CanarySlot) : Code :=
+  guardAddrProg ++ [Emit.ldr .X17 .X16 (.int64 0)] ++ slotAddrProg sl ++
+    [canaryStr sl, movZero .X17]
 
 /-- **The canary comparison**: the canary into `x17`, the guard's value into `x16`,
 `cmp x17, x16` (`Z` set exactly when they are equal), and both registers cleared. -/
-def canaryCmpProg (co : Nat) : Code :=
-  canaryAddrProg co ++ [ins (.LDR (xz .X17) (.addr (canaryMem co)))] ++ guardAddrProg ++
+def canaryCmpProg (sl : CanarySlot) : Code :=
+  slotAddrProg sl ++ [canaryLdr sl] ++ guardAddrProg ++
     [Emit.ldr .X16 .X16 (.int64 0),
      ins (.SUBS_s (.low .XZR .W64) (xz .X17) ⟨xz .X16, 0, .LSL⟩), movZero .X16, movZero .X17]
 
@@ -718,8 +764,8 @@ def beqOk (ok : Kraken.Label) : Directive := ins (.B_cond .EQ (.label ok))
 def failCall : Directive := Emit.bl (.label stackChkFail)
 
 /-- **The canary check**: the comparison, then `b.eq ok; bl __stack_chk_fail; ok:`. -/
-def canaryCheckProg (co : Nat) (ok : Kraken.Label) : Code :=
-  canaryCmpProg co ++ [beqOk ok, failCall, .label ok]
+def canaryCheckProg (sl : CanarySlot) (ok : Kraken.Label) : Code :=
+  canaryCmpProg sl ++ [beqOk ok, failCall, .label ok]
 
 /-- What the canary store writes: `x16` and `x17` (and the canary, in memory). -/
 def storeClobbers : Clobbers := { xregs := [.X16, .X17] }
@@ -731,16 +777,20 @@ namespace Geometry
 
 variable (g : AArch64Asm.Frame.Geometry)
 
+/-- The canary's slot, for the canary `o` bytes above the body area's base: `o` above `sp` (and
+`bodyBase`) in a static frame, `x29 − 8` in a dynamic one. -/
+def canarySlot (o : Nat) : CanarySlot := if g.dynamic then .fp else .sp (g.bodyBase + o)
+
 /-- The canary store at the end of the prologue, with a stack protector (nothing without). -/
 def canaryStore : Fragment := match g.canaryOff with
-  | some o => { prog := canaryStoreProg (g.bodyBase + o), clobbers := storeClobbers }
+  | some o => { prog := canaryStoreProg (g.canarySlot o), clobbers := storeClobbers }
   | none => { prog := [] }
 
 /-- The canary check, with its inline failure call and the label `ok` after it, with a stack
 protector (nothing without).
 Its clobbers are `checkClobbers` and, at the failure call, which does not return, `x30`. -/
 def canaryCheck (ok : Kraken.Label) : Fragment := match g.canaryOff with
-  | some o => { prog := canaryCheckProg (g.bodyBase + o) ok,
+  | some o => { prog := canaryCheckProg (g.canarySlot o) ok,
                 clobbers := { checkClobbers with xregs := [.X16, .X17, .X30] } }
   | none => { prog := [] }
 
@@ -750,6 +800,11 @@ def exitFrag (ok : Kraken.Label) (last : Bool := true) : Fragment :=
   g.canaryCheck ok ++ g.epilogueFrag last
 
 end Geometry
+
+/-- **A protected frame's canary slot** (`Geometry.canarySlot` of its geometry): `x29 − 8` with
+a dynamic area, `canaryOff` above `sp` otherwise. -/
+def FrameConfig.canarySlot (cfg : FrameConfig) : CanarySlot :=
+  if cfg.dynamic then .fp else .sp cfg.canaryOff
 
 /-- The signing at the function's entry (`signFrag`), for a checked configuration. -/
 def sign (c : CheckedFrameConfig) : Fragment := signFrag c.cfg.pacRet
@@ -990,9 +1045,9 @@ structure DynCtx where
   slots : Array VerifiedAsm.Frame.SlotSpec
   layout : Except String Unit
 
-/-- The context of `cfg`: `geometry cfg`, the slots and `cfg.checkLayout`, each computed once. -/
+/-- The context of `cfg`: `geometry cfg`, the slots and `cfg.check`, each computed once. -/
 def DynCtx.of (cfg : FrameConfig) : DynCtx :=
-  { cfg, g := geometry cfg, slots := cfg.slots.toArray, layout := cfg.checkLayout }
+  { cfg, g := geometry cfg, slots := cfg.slots.toArray, layout := cfg.check }
 
 /-- Slot `i` of the context's frame (`slotAt`, from the array). -/
 def DynCtx.slot (d : DynCtx) (i : Nat) : VerifiedAsm.Frame.SlotSpec :=
@@ -1001,7 +1056,7 @@ def DynCtx.slot (d : DynCtx) (i : Nat) : VerifiedAsm.Frame.SlotSpec :=
 @[simp] theorem DynCtx.of_cfg (cfg : FrameConfig) : (DynCtx.of cfg).cfg = cfg := rfl
 @[simp] theorem DynCtx.of_g (cfg : FrameConfig) : (DynCtx.of cfg).g = geometry cfg := rfl
 @[simp] theorem DynCtx.of_layout (cfg : FrameConfig) :
-    (DynCtx.of cfg).layout = cfg.checkLayout := rfl
+    (DynCtx.of cfg).layout = cfg.check := rfl
 @[simp] theorem DynCtx.of_size (cfg : FrameConfig) :
     (DynCtx.of cfg).slots.size = cfg.slots.length := List.size_toArray
 @[simp] theorem DynCtx.of_slot (cfg : FrameConfig) (i : Nat) :

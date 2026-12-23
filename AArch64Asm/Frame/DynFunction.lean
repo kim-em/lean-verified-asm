@@ -40,7 +40,8 @@ and its `ret`).
   but they are not body-row code, so a call of the function itself can meet the callee
   contract; its body has its own, lower, `x29`.
 * **Protected dynamic frames** (`stackProtector = true`) are refused here, as by the static
-  contracts; their contract, `function_correct_dyn_sp`, belongs with step 21.7's dynamic form.
+  contracts; their contract is the two-outcome `function_correct_dyn_sp`
+  (`AArch64Asm.Frame.Proof.ProtectorDyn`), with these exits and traps.
 -/
 
 open Kraken (WellFormedLayout Layout)

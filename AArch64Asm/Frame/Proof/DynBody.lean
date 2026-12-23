@@ -495,7 +495,7 @@ end Part
 /-- **A dynamic frame's epilogue begins `add sp, x29, #0`** (`atExit_dyn`). -/
 theorem leave_head_dyn {c : CheckedFrameConfig} (hd : c.cfg.dynamic = true) :
     ∃ rest, (leave c).prog = addImm spReg (xs .X29) 0 :: rest := by
-  have hsh := c.cfg.dynamic_shape hd (c.cfg.valid_layoutValid c.valid)
+  have hsh := c.cfg.dynamic_shape hd c.valid
   have hprog : (leave c).prog = stepProg defaultProbeLabel .fromFp ++
       ((geometry c.cfg).reloadProg.prog ++ popProg c.cfg.P) := by
     show (geometry c.cfg).leaveProg = _

@@ -250,6 +250,17 @@ theorem canaryAddrProg_frB (co : Nat) : (canaryAddrProg co).all frB = true := by
   · rfl
   · rw [List.all_append, movInto_frB]; rfl
 
+theorem slotAddrProg_frB (sl : CanarySlot) : (slotAddrProg sl).all frB = true := by
+  cases sl
+  · exact canaryAddrProg_frB _
+  · rfl
+
+theorem canaryAccess_frB (sl : CanarySlot) :
+    frB (canaryStr sl) = true ∧ frB (canaryLdr sl) = true := by
+  cases sl
+  · refine ⟨?_, ?_⟩ <;> simp only [canaryStr, canaryLdr] <;> unfold canaryMem <;> split <;> rfl
+  · exact ⟨rfl, rfl⟩
+
 namespace Geometry
 
 variable (g : Geometry)
@@ -270,17 +281,18 @@ theorem leaveProg_frB : g.leaveProg.all frB = true := by
 theorem canaryStore_frB : g.canaryStore.prog.all frB = true := by
   unfold Geometry.canaryStore
   split
-  · simp only [canaryStoreProg, List.all_append, guardAddrProg_frB, canaryAddrProg_frB,
-      Bool.true_and]
-    unfold canaryMem; split <;> rfl
+  · simp only [canaryStoreProg, List.all_append, guardAddrProg_frB, slotAddrProg_frB,
+      List.all_cons, List.all_nil, (canaryAccess_frB _).1, Bool.true_and, Bool.and_true]
+    rfl
   · rfl
 
 theorem canaryCheck_frB (ok : Kraken.Label) : (g.canaryCheck ok).prog.all frB = true := by
   unfold Geometry.canaryCheck
   split
   · simp only [canaryCheckProg, canaryCmpProg, List.all_append, guardAddrProg_frB,
-      canaryAddrProg_frB, Bool.true_and]
-    refine Bool.and_eq_true_iff.mpr ⟨by unfold canaryMem; split <;> rfl, ?_⟩
+      slotAddrProg_frB, Bool.true_and]
+    refine Bool.and_eq_true_iff.mpr ⟨by
+      simp only [List.all_cons, List.all_nil, (canaryAccess_frB _).2, Bool.true_and]; rfl, ?_⟩
     simp only [failCall, beqOk, Emit.bl, Emit.ins, List.all_cons, List.all_nil, Bool.and_true]
     refine Bool.and_eq_true_iff.mpr ⟨rfl, Bool.and_eq_true_iff.mpr ⟨?_, rfl⟩⟩
     decide
@@ -439,16 +451,28 @@ theorem canaryAddrProg_notSub (co : Nat) : (canaryAddrProg co).all notSub = true
   · rfl
   · rw [List.all_append, movInto_notSub]; rfl
 
-theorem canaryStoreProg_notSub (co : Nat) : (canaryStoreProg co).all notSub = true := by
-  simp only [canaryStoreProg, List.all_append, guardAddrProg_notSub, canaryAddrProg_notSub,
-    Bool.true_and]
-  unfold canaryMem; split <;> rfl
+theorem slotAddrProg_notSub (sl : CanarySlot) : (slotAddrProg sl).all notSub = true := by
+  cases sl
+  · exact canaryAddrProg_notSub _
+  · rfl
 
-theorem canaryCheckProg_notSub (co : Nat) (ok : Kraken.Label) :
-    (canaryCheckProg co ok).all notSub = true := by
+theorem canaryAccess_notSub (sl : CanarySlot) :
+    notSub (canaryStr sl) = true ∧ notSub (canaryLdr sl) = true := by
+  cases sl
+  · refine ⟨?_, ?_⟩ <;> simp only [canaryStr, canaryLdr] <;> unfold canaryMem <;> split <;> rfl
+  · exact ⟨rfl, rfl⟩
+
+theorem canaryStoreProg_notSub (sl : CanarySlot) : (canaryStoreProg sl).all notSub = true := by
+  simp only [canaryStoreProg, List.all_append, guardAddrProg_notSub, slotAddrProg_notSub,
+    List.all_cons, List.all_nil, (canaryAccess_notSub _).1, Bool.true_and, Bool.and_true]
+  rfl
+
+theorem canaryCheckProg_notSub (sl : CanarySlot) (ok : Kraken.Label) :
+    (canaryCheckProg sl ok).all notSub = true := by
   simp only [canaryCheckProg, canaryCmpProg, List.all_append, guardAddrProg_notSub,
-    canaryAddrProg_notSub, Bool.true_and]
-  unfold canaryMem; split <;> rfl
+    slotAddrProg_notSub, List.all_cons, List.all_nil, (canaryAccess_notSub _).2, Bool.true_and,
+    Bool.and_true]
+  rfl
 
 theorem retProg_notSub (p : Option PacRet) : (retProg p).all notSub = true := by
   rcases p with _ | _ | _ <;> rfl

@@ -1382,7 +1382,7 @@ theorem cxp_failGuard [PACFunction] {before fl after : Code}
     {slot g : Int64} {G v : UInt64} {st : MachineData}
     (hst : CanaryExit cxpCfg.cfg t.regs.SP.toBitVec slot g G v st) :
     ∃ a ∈ logP, a ≤ spN st + probeMin :=
-  fnSP_failGuard rfl hlink hal hroom hpro hst
+  fnSP_failGuard rfl rfl hlink hal hroom hpro hst
 
 /-! ## Dispatch targets, read once per part (step 21.6) -/
 

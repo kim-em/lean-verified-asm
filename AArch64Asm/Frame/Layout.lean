@@ -87,7 +87,7 @@ Proved here, for every configuration:
   `noOnePush_shape`, `protected_shape`, `dynamic_shape`; the canary: `canary_top`,
   `slot_below_canary`, `outPad_le_canary`, `canary_aligned`, `canary_addr_aligned`,
   `canary_below_record`, `canary_between`, `canary_fp`, `canary_dyn`, `geometry_canaryOff`;
-* the checks: `checkLayout_spec`, `check_spec`, `valid_layoutValid`.
+* the check: `check_spec`.
 
 Stack-clash probes (step 21.3): `descentSteps`, `probedDescent`, `headerProbe` and
 `realignProbed`. What they touch is proved in `AArch64Asm.Frame.Proof.EnterTouches` (step 21.6).
@@ -1107,15 +1107,19 @@ def areas (E : Nat) : List (Area × Nat × Nat) :=
 
 /-! ### The check -/
 
-/-- The layout's own rules, which hold whatever the frame code supports:
+/-- The configurations the frame code supports:
 * slot alignments up to a page (`2 ^ 12`);
 * at most 8 named general-purpose argument registers, and named stack arguments of a multiple
   of 8 bytes;
 * no dynamic area with over-aligned slots (as on x86-64: the body's `sp` moves, so the slots
   are addressed from `x29`, which a realignment gap would put at an unknown distance);
 * `alloca` only with a dynamic area;
-* a frame, with the realignment gap, below 2 GiB (`N + realignMax < 2^31`). -/
-def checkLayout : Except String Unit :=
+* a frame, with the realignment gap, below 2 GiB (`N + realignMax < 2^31`).
+
+A dynamic area and a stack protector go together: the canary is then at `x29 − 8`
+(`canary_dyn`), where the store and the check address it (`AArch64Asm.Frame.Code`, "The stack
+protector"). -/
+def check : Except String Unit :=
   if cfg.maxLog2Align > 12 then
     .error s!"FrameConfig: slot alignment 2^{cfg.maxLog2Align} is above a page (2^12)"
   else if cfg.ngrn > 8 then
@@ -1128,20 +1132,6 @@ def checkLayout : Except String Unit :=
     .error "FrameConfig: alloca needs a dynamic area (FrameConfig.dynamic)"
   else if cfg.N + cfg.realignMax < 2 ^ 31 then .ok ()
   else .error s!"FrameConfig: the frame ({cfg.N} bytes) is too large (2^31 bytes or more)"
-
-/-- `checkLayout` passes. -/
-def layoutValid : Bool := match cfg.checkLayout with
-  | .ok _ => true
-  | .error _ => false
-
-/-- The configurations the frame code supports: the layout's rules (`checkLayout`), with a
-dynamic area (and `alloca`, steps 21.4 and 21.5a) or a stack protector (step 21.7), but not
-both: the protector's check addresses the canary from `sp`, which a dynamic body moves, and its
-dynamic form (from `x29`) is step 21.5b's. -/
-def check : Except String Unit :=
-  if cfg.dynamic && cfg.stackProtector then
-    .error "FrameConfig: a stack protector with a dynamic area is not supported on AArch64 yet"
-  else cfg.checkLayout
 
 /-- `check` passes. -/
 def valid : Bool := match cfg.check with
@@ -1853,59 +1843,30 @@ theorem areas_disjoint {E : Nat} (hN : cfg.N ≤ E) :
 
 /-! ### The check -/
 
-/-- **The check**: a valid configuration has no stack protector with a dynamic area, slot
-alignments up to a page, at most 8 named general-purpose argument registers, named stack
-arguments of a multiple of 8 bytes, no dynamic area with over-aligned slots, `alloca` only with a
-dynamic area, and a frame below 2 GiB with its realignment gap; and every such configuration is
-valid. -/
+/-- **The check**: a valid configuration has slot alignments up to a page, at most 8 named
+general-purpose argument registers, named stack arguments of a multiple of 8 bytes, no dynamic
+area with over-aligned slots, `alloca` only with a dynamic area, and a frame below 2 GiB with its
+realignment gap; and every such configuration is valid. -/
 theorem check_spec :
     cfg.valid = true ↔
-      (¬(cfg.dynamic = true ∧ cfg.stackProtector = true) ∧
-        cfg.maxLog2Align ≤ 12 ∧ cfg.ngrn ≤ 8 ∧ cfg.namedStack % 8 = 0 ∧
-        ¬(cfg.dynamic = true ∧ cfg.overAligned = true) ∧ (cfg.alloca = true → cfg.dynamic = true) ∧
-        cfg.N + cfg.realignMax < 2 ^ 31) := by
-  unfold valid check checkLayout
-  by_cases h0 : cfg.stackProtector <;>
-  by_cases h4 : cfg.maxLog2Align > 12 <;> by_cases h5 : cfg.ngrn > 8 <;>
-    by_cases h6 : cfg.namedStack % 8 ≠ 0 <;>
-    by_cases h1 : cfg.dynamic <;> by_cases h2 : cfg.overAligned <;> by_cases h3 : cfg.alloca <;>
-    by_cases h7 : cfg.N + cfg.realignMax < 2 ^ 31 <;> simp [h0, h1, h2, h3, h4, h5, h6, h7] <;>
-    omega
-
-/-- **The layout's check**: `checkLayout` passes exactly when slot alignments are at most a page,
-there are at most 8 named general-purpose argument registers, the named stack arguments take a
-multiple of 8 bytes, a dynamic area has no over-aligned slots, `alloca` comes with a dynamic
-area, and the frame with its realignment gap is below 2 GiB. -/
-theorem checkLayout_spec :
-    cfg.layoutValid = true ↔
       (cfg.maxLog2Align ≤ 12 ∧ cfg.ngrn ≤ 8 ∧ cfg.namedStack % 8 = 0 ∧
         ¬(cfg.dynamic = true ∧ cfg.overAligned = true) ∧ (cfg.alloca = true → cfg.dynamic = true) ∧
         cfg.N + cfg.realignMax < 2 ^ 31) := by
-  unfold layoutValid checkLayout
+  unfold valid check
   by_cases h4 : cfg.maxLog2Align > 12 <;> by_cases h5 : cfg.ngrn > 8 <;>
     by_cases h6 : cfg.namedStack % 8 ≠ 0 <;>
     by_cases h1 : cfg.dynamic <;> by_cases h2 : cfg.overAligned <;> by_cases h3 : cfg.alloca <;>
     by_cases h7 : cfg.N + cfg.realignMax < 2 ^ 31 <;> simp [h1, h2, h3, h4, h5, h6, h7] <;> omega
 
-/-- **A valid configuration passes the layout's check** (`check` is `checkLayout` behind the
-refusal of a protected dynamic frame). -/
-theorem valid_layoutValid (h : cfg.valid = true) : cfg.layoutValid = true := by
-  unfold valid at h; unfold layoutValid
-  cases hc : cfg.checkLayout with
-  | ok => rfl
-  | error e =>
-    revert h; unfold check; rw [hc]
-    by_cases h1 : cfg.dynamic <;> by_cases h2 : cfg.stackProtector <;> simp [h1, h2]
-
 /-- **A valid frame fits the bounds every adjustment needs**: `N < 2^31`, so every `alloc` and
 `dealloc` is encodable (`Adjust.alloc_encodable`). -/
 theorem valid_N (h : cfg.valid = true) : cfg.N < 2 ^ 31 := by
-  have := (cfg.check_spec.1 h).2.2.2.2.2.2; omega
+  have := (cfg.check_spec.1 h).2.2.2.2.2; omega
 
 /-- A valid configuration's named stack arguments take a multiple of 8 bytes, so `va_start`'s
 `__stack` is on an 8-byte stack-argument boundary. -/
 theorem valid_namedStack (h : cfg.valid = true) : cfg.namedStack % 8 = 0 :=
-  (cfg.check_spec.1 h).2.2.2.1
+  (cfg.check_spec.1 h).2.2.1
 
 
 /-- The mask of `and sp, x16, #-2^k`: 64 − `k` ones, then `k` zeros. -/
@@ -1944,8 +1905,8 @@ theorem realign_step (h : cfg.shape = .realigned)
     simp only [realign, FrameDesc.overAligned, decide_eq_true_eq] at hre; omega
   refine ⟨by simp [prologue, prologueOf, h, hp], Adjust.fromSp_ne_none _,
     Adjust.fromSp_pieces_sum _, Adjust.fromSp_encodable, h5,
-    fun hv => (cfg.check_spec.1 hv).2.1,
-    fun hv => realignMask_encodable h5 (cfg.check_spec.1 hv).2.1⟩
+    fun hv => (cfg.check_spec.1 hv).1,
+    fun hv => realignMask_encodable h5 (cfg.check_spec.1 hv).1⟩
 
 /-- **The probed realignment's steps**: with `realignProbed`, the record's push and
 `add x29, sp, #0`, the probed descent by `A_b`, then `x16 := sp` (`Adjust.fromSp 0`, `mov x16,
@@ -2205,8 +2166,8 @@ theorem onePush_record_below_slots (h : cfg.shape = .onePush) (i : Nat) :
 /-! ### The derived flags, the canary and the outgoing area's room (milestone 21)
 
 The layout of protected and dynamic frames (step 21.2). `check` accepts the dynamic area and
-`alloca` (step 21.5a) and the stack protector (step 21.7), but not both a protector and a dynamic
-area; these theorems hold for every configuration (or every one that passes `checkLayout`). -/
+`alloca` (step 21.5a) and the stack protector (step 21.7), together too (the canary then at
+`x29 - 8`); these theorems hold for every configuration (or every valid one). -/
 
 /-- **A body area of 64 KiB or more forces a frame pointer** (Q7 a), so the prologue's probe
 loop runs with the CFA on `x29`. -/
@@ -2307,14 +2268,14 @@ theorem protected_shape (h : cfg.stackProtector = true) :
   · exact .inl ((cfg.shape_spec.2.2.2.1).2 ⟨cfg.protector_record h, hre, by simp [hn]⟩)
   · exact .inr (cfg.realign_shape hre)
 
-/-- **A dynamic frame is `twoStep`**: `checkLayout` refuses over-aligned slots with a dynamic
+/-- **A dynamic frame is `twoStep`**: `check` refuses over-aligned slots with a dynamic
 area, so there is no realignment, and the record, `x29` and the CFA are fixed offsets from
 `E`. -/
-theorem dynamic_shape (h : cfg.dynamic = true) (hv : cfg.layoutValid = true) :
+theorem dynamic_shape (h : cfg.dynamic = true) (hv : cfg.valid = true) :
     cfg.shape = .twoStep := by
   have hn : cfg.noOnePush = true := by simp [noOnePush, h]
   have hre : cfg.realign = false := by
-    have := (cfg.checkLayout_spec.1 hv).2.2.2.1
+    have := (cfg.check_spec.1 hv).2.2.2.1
     cases hr : cfg.realign
     · rfl
     · exact absurd ⟨h, hr⟩ this
@@ -2415,7 +2376,7 @@ theorem canary_fp (h : cfg.stackProtector = true) (hre : cfg.realign = false) {E
 /-- **In a protected dynamic frame the canary is at `x29 − 8`**: there is a frame pointer, at
 the record `E − P`, and the canary is the 8 bytes below it. -/
 theorem canary_dyn (h : cfg.stackProtector = true) (hd : cfg.dynamic = true)
-    (hv : cfg.layoutValid = true) {E : Nat} (hN : cfg.N ≤ E) :
+    (hv : cfg.valid = true) {E : Nat} (hN : cfg.N ≤ E) :
     cfg.fpToCfa = some cfg.P ∧ cfg.bodyFromE E + cfg.canaryOff = E - cfg.P - 8 := by
   have hre : cfg.realign = false := by
     have hs := cfg.dynamic_shape hd hv

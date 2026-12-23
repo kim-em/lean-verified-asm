@@ -127,7 +127,7 @@ def prep : DynSize → Code
 
 end DynSize
 
-/-- The largest `dynAlloc` alignment (log 2): a page, the limit `FrameConfig.checkLayout`
+/-- The largest `dynAlloc` alignment (log 2): a page, the limit `FrameConfig.check`
 applies to slots. Every `-2^k` for `4 ≤ k ≤ 12` is a logical immediate (`dynMask_encodable`). -/
 def maxDynLog2Align : Nat := 12
 

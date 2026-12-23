@@ -53,6 +53,7 @@ public import AArch64Asm.Frame.Proof.Boundary
 public import AArch64Asm.Frame.Proof.CallExample
 public import AArch64Asm.Frame.Proof.Protector
 public import AArch64Asm.Frame.Proof.ProtectorCheck
+public import AArch64Asm.Frame.Proof.ProtectorDyn
 public import AArch64Asm.Frame.Proof.DynFrame
 public import AArch64Asm.Frame.Proof.DynCall
 public import AArch64Asm.Frame.Proof.DynFunction

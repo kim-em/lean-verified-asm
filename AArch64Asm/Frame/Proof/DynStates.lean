@@ -483,7 +483,7 @@ theorem reloadsProg_keepsMem (depth : Nat) :
 an addition and loads. -/
 theorem leave_keepsMem_dyn {c : CheckedFrameConfig} (hd : c.cfg.dynamic = true) :
     (leave c).prog.all keepsMemB = true := by
-  have hsh := c.cfg.dynamic_shape hd (c.cfg.valid_layoutValid c.valid)
+  have hsh := c.cfg.dynamic_shape hd c.valid
   have hprog : (leave c).prog = stepProg defaultProbeLabel .fromFp ++
       ((geometry c.cfg).reloadProg.prog ++ popProg c.cfg.P) := by
     show (geometry c.cfg).leaveProg = _

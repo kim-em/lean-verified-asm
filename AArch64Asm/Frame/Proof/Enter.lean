@@ -610,7 +610,7 @@ theorem prologue_twoStep (h : cfg.shape = .twoStep) : cfg.prologue =
 
 /-- **A dynamic frame's prologue**: the record's push, `add x29, sp, #0`, and the body area's
 descent probed whatever its size (`bodyDescent`). -/
-theorem prologue_dyn (hd : cfg.dynamic = true) (hv : cfg.layoutValid = true) :
+theorem prologue_dyn (hd : cfg.dynamic = true) (hv : cfg.valid = true) :
     cfg.prologue = [.pushRecord cfg.P, .setFp] ++ probedDescent cfg.A_b := by
   rw [cfg.prologue_twoStep (cfg.dynamic_shape hd hv), cfg.dynamic_fp hd, hd]; rfl
 
@@ -620,7 +620,7 @@ of `A_b / 4096` pages after the record's push, whose last iteration moves `sp` t
 it. (With no body area, `B = E − P` is the record's address, which its push wrote.) So the body
 starts from a touched `sp`, and a first allocation, which probes at most a page below it
 (`dynProbeAddrs_chain`), keeps the 4 KiB stride. -/
-theorem prologue_dyn_probe (hd : cfg.dynamic = true) (hv : cfg.layoutValid = true)
+theorem prologue_dyn_probe (hd : cfg.dynamic = true) (hv : cfg.valid = true)
     (hA : 0 < cfg.A_b) :
     (∃ l, cfg.prologue = l ++ [.probe] ∧ Step.total l = cfg.N) ∨
       (cfg.A_b % probeInterval = 0 ∧
@@ -991,7 +991,7 @@ theorem enter_realigned_gen {c : CheckedFrameConfig} {lbl : Kraken.Label}
     ARun R p post ⟨t, p.toExecutable.addrOf 0⟩ := by
   have hre := c.cfg.shape_realigned hsh
   have hrec : c.cfg.record = true := c.cfg.fp_record (c.cfg.realign_fp hre)
-  have hk : c.cfg.maxLog2Align < 64 := by have := (c.cfg.check_spec.1 c.valid).2.1; omega
+  have hk : c.cfg.maxLog2Align < 64 := by have := (c.cfg.check_spec.1 c.valid).1; omega
   obtain ⟨hbody, hbase, hrecE, hdepth, hfpE, -⟩ :=
     (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.2.2.2 hsh
   simp only [geometry_recordFromE, geometry_storeDepth, geometry_fpToCfa, geometry_P,

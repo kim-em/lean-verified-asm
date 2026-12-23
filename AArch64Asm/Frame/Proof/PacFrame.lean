@@ -989,7 +989,7 @@ theorem leave_exit {cfg : FrameConfig} (hv : cfg.valid = true) {σ : St}
   have hPs := cfg.P_ge
   rw [leave_run hb.copy (by rcases hb.lr with h | ⟨-, h⟩ <;> rw [h] <;> simp)]
   have hdyn : cfg.dynamic = true → cfg.shape = .twoStep := fun h =>
-    cfg.dynamic_shape h (cfg.valid_layoutValid hv)
+    cfg.dynamic_shape h hv
   have hlr : cfg.record = false → σ.lr = .signed .A := fun hr => by
     rcases hb.lr with h | ⟨h, -⟩
     · exact h
@@ -1086,17 +1086,13 @@ theorem leave_exit {cfg : FrameConfig} (hv : cfg.valid = true) {σ : St}
 section
 variable {cfg : FrameConfig}
 
-/-- **The canary's store misses the record's `x30` cell**: the canary is 8 bytes above the
-record's cell (`[sp, #co]` at the body's depth), or the store is through `x16`, which the trace
-does not place. -/
-theorem storeOk_canary (hpro : cfg.stackProtector = true) (hv : cfg.valid = true) :
+/-- **The canary's store misses the record's `x30` cell**, in a frame without a dynamic area:
+the canary is 8 bytes above the record's cell (`[sp, #co]` at the body's depth), or the store is
+through `x16`, which the trace does not place. -/
+theorem storeOk_canarySp (hpro : cfg.stackProtector = true) (hv : cfg.valid = true)
+    (hnd : cfg.dynamic = false) :
     StoreOk (geometry cfg)
       ⟨.W64, .STR (xz .X17) (canaryMem (cfg.bodyBase + cfg.canaryOff))⟩ := by
-  have hnd : cfg.dynamic = false := by
-    have := (cfg.check_spec.1 hv).1
-    cases h : cfg.dynamic
-    · rfl
-    · exact absurd ⟨h, hpro⟩ this
   have hbb : cfg.bodyBase = 0 :=
     cfg.noOnePush_bodyBase (by simp [FrameConfig.noOnePush, hpro])
   have htop := cfg.canary_top hpro
@@ -1130,47 +1126,95 @@ theorem storeOk_canary (hpro : cfg.stackProtector = true) (hv : cfg.valid = true
     obtain ⟨rfl, -⟩ := ha
     exact hb.elim
 
+/-- **The canary's store misses the record's `x30` cell**, in a frame with a dynamic area: the
+canary at `x29 − 8` is just below the record, whose `x30` cell is at `x29 + 8`. -/
+theorem storeOk_canaryFp (hd : cfg.dynamic = true) :
+    StoreOk (geometry cfg) ⟨.W64, .STUR (xz .X17) fpCanaryMem⟩ := by
+  intro st hst
+  simp only [store, isX30, xz, Option.some.injEq] at hst
+  subst hst
+  intro b k ha d hb
+  refine ⟨rfl, fun r hr => ?_⟩
+  simp only [fpCanaryMem, uAddrAt, xs, cnst, Option.map_some, Option.some.injEq,
+    Prod.mk.injEq] at ha
+  obtain ⟨rfl, rfl⟩ := ha
+  simp only [BaseDepth] at hb
+  rw [fpToCfa_of_fp (fp_of_dynamic hd), hr] at hb
+  simp only [Option.map_some, Option.some.injEq] at hb
+  subst hb
+  rw [toInt_ofInt (by omega) (by omega)]
+  simp only [overlaps, decide_eq_false_iff_not, Int.ofNat_eq_natCast]
+  omega
+
+/-- **The canary store's store instruction** keeps the body's states and branches nowhere. -/
+theorem canaryStr_in (hpro : cfg.stackProtector = true) (hv : cfg.valid = true) {x : Instr}
+    (hx : Kraken.Directive.instr x = canaryStr cfg.canarySlot) :
+    FrameI (geometry cfg) x ∧ FnPart.branchTarget? x = none := by
+  have hrec : (geometry cfg).record = true := by
+    rw [geometry_record]; exact cfg.protector_record hpro
+  unfold FrameConfig.canarySlot at hx
+  split at hx
+  · rename_i hd
+    simp only [canaryStr, Emit.ins, Kraken.Directive.instr.injEq] at hx
+    subst hx
+    exact ⟨frameI_of hrec rfl rfl (pacOk_mk rfl rfl rfl (storeOk_canaryFp hd)) rfl
+      (fun _ h => by cases h), rfl⟩
+  · rename_i hd
+    have hbb : cfg.bodyBase = 0 :=
+      cfg.noOnePush_bodyBase (by simp [FrameConfig.noOnePush, hpro])
+    simp only [canaryStr, Emit.ins, Kraken.Directive.instr.injEq] at hx
+    subst hx
+    have h := storeOk_canarySp hpro hv (by simpa using hd)
+    rw [hbb, Nat.zero_add] at h
+    exact ⟨frameI_of hrec (by unfold canaryMem; split <;> rfl)
+      (by unfold canaryMem; split <;> rfl)
+      (pacOk_mk rfl rfl (by unfold canaryMem; split <;> rfl) h) rfl
+      (fun _ h => by cases h), rfl⟩
+
+theorem canaryStr_label {sl : CanarySlot} {l : Kraken.Label} :
+    Kraken.Directive.label l ≠ canaryStr sl := by
+  cases sl <;> simp [canaryStr, Emit.ins]
+
+theorem canaryStr_adrp {sl : CanarySlot} {x : Instr}
+    (hx : Kraken.Directive.instr x = canaryStr sl) : isAdrp x = false := by
+  cases sl <;> simp only [canaryStr, Emit.ins, Kraken.Directive.instr.injEq] at hx <;> subst hx <;>
+    rfl
+
 /-- The canary store's code, split at the guard's address. -/
-theorem canaryStoreProg_eq (co : Nat) :
-    canaryStoreProg co = [] ++ guardAddrProg ++ ([Emit.ldr .X17 .X16 (.int64 0)] ++
-      canaryAddrProg co ++ [Emit.ins (.STR (xz .X17) (canaryMem co)), movZero .X17]) := by
+theorem canaryStoreProg_eq (sl : CanarySlot) :
+    canaryStoreProg sl = [] ++ guardAddrProg ++ ([Emit.ldr .X17 .X16 (.int64 0)] ++
+      slotAddrProg sl ++ [canaryStr sl, movZero .X17]) := by
   simp [canaryStoreProg]
 
 /-- **The canary store's instructions** keep the body's states and branch nowhere. -/
 theorem store_in (hpro : cfg.stackProtector = true) (hv : cfg.valid = true) :
-    ∀ x, Kraken.Directive.instr x ∈ canaryStoreProg (cfg.bodyBase + cfg.canaryOff) →
+    ∀ x, Kraken.Directive.instr x ∈ canaryStoreProg cfg.canarySlot →
       FrameI (geometry cfg) x ∧ FnPart.branchTarget? x = none := by
-  have hrec : (geometry cfg).record = true := by
-    rw [geometry_record]; exact cfg.protector_record hpro
   intro x hx
   simp only [canaryStoreProg, guardAddrProg, Emit.gotLoad, List.mem_append, List.mem_cons,
     List.mem_nil_iff, or_false] at hx
   repeat' (obtain hx | hx := hx)
-  all_goals (try cases hx)
   · exact ⟨frameI_plain rfl rfl rfl, rfl⟩
   · exact ⟨frameI_plain rfl rfl rfl, rfl⟩
   · exact ⟨frameI_plain rfl rfl rfl, rfl⟩
-  · have h := canaryAddr_in (g := geometry cfg) (D := []) hx
+  · have h := slotAddr_in (g := geometry cfg) (D := []) hx
     refine ⟨h.1, ?_⟩
     cases ht : FnPart.branchTarget? x with
     | none => rfl
     | some t => obtain ⟨l, -, hl⟩ := h.2.2 t ht; cases hl
-  · exact ⟨frameI_of hrec (by unfold canaryMem; split <;> rfl)
-      (by unfold canaryMem; split <;> rfl)
-      (pacOk_mk rfl rfl (by unfold canaryMem; split <;> rfl) (storeOk_canary hpro hv)) rfl
-      (fun _ h => by cases h), rfl⟩
+  · exact canaryStr_in hpro hv hx
   · exact ⟨frameI_plain rfl rfl rfl, rfl⟩
 
 /-- **The canary store** as a segment of the body's states. -/
 theorem canaryStoreSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
     {off : Nat} {Tn : St → Prop} (hpro : cfg.stackProtector = true) (hv : cfg.valid = true)
-    (hplace : ∀ k (h : k < (canaryStoreProg (cfg.bodyBase + cfg.canaryOff)).length),
-      ds[off + k]? = some (canaryStoreProg (cfg.bodyBase + cfg.canaryOff))[k])
+    (hplace : ∀ k (h : k < (canaryStoreProg cfg.canarySlot).length),
+      ds[off + k]? = some (canaryStoreProg cfg.canarySlot)[k])
     (hTn : ∀ σ, Body (geometry cfg) σ → Tn σ) :
-    SegOk cx ds L off ⟨canaryStoreProg (cfg.bodyBase + cfg.canaryOff),
+    SegOk cx ds L off ⟨canaryStoreProg cfg.canarySlot,
       fun _ => Body (geometry cfg)⟩ Tn := by
   have hin := store_in hpro hv
-  have hnl : ∀ l, Kraken.Directive.label l ∉ canaryStoreProg (cfg.bodyBase + cfg.canaryOff) :=
+  have hnl : ∀ l, Kraken.Directive.label l ∉ canaryStoreProg cfg.canarySlot :=
     fun l hl => ?nolab
   refine frameSeg_ok hplace (fun _ _ _ h => h) ⟨fun i l h => absurd (List.mem_of_getElem? h) (hnl l),
     fun i x h _ σ hb => after_const hTn _ ((hin x (List.mem_of_getElem? h)).1.keep σ hb),
@@ -1191,16 +1235,16 @@ theorem canaryStoreSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label �
     · simp [Emit.adrp, Emit.ins] at hl
     · simp [Emit.ldr, Emit.ins] at hl
     · simp [Emit.ldr, Emit.ins] at hl
-    · exact canaryAddr_label hl
-    · simp [Emit.ins] at hl
+    · exact slotAddr_label hl
+    · exact canaryStr_label hl
     · simp [movZero, Emit.ins] at hl
   · rw [canaryStoreProg_eq]
     refine adrp_guard (fun x hx => by cases hx) (fun x hx => ?_)
     simp only [List.mem_append, List.mem_cons, List.mem_nil_iff, or_false] at hx
     rcases hx with (hx | hx) | hx | hx
     · cases hx; rfl
-    · exact (canaryAddr_in (g := geometry cfg) (D := []) hx).2.1
-    · cases hx; rfl
+    · exact (slotAddr_in (g := geometry cfg) (D := []) hx).2.1
+    · exact canaryStr_adrp hx
     · cases hx; rfl
 
 end

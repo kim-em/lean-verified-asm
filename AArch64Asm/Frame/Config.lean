@@ -91,7 +91,7 @@ inductive PacRet where
 * `dynamic` and `alloca` are milestone 21's: a dynamic area below the static frame, whose blocks
   the body's `FnPart.dynAlloc`, `alloca`, `mark` and `release` parts place (step 21.5a). The
   layout (`AArch64Asm.Frame.Layout`, step 21.2) gives a dynamic area a frame pointer and never
-  `onePush`; `FrameConfig.check` refuses a dynamic area with a stack protector;
+  `onePush`; with a stack protector too, the canary is at `x29 - 8` (`FrameConfig.canarySlot`);
 * the slots with purpose `outgoingArgs` hold the stack arguments of the calls the body makes,
   and are placed at the bottom of the body area, where `sp` points (AAPCS64, "Parameter passing
   rules": the callee's NSAA starts at its entry `sp`). Give one, of the largest `stackSize` of

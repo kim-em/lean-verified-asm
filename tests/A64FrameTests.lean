@@ -295,7 +295,7 @@ def vaStack (off : Nat) : FrameConfig := { start := some ⟨8, off⟩ }
 #guard ({ dynamic := true, alloca := true } : FrameConfig).valid
 #guard !({ alloca := true } : FrameConfig).valid
 #guard ({ stackProtector := true } : FrameConfig).valid
-#guard !({ dynamic := true, stackProtector := true } : FrameConfig).valid
+#guard ({ dynamic := true, stackProtector := true } : FrameConfig).valid
 #guard !({ slots := [{ size := 8, log2Align := 13 }] } : FrameConfig).valid
 #guard !({ start := some ⟨9, 0⟩ } : FrameConfig).valid
 #guard ({ start := some ⟨8, 0⟩ } : FrameConfig).valid
@@ -311,14 +311,15 @@ def vaStack (off : Nat) : FrameConfig := { start := some ⟨8, off⟩ }
 #guard !({ slots := [{ size := 2 ^ 31 - 4096, log2Align := 12 }] } : FrameConfig).valid
 #guard (FrameConfig.checked { slots := [{ size := 8 }] }).toBool
 #guard (FrameConfig.checked { dynamic := true }).toBool
-#guard !(FrameConfig.checked { dynamic := true, stackProtector := true }).toBool
--- The layout's own rules (`checkLayout`) accept a dynamic area, `alloca` with one and the
--- stack protector, all three at once, which `check` refuses (no protected dynamic frame yet);
--- they refuse `alloca` without a dynamic area and a dynamic area with over-aligned slots.
-#guard ({ dynamic := true, alloca := true, stackProtector := true } : FrameConfig).layoutValid
-#guard !({ alloca := true } : FrameConfig).layoutValid
-#guard !({ dynamic := true, slots := [{ size := 32, log2Align := 5 }] } : FrameConfig).layoutValid
-#guard ({ slots := [{ size := 32, log2Align := 5 }] } : FrameConfig).layoutValid
+#guard (FrameConfig.checked { dynamic := true, stackProtector := true }).toBool
+-- `check` accepts a dynamic area, `alloca` with one and the stack protector, all three at once
+-- (a protected dynamic frame); it refuses `alloca` without a dynamic area and a dynamic area
+-- with over-aligned slots.
+#guard ({ dynamic := true, alloca := true, stackProtector := true } : FrameConfig).valid
+#guard !({ dynamic := true, slots := [{ size := 32, log2Align := 5 }] } : FrameConfig).valid
+#guard !({ dynamic := true, stackProtector := true, slots := [{ size := 32, log2Align := 5 }] } :
+  FrameConfig).valid
+#guard ({ slots := [{ size := 32, log2Align := 5 }] } : FrameConfig).valid
 
 /-! ## Protected and dynamic layouts (step 21.2)
 
@@ -594,7 +595,7 @@ def shapeCfgs : List FrameConfig :=
 #guard shapeCfgs.all fun cfg => accepted cfg fun _ => []
 
 -- A configuration `FrameConfig.check` refuses is refused.
-#guard refused { leaf := true, dynamic := true, stackProtector := true } []
+#guard refused { dynamic := true, slots := [{ size := 32, log2Align := 5 }] } []
 #guard refused { leaf := true, alloca := true } []
 
 /-! ### `FnPart.ok`: the refusals -/
@@ -1558,7 +1559,7 @@ def protProblems (cfg : FrameConfig) (parts : List Frame.FnPart) : Except String
   unless f.prog == Frame.fnProgSP c "f" parts do throw "fnFragSP's code"
   let k := (Frame.enter c).prog.length
   unless (f.prog.drop k).take (Frame.canaryStore c).prog.length ==
-      canaryStoreProg cfg.canaryOff do
+      canaryStoreProg cfg.canarySlot do
     throw "the store does not follow the prologue"
   let n := f.prog.length
   let rows ← CfiRows.interp aCie aCie f.cfi n
@@ -1570,10 +1571,10 @@ def protProblems (cfg : FrameConfig) (parts : List Frame.FnPart) : Except String
   let br := Frame.bodyRow c
   let base := k + (Frame.canaryStore c).prog.length
   for (j, m) in (Frame.exitsSP c "f" parts).zipIdx do
-    let check := canaryCheckProg cfg.canaryOff (okLabel "f" m)
+    let check := canaryCheckProg cfg.canarySlot (okLabel "f" m)
     unless (f.prog.drop (base + j)).take check.length == check do
       throw s!"no canary check at exit {j}"
-    unless (f.prog.drop (base + j + (canaryCmpProg cfg.canaryOff).length)).take 3 ==
+    unless (f.prog.drop (base + j + (canaryCmpProg cfg.canarySlot).length)).take 3 ==
         [beqOk (okLabel "f" m), failCall, .label (okLabel "f" m)] do
       throw s!"exit {j} does not skip its failure call"
     for i in [0:check.length] do
@@ -1588,6 +1589,63 @@ def protOk (cfg : FrameConfig) (parts : List Frame.FnPart) : Bool :=
 
 #guard protCfgs.all fun cfg => protOk cfg rowParts && protOk cfg [] &&
   protOk cfg [.earlyReturn, .earlyReturn, code [nop]]
+
+/-- Protected dynamic configurations: one local, with a saved register and locals, with `alloca`, a
+leaf, and one with a large outgoing area (marks beyond `stur`'s range). -/
+def protDynCfgs : List FrameConfig :=
+  [{ dynamic := true, stackProtector := true, slots := [{ size := 8 }] },
+   { dynamic := true, stackProtector := true, saved := [.x19], slots := [{ size := 8 },
+       { size := 24 }] },
+   { dynamic := true, alloca := true, stackProtector := true, slots := [{ size := 16 }] },
+   { dynamic := true, leaf := true, stackProtector := true, slots := [{ size := 8 }] },
+   { dynamic := true, stackProtector := true,
+     slots := [{ size := 5000, purpose := .outgoingArgs }, { size := 8 }] }]
+
+#guard protDynCfgs.all (·.valid)
+
+/-- A body with every dynamic-area part: a mark of the first local, two allocations, an early
+return, a release; without the mark and the release with `alloca`, which refuses them. -/
+def protDynParts (cfg : FrameConfig) : Except String (List Frame.FnPart) := do
+  let a ← Frame.FnPart.dynAllocOf cfg (.reg .X0) .X1 ".La"
+  let b ← Frame.FnPart.dynAllocOf cfg (.imm 5000) .X2 ".Lb"
+  if cfg.alloca then return [a, .earlyReturn, b, code [nop]]
+  let i := (cfg.slots.findIdx? (·.purpose != .outgoingArgs)).getD 0
+  return [← Frame.FnPart.markOf cfg i, a, .earlyReturn, b, ← Frame.FnPart.releaseOf cfg i ".Lr",
+    code [nop]]
+
+/-- `protProblems` on the protected dynamic body. -/
+def protDynOk (cfg : FrameConfig) : Bool :=
+  match protDynParts cfg with
+  | .ok ps => protOk cfg ps
+  | .error _ => false
+
+#guard protDynCfgs.all fun cfg => protOk cfg [] && protOk cfg rowParts &&
+  protOk cfg [.earlyReturn, .earlyReturn, code [nop]] && protDynOk cfg
+-- Every protected dynamic function passes `check` under every code model.
+#guard protDynCfgs.all fun cfg =>
+  if cfg.leaf then accepted cfg (fun _ => leafBody) [chkGuard, chkFail]
+  else accepted cfg callerBody [chkGuard, chkFail]
+
+-- The code, printed: in a dynamic frame the store and the check address the canary from
+-- `x29`, `stur`/`ldur x17, [x29, #-8]`, and the check comes before the epilogue's
+-- `add sp, x29, #0`.
+#guard match Frame.function { dynamic := true, stackProtector := true } "f" [] with
+  | .ok items => ["f:", "\t.cfi_startproc", "stp x29, x30, [sp, #-16]!",
+    "\t.cfi_def_cfa_offset 16", "\t.cfi_offset 29, -16", "\t.cfi_offset 30, -8",
+    "add x29, sp, #0", "\t.cfi_def_cfa 29, 16", "sub sp, sp, #16", "ldr xzr, [sp]",
+    "adrp x16, :got:__stack_chk_guard", "ldr x16, [x16, :got_lo12:__stack_chk_guard]",
+    "ldr x17, [x16]", "stur x17, [x29, #-8]", "movz x17, #0, lsl #0", "ldur x17, [x29, #-8]",
+    "adrp x16, :got:__stack_chk_guard", "ldr x16, [x16, :got_lo12:__stack_chk_guard]",
+    "ldr x16, [x16]", "subs xzr, x17, x16", "movz x16, #0, lsl #0", "movz x17, #0, lsl #0",
+    "b.eq .Lssp_ok0.f", "bl __stack_chk_fail", ".Lssp_ok0.f:", "add sp, x29, #0",
+    "\t.cfi_def_cfa 31, 16", "ldp x29, x30, [sp], #16", "\t.cfi_restore 30", "\t.cfi_restore 29",
+    "\t.cfi_def_cfa_offset 0", "ret", "\t.cfi_endproc"] == items.map itemKey
+  | .error _ => false
+-- A dynamic part's label prefix whose labels are reserved: `.Lssp` makes `.Lssp_ok`.
+#guard match Frame.FnPart.dynAllocOf { dynamic := true, stackProtector := true } (.reg .X0) .X1
+    ".Lssp" with
+  | .ok p => refused { dynamic := true, stackProtector := true } [p]
+  | .error _ => false
 
 -- The code, printed: the store, the check through `[sp, #co]` with its inline failure call, and
 -- the final epilogue; beyond the scaled range, the canary's address in `x16`.
@@ -1654,3 +1712,4 @@ def relaxedBody : List Frame.FnPart :=
 end Code
 
 end A64FrameTests
+
