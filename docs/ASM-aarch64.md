@@ -4678,8 +4678,14 @@ It is a syntactic trace, like x86-64's `shstkIssues`, of the incoming return add
 code section entry's directives, which computes a **certificate**: an abstract state before
 every directive and at every label (`St`: `E - sp` and `E - x29` when known, `E` the entry `sp`;
 what `x30` holds of the incoming `ra`, as it came, signed with key A or B, authenticated, or
-other; the save cell into which the function stored the signed value, with its key; `x16` when a
-known constant; a register other than `x30` holding the authenticated value). `PacSpec t p` is
+other; the save cell, with its key; `x16` when a known constant; a register other than `x30`
+holding the authenticated value; the phase, before the signing, signed, or after an
+authentication, which only the signing and authenticating instructions change, so no obligation
+lapses when `x30` is overwritten). The save cell is a provenance, not a content: it is the cell
+into which the function last stored a signed value, where a signed value is the signing's result
+or one reloaded from a save cell. A store the trace cannot place leaves it, and the exit then
+authenticates whatever the cell holds; storing a reloaded signed value into a second placed cell
+makes that cell the save cell, on purpose. `PacSpec t p` is
 the declarative rule system the certificate satisfies (`DirRule`, `KindRule`, `EntryRules`). The
 rules:
 
@@ -4690,9 +4696,11 @@ rules:
   covered by its state (`le`); nothing reaches a section entry's first directive except through a
   label, and nothing falls off its end;
 * **code addresses escape only as labels** (`PacSpec.refs`): no instruction but a direct branch
-  forms a `.`-relative address or a code label plus an addend, and no data word a code label plus
-  an addend, table slots aside;
-* **signing first**: before the signing only straight-line code (no label, call, branch or
+  forms a `.`-relative address or a code label plus an addend, no `adr`/`adrp` takes a literal
+  displacement, and no data word a code label plus an addend, table slots aside. This covers the
+  addresses the program's constants form, not one computed by register arithmetic or loaded from
+  memory and then branched to (P1);
+* **signing first**: in the phase before the signing only straight-line code (no label, call, branch or
   loop), so a function that only loops is refused; a trap may still end the path;
 * **the key**: `paciasp` or `pacibsp` needs `x30` as it came and `sp = E`, and the state records
   its key; `autiasp`/`autibsp` and `retaa`/`retab` need the value signed with their own key and
@@ -4721,9 +4729,10 @@ rules:
   cases; `bl` to a plain label and `blr` are calls, followed. Any other transfer (a `br` the trace
   cannot resolve, a `bl` to no plain label, a branch to another section entry's label that is no
   callable entry, or to no label) is refused where reachable;
-* **after the authentication, register moves only**: while the authenticated value is live, in
-  `x30` or a copy, no memory access (but a GOT entry's load forming a tail call's target), no
-  signing or authentication, and no label, call, conditional branch or branch inside the function;
+* **after the authentication, an allowlist**: from an authentication to the exit, whatever `x30`
+  then holds, only register moves, the exit, and the target setup of a recognized tail call (the
+  `adr`, `adrp`/`add` or GOT `adrp`/`ldr` resolved for the `br` that follows); no label, call,
+  conditional branch or branch inside the function;
 * **terminal**: `brk`, `udf`, and `bl __stack_chk_fail` when the program does not define it (A7);
 * **no data in code** (`execData`: bytes, data words, nonzero fill), the PACM hint's word or bytes
   with their own reason (A8, F2); **labels defined once** (the probe loop's back edge relies on
@@ -4745,13 +4754,18 @@ alias it misses (data top-byte-ignore) is such a store too. The premises:
 
 * **P1, entry**: control enters the program's code only at callable entries, at the
   instruction after a call (its return), and at a recognized dispatch's cases from that
-  dispatch's `br`; a callee returns with `sp` and `x29` as they were (AAPCS64);
+  dispatch's `br`; a callee returns with `sp` and `x29` as they were (AAPCS64). For addresses
+  the program's constants form, `PacSpec.refs` reduces this to the coverage rule; for one formed
+  by register arithmetic or loaded from memory (a `blr`'s, a function pointer's) it is a premise
+  on the code that forms it, which `refs` does not check;
 * **P3, checked dispatches**: `check`'s table check establishes the program's items
   (`CheckedProgram.tables_ok`); its remaining premises are this check's too: the linked code is
   those items, control enters a dispatch only at its first instruction (no other link input
   branches into it past that, as 21.9's BT4), and the table's loaded image is the assembled one,
   read-only at run time;
 * **P4**: `sp` moves by the amounts the trace computes (the stack does not wrap);
+* **P5, filled GOT**: a GOT tail call's slot holds its symbol's resolved address when the `ldr`
+  reads it (`LinkModel.GotFilled`, as `Frame`'s call proofs assume);
 * **A7** (`__stack_chk_fail` does not return), and traps (`brk`, `udf`) do not resume;
 * **A8**: PSTATE.PACM is clear at every signing and authentication: the code never sets it (the
   check refuses the hint, its only setter in the instruction stream), and the platform does not

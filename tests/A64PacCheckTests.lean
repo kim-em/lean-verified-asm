@@ -218,6 +218,9 @@ def tail : String :=
 def win (w : String) : String :=
   w ++ " between the authentication and the function's exit (only straight-line code may \
     follow it)"
+/-- The window's allowlist refusing an instruction. -/
+def notMove : String :=
+  win "an instruction other than a register move, the exit or a tail call's target setup"
 
 -- An unsigned function.
 #guard why [lb "f", ins (.NOP (w := .W64)), ret, lb ".Lend"] == [noAuth]
@@ -226,7 +229,8 @@ def subSp : Item := .kraken (Frame.subImm Frame.spReg Frame.spReg 16)
 def addSp : Item := .kraken (Frame.addImm Frame.spReg Frame.spReg 16)
 #guard why [lb "f", subSp, paci, addSp, auti, ret, lb ".Lend"] ==
   [signBad]
-#guard why [lb "f", paci, subSp, auti, addSp, ret, lb ".Lend"] == [authBad]
+#guard why [lb "f", paci, subSp, auti, addSp, ret, lb ".Lend"] ==
+  [authBad, notMove]
 -- `retaa` away from the entry `sp`.
 #guard why [lb "f", paci, subSp, retaa, lb ".Lend"] == [retBad]
 -- `ret xN` through a register not holding the authenticated value: never set, set from an
@@ -264,12 +268,31 @@ def wordProg : AArch64Asm.Program :=
 #guard why [lb "f", blI "g", paci, auti, ret, lb ".Lend"] ==
   ["a call before the signing (a function signs before it branches, calls, loops or reaches a \
     label)", Pac.signMsg]
--- After the authentication, only register moves: a store.
+-- The phase does not lapse when `x30` is overwritten: an unsigned function that clobbers `x30`
+-- and loops, and a path that discards the authenticated value and leaves the window.
+#guard why [lb "f", movI .X30 .X0, lb ".Lx", bI ".Lx", lb ".Lend"] ==
+  ["the label .Lx before the signing (a function signs before it branches, calls, loops or \
+    reaches a label)",
+   "a branch inside the function before the signing (a function signs before it branches, \
+    calls, loops or reaches a label)"]
+#guard why [lb "f", paci, auti, movI .X30 .X0, lb ".Lx", bI ".Lx", lb ".Lend"] ==
+  [win "the label .Lx", win "a branch inside the function"]
+-- A literal `adr` displacement forms a code address that is no label's.
+#guard why [lb "f", paci, ins (.ADR (xz .X0) (.int64 8)), auti, ret, lb ".Lend"] == [Pac.refMsg]
+-- After the authentication, only the allowlist: arithmetic that is no move.
+#guard why [lb "f", paci, auti, ins (.ADD_e (.low (.reg .X0) .W64) (.low (.reg .X0) .W64)
+  (.imm ⟨.int64 1, .S0⟩)), ret, lb ".Lend"] ==
+  [notMove]
+-- A GOT load not followed by its `br`.
+#guard why [lb "f", paci, push, blI "g", pop, auti, adrpI (.got_entry GotEntry.got "ext"),
+  ins (.LDR (xz .X16) (.addr gotAddr)), ret, lb ".Lend"] ==
+  [notMove,
+   notMove]
+-- After the authentication, only the allowlist: a store.
 #guard why [lb "f", paci, auti, ins (.STR (xz .X0)
     { base := .low .SP .W64, off := .imm { imm := .int64 0, index := none } }), ret,
     lb ".Lend"] ==
-  [win "an instruction other than a register move (a memory access, a signing or an \
-    authentication)"]
+  [notMove]
 -- A tail call of the signed value.
 #guard why [lb "f", paci, bI "ext", lb ".Lend"] == [tail]
 -- The saved return address overwritten (`str x0, [sp, #8]` over the record's `x30`): the reload
@@ -283,11 +306,12 @@ def wordProg : AArch64Asm.Program :=
 -- Between the authentication and the exit: a label, a call, a conditional branch, a local
 -- branch; and a call while a copy holds the value, `x30` overwritten (the call loses the copy).
 #guard why [lb "f", paci, auti, lb ".Lx", ret, lb ".Lend"] == [win "the label .Lx"]
-#guard why [lb "f", paci, auti, blI "g", ret, lb ".Lend"] == [win "a call", noAuth]
+#guard why [lb "f", paci, auti, blI "g", ret, lb ".Lend"] == [notMove, win "a call", noAuth]
 #guard why [lb "f", paci, auti, movI .X19 .X30, movI .X30 .X0, blI "g", ins (.RET (xz .X19)),
-  lb ".Lend"] == [win "a call", noAuth]
+  lb ".Lend"] == [notMove, win "a call", noAuth]
 #guard why [lb "f", paci, auti, ins (.CBZ (xz .X0) (.label ".Lx")), ret, lb ".Lx", ret,
-  lb ".Lend"] == [win "a conditional branch"]
+  lb ".Lend"] == [notMove,
+   win "a conditional branch"]
 #guard why [lb "f", paci, auti, bI ".Lx", lb ".Lx", ret, lb ".Lend"] ==
   [win "a branch inside the function"]
 -- A branch the trace cannot follow: to another section's label that is no entry.

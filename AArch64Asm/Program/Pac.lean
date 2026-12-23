@@ -23,10 +23,18 @@ only programs with one, and may refuse valid code. Step 21.12 sets the bit from 
 **The abstract state** (`St`), at a point of a function entered with `sp = E` and return address
 `ra` in `x30`: `E − sp` and `E − x29` when known (`sp`, `fp`); what `x30` holds (`lr`: `ra` as it
 came (`entry`), signed with key `k` and modifier `E` (`signed k`), as an authentication gave it
-back (`authed`), or anything else (`other`)); the **save cell** `[E − s, E − s + 8)` into which the
-function stored the signed value, with its key (`slot`); `x16` when a known constant (`c16`); and
-a register other than `x30` holding the authenticated value (`copy`). Every field is a flat
-lattice (known, or unknown: `none`, `other`); `none : Option St` is an unreachable point.
+back (`authed`), or anything else (`other`)); the **save cell** `[E − s, E − s + 8)`, with its
+key (`slot`); `x16` when a known constant (`c16`); a register other than `x30` holding the
+authenticated value (`copy`); and the **phase** (`ph`: before the signing, signed, or after an
+authentication), which only `paciasp`/`pacibsp` and `autiasp`/`autibsp` change, so no obligation
+lapses when `x30` is overwritten. Every field is a flat lattice (known, or unknown: `none`,
+`other`); `none : Option St` is an unreachable point.
+
+**Provenance.** The save cell is the cell into which the function last stored a signed value,
+where a signed value is the signing's result or one reloaded from a save cell. It names where
+that value was put, not what the cell holds now: a store the trace cannot place leaves it, and
+the exit then authenticates whatever the cell holds. Storing a reloaded signed value into a
+second placed cell makes that cell the save cell (intended: the reload carries the provenance).
 
 **The rules** (`DirRule`, `KindRule`, `EntryRules`, `PacSpec`):
 * **coverage**: a callable entry (`entryLabels`: a global, weak or function symbol's label; a
@@ -36,9 +44,11 @@ lattice (known, or unknown: `none`, `other`); `none : Option St` is an unreachab
   (`le`); nothing reaches a section entry's first directive but through a label, and nothing
   falls off its end;
 * **code addresses escape only as labels** (`PacSpec.refs`, `itemRefsOk`): no instruction but a
-  direct branch forms a `.`-relative address or a code label plus an addend, and no data word a
-  code label plus an addend, table slots aside, so every address control can enter by is a label
-  the coverage rule starts from;
+  direct branch forms a `.`-relative address or a code label plus an addend, no `adr`/`adrp`
+  takes a literal displacement (`pcRelOk`), and no data word a code label plus an addend, table
+  slots aside. This covers only the addresses the program's constants form: one computed by
+  register arithmetic or loaded from memory and then branched to (a `blr`, or a `br` through a
+  register the trace resolves only syntactically) is P1's, not this rule's;
 * **signing before anything else**: before the signing (`Unsigned`), only straight-line code: no
   label, call, branch or loop (`Straight`); a trap or the protector's failure call may still end
   the path. So every path from an entry signs before it branches, and a function that only loops
@@ -51,7 +61,7 @@ lattice (known, or unknown: `none`, `other`); `none : Option St` is an unreachab
   constant `add`/`sub` (of an immediate, or of `x16, uxtx` with `x16` known), writebacks and
   `add x29, sp, #k`/`add sp, x29, #k`; a store at an address the trace places (`[sp, #k]`,
   `[x29, #k]` with the register known) of the signed `x30` makes its cell the save cell, any other
-  placed store over the save cell forgets it, and a reload from it is `signed`; a move
+  placed store over the save cell forgets it, and a reload from it is `signed` (provenance); a move
   `mov xN, x30` (`orr`, or `add #0`) of the authenticated value sets `copy`, lost when `xN` is
   written or at a call; a call clobbers `x30` and `x16`;
 * **the probe loops** (`l: sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1;
@@ -69,9 +79,11 @@ lattice (known, or unknown: `none`, `other`); `none : Option St` is an unreachab
   `blr` are calls, whose continuation is followed. Every other transfer, a `br` the trace cannot
   resolve, a `bl` to no plain label, a branch to another section entry's label that is no entry
   or to no label, is refused where reachable (`Kind.bad`, `Dest.bad`);
-* **after the authentication, register moves only** (`windowOk`): with the authenticated value
-  live, no memory access but a GOT entry's load forming a tail call's target, no signing or
-  authentication, and no label, call, conditional branch or branch inside the function;
+* **after the authentication, an allowlist** (`windowOk`): from an authentication to the exit
+  (the phase, whatever `x30` then holds), only register moves, the exit, and the target setup of
+  a recognized tail call (`tailSetupAt`: the `adr`, `adrp`/`add` or GOT `adrp`/`ldr` that
+  `brTarget` resolves for the `br` that follows); no label, call, conditional branch or branch
+  inside the function;
 * **terminal**: `brk`, `udf`, and `bl __stack_chk_fail` when the program does not define it (A7);
 * **no data in code** (`execData`), the PACM hint (`hint #39`, F2) getting its own reason: Kraken
   has no instruction for it and `AArch64Asm.Decode` decodes `0xd50324ff` as nothing
@@ -100,13 +112,19 @@ compares integer addresses derived from `E`; an aliasing it misses (data top-byt
 store too, so it needs no address premise either. The premises:
 * **P1, entry**: control enters the program's code only at callable entries, at the instruction
   after a call (its return), and at a recognized dispatch's cases from that dispatch's `br`; a
-  callee returns with `sp` and `x29` as they were (AAPCS64);
+  callee returns with `sp` and `x29` as they were (AAPCS64). For the addresses the program's
+  constants form, `PacSpec.refs` reduces this to the coverage rule; for an address formed by
+  register arithmetic or loaded from memory (a `blr`'s, a function pointer's) it is a premise
+  on the code that forms it, not something `refs` checks;
 * **P3, checked dispatches**: `check`'s table check (`CheckedProgram.tables_ok`) establishes the
   program's items; its remaining premises are this check's too: the linked code is those items,
   control enters a dispatch only at its first instruction (no other link input branches into it
   past that, as 21.9's BT4), and the table's loaded image is the assembled one, read-only at run
   time;
 * **P4, no wrap**: `sp` moves by the amounts the trace computes;
+* **P5, filled GOT**: a GOT tail call's slot holds the resolved address of its symbol when the
+  `ldr` reads it (`LinkModel.GotFilled`, as `Frame`'s call proofs assume), so the `br` reaches
+  that symbol, a callable entry or undefined name;
 * **A7** (`__stack_chk_fail` does not return), and `brk`/`udf` do not resume;
 * **A8**: PSTATE.PACM is clear at every signing and authentication. The code never sets it (the
   check refuses the hint, its only setter in the instruction stream), and the platform does not
@@ -137,6 +155,15 @@ inductive Val where
   | other
   deriving DecidableEq, Repr, Inhabited
 
+/-- **The phase** of a path, kept apart from what the registers hold, so no obligation lapses
+when a register is overwritten: before the signing (`pre`), signed (`body`), after an
+authentication (`post`, only moves up to the exit). -/
+inductive Phase where
+  | pre
+  | body
+  | post
+  deriving DecidableEq, Repr, Inhabited
+
 /-- **The abstract state** at a point of a function entered with `sp = E` (see the module
 documentation): each field known, or unknown (`none`, `other`). -/
 structure St where
@@ -146,17 +173,22 @@ structure St where
   fp : Option Int
   /-- What `x30` holds. -/
   lr : Val
-  /-- `s` and `k` such that the 8 bytes at `E − s` hold the return address signed with key `k`. -/
+  /-- The save cell `E − s` and key `k`: the cell into which the function last stored a value
+  signed with `k` (the signing's result, or one reloaded from such a cell). Provenance, not
+  contents: a store the trace cannot place leaves it (the module documentation). -/
   slot : Option (Int × PACKey)
   /-- The value of `x16`. -/
   c16 : Option Nat
   /-- A register other than `x30` known to hold the authenticated return address. -/
   copy : Option XReg
+  /-- The phase (`none`: paths in different phases met). -/
+  ph : Option Phase
   deriving DecidableEq, Repr, Inhabited
 
-/-- The state at a callable entry: `sp = E` and `x30 = ra`. -/
+/-- The state at a callable entry: `sp = E` and `x30 = ra`, before the signing. -/
 def St.entry : St :=
-  { sp := some 0, fp := none, lr := .entry, slot := none, c16 := none, copy := none }
+  { sp := some 0, fp := none, lr := .entry, slot := none, c16 := none, copy := none,
+    ph := some .pre }
 
 /-- The flat order on a known-or-unknown value: `a ≤ b` when `b` is unknown or `b = a`. -/
 def flatLe {α : Type} [DecidableEq α] (a b : Option α) : Bool := b.isNone || decide (a = b)
@@ -171,13 +203,13 @@ def Val.join (a b : Val) : Val := if a = b then a else .other
 /-- The order on states, field by field. -/
 def St.le (a b : St) : Bool :=
   flatLe a.sp b.sp && flatLe a.fp b.fp && a.lr.le b.lr && flatLe a.slot b.slot &&
-    flatLe a.c16 b.c16 && flatLe a.copy b.copy
+    flatLe a.c16 b.c16 && flatLe a.copy b.copy && flatLe a.ph b.ph
 
 /-- The join of states, field by field. -/
 def St.join (a b : St) : St :=
   { sp := flatJoin a.sp b.sp, fp := flatJoin a.fp b.fp, lr := a.lr.join b.lr,
     slot := flatJoin a.slot b.slot, c16 := flatJoin a.c16 b.c16,
-    copy := flatJoin a.copy b.copy }
+    copy := flatJoin a.copy b.copy, ph := flatJoin a.ph b.ph }
 
 /-- The order on points: an unreachable point (`none`) is below everything. -/
 def le : Option St → Option St → Bool
@@ -393,7 +425,8 @@ def movOf : Instr → Option (XReg × XReg)
   | _ => none
 
 /-- `x30` after an instruction that writes it: signed by `paciasp`/`pacibsp` with its key,
-authenticated by `autiasp`/`autibsp`, reloaded from the slot (signed with the slot's key), moved
+authenticated by `autiasp`/`autibsp`, reloaded from the save cell (the value stored there,
+signed with its key: provenance), moved
 back from the register holding the authenticated value, anything else otherwise. -/
 def lrAfter (σ : St) (i : Instr) : Val :=
   match i with
@@ -423,6 +456,13 @@ where
     | some r => if w.xregs.contains r || isCallI i then none else some r
     | none => none
 
+/-- The phase after an instruction: a signing starts the body, an authentication (`autiasp`,
+`autibsp`) the window up to the exit; nothing else changes it. -/
+def phaseAfter (p : Option Phase) : Instr → Option Phase
+  | ⟨_, .PACISP _⟩ => some .body
+  | ⟨_, .AUTISP _⟩ => some .post
+  | _ => p
+
 /-- **The transfer of an instruction** (see the module documentation), along its fallthrough
 and its branch edges alike. -/
 def next (σ : St) (i : Instr) : St :=
@@ -435,7 +475,8 @@ def next (σ : St) (i : Instr) : St :=
       | none => σ.slot
     c16 := if isCallI i then none
       else if w.xregs.contains .X16 then c16After σ i else σ.c16
-    copy := copyAfter σ i w }
+    copy := copyAfter σ i w
+    ph := phaseAfter σ.ph i }
 
 /-- **The probe loop's exit**, from the state `h` at its head: `x16 = 0`, and `sp` `q` pages below
 `h`'s when `h` has `x16 = q ≥ 1` and `sp` known (the loop runs exactly `q` times), unknown
@@ -467,14 +508,15 @@ def TailOk : Option St → Bool
   | none => true
   | some σ => decide (σ.lr = .authed)
 
-/-- The authenticated value is live: only straight-line code may follow, up to the exit. -/
+/-- After an authentication (the phase, not what `x30` holds): only the window's allowlist may
+follow, up to the exit. -/
 def Authed : Option St → Bool
-  | some σ => decide (σ.lr = .authed) || σ.copy.isSome
+  | some σ => σ.ph != some .body && σ.ph != some .pre
   | none => false
 
-/-- Before the signing: `x30` is still the incoming return address. -/
+/-- Before the signing (the phase, not what `x30` holds). -/
 def Unsigned : Option St → Bool
-  | some σ => decide (σ.lr = .entry)
+  | some σ => σ.ph != some .body && σ.ph != some .post
   | none => false
 
 /-- Only straight-line code may follow: before the signing (a function signs before it
@@ -574,13 +616,19 @@ one exactly (`exactRef`). -/
 def constOk (code : Kraken.Label → Bool) (c : ConstExpr) : Bool :=
   exactRef c || (AArch64.constRefs c).all (!code ·)
 
+/-- An `adr`/`adrp` forms the address of a label (or its GOT entry), not a literal displacement
+from the instruction. -/
+def pcRelOk : Instr → Bool
+  | ⟨_, .ADR _ c⟩ | ⟨_, .ADRP _ c⟩ => exactRef c
+  | _ => true
+
 /-- **An item escapes only labels' addresses**: an instruction other than a direct branch (whose
 target `dest` classifies) forms no `.`-relative address and no code label plus addend, and a
 data word no code label plus addend. Such an address would be a callable entry with no label,
 which the trace could not start from. -/
 def itemRefsOk (code : Kraken.Label → Bool) : Item → Bool
   | .kraken (.instr i) =>
-    isJump i || (AArch64.instrConsts i).all fun (_, c) => !hasDot c && constOk code c
+    isJump i || (pcRelOk i && (AArch64.instrConsts i).all fun (_, c) => !hasDot c && constOk code c)
   | .kraken (.word _ e) => constOk code e
   | _ => true
 
@@ -734,17 +782,29 @@ def isLoad : Instr → Bool
   | ⟨_, .LDAXRH _ _⟩ | ⟨_, .LDXP _ _ _⟩ | ⟨_, .LDAXP _ _ _⟩ | ⟨_, .PRFM _ _⟩ => true
   | _ => false
 
-/-- A GOT entry's load, `ldr xN, [xN, :got_lo12:l]`: part of forming a tail call's target. -/
-def isGotLoad : Instr → Bool
-  | ⟨.W64, .LDR (.low (.reg d) _) (.addr ⟨.low (.reg b) _, .imm ⟨.got_entry_lo12 .got _, none⟩⟩)⟩ =>
-    d == b
+/-- An exit's instruction: `ret`, `retaa`/`retab`, `b`, `br`. -/
+def isExitI : Instr → Bool
+  | ⟨_, .RET _⟩ | ⟨_, .RETA _⟩ | ⟨_, .B _⟩ | ⟨_, .BR _⟩ => true
   | _ => false
 
-/-- **A move-only instruction**, all that may run while the authenticated value is live: no
-memory access (`store`, `isLoad`) but a GOT entry's load forming a tail call's target, no
-signing or authentication. -/
-def windowOk (i : Instr) : Bool :=
-  (store i).isNone && (!isLoad i || isGotLoad i) && !isSign i && (authKey i).isNone
+/-- `ds[j]` is part of a recognized tail call's target setup: the next directive, or the one
+after, is a `br` whose target `brTarget` resolves through it. -/
+def tailSetupAt (ds : Array Directive) (j : Nat) : Bool :=
+  let at_ := fun k => match ds[k]? with
+    | some (.instr ⟨_, .BR (.low (.reg r) _)⟩) => (brTarget ds k r).isSome
+    | _ => false
+  at_ (j + 1) ||
+    (at_ (j + 2) && match ds[j + 2]? with
+      | some (.instr ⟨_, .BR (.low (.reg r) _)⟩) => match ds[j + 1]? with
+        | some (.instr ⟨_, .ADR _ _⟩) => false
+        | _ => decide (ds[j]? ≠ none) && (brTarget ds (j + 2) r).isSome
+      | _ => false)
+
+/-- **The window's allowlist**, all that may run between an authentication and the exit: a
+register move (`movOf`), the exit's own instruction, and a recognized tail call's target setup
+(`tailSetupAt`). -/
+def windowOk (ds : Array Directive) (j : Nat) (i : Instr) : Bool :=
+  (movOf i).isSome || isExitI i || tailSetupAt ds j
 
 /-! ## The specification -/
 
@@ -784,7 +844,7 @@ def DirRule (cx : Ctx) (here : Kraken.Label → Bool) (ds : Array Directive) (C 
     if cx.entry l = true then TailOk (C j) = true ∧ C (j + 1) = some St.entry
     else Straight (C j) = false ∧ le (C j) (H l) = true ∧ C (j + 1) = H l
   | .instr i =>
-    (∀ x, C j = some x → InstrOk i x) ∧ (Authed (C j) = true → windowOk i = true) ∧
+    (∀ x, C j = some x → InstrOk i x) ∧ (Authed (C j) = true → windowOk ds j i = true) ∧
       KindRule cx here C H j (C j) ((C j).map (next · i)) (kind cx here ds j i)
   | .byteArray _ | .word .. => le (C j) (C (j + 1)) = true
 
@@ -969,9 +1029,9 @@ def dirIssues (cx : Ctx) (here : Kraken.Label → Bool) (ds : Array Directive)
       need (C (j + 1) == H l) "internal: the label state"
   | .instr i =>
     pointIssues i (C j) ++
-    need (!Authed (C j) || windowOk i)
-      (windowMsg "an instruction other than a register move (a memory access, a signing or an \
-      authentication)") ++
+    need (!Authed (C j) || windowOk ds j i)
+      (windowMsg "an instruction other than a register move, the exit or a tail call's target \
+      setup") ++
     kindIssues cx here C H j (C j) ((C j).map (next · i)) (kind cx here ds j i)
   | .byteArray _ | .word .. => need (le (C j) (C (j + 1))) "internal: the state across data"
 

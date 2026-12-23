@@ -588,13 +588,17 @@ alias for the word, not necessarily the one a caller had in mind
     section signs its return address and every exit uses it only after
     authenticating it with the signing key and the same modifier (the
     `sp` at signing). The check traces the incoming return address
-    through its saves and restores, tracking `sp`, to each exit: a `ret`
-    (whatever register it names) must branch through the authenticated
-    value; a `retaa`/`retab` must find the still-signed value in `x30`
-    with `sp` equal to the signing `sp`, since the instruction itself
-    authenticates; and a tail call must leave the authenticated
-    incoming return address in `x30`, as AAPCS64 requires a tail call to
-    forward it, whatever register it branches through (`br x16` to the
+    through its saves and restores, tracking `sp`, to each exit. What
+    it traces is provenance, not memory contents: the signed value is
+    the one the signing produced, or one reloaded from a cell the
+    function saved such a value in (a write the check cannot place may
+    change that cell; the exit then authenticates whatever it holds,
+    which is the bit's promise). A `ret` (whatever register it names)
+    must branch through the authenticated value; a `retaa`/`retab` must
+    find the signed value in `x30` with `sp` equal to the signing `sp`,
+    since the instruction itself authenticates; and a tail call must
+    leave the authenticated incoming return address in `x30`, as
+    AAPCS64 requires a tail call to forward it, whatever register it branches through (`br x16` to the
     callee is fine). Transfers are classified by their successors, not
     by opcode. A `bl`/`blr` is an ordinary call: the check follows its
     continuation and doesn't treat it as an exit. Every other transfer
