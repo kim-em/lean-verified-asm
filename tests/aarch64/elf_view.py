@@ -65,15 +65,18 @@ loader's relocation tables with the sections whose dump (`readelf -r`) the harne
     elf_view.py show IMAGE
         Prints the view: `kind K`, `interp PATH`, `needed LIB...`, `tags TAG...`,
         `flags FLAG...` and `flags_1 FLAG...`, one line each.
-    elf_view.py patch IMAGE OUT TAG=VALUE | +TAG=VALUE | nodynamic
-        Writes a copy of IMAGE to OUT with one change, read through PT_DYNAMIC:
+    elf_view.py patch IMAGE OUT TAG=VALUE | +TAG=VALUE | nodynamic | word@VA=VALUE
+        Writes a copy of IMAGE to OUT with one change, read through PT_DYNAMIC or, for word@,
+        the PT_LOAD segments:
         - TAG=VALUE: the one DT_TAG entry set to VALUE;
         - +TAG=VALUE: a DT_TAG entry of VALUE appended, in the terminator's slot, when the
           entry after it is a DT_NULL too (a spare slot, which `ld --spare-dynamic-tags`
           reserves);
-        - nodynamic: PT_DYNAMIC's program header made PT_NULL, its sections intact.
+        - nodynamic: PT_DYNAMIC's program header made PT_NULL, its sections intact;
+        - word@VA=VALUE: the 32-bit little-endian word loaded at address VA set to VALUE (an
+          instruction replaced).
         These are the harnesses' negative controls. Exits 1 if there is no single such entry,
-        no spare slot, or no such header.
+        no spare slot, no such header, or no PT_LOAD's file bytes hold the word.
     elf_view.py stacknote OBJ...
         Each relocatable object OBJ (ET_REL, read through its section headers) has exactly one
         .note.GNU-stack section, an empty SHT_PROGBITS one with no flags (sh_flags 0, sh_size
@@ -432,7 +435,13 @@ def patch(path, out, what):
     d = bytearray(v.data)
     phoff, = struct.unpack_from("<Q", d, 0x20)
     phentsize, = struct.unpack_from("<H", d, 0x36)
-    if what == "nodynamic":
+    if what.startswith("word@"):
+        va, _, val = what[5:].partition("=")
+        at = v.offset(int(va, 0), 4)
+        if at is None:
+            return 1
+        struct.pack_into("<I", d, at, int(val, 0))
+    elif what == "nodynamic":
         if v.dynamic is None:
             return 1
         struct.pack_into("<I", d, phoff + v.dynamic[0] * phentsize, 0)
