@@ -11,11 +11,11 @@ public import AArch64Asm.Frame.Proof.Boundary
 /-!
 # Generated functions pass the stack-protector check: `protectorIssues_function`
 
-Milestone 21, step 21.11. A program whose `__stack_chk_fail` is not nullable and each of whose
-sections is a sequence of functions `Frame.function` emits with `FrameConfig.stackProtector`,
-and of items with no return that name no reserved skip label (`ProtPiece`), has no
-`Protector.protectorIssues`, so it meets `Protector.ProtectorSpec`. The premise on the functions
-is what `Frame.function` does not check: that no body code part names a skip label
+Milestone 21, step 21.11. A program whose `__stack_chk_fail` is an imported global function
+(`FailImport`; `Frame.function` declares no symbols) and each of whose sections is a sequence of
+functions `Frame.function` emits with `FrameConfig.stackProtector`, and of items with no return
+that name no reserved skip label (`ProtPiece`), has no `Protector.protectorIssues`, so it meets
+`Protector.ProtectorSpec`. The premise on the functions is what `Frame.function` does not check: that no body code part names a skip label
 (`PartOkFree`). A body may not define one, branch to one or call one (`FnPart.callProblem`), but
 it may take one's address (`adr`) or load from it (a literal `ldr`).
 
@@ -1674,14 +1674,15 @@ theorem flatten_ok : ∀ {ls : List (List Item)}, (∀ L ∈ ls, ProtPiece L) �
 /-- **Generated protected functions pass the stack-protector check** (milestone 21, step 21.11):
 a program each of whose sections is a sequence of pieces the check accepts (`ProtPiece`: in
 particular, functions `Frame.function` emits with `FrameConfig.stackProtector` whose body parts
-name no skip label), and whose `__stack_chk_fail` is not nullable, has no `protectorIssues`, so it
+name no skip label), and whose `__stack_chk_fail` is an imported global function (`FailImport`),
+has no `protectorIssues`, so it
 meets `ProtectorSpec` (`protectorIssues_eq_nil_iff`). -/
 theorem protectorIssues_function {p : Program}
     (h : ∀ s ∈ p.sections, ∃ ls : List (List Item), s.items = ls.flatten ∧ ∀ L ∈ ls, ProtPiece L)
-    (hn : nullableName p.symbols stackChkFail = false) :
+    (hn : FailImport p.symbols) :
     protectorIssues p = [] := by
   refine (protectorIssues_eq_nil_iff p).mpr ⟨fun s hs _ pre i post hi hr => ?_,
-    fun s hs pre it post hi => ?_, hn⟩
+    fun s hs pre it post hi => ?_, fun _ => hn⟩
   · obtain ⟨ls, he, hl⟩ := h s hs
     exact (flatten_ok hl).1 pre i post (he ▸ hi) hr
   · obtain ⟨ls, he, hl⟩ := h s hs

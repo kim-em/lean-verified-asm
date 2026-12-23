@@ -26,26 +26,32 @@ functions pass it.
    * before it, the canary check of some slot `co` (`checkItems co ok`, the exact code of
      `canaryCheckProg co ok`: the canary at `sp + co` into `x17`, the guard through its GOT slot
      into `x16`, `cmp x17, x16`, both registers cleared, `b.eq ok; bl __stack_chk_fail; ok:`),
-     for an early exit `.cfi_remember_state` (`exitOpen`), then only the epilogue (`epiItem`:
-     `add sp, sp, …` and `add sp, x29, …`, `ldr` from `[sp, #imm]`, `ldp` from `[sp, #imm]` or
+     for an early exit `.cfi_remember_state` (`exitOpen`), then only the epilogue (`epiItem`, the
+     64-bit forms `Frame`'s epilogue emits: `add sp, sp, #imm`, `add sp, sp, x16, uxtx`,
+     `add sp, x29, #0`, the reloads `ldr Xn, [sp, #imm]` and `ldp Xn, Xm` from `[sp, #imm]` or
      `[sp], #imm`, `movz`/`movk x16`, `autiasp`/`autibsp`, and notes, `noteItem`: CFI other than
      `.cfi_startproc`, `.cfi_endproc`, `.cfi_remember_state` and `.cfi_restore_state`,
      comments, `.loc` and TLS-descriptor call markers). So no label, store or branch is between
      the check and the return; `ok` has the reserved prefix `.Lssp_ok` (`isOkName`);
    * after it, notes and then `.cfi_restore_state` for an early exit, `.cfi_endproc` for the
-     last (`exitClose`). So an early exit's epilogue CFI is undone before the code after it, and
-     a later check's failure call is under the body's unwind row;
+     last (`exitClose`). So an early exit restores, after its return, the unwind row it saved
+     before its epilogue. That this row is the body's, and that it is still in effect at a later
+     check's failure call (CFI after the exit may change it), is not checked here. In
+     `Frame.function`'s output the body's code parts carry no CFI (`markProblem_cfi`) and each
+     early exit's own CFI is inside its bracket;
    * the return is in a procedure (after a `.cfi_startproc`, with no `.cfi_startproc` or
      `.cfi_endproc` since) that begins with prologue items (`proItem`: stores to `[sp, #imm]`,
-     `sub` into `sp` or `x16`, `add x29, sp, …`, `and sp, x16, …`, the probe `ldr xzr, [sp]`,
-     `movz`/`movk x16`, `cbnz x16` to a probe loop label and the label, `paciasp`/`pacibsp`, and
-     notes) and then the canary store of the same slot (`StoredIn`: `storeItems co`, the exact
+     `sub` into `sp` or `x16`, `add x29, sp, …`, `and sp, x16, …`, the probe `ldr xzr, [sp]`
+     (8 bytes at offset 0, `probeInstr`), `movz`/`movk x16`, `cbnz x16` to a probe loop label
+     and the label, `paciasp`/`pacibsp`, all 64-bit, and notes) and then the canary store of the same slot (`StoredIn`: `storeItems co`, the exact
      code of `canaryStoreProg co`), with `co < 2 ^ 64`;
 2. *references* (`refs`): in every section, every item that names a reserved skip label `ok`
    (`mentions`: an instruction's or a data word's labels and relocation symbols) is
    a `b.eq ok` directly followed by `bl __stack_chk_fail` and the definition `ok:`;
-3. *the failure handler* (`fail`): `__stack_chk_fail` is not nullable (`nullableName`: not an
-   undefined weak symbol), so its `bl` is a branch in every code model (`callAccess`).
+3. *the failure handler* (`fail`): if any section calls it (`bl __stack_chk_fail`), the symbol
+   table declares `__stack_chk_fail` an imported global function (`FailImport`: no definition in
+   this object, global, of type function). So it is not nullable, its `bl` is a branch in every
+   code model (`callAccess`), and it is the C library's, not a definition of this object.
 
 **What it gives, and what it does not.** It is about item lists, not runs: every return
 instruction item of a code section has before it the check of the slot its procedure's prologue
@@ -77,8 +83,12 @@ from its last item: its slot is decoded from the access (`slotCo`: `[sp, #co]`, 
 compared with the code `Frame` emits for that slot (`matchAt`), so the decoding needs no proof
 for soundness. Each return costs its epilogue and window before it and its notes after it, which
 for different returns do not overlap, and each item before a store one recognition of a few
-dozen items, so the check is linear in the program. The references are a second pass over every
-section, each item looking at the two after it; the failure handler is one lookup.
+dozen items, so the returns' scan is linear in the number of items. The references are a second
+pass over every section, each item looking at the two after it and at its labels (`mentions`,
+through Kraken's `usedLabels`/`usedSymbols`): that is linear for operand expressions of bounded
+size, such as the frame code's and the relocation forms', but Kraken's lists append at each node
+of an expression tree, so a raw program's left-nested sum of `n` labels costs `n²`. The failure
+handler is one pass for its first call and one lookup.
 -/
 
 @[expose] public section
@@ -136,6 +146,11 @@ def isZr {w : RegWidth} : RegOrZr w → Bool
   | .low .XZR _ => true
   | _ => false
 
+/-- An x-register (not the zero register), as a register-or-zero operand. -/
+def isXReg {w : RegWidth} : RegOrZr w → Bool
+  | .low (.reg _) _ => true
+  | _ => false
+
 /-- The writeback of an access `[sp, #imm]` (`none`, `.Pre` or `.Post`), if the access is one. -/
 def spIndex (m : AddrExpr) : Option (Option Index) :=
   match m with
@@ -154,43 +169,53 @@ def spPost (m : AddrExpr) : Bool :=
   | some none | some (some .Post) => true
   | _ => false
 
-/-- **An operation of a prologue**: a store to `[sp, #imm]` (`stp`, `str`, with any writeback),
-`sub` into `sp` or `x16` from `sp` or `x16`, `add x29, sp, …`, `and sp, x16, …`, the probe
-`ldr xzr, [sp, #imm]`, `movz`/`movk x16`, `cbnz x16` to a probe loop label (`isProbeName`) and
-`paciasp`/`pacibsp`. -/
+/-- **An operation of a prologue** (64-bit, `proItem`): a store to `[sp, #imm]` (`stp`, `str`,
+with any writeback), `sub` into `sp` or `x16` from `sp` or `x16`, `add x29, sp, …`,
+`and sp, x16, …`, the probe `ldr xzr, [sp]` (`probeInstr`: offset 0, no writeback),
+`movz`/`movk x16`, `cbnz x16` to a probe loop label (`isProbeName`) and `paciasp`/`pacibsp`. -/
 def proOp {w : RegWidth} : Operation w → Bool
   | .STP _ _ m | .STR _ m => (spIndex m).isSome
   | .SUB_e d s _ => (isSp d || isRegSp .X16 d) && (isSp s || isRegSp .X16 s)
   | .ADD_e d s _ => isRegSp .X29 d && isSp s
   | .AND_i d s _ => isSp d && isRegZr .X16 s
-  | .LDR d (.addr m) => isZr d && spPlain m
+  | .LDR d (.addr m) => isZr d && decide (m = spAddr 0)
   | .MOVZ d _ _ | .MOVK d _ _ => isRegZr .X16 d
   | .CBNZ r (.label l) => isRegZr .X16 r && isProbeName l
   | .PACISP _ => true
   | _ => false
 
-/-- **An item of a prologue**: an instruction of a prologue's kind (`proOp`), a probe loop's
-label, or a note. -/
+/-- **An item of a prologue**: a 64-bit instruction of a prologue's kind (`proOp`), a probe
+loop's label, or a note. -/
 def proItem : Item → Bool
-  | .kraken (.instr ⟨_, op⟩) => proOp op
+  | .kraken (.instr ⟨.W64, op⟩) => proOp op
+  | .kraken (.instr _) => false
   | .kraken (.label l) => isProbeName l
   | x => noteItem x
 
-/-- **An operation of an epilogue**: `add sp, sp, …` or `add sp, x29, …` (an adjustment of
-`sp`), the reloads `ldr` from `[sp, #imm]` and `ldp` from `[sp, #imm]` or `[sp], #imm`,
-`movz`/`movk x16` (a large adjustment's amount) and `autiasp`/`autibsp`. None of them stores or
-branches. -/
+/-- The amount of an adjustment of `sp` (`addSp`): an immediate, or `x16, uxtx`. -/
+def adjAmount : ExtOrImmReg → Bool
+  | .imm _ => true
+  | o => decide (o = x16uxtx)
+
+/-- **An operation of an epilogue** (64-bit, `epiItem`), the forms `Frame`'s epilogue emits:
+`add sp, sp, #imm` or `add sp, sp, x16, uxtx` (`addSp`), `add sp, x29, #0` (`fromFp`), the
+reloads of saved registers and of the frame record, `ldr Xn` from `[sp, #imm]` and `ldp Xn, Xm`
+from `[sp, #imm]` or `[sp], #imm` (`reloadsProg`, `popProg`), `movz`/`movk x16` (a large
+adjustment's amount) and `autiasp`/`autibsp`. None of them stores or branches. -/
 def epiOp {w : RegWidth} : Operation w → Bool
-  | .ADD_e d s _ => isSp d && (isSp s || isRegSp .X29 s)
-  | .LDR _ (.addr m) => spPlain m
-  | .LDP _ _ m => spPost m
+  | .ADD_e d s o => isSp d &&
+    ((isSp s && adjAmount o) || (isRegSp .X29 s && decide (o = imm12 0)))
+  | .LDR d (.addr m) => isXReg d && spPlain m
+  | .LDP d1 d2 m => isXReg d1 && isXReg d2 && spPost m
   | .MOVZ d _ _ | .MOVK d _ _ => isRegZr .X16 d
   | .AUTISP _ => true
   | _ => false
 
-/-- **An item of an epilogue**: an instruction of an epilogue's kind (`epiOp`), or a note. -/
+/-- **An item of an epilogue**: a 64-bit instruction of an epilogue's kind (`epiOp`), or a
+note. -/
 def epiItem : Item → Bool
-  | .kraken (.instr ⟨_, op⟩) => epiOp op
+  | .kraken (.instr ⟨.W64, op⟩) => epiOp op
+  | .kraken (.instr _) => false
   | x => noteItem x
 
 /-- **The labels an item names**: a directive's labels (`Directive.usedLabels`: an instruction's
@@ -200,6 +225,11 @@ TLS-descriptor call marker or a `.comm` names a symbol, not code. -/
 def mentions : Item → List Kraken.Label
   | .kraken d => Directive.usedLabels d ++ (Directive.usedSymbols d).map (·.2)
   | _ => []
+
+/-- The directive of an item, if it is one. -/
+def dirOf : Item → Option Directive
+  | .kraken d => some d
+  | _ => none
 
 /-- What an exit puts between its check and its epilogue: `.cfi_remember_state` for an early
 exit (`early`), nothing for the last. -/
@@ -242,6 +272,19 @@ def FailRef (it : Item) (post : List Item) : Prop :=
   ∀ l ∈ mentions it, isOkName l = true →
     it = .kraken (beqOk l) ∧ ∃ post', post = .kraken failCall :: .kraken (.label l) :: post'
 
+/-- **An acceptable failure handler**: an imported function (no definition in this object), global,
+so not nullable. -/
+def failImport (s : Symbol) : Bool :=
+  s.definition.isNone && decide (s.binding = .global) && decide (s.type = .function)
+
+/-- **The failure handler is an import**: the symbol table declares `__stack_chk_fail` a
+`failImport`. -/
+def FailImport (syms : List Symbol) : Prop :=
+  ∃ s, syms.find? (·.name == stackChkFail) = some s ∧ failImport s = true
+
+/-- A failure call, `bl __stack_chk_fail`. -/
+def isFailCall (x : Item) : Bool := decide (dirOf x = some failCall)
+
 /-- **The stack-protector specification** (see the module documentation). -/
 structure ProtectorSpec (p : Program) : Prop where
   /-- Clause 1: every return in code is guarded. -/
@@ -249,17 +292,13 @@ structure ProtectorSpec (p : Program) : Prop where
     s.items = pre ++ .kraken (.instr i) :: post → isRet i = true → Guarded pre post
   /-- Clause 2: reserved skip labels are named only by their checks' `b.eq`. -/
   refs : ∀ s ∈ p.sections, ∀ pre it post, s.items = pre ++ it :: post → FailRef it post
-  /-- Clause 3: the failure handler is not nullable, so its call is a branch. -/
-  fail : nullableName p.symbols stackChkFail = false
+  /-- Clause 3: if any section calls the failure handler, it is an imported global function, so
+  not defined here and not nullable: its call is a branch to the C library's. -/
+  fail : (∃ s ∈ p.sections, ∃ x ∈ s.items, isFailCall x = true) → FailImport p.symbols
 
 /-! ## Recognising a store and a check
 
 On the items before a point, in reverse (`r`, the most recent first). -/
-
-/-- The directive of an item, if it is one. -/
-def dirOf : Item → Option Directive
-  | .kraken d => some d
-  | _ => none
 
 /-- `r` (reversed items) starts with the code `c`, reversed. -/
 def endsWith (r : List Item) (c : Code) : Bool :=
@@ -449,18 +488,32 @@ references'. -/
 def sectionIssues (si : Nat) (s : Section) : List (Pos × String) :=
   (if s.name.isCode then retScan si [] 0 [] .out s.items else []) ++ refScan si [] 0 s.items
 
-/-- The failure handler's issue: `__stack_chk_fail` declared an undefined weak symbol. -/
-def failIssues (syms : List Symbol) : List (Pos × String) :=
-  if nullableName syms stackChkFail then
-    [(.symbol (syms.findIdx (·.name == stackChkFail)), "__stack_chk_fail, the stack protector's \
-      failure handler, is an undefined weak symbol: its call must be a branch (bl), so it must \
-      not be nullable")]
-  else []
+/-- The position of the first failure call of the section entries, from the `si`-th. -/
+def firstFailCall : Nat → List Section → Option Pos
+  | _, [] => none
+  | si, s :: ss => match s.items.findIdx? isFailCall with
+    | some ii => some (.item si ii)
+    | none => firstFailCall (si + 1) ss
+
+/-- The failure handler's issue: a failure call, and `__stack_chk_fail` not an imported global
+function (reported at its symbol, or at the first call if it is not declared). -/
+def failIssues (p : Program) : List (Pos × String) :=
+  match firstFailCall 0 p.sections with
+  | none => []
+  | some pos =>
+    match p.symbols.find? (·.name == stackChkFail) with
+    | none => [(pos, "a call to __stack_chk_fail, the stack protector's failure handler, which \
+        the symbol table does not declare: it must be an imported global function")]
+    | some s =>
+      if failImport s then []
+      else [(.symbol (p.symbols.findIdx (·.name == stackChkFail)), "__stack_chk_fail, the stack \
+        protector's failure handler, is not an imported global function: it must not be defined \
+        in this object, weak or not a function, so that its call is a branch to the C library's")]
 
 /-- **The stack-protector check** (`ProtectorSpec`): the failure handler's issue and every section
-entry's issues (`sectionIssues`). Linear in the program. -/
+entry's issues (`sectionIssues`). -/
 def protectorIssues (p : Program) : List (Pos × String) :=
-  failIssues p.symbols ++ p.sections.zipIdx.flatMap fun (s, si) => sectionIssues si s
+  failIssues p ++ p.sections.zipIdx.flatMap fun (s, si) => sectionIssues si s
 
 /-! ## The check decides the specification
 
@@ -1266,10 +1319,42 @@ theorem sectionIssues_eq_nil (si : Nat) (s : Section) : sectionIssues si s = [] 
     simp only [pstate, true_and, List.append_nil] at this
     simp only [↓reduceIte, this, forall_const, guarded_iff]
 
-theorem failIssues_eq_nil (syms : List Symbol) :
-    failIssues syms = [] ↔ nullableName syms stackChkFail = false := by
+theorem firstFailCall_eq_none : ∀ (si : Nat) (ss : List Section),
+    firstFailCall si ss = none ↔ ∀ s ∈ ss, ∀ x ∈ s.items, isFailCall x = false
+  | _, [] => by simp [firstFailCall]
+  | si, s :: ss => by
+    unfold firstFailCall
+    cases h : s.items.findIdx? isFailCall with
+    | none =>
+      rw [List.findIdx?_eq_none_iff] at h
+      simp only [firstFailCall_eq_none (si + 1) ss, List.mem_cons, forall_eq_or_imp]
+      exact ⟨fun h' => ⟨h, h'⟩, fun h' => h'.2⟩
+    | some ii =>
+      simp only [reduceCtorEq, false_iff, List.mem_cons, forall_eq_or_imp, not_and]
+      intro h'
+      obtain ⟨hl, hi, -⟩ := List.findIdx?_eq_some_iff_getElem.mp h
+      have := h' _ (List.getElem_mem hl)
+      rw [hi] at this; cases this
+
+theorem failIssues_eq_nil (p : Program) : failIssues p = [] ↔
+    ((∃ s ∈ p.sections, ∃ x ∈ s.items, isFailCall x = true) → FailImport p.symbols) := by
   unfold failIssues
-  cases nullableName syms stackChkFail <;> simp
+  have hu : (∃ s ∈ p.sections, ∃ x ∈ s.items, isFailCall x = true) ↔
+      firstFailCall 0 p.sections ≠ none := by
+    rw [Ne, firstFailCall_eq_none]
+    simp
+  cases hf : firstFailCall 0 p.sections with
+  | none =>
+    simp only [hf, ne_eq, not_true_eq_false, iff_false, not_exists, not_and] at hu
+    simp only [true_iff]
+    rintro ⟨s, hs, x, hx, h⟩
+    exact absurd h (hu s hs x hx)
+  | some pos =>
+    simp only [hf, ne_eq, reduceCtorEq, not_false_eq_true, iff_true] at hu
+    simp only [hu, forall_const, FailImport]
+    cases hs : p.symbols.find? (·.name == stackChkFail) with
+    | none => simp
+    | some s => cases hi : failImport s <;> simp [hi]
 
 /-- **The check decides the specification**: `protectorIssues p` is empty exactly when
 `ProtectorSpec p` holds. -/

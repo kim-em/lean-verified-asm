@@ -4071,37 +4071,46 @@ lists of the program's sections and its symbol table, and has three clauses:
    section is an exit of a protected procedure (`Guarded`):
    * before it, a canary check of some slot `co` (`checkItems co ok`: the comparison, then
      `b.eq ok; bl __stack_chk_fail; ok:` with `ok` a reserved `.Lssp_ok` label), for an early
-     exit `.cfi_remember_state`, then only epilogue items (`epiItem`: `add sp, sp, …` and
-     `add sp, x29, …`, `ldr` from `[sp, #imm]`, `ldp` from `[sp, #imm]` or `[sp], #imm`,
+     exit `.cfi_remember_state`, then only epilogue items (`epiItem`, the 64-bit forms the
+     epilogue emits: `add sp, sp, #imm`, `add sp, sp, x16, uxtx`, `add sp, x29, #0`, the
+     reloads `ldr Xn, [sp, #imm]` and `ldp Xn, Xm` from `[sp, #imm]` or `[sp], #imm`,
      `movz`/`movk x16`, `autiasp`/`autibsp`, and notes: CFI other than the procedures' and the
      early exits' bounds, comments, `.loc` and TLS-descriptor call markers);
    * after it, notes and then `.cfi_restore_state` for an early exit, `.cfi_endproc` for the last.
-     An early exit's epilogue CFI is undone before the code after it, so a later check's failure
-     call is under the body's unwind row;
+     So an early exit restores, after its return, the unwind row it saved before its epilogue.
+     The check does not show that this row is the body's, or that it is still in effect at a
+     later check's failure call: CFI after the exit may change it. In `Frame.function`'s output
+     the body's code parts carry no CFI and each early exit's own CFI is inside its bracket;
    * its procedure, from its `.cfi_startproc` with no procedure bound since, begins with prologue
      items (`proItem`: stores to `[sp, #imm]`, `sub` into `sp` or `x16`, `add x29, sp, …`,
-     `and sp, x16, …`, the probe `ldr xzr, [sp]`, `movz`/`movk x16`, `cbnz x16` to a probe loop
-     label and the label, `paciasp`/`pacibsp`, and notes) and then the canary store of the same
+     `and sp, x16, …`, the probe `ldr xzr, [sp]` (8 bytes at offset 0), `movz`/`movk x16`,
+     `cbnz x16` to a probe loop label and the label, `paciasp`/`pacibsp`, all 64-bit, and notes) and then the canary store of the same
      slot (`storeItems co`), with `co < 2^64`;
 2. every item of any section that names a reserved skip label (an operand, a literal load's
    label, a data word's expression, a relocation operator's symbol) is that label's `b.eq`,
    followed by `bl __stack_chk_fail` and the label;
-3. `__stack_chk_fail` is not nullable (`nullableName`: not an undefined weak symbol), so its `bl`
-   is a branch in every code model.
+3. if any section calls `__stack_chk_fail`, the symbol table declares it an imported global
+   function (`FailImport`: no definition in this object, global, of type function). So it is not
+   nullable, its `bl` is a branch in every code model, and it is the C library's handler, not a
+   definition of this object.
 
 `protectorIssues_eq_nil_iff` proves that the check passes exactly when the specification holds.
-`protectorIssues_sound` is its forward direction. The check is linear: one pass over each
-section's items, with the reversed items before each point in an accumulator and the procedure's
+`protectorIssues_sound` is its forward direction. The returns' check is linear in the number of
+items: one pass over each section's items, with the reversed items before each point in an accumulator and the procedure's
 state (outside one, before its store, or after its store of `co`). A store or a check is
 recognised by decoding its slot and then comparing the items with `canaryStoreProg co` or
 `canaryCheckProg co ok`. Soundness needs no proof about the decoding. Completeness reads back the
 slots `Frame` emits (`slotCo_canary`, through `movRev_movInto` beyond the scaled range; the
 decoder reads at most three `movk`s). The store is recognised only where it begins right after
 the prologue's items, and no store is a proper prefix of another (`storeItems_prefix`), so each
-procedure has at most one stored slot.
+procedure has at most one stored slot. The references' pass reads each item's labels through
+Kraken's `usedLabels` and `usedSymbols`, which append at each node of an operand expression. It
+is linear for expressions of bounded size, such as the frame code's and the relocation forms',
+and quadratic in the size of a left-nested sum, which a raw `Program` may contain.
 
 `protectorIssues_function` (`AArch64Asm.Frame.Proof.ProtectorCheck`) proves that the generated
-code passes. A program whose `__stack_chk_fail` is not nullable and each of whose sections is a
+code passes. A program whose `__stack_chk_fail` is an imported global function (`FailImport`;
+`Frame.function` declares no symbols) and each of whose sections is a
 sequence of pieces (`ProtPiece`) has no issues. A piece is either a function `Frame.function`
 emits with `FrameConfig.stackProtector` whose body's code parts name no skip label
 (`PartOkFree`), or items with no return that name no skip label, such as data. The `PartOkFree`
@@ -4133,8 +4142,10 @@ early returns, calls and branches; these bodies name no skip label, so they meet
 Each refusal has an example and its reason: no check; a check of a slot the prologue did not
 store; a store after an instruction that is not the prologue's; a return outside a procedure;
 an instruction that is not the epilogue's between the check and the return (a `nop`, an `add`
-that does not adjust `sp`, an `ldr` not from `[sp, #imm]`); an early exit without its
-`.cfi_restore_state` or its `.cfi_remember_state`; a weak `__stack_chk_fail`; a body's `adr` of a
+that does not adjust `sp`, an `add sp` by a register other than `x16`, an `ldr` not from
+`[sp, #imm]`, a 32-bit reload); an early exit without its `.cfi_restore_state` or its
+`.cfi_remember_state`; a `__stack_chk_fail` that is weak, defined in the object or not declared;
+a probe other than `ldr xzr, [sp]` before the store; a body's `adr` of a
 skip label; and a data word naming one. The check is not yet wired into `check`,
 `--stack-protector` or the driver; that is step 21.12.
 

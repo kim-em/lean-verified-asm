@@ -2755,14 +2755,16 @@ this library at `076f3f98` (the milestone-13 split):
   - `Protector.protectorIssues p` checks the protector's shape in one linear pass. Every return
     instruction item in code comes right after a canary check of a slot (`b.eq` to a reserved
     `.Lssp_ok` label past `bl __stack_chk_fail`), for an early exit `.cfi_remember_state`, and
-    then only epilogue items (`add sp`, reloads from `[sp]`, `movz`/`movk x16`, `autiasp`,
-    notes). After it come notes and then `.cfi_restore_state` (an early exit) or `.cfi_endproc`
+    then only the epilogue's 64-bit forms (`add sp` by an immediate or `x16, uxtx`,
+    `add sp, x29, #0`, x-register reloads from `[sp]`, `movz`/`movk x16`, `autiasp`) and notes. After it come notes and then `.cfi_restore_state` (an early exit) or `.cfi_endproc`
     (the last). Its procedure begins, after `.cfi_startproc`, with prologue items and then the
     canary store of that slot. Every item naming a skip label is that label's `b.eq`, before
-    the failure call and the label. `__stack_chk_fail` is not nullable. The specification is the
+    the failure call and the label. If any section calls `__stack_chk_fail`, it is declared an
+    imported global function (not defined in the object, not weak). The specification is the
     declarative `ProtectorSpec`, and `protectorIssues_eq_nil_iff` proves that the check passes
     exactly when the specification holds (`protectorIssues_sound` is the forward direction).
-  - `protectorIssues_function`: a program whose `__stack_chk_fail` is not nullable and whose
+  - `protectorIssues_function`: a program whose `__stack_chk_fail` is an imported global
+    function and whose
     sections are sequences of protected functions `Frame.function` emits and of items with no
     return that name no skip label has no issues, given that no body code part names a skip
     label (`PartOkFree`). `Frame.function` refuses a definition of a skip label, a branch to one
@@ -2770,7 +2772,11 @@ this library at `076f3f98` (the milestone-13 split):
   - The specification is about item lists. It does not see a return encoded as bytes or data,
     and it follows no path. The semantic claim, including that the check runs only after the
     store, is 21.7's `function_correct_sp` with assumption A7. An unchanged `sp` between the
-    store and the check is not checked. Tail calls and `br` are not returns.
+    store and the check is not checked. The early-exit bracket restores the row the exit saved;
+    that it is the body's row at a later failure call is not checked (a generated body's code
+    parts carry no CFI). Tail calls and `br` are not returns. The returns'
+    scan is linear; the references' scan reads labels through Kraken's `usedLabels`, quadratic
+    in a left-nested operand expression.
   - Follows the code 21.7 emits, `b.eq ok; bl __stack_chk_fail; ok:` before each epilogue, not
     the plan's `b.ne fail` to a shared failure block.
   - Not here: the check in `check`, `CheckedProgram` and `--stack-protector` (21.12). The
@@ -2781,9 +2787,10 @@ this library at `076f3f98` (the milestone-13 split):
     with every return form and four bodies, plus the call bodies under each code model,
     accepted; one refusal each, with its reason: no check, a check of a slot the prologue did
     not store, a store after a non-prologue instruction, a return outside a procedure,
-    non-epilogue instructions before the return, an early exit without its
-    `.cfi_restore_state` or `.cfi_remember_state`, a weak `__stack_chk_fail`, a body's `adr` of
-    a skip label, a data word naming one).
+    non-epilogue instructions before the return (including a 32-bit reload and `add sp` by
+    `x0`), an early exit without its `.cfi_restore_state` or `.cfi_remember_state`, a
+    `__stack_chk_fail` that is weak, defined in the object or undeclared, a non-`ldr xzr, [sp]`
+    probe before the store, a body's `adr` of a skip label, a data word naming one).
 - **The signed entry boundary (milestone 21, step 21.8b).** Earlier statements change only as
   listed here.
   - Changed, intentionally, for signed frames: `NestedAt` and `OwnState` take the row's signing

@@ -22,8 +22,9 @@ the accepted forms and give each refusal's example with its reason.
   store (the store's `str` removed); a store after an instruction that is not the prologue's; a
   return outside a procedure (`.cfi_startproc` removed); an instruction that is not the
   epilogue's between the check and the return (a `nop`, an `add` that does not adjust `sp`, an
-  `ldr` not from `[sp, #imm]`); an early exit without its `.cfi_restore_state`, or without its
-  `.cfi_remember_state`; a weak `__stack_chk_fail`; a body that names a skip label other than by
+  `add sp` by a register other than `x16`, an `ldr` not from `[sp, #imm]`, a 32-bit reload); an early exit without its `.cfi_restore_state`, or without its
+  `.cfi_remember_state`; a `__stack_chk_fail` that is weak, defined in the object, or not
+  declared; a probe other than `ldr xzr, [sp]` before the store; a body that names a skip label other than by
   its check (`adr x0, .Lssp_ok0.f`, which `Frame.function` accepts: the generated theorem's
   `PartOkFree` premise); a data word naming one.
 -/
@@ -43,7 +44,8 @@ def issues (cfg : FrameConfig) (parts : List Frame.FnPart) : Except String (List
 def editedIssues (cfg : FrameConfig) (parts : List Frame.FnPart)
     (e : List AArch64Asm.Item → List AArch64Asm.Item) : Except String (List String) := do
   let items ← Frame.function cfg "f" parts
-  let p : AArch64Asm.Program := { sections := [{ name := .text, items := e items }], symbols := [] }
+  let p : AArch64Asm.Program :=
+    { sections := [{ name := .text, items := e items }], symbols := [chkGuard, chkFail] }
   return (protectorIssues p).map (·.2)
 
 /-- No issue. -/
@@ -110,6 +112,11 @@ def afterOk (d : Kraken.AArch64.Directive) (items : List AArch64Asm.Item) : List
 #guard refusedWith "a return without the stack protector's canary check"
   (editedIssues prot [] (afterOk (ins (.ADD_e (xs .X0) (xs .X0) (imm12 1)))))
 #guard refusedWith "a return without the stack protector's canary check"
+  (editedIssues prot [] (afterOk (ins (.ADD_e spReg spReg
+    (.ext { reg := ⟨.W64, xr .X0⟩, ext := { type := .UXTX, amount := .E0 } })))))
+#guard refusedWith "a return without the stack protector's canary check"
+  (editedIssues prot [] (afterOk (ins (w := .W32) (.LDR (.low (.reg .X0) .W32) (.addr (spAddr 8))))))
+#guard refusedWith "a return without the stack protector's canary check"
   (editedIssues prot [] (afterOk (ins (.LDR (xr .X0) (.addr
     { base := xs .X1, off := .imm { imm := .int64 0, index := none } })))))
 -- The epilogue's own forms there pass: `add sp, sp, #16` (an epilogue moves `sp` up).
@@ -122,13 +129,39 @@ def afterOk (d : Kraken.AArch64.Directive) (items : List AArch64Asm.Item) : List
 #guard refusedWith "a return after a canary check that is neither an early exit"
   (editedIssues prot [.earlyReturn] (·.filter (itemKey · != "\t.cfi_remember_state")))
 
--- A weak `__stack_chk_fail`, the fifth symbol: its call would not be a branch.
-#guard match fnProgram prot [] [chkGuard, { chkFail with binding := .weak }] with
-  | .ok p => match protectorIssues p with
-    | [(.symbol 4, e)] => e.startsWith "__stack_chk_fail, the stack protector's failure handler, \
-        is an undefined weak symbol"
-    | _ => false
-  | .error _ => false
+/-- The issues, with their positions, of `fnProgram prot []` with the symbols `syms`. -/
+def failSyms (syms : List Symbol) : List (Pos × String) :=
+  match fnProgram prot [] syms with
+  | .ok p => protectorIssues p
+  | .error _ => []
+
+-- A `__stack_chk_fail` that is weak, or defined in this object (the fifth symbol), or not
+-- declared (reported at its first call).
+#guard match failSyms [chkGuard, { chkFail with binding := .weak }] with
+  | [(.symbol 4, e)] => e.startsWith "__stack_chk_fail, the stack protector's failure handler, \
+      is not an imported global function"
+  | _ => false
+#guard match failSyms [chkGuard,
+    { chkFail with definition := some (.atLabel (.untilLabel ".Lf_end")) }] with
+  | [(.symbol 4, e)] => e.startsWith "__stack_chk_fail, the stack protector's failure handler, \
+      is not an imported global function"
+  | _ => false
+#guard match failSyms [chkGuard] with
+  | [(.item 0 _, e)] => e.startsWith "a call to __stack_chk_fail, the stack protector's failure \
+      handler, which the symbol table does not declare"
+  | _ => false
+
+-- A probe other than `ldr xzr, [sp]` before the store: a 32-bit one, or one at `sp + 8`.
+#guard refusedWith "a canary check of the slot sp + 8 in a procedure whose prologue does not end \
+    with the canary store"
+  (editedIssues prot [] (insertBefore "adrp x16, :got:__stack_chk_guard"
+    (.kraken (ins (w := .W32) (.LDR (.low .XZR .W32) (.addr (spAddr 0)))))))
+#guard refusedWith "a canary check of the slot sp + 8 in a procedure whose prologue does not end \
+    with the canary store"
+  (editedIssues prot [] (insertBefore "adrp x16, :got:__stack_chk_guard"
+    (.kraken (ins (.LDR (.low .XZR .W64) (.addr (spAddr 8)))))))
+#guard passes (editedIssues prot [] (insertBefore "adrp x16, :got:__stack_chk_guard"
+  (.kraken probeInstr)))
 
 -- A body naming a skip label other than by its check: `Frame.function` accepts it.
 def adrOk : List Frame.FnPart := [code [ins (.ADR (xr .X0) (lbl ".Lssp_ok0.f"))]]
@@ -144,7 +177,7 @@ def okWord : AArch64Asm.Section :=
 #guard match Frame.function prot "f" [] with
   | .ok items =>
     let p : AArch64Asm.Program :=
-      { sections := [{ name := .text, items := items }, okWord], symbols := [] }
+      { sections := [{ name := .text, items := items }, okWord], symbols := [chkGuard, chkFail] }
     match protectorIssues p with
     | [(.item 1 0, e)] => e.startsWith "a reference to .Lssp_ok0.f, a stack protector check's"
     | _ => false
