@@ -365,6 +365,14 @@ def oddTable (pre : List AArch64Asm.Item) : AArch64Asm.Program :=
 #guard count "not word-aligned" (errsT { jumpTables := [decl ".LT" [".Lc"] r] }
   (oddTable [.align 2 .explicit, .zero 1])) == 1
 #guard count "not word-aligned" (errsT { jumpTables := [decl ".LT" [".Lc"] r] } (oddTable [])) == 1
+-- A table in a writable section is refused (Codex, 21.9 round 2): the dispatch reads the entries
+-- `check` verified, which the program could rewrite there.
+def dataTable : AArch64Asm.Program :=
+  { oddTable [.align 2 .explicit] with
+    sections := (oddTable [.align 2 .explicit]).sections.map fun s =>
+      if s.name == .rodata then { s with name := .data } else s }
+#guard count "neither executable nor writable" (errsT { jumpTables := [decl ".LT" [".Lc"] r] }
+  dataTable) == 1
 -- Something that is not the declared bounds check before the dispatch is not taken for one: an
 -- unrelated far `b.eq`, or a `b.hs` after a comparison of another register, before `Jump.code`
 -- declared without a default, is accepted (and relaxed).
@@ -615,11 +623,15 @@ def btiErrs (t : AArch64Asm.Target) (p : Except String AArch64Asm.Program) : Lis
 -- Cases without `bti j` are refused.
 #guard count "does not land on bti j" (btiErrs btgt (btiProgram { bti := true }
   (pads := false))) > 0
--- The same dispatches declared unchecked (`Jump.decl`) get no exemption: every `br` but the
--- `br x16` of the second switch is refused.
+-- The same dispatches declared unchecked (`Jump.decl`) get no exemption: every `br` is refused,
+-- the `br x16` of the second switch too (Codex, round 2), as a table dispatch without its bounds
+-- check.
 #guard count "a br through" (btiErrs
   { jumpTables := (switchDecls bsws).map ({ · with dflt := none }) }
   (btiProgram { bti := true })) == 2
+#guard count "without its bounds check" (btiErrs
+  { jumpTables := (switchDecls bsws).map ({ · with dflt := none }) }
+  (btiProgram { bti := true })) == 1
 -- A computed `br x0` is refused, `br x16` and `br x17` are not; data in code is refused; an
 -- address with a nonzero addend into code is refused.
 #guard count "a br through" (btiErrs btgt (btiProgram { bti := true }
@@ -639,6 +651,12 @@ def slot1Copy : List AArch64Asm.Item :=
     | .kraken (.word ..) => true
     | _ => false).drop 1 |>.take 1
 #guard slot1Copy.length == 1
+-- A declared indirect branch target escapes (Codex, round 2): it needs an entry pad.
+#guard count "escaping code label" (btiErrs { btgt with branchTargets := [".Ltarget"] }
+  (btiProgram { bti := true } (extra := [Item.label ".Ltarget", nopI]))) == 1
+#guard btiErrs { btgt with branchTargets := [".Ltarget"] }
+  (btiProgram { bti := true }
+    (extra := [Item.label ".Ltarget", Item.kraken (.instr AArch64Asm.Bti.btiC)])) == []
 #guard count "nonzero addend" (btiErrs btgt (btiProgram { bti := true }
   (rodata := slot1Copy))) == 1
 #guard count "escaping code label" (btiErrs btgt (btiProgram { bti := true }

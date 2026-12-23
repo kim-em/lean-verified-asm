@@ -894,7 +894,7 @@ theorem btiSpec_functionWith (t : Target) (p : Program)
   · intro s hs hc ii c hii hcs
     exact (hB s hs hc).cases ii c hii hcs
   · intro s hs hc ii i hii hb
-    exact .inr ((hB s hs hc).brs ii i hii hb)
+    exact .inl ((hB s hs hc).brs ii i hii hb)
   · intro s hs hc
     exact (hB s hs hc).noData
 

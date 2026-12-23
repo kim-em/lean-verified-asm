@@ -43,12 +43,14 @@ unpadded contract, at the indices of `fl` after its first.
 
 **The trace-level contracts** lift the same way, with one premise added, that the pad is not
 the return address (`ReturnsOnce` covers the prologue from the instruction after the pad). The
-invariant has the pad's state besides the phases of `FnSegInv` (`FnSegInvD`), and the trace
-decomposition is the pad's step (`PadSegments`, by `pad_guarantee`) followed by the unpadded
-`FnSegments` from the instruction after it:
+invariant has the pad's state besides the phases of `FnSegInv` (`FnSegInvD`). All three
+decompose the trace as the pad's step followed by a run from the instruction after it
+(`PadSegments`, by `pad_guarantee`). P and PK add the unpadded `FnSegments` of that run; PD, like
+`FunctionContractPD`, has none:
 * `FunctionContractPB` (`functionWith_correctP`), from `FunctionContractP`;
 * `FunctionContractPKB` (`functionWith_correctPK`), from `FunctionContractPK`;
-* `FunctionContractPDB` (`functionWith_correctP_dyn`), from `FunctionContractPD`.
+* `FunctionContractPDB` (`functionWith_correctP_dyn`), from `FunctionContractPD`: the dynamic
+  invariant and `PadSegments` only.
 -/
 
 open Kraken (WellFormedLayout Layout)

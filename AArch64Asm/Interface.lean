@@ -99,8 +99,8 @@ relaxation (`Layout.finalLayout`):
    and one without may not follow a bounds check of its index; from the bounds check (or the
    `adrp`) to the `br` the program's items are those instructions and comments only (no label
    inside), and no direct branch or `adr` of the program goes past its first instruction; each
-   declared base is non-replaceable, word-aligned
-   in a non-executable allocated section guaranteed that alignment, and followed by its exact
+   declared base is non-replaceable, word-aligned in a read-only (neither writable nor
+   executable) allocated section guaranteed that alignment, and followed by its exact
    entries (`tableErrors`); each of `Target.branchTargets` and the tables' cases and defaults is a
    non-replaceable label followed by an instruction in an allocated code section
    (`branchTargetErrors`).
@@ -345,6 +345,8 @@ structure Names where
   alloc : Std.HashMap String Bool
   /-- Whether each section name is mergeable (`ld` may merge and move its entries). -/
   merge : Std.HashMap String Bool
+  /-- Whether each section name is writable. -/
+  write : Std.HashMap String Bool
   /-- The alignment each section name is guaranteed: its largest `.align`, and 4 if it holds an
   instruction (the section's address is a multiple of it). -/
   align : Std.HashMap String Nat
@@ -358,6 +360,7 @@ def names (p : Program) : Names where
     if s.items.any (· matches .kraken (.instr _)) then m.insert s.name.name true else m
   alloc := p.sections.foldl (init := {}) fun m s => m.insert s.name.name s.name.flags.alloc
   merge := p.sections.foldl (init := {}) fun m s => m.insert s.name.name s.name.flags.merge
+  write := p.sections.foldl (init := {}) fun m s => m.insert s.name.name s.name.flags.write
   align := p.sections.foldl (init := {}) fun m s =>
     let a := s.items.foldl (init := m.getD s.name.name 1) fun a it => match it with
       | .align k _ => max a (Layout.alignBytes k)
@@ -659,13 +662,14 @@ dispatch's first instruction. A guard that is not `Jump.checkCode` (such as `cmp
 with any register but the dispatch's scratch, or another comparison) is not recognized: with
 `Jump.decl` the index's bounds are the caller's. Every declaration has a dispatch. Its base is a label that is not a global or weak symbol
 (another definition could replace it: `adrp`/`add` would load the replacement's address while
-the `PREL32` entries stay relative to this table), in an allocated section that is not
-executable, at a multiple of 4 in a section guaranteed a multiple of 4 (`ldrsw` of a misaligned
-entry faults under alignment checking), and slot `k` after it in the assembled section is the
-word `case_k + 4k - .` at base `+ 4k` (`slotOk`), so that its linked value is `case_k - base`.
-The cases and the default are checked as code targets by `branchTargetErrors`. Linear in the
-program: the assembled sections are indexed once (`tableIndex`), each declaration's case count
-computed once, and only the declared slots read. -/
+the `PREL32` entries stay relative to this table), in an allocated section that is neither
+executable nor writable (read-only: the dispatch reads the entries `check` verified, so nothing
+of the program's may rewrite them), at a multiple of 4 in a section guaranteed a multiple of 4
+(`ldrsw` of a misaligned entry faults under alignment checking), and slot `k` after it in the
+assembled section is the word `case_k + 4k - .` at base `+ 4k` (`slotOk`), so that its linked value
+is `case_k - base`. The cases and the default are checked as code targets by `branchTargetErrors`.
+Linear in the program: the assembled sections are indexed once (`tableIndex`), each declaration's
+case count computed once, and only the declared slots read. -/
 def tableErrors (t : Target) (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos → Bool) :
     List Error :=
   let ds := t.jumpTables
@@ -724,9 +728,9 @@ def tableErrors (t : Target) (p : Program) (N : Names) (L : Layout.Layout) (R : 
     | some ((si, ii), _, _), some (ls, o) =>
       let pos := Pos.item si ii
       let place :=
-        if !(N.alloc.getD ls false) || N.code.getD ls false then
+        if !(N.alloc.getD ls false) || N.code.getD ls false || N.write.getD ls false then
           [err pos s!"the table is in section {ls}: it must be in an allocated section that is \
-            not executable (.rodata)"]
+            neither executable nor writable (.rodata)"]
         else []
       let align :=
         if o % 4 != 0 || N.align.getD ls 1 % 4 != 0 then
@@ -789,8 +793,10 @@ skipped), by an instruction in an allocated code section, at a multiple of 4 onc
 the program (`instrOffset`); and its definition cannot be replaced, since the table's `PREL32`
 word (or the address an indirect branch takes) would then reach the replacement: not weak, and
 not a global of default visibility under `--pic` (preemptible). Nor may it have a prefix the frame
-code reserves for its own labels (`Frame.isProbeName`, `Frame.isOkName`), which no branch of the
-program's own may reach. -/
+code reserves for its own labels (`Frame.isProbeName`, `Frame.isOkName`): no declared target or
+case is a frame code's label (what `Bti.cases_of_branchTargetErrors` gives). Only the declared
+targets are checked: direct branches of raw assembly are not, and the frame code itself branches
+to its reserved labels. -/
 def branchTargetErrors (t : Target) (p : Program) (N : Names) : List Error :=
   let ts := dedupLabels (t.branchTargets ++ t.jumpTables.flatMap fun d => d.cases ++ d.dflt.toList)
   if ts.isEmpty then [] else
@@ -2154,7 +2160,7 @@ respect to the premises of `Jump.checked_runs` and `Jump.table_jumps_placed`:
   instruction; no direct branch or `adr` of the program (a label plus an addend, or a literal
   displacement) goes past the dispatch's first instruction; the `b.hs` is
   unrelaxed (the default is within 1 MiB, the form `checked_runs` covers); the base is a label
-  nothing can replace, at a multiple of 4 in an allocated, non-executable section guaranteed that
+  nothing can replace, at a multiple of 4 in an allocated, read-only section guaranteed that
   alignment, and slot `k` after it in the assembled section is the word `case_k + 4k - .` at base
   `+ 4k`, so the table's `DataImage` is `Jump.entries`; every case and the default is defined,
   not replaceable, and followed by an instruction in an allocated code section at a multiple of 4

@@ -2242,7 +2242,8 @@ after relaxation, and the positions are those of the program given to `check`:
    the `adrp`) to the `br`, one section entry holds those instructions and comments only (no
    label inside), and no direct branch or `adr` of the program goes past its first instruction;
    each declared base is a label that is not a
-   global or weak symbol, at a multiple of 4 in an allocated section that is not executable and
+   global or weak symbol, at a multiple of 4 in an allocated section that is neither executable
+   nor writable and
    is guaranteed that alignment, followed in its assembled section by its slots, exactly its
    entries; each label of
    `Target.branchTargets` and each table's case and default is followed, in the assembled section
@@ -4651,21 +4652,26 @@ contracts apply as stated.
    (`Bti.IsTableSlot`: slot `k` of a declared bounds-checked table as `check`'s table check
    verifies it, the word `.4byte c+4k-.` at base `+ 4k`, `c` the `k`-th case). The exemption is
    positional: a word of the same spelling anywhere else escapes. `adr`, `adrp`, `add :lo12:`,
-   the GOT forms, literals and data words all make it escape (`Bti.EscRef`). A reference with a
-   nonzero addend into code is refused;
+   the GOT forms, literals and data words all make it escape (`Bti.EscRef`), and so does being a
+   declared indirect branch target (`Target.branchTargets`). A reference with a nonzero addend
+   into code is refused;
 2. every case of a declared bounds-checked table (`Jump.checkedDecl`) is defined in code, and
    every definition lands on a jump pad;
-3. every `br` goes through `x16`/`x17`, or ends an **exact checked dispatch**: the items up to it
-   end with a declared bounds-checked table's whole dispatch (`JumpTableDecl.dispatch`), item for
-   item. An unchecked `Jump.decl` dispatch gets no exemption, and nor does a computed `br`;
+3. every `br` ends an **exact checked dispatch**: the items up to it end with a declared
+   bounds-checked table's whole dispatch (`JumpTableDecl.dispatch`), item for item. Otherwise it
+   must go through `x16`/`x17` and end no declared table's dispatch (`Bti.TableEnd`): a table
+   dispatch through `x16` needs its bounds check too. An unchecked `Jump.decl` dispatch gets no
+   exemption, and nor does a computed `br` through another register;
 4. code holds no data: no raw bytes, data word or nonzero zero fill.
 
 A label *lands* on the first item after it that occupies bytes (`Bti.landsOn`), within its
-section entry. A label at the entry's end, or one followed by an alignment, is refused. The check
-is linear in the program but for the dispatch windows (each `br` is compared with each declared
-bounds-checked dispatch): each entry's landings are computed in one pass (`Bti.landings`), so
-labels that share a pad do not each scan to it, and the verified slots are read once
-(`Bti.tableSlotList`, `mem_tableSlotList`) and looked up by position.
+section entry. A label at the entry's end, or one followed by an alignment, is refused. Given the
+program's layout, the check is linear in the program but for the dispatch windows (each `br` is
+compared with each declared dispatch): each entry's landings are computed in one pass
+(`Bti.landings`), so labels that share a pad do not each scan to it, and the verified slots are
+read once (`Bti.tableSlotList`, `mem_tableSlotList`) and looked up by position. The layout is
+not counted: with a bounds-checked table declared, `tableSlotList` computes
+`Layout.finalLayout`, whose relaxation fixpoint may lay the program out again in each round.
 
 **Generated programs pass** (`btiIssues_functionWith`, in `AArch64Asm.Frame.Proof.Bti`). Take
 a program whose code section entries are sequences of `functionWith … { bti := true }` functions
@@ -4710,11 +4716,18 @@ indirect branches into its code are compatible:
 * a return, or a direct branch;
 * a `blr`, or a `br x16`/`br x17`, to an escaping address (clause 1);
 * the object's own exact checked dispatches, which reach a case or the default (clause 2,
-  `Jump.checked_runs`, with the table facts `check` establishes).
+  `Jump.checked_runs`, with the table facts `check` establishes). `check` requires the table in
+  a read-only section, since `Jump.CheckedPre` reads the entries it verified at the dispatch;
+  that the loader maps it read-only is the loader's, as in `CheckedProgram.tables_ok`.
 
-Two assumptions carry the rest. **A1**: every other indirect transfer, this object's or another's,
+Three assumptions carry the rest. **A1**: every other indirect transfer, this object's or another's,
 targets an escaping address, and other code reaches it only by `blr` or `br x16`/`br x17` (GCC's
 convention). A computed address such as `add x16, x0, #4; br x16` breaks A1, not the spec.
+**A3**, return-address integrity: every return goes to the instruction after a call (`bl`,
+`blr`), which `--pac-ret` enforces for signed functions. `Jump.checked_runs` covers a dispatch
+entered at its first instruction only, and a checked dispatch holds no call
+(`Bti.dispatch_noCall`), so under A3 no return enters it past that instruction. A return to a
+forged address inside a dispatch breaks A3.
 **A2**: `ld`'s own stubs. The PLT header has a pad, per-symbol PLT entries are reached only by
 direct branches, and a far branch to a padless target goes through a `bti c` veneer. Nothing here
 is a statement about Kraken runs (gap L4). Runs that enforce BTI are the hardening harness's
@@ -5354,7 +5367,9 @@ free-floating metadata. It requires:
 * the base to be a label that is not a global or weak symbol (another definition could replace
   it: `adrp`/`add` would load the replacement's address, while the entries stay relative to this
   table; black box, `ld` 2.42) at a multiple of 4 (`ldrsw` of a misaligned entry faults under
-  alignment checking) in an allocated section that is not executable and is guaranteed an
+  alignment checking) in an allocated section that is neither executable nor writable (the
+  dispatch reads the entries `check` verified, which a writable section would let the program
+  rewrite) and is guaranteed an
   alignment of 4 (a `.p2align 2`, as `Jump.tableBlock` emits), its slots read
   across entries of that section's name (a base ending one `.rodata` entry has its slots in the
   next);
