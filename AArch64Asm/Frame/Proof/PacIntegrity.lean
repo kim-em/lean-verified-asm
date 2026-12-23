@@ -37,6 +37,20 @@ on a non-canonical address), where Kraken branches to it. For `autiasp; ret` and
 outcomes agree: the run never reaches a canonical address, in particular no address of a unit
 whose code is canonical. All of this is scoped to `Pac.Signable` return addresses signed with
 key A and the modifier `sp = E`, the entry `sp`.
+
+**The platforms it holds on.** The correspondence is claimed only for platforms where the
+return's checks Kraken does not model are off or met:
+* **A8, PSTATE.PACM clear** (`PacReady`'s docstring) at `paciasp`, `autiasp` and `retaa`: with
+  PACM set, FEAT_PAuth_LR's `autiasp` and `retaa` authenticate with a second modifier (`x16`, and
+  `paciasp` signs with the PC), which Kraken's PAuth model, with PACM clear, does not have. With
+  PACM clear the second modifier is unused, and the instructions are the ones modelled here;
+* **FEAT_GCS disabled, or its check met**: with the Guarded Control Stack enabled, `ret` and
+  `retaa` also compare their target with the GCS's top entry and fault on a mismatch, so a
+  tampered target faults there even when the authentication succeeds. Kraken models no GCS, so
+  the theorems say nothing of that check: on such a platform the run faults at least as often as
+  they say. The emitted objects never mark GCS (the property note's GCS bit is clear,
+  `AArch64Asm.Program.AArch64`), so a loader that enables GCS only for marked objects leaves it
+  off; a program that enables it otherwise is outside these theorems' hardware reading.
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -317,7 +331,9 @@ state `pa`; and there, with `combined` `retaa`'s (`Pac.AuthOutcome`), exactly on
 The run notion is `exitRetAt`'s (`Guarantee` over raw runs) up to the authenticating instruction,
 and explicit determined steps after it: a `Guarantee` cannot reach a `pac_fail` (it is a
 rejection), and the target `v` chooses may be any address, inside the epilogue too, so a stop at
-it would not be a first stop. -/
+it would not be a first stop. As hardware behaviour, this is claimed with PSTATE.PACM clear (A8:
+FEAT_PAuth_LR's second modifier unused) and FEAT_GCS off or its return check met (Kraken models
+no GCS; see the module docstring). -/
 theorem pacEpilogue_integrity [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
@@ -346,7 +362,8 @@ at `autiasp`, FEAT_FPACCOMBINE at `retaa`: no step follows) or the return branch
 to a target that is not canonical (`Pac.failedAuth_not_canonical`,
 `Pac.failedTarget_not_canonical`), so differs from every canonical address: from the return
 address of every `Pac.Signable` caller and every address of a unit whose code is canonical
-(`pacEpilogue_failed_outside`). Non-FPAC hardware faults at that branch. -/
+(`pacEpilogue_failed_outside`). Non-FPAC hardware faults at that branch. The hardware reading
+assumes PSTATE.PACM clear (A8) and FEAT_GCS off or its check met (the module docstring). -/
 theorem pacEpilogue_failed [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
@@ -373,7 +390,8 @@ theorem pacEpilogue_failed [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolRe
 /-- **A failed authentication never returns into the unit** when its code is at canonical
 addresses (`Pac.CodeCanonical`, the contract premise; `Pac.codeCanonical_of_lt` discharges it for
 a unit below `2 ^ bottomPACBit`): `pacEpilogue_failed`, with the target differing from every
-address of `W`. -/
+address of `W`. This theorem, not `pacEpilogue_integrity`, takes the canonical-code premise. The
+hardware reading assumes PSTATE.PACM clear (A8) and FEAT_GCS off or its check met. -/
 theorem pacEpilogue_failed_outside [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
@@ -399,7 +417,9 @@ theorem pacEpilogue_failed_outside [PACFunction] (c : CheckedFrameConfig) (Rs : 
 /-- **The genuine signature returns to `ra`** (`pacEpilogue_integrity`): with `v` the
 link-register value of a `Pac.Signable` `ra` for the entry `t` with FEAT_PAuth
 (`t.pauth = some pa`) and valid translation parameters, the authentication gives `ra`
-(`Pac.auth_lr`) and the return branches to `ra` (`Pac.AuthRet`, `Pac.authTarget pa m ra = ra`). -/
+(`Pac.auth_lr`) and the return branches to `ra` (`Pac.AuthRet`, `Pac.authTarget pa m ra = ra`).
+On hardware, with PSTATE.PACM clear (A8) and FEAT_GCS off or its check met (a GCS whose top
+entry is not `ra` would fault the return). -/
 theorem pacEpilogue_genuine [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)

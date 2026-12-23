@@ -578,7 +578,7 @@
     `EntersValidCallee` has the same clause, with `Own` the function's `OwnState` for the call:
     a state at its code (`fnCode`), but at an instruction whose unwind row (read from the
     emitted CFI: `fnFrag`, `rowAt`) is the CIE's (`cieCode`: the entry and the `ret`s) one that
-    unwinds there to the call site (`NestedAt`: `x30` the continuation, `x19`–`x29` the call
+    has the call site's registers (`NestedAt`: `x30` the continuation, `x19`–`x29` the call
     site's), as a recursive activation does. `BodyInv` applies at the instructions whose row is
     the body's (`bodyCode`), where it asks what that row reads (`UnwindOk`). `callSeq_always`
     and the `AlwaysRun` lemmas keep state invariants. New: `bodyInv_of_staysOut` (`BodyInv` at
@@ -2709,21 +2709,24 @@ this library at `076f3f98` (the milestone-13 split):
   premise's call clause asks, with `pacRet`, the PAuth state kept at each callee's return
   (`ReturnsFrom`'s `KeysKept`, assumption A3). With `stackProtector` the body premise has no
   call clause, so there the keys are checked at body entry and, with the canary intact, at the
-  exit only, until the trace-level protected contract (a 21.6 deferral). Signed nested
-  activations are admitted (21.8b, the signed entry boundary): `cieIdx` ignores the RA-state
-  bit, `signedCode` reads it, and `NestedAt` at a signed CIE row asks `x30` the continuation
-  signed with key A and the call site's `sp` (`Pac.lr`), what an unwinder authenticates with
-  the CFA; `FnStates.boundary` and `FnStates.staysOut` (`AArch64Asm.Frame.Proof.Boundary`, for
-  every function `Frame.function` emits with a stack: `Frame.function` checks the rows, in one
-  linear pass, `boundaryRows`, read back by `function_boundaryRows`; it refuses none of the
-  functions the other checks accept in the tests, which is not proved) discharge a recursive
-  call's `StaysOut` from the callee's trace contract, and `FnStates.within` its `sp` bound and
-  kept frame; a signed recursive function is
-  proved at every depth, keys on and off (`tests/A64PacRecursionTests.lean`, `pr_correct`), and
-  so is the dynamic self-call with a live block, signed, with either return form
+  exit only, until the trace-level protected contract (a 21.6 deferral). Signed nested activations
+  are admitted (21.8b, the signed entry boundary): `cieIdx` ignores the RA-state bit, `signedCode`
+  reads it, and `NestedAt` at a signed CIE row asks `x30` the continuation signed with key A and the
+  call site's `sp` (`Pac.lr`), whose authentication with the CFA, an unwinder's, gives the
+  continuation given `PacReady`'s valid ranges and signable continuation (`NestedAt.auth_signed`);
+  `FnStates.boundary` and `FnStates.staysOut` (`AArch64Asm.Frame.Proof.Boundary`, for every function
+  `Frame.function` emits with a stack: `Frame.function` checks the rows, in one linear pass,
+  `boundaryRows`, read back by `function_boundaryRows`; it refuses none of the functions the other
+  checks accept in the tests, which is not proved) discharge a recursive call's `StaysOut` from the
+  callee's trace contract, and `FnStates.within` its `sp` bound and kept frame (they classify the
+  rows and prove `NestedAt`'s register equality, not recovery); a signed recursive function is
+  proved at every depth, FEAT_PAuth present and absent (`tests/A64PacRecursionTests.lean`,
+  `pr_correct`), and so is the dynamic self-call with a live block, signed, with either return form
   (`tests/A64DynPacRecursionTests.lean`, `sd_correct`). A tampered record value faults at the
   authenticating instruction or returns to the authenticated value (`pacEpilogue_integrity`,
-  `AArch64Asm.Frame.Proof.PacIntegrity`).
+  `AArch64Asm.Frame.Proof.PacIntegrity`); as hardware behaviour, with PSTATE.PACM clear (A8:
+  FEAT_PAuth_LR's second modifier unused) and FEAT_GCS off or its return check met (Kraken models no
+  GCS).
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
   gate is open (see "Waiting on").
 - **The tour page** (`site/Tour.lean`, a Verso document in its own Lake package `site/`, so
@@ -2737,24 +2740,42 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
-- **The signed entry boundary's rows, checked on emission (milestone 21, step 21.8b).** No
-  statement of 21.5b–21.8a changes.
+- **The signed entry boundary (milestone 21, step 21.8b).** Earlier statements change only as
+  listed here.
+  - Changed, intentionally, for signed frames: `NestedAt` and `OwnState` take the row's signing
+    state (`NestedAt signed`, `OwnState … Signed`), and `cieIdx`/`cieCode` ignore the RA-state
+    bit, so a CIE row is one whether its return address is signed or not. `OwnState` exempts a
+    state at a signed CIE row whose `x30` is the continuation signed with key A and the call
+    site's `sp` (`NestedLr`), where before such an address was no CIE row's and every state at
+    it was own. This relaxes `StaysOut` as a premise, so signed recursion is admitted, and
+    weakens it as a conclusion: `FunctionContractP` and `FunctionContractPK` carry `BodyInvP`'s
+    `StaysOut` into their trace invariant (`FnSegInv`, `FnSegments`), which for a signed frame
+    no longer excludes a callee state at the caller's `sp` at a signed CIE row with that signed
+    `x30`. At every address whose row is unsigned, `OwnState` is the old one
+    (`OwnState.iff_of_unsigned`), so the conclusions there are as before; the return
+    postcondition is unchanged. Without `pacRet` no row is signed (`signedIdx_nil`), and every
+    changed statement is equivalent to the old one (`ownState_unsigned`): the changed
+    statements are `OwnState.of_keeps`, `fn_callerGuard_static`, `guard_body_s` and
+    `ownState_of_bodyCode`.
   - Changed: `Frame.function` checks, after `guardCheck`, that a frame with a stack (`N > 0`)
     is at the unwind rows the signed entry boundary is proved for (`boundaryRows`), and refuses
     a function that fails with "the frame's code is not at the unwind rows the signed entry
     boundary is proved for". None of the tests' functions fails it, nor any of a sweep of every
     configuration of `tests/A64FrameTests.lean` with each `pacRet`, `dynamic` and
     `stackProtector` and three bodies; that none fails it is not proved. `boundaryRows` runs in
-    one pass linear in the function's length (`cieRowIn`, `cieRowIn_eq`).
+    one pass linear in the function's code (`cieRowIn`, `cieRowIn_eq`), the prologue's probe
+    loop checked from its first and last pages (`Geometry.proItems`, `proItemsOk`), not once
+    per page probed.
   - Moved: the frame code's ghosts (`SpAt`, `X16`, `ProOp`, `ProGhost`, `proGhost`,
     `proGhosts`, `EpiOp`, `EpiGhost`, `epiGhost` and their lemmas) from
     `AArch64Asm.Frame.States` to the new `AArch64Asm.Frame.Ghost`, and `cieRowAt`,
     `SpAt.strictlyBelow` and `boundaryRows` to `AArch64Asm.Frame.Function`; `Frame.States`
-    imports `Frame.Ghost` and keeps `SpAt.value` and `X16.value`. `Geometry.proGhosts` is a
-    `foldl` (`proGhosts_eq_scanl`), so a kernel `decide` unfolds it.
-  - Changed: `FnStates.boundary`, `FnStates.staysOut` and `FnStates.within` take the
-    function's emission (`Frame.function c.cfg name parts = .ok items`) and `0 < N` in place of
-    `boundaryRows c parts = true` (`function_boundaryRows`).
+    imports `Frame.Ghost` and keeps `SpAt.value` and `X16.value`.
+  - New: `FnStates.boundary`, `FnStates.staysOut` and `FnStates.within`, for a function's
+    emission (`Frame.function c.cfg name parts = .ok items`) with `0 < N`
+    (`function_boundaryRows`). They classify the rows and prove `NestedAt`'s register equality;
+    an unwinder's recovery of the continuation at a signed row needs `PacReady`'s
+    `Pac.ValidRanges` and `Pac.Signable` besides (`NestedAt.auth_signed`).
 - **Probe coverage of AArch64 frames (milestone 21, step 21.6).** No statement of 21.5b
   changes.
   - Changed: `Frame.function` checks every body's code, static or dynamic, against the shape

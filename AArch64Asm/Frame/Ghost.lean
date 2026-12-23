@@ -208,40 +208,17 @@ def proOps : List ProOp :=
 /-- **What the prologue has done after its first `k` executed instructions.** -/
 def proGhost (k : Nat) : ProGhost := (g.proOps.take k).foldl (fun a o => o.apply a) {}
 
-/-- One step of `proGhosts`' pass: the ghosts so far, newest first, and the newest. -/
-def proGhostsStep (p : List ProGhost × ProGhost) (o : ProOp) : List ProGhost × ProGhost :=
-  (o.apply p.2 :: p.1, o.apply p.2)
-
-/-- **The prologue's ghosts at every index**, `0` to `proOps.length`, in one forward pass in
-constant stack (a `foldl`, then a `reverse`): evaluating `proGhost` at every index refolds each
-prefix, which is quadratic in a long probe loop's iterations. It is `List.scanl`
-(`proGhosts_eq_scanl`), whose body the module system does not expose, so a kernel `decide` of
-the emitted check (`boundaryRows`) could not unfold it. -/
-def proGhosts : List ProGhost := (g.proOps.foldl proGhostsStep ([{}], {})).1.reverse
-
-theorem foldl_proGhostsStep (l : List ProOp) (acc : List ProGhost) (a : ProGhost) :
-    (l.foldl proGhostsStep (a :: acc, a)).1.reverse =
-      acc.reverse ++ l.scanl (fun a o => o.apply a) a := by
-  induction l generalizing acc a with
-  | nil => simp
-  | cons o l ih =>
-    simp only [List.foldl_cons, proGhostsStep, List.scanl_cons]
-    rw [ih]
-    simp
-
-/-- **The pass is the scan.** -/
-theorem proGhosts_eq_scanl : g.proGhosts = g.proOps.scanl (fun a o => o.apply a) {} := by
-  simpa [proGhosts] using foldl_proGhostsStep g.proOps [] {}
+/-- **The prologue's ghosts at every index**, `0` to `proOps.length`, in one forward pass
+(`List.scanl`, in constant stack): evaluating `proGhost` at every index refolds each prefix,
+which is quadratic in a long probe loop's iterations. -/
+def proGhosts : List ProGhost := g.proOps.scanl (fun a o => o.apply a) {}
 
 /-- **The scan is `proGhost` at every index.** -/
 theorem proGhosts_getElem? (k : Nat) :
-    g.proGhosts[k]? = if k ≤ g.proOps.length then some (g.proGhost k) else none := by
-  rw [proGhosts_eq_scanl]
-  exact List.getElem?_scanl
+    g.proGhosts[k]? = if k ≤ g.proOps.length then some (g.proGhost k) else none :=
+  List.getElem?_scanl
 
-theorem proGhosts_length : g.proGhosts.length = g.proOps.length + 1 := by
-  rw [proGhosts_eq_scanl]
-  exact List.length_scanl
+theorem proGhosts_length : g.proGhosts.length = g.proOps.length + 1 := List.length_scanl
 
 /-- The scan, by index: the `k`-th ghost is `proGhost k`. -/
 theorem proGhosts_getElem (k : Nat) (h : k < g.proGhosts.length) :

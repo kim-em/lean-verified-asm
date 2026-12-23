@@ -21,8 +21,11 @@ conclusion with every premise discharged: from `AAPCS64.Call` with `x0 = n`, a r
 `e ≥ 48 n + 16`, any rest `Rt`, a PAuth state in which the frame can sign (`PacReady`: with
 `retaa`, FEAT_PAuth present) and the continuation is signable, and a return address out of the
 frame code, the raw-run guarantee to the first return (`AAPCS64.Ret` and the keys kept there),
-never at a trap, with `FnSegInvD` and `ActInvD` at every state. `sd_correct_none` (keys off,
-`autiasp; ret`) and `sd_correct_some` (keys on, both forms) are its PAuth regimes.
+never at a trap, with `FnSegInvD` and `ActInvD` at every state. `sd_correct_none` (FEAT_PAuth
+absent, `autiasp; ret`) and `sd_correct_some` (FEAT_PAuth present, both forms) are its PAuth
+regimes. With FEAT_PAuth present key A may still be disabled (`pa.enableA = false`), in which
+case `retaa` returns without authenticating: `retaa`'s presence is no evidence that
+authentication was enabled.
 
 **The callee at the caller's `sp`.** The dynamic contracts tell the activation by `x29`
 (`StaysOutD`), and own states are the body-row code only, so the signed boundary needs no new
@@ -1111,14 +1114,15 @@ theorem sd_correct [PACFunction] (M : LinkModel) (pr : PacRet)
   | 0 => sd_of_body M pr 0 (sd_body0 M pr)
   | n + 1 => sd_of_body M pr (n + 1) (sd_bodyStep M pr hval (sd_correct M pr hval n))
 
-/-- With the keys off, the link register is `ra` itself. -/
+/-- With FEAT_PAuth absent, the link register is `ra` itself. -/
 theorem sd_lr_none [PACFunction] (pr : PacRet) {ra : Int64} {t : MachineData}
     (hpa : t.pauth = none) : sdLr pr ra t = ra := by
   cases pr <;> simp [sdLr, FrameConfig.lr, hpa, Pac.lr]
 
-/-- **With the keys off** (`pauth = none`: `paciasp` and `autiasp` do nothing), `PacReady` and the
-continuation's signability hold for `autiasp; ret`, so the contract asks only the unsigned
-premises. (`retaa` needs the keys on: `PacReady` excludes `pauth = none` there.) -/
+/-- **With FEAT_PAuth absent** (`pauth = none`: `paciasp` and `autiasp` do nothing), `PacReady`
+and the continuation's signability hold for `autiasp; ret`, so the contract asks only the
+unsigned premises. (`retaa` needs FEAT_PAuth present: `PacReady` excludes `pauth = none` there;
+it does not need key A enabled.) -/
 theorem sd_correct_none [PACFunction] (M : LinkModel)
     (hval : M.addrValue rdNull rdName = some (addr .adjacent 0)) (n e : Nat)
     (he : 48 * n + 16 ≤ e) (Rt : Mem 64 → Prop) (ra : Int64) (t : MachineData)
@@ -1139,9 +1143,10 @@ theorem sd_correct_none [PACFunction] (M : LinkModel)
     (by rw [hpa]; trivial) hra
   exact h.weaken (fun _ h => h) fun _ _ h => ⟨h.1, h.2.1, h.2.2.1, (h.2.2.2 rfl).trans hpa⟩
 
-/-- **With the keys on** (`pauth = some pa`: the record holds `ra` signed with key A and the
-entry's `sp`, authenticated by `autiasp` or `retaa`), given valid address ranges and a signable
-`ra` and continuation: the contract, with the keys kept at the return, for both return forms. -/
+/-- **With FEAT_PAuth present** (`pauth = some pa`: the record holds `ra` signed with key A and the
+entry's `sp`, or `ra` itself when key A is disabled, authenticated by `autiasp` or `retaa`), given
+valid address ranges and a signable `ra` and continuation: the contract, with the keys kept at the
+return, for both return forms. -/
 theorem sd_correct_some [PACFunction] (M : LinkModel) (pr : PacRet)
     (hval : M.addrValue rdNull rdName = some (addr pr 0)) (n e : Nat)
     (he : 48 * n + 16 ≤ e) (Rt : Mem 64 → Prop) (ra : Int64) (t : MachineData) (pa : PAuth)

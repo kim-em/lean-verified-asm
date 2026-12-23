@@ -490,8 +490,10 @@ Step 21.8a meets these obligations as follows. It relies neither on `pac_fail` n
   PAuth state (`KeysKept`) and `sp`, so the authentication succeeds (`Pac.auth_lr`) and no run
   of theirs reaches a failed authentication at all; their one successful stop is `pc = ra` after
   it. The premise that the unit's instructions are at canonical addresses belongs to the theorem
-  in which a failed authentication is reachable, step 21.8b's `pacEpilogue_integrity` (from an
-  arbitrary record value), whose successful stops must exclude the failed target.
+  in which a failed authentication is reachable and its target must be excluded from the unit:
+  step 21.8b's `pacEpilogue_failed_outside`. `pacEpilogue_integrity` (from an arbitrary record
+  value) needs no such premise: its `Guarantee` stops first at the authenticating instruction,
+  and explicit determined steps describe what follows.
 
 Step 21.8b keeps the code placement a contract premise, `Pac.CodeCanonical pa W` (every address
 of the unit canonical under `pa`), rather than a layout check. Canonicity depends on the runtime
@@ -501,6 +503,13 @@ check would need an assumed minimum VA size, a premise again. A unit laid out be
 returns a value branches to no address of the unit (`pacEpilogue_failed_outside`), and one that
 faults (`pac_fail`, FPAC or FPACCOMBINE) has no successor (`Pac.autiasp_fail_stuck`,
 `Pac.retaa_fail_stuck`).
+
+The hardware reading of these theorems holds on platforms where the return's checks Kraken does
+not model are off or met: PSTATE.PACM clear (A8), so FEAT_PAuth_LR's second modifier is unused;
+and FEAT_GCS off, or its check met. With the Guarded Control Stack on, `ret` and `retaa` also
+fault when their target is not the GCS's top entry, so a tampered target faults there even when
+the authentication succeeds; Kraken models no GCS. The emitted objects never mark GCS (the
+property note's GCS bit is clear).
 
 ## Refusals
 
@@ -4214,7 +4223,7 @@ body area is just owned (`frameInv_eq`).
   every guarded aligned run returns, aligned, with `x19`–`x29` as at the entry (`ReturnsFrom`), the caller's
   unwind cells kept throughout, and none of the function's own states entered at `sp = B`
   before the return (`StaysOut`, with `Own` the function's `OwnState` for that call: a state at
-  its code, but at a CIE-row address one that unwinds there to the call site, `NestedAt`).
+  its code, but at a CIE-row address one with the call site's registers, `NestedAt`).
   Proved (milestone 19): `function_correct`, for every frame and parts, in
   `AArch64Asm.Frame.Proof.Function`; `AArch64Asm.Frame.Proof.CallExample` applies it to a
   function with a frame pointer whose body is a `bl`, with the body premise discharged from
@@ -4583,17 +4592,27 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   rules, with the return address signed after `paciasp` and before `autiasp` or at `retaa`
   (`UnwindRow.raSigned`, toggled by `.cfi_negate_ra_state`). `cieIdx` matches the CFA and
   saved-register rules and ignores the RA bit; `signedIdx` (`signedCode`, by address) is the
-  bit. `NestedAt signed s ret st` is the boundary an unwinder applying that row finds: `x30` is
+  bit. `NestedAt signed s ret st` is a register equality at that row: `x30` is
   `ret` under an unsigned row and `Pac.lr pauth .A ret C` under a signed one (`NestedLr`), with
   `pauth` the state's PAuth state and `C` its `sp`, the CFA, which is the call site's `sp` where
   `StaysOut` asks, and `x19`–`x29` are the call site's. A real unwinder (libgcc, with
   `RA_SIGN_STATE`) authenticates `x30` with key A and the CFA as modifier there; for a signable
   `ret` under valid translation parameters that authentication of `Pac.lr pauth .A ret C` is
-  `ret` (`Pac.auth_lr`), and it is what the activation's `paciasp` left. Without FEAT_PAuth
+  `ret` (`Pac.auth_lr`; from `NestedAt`, `NestedAt.auth_signed`), and it is what the
+  activation's `paciasp` left. `FnStates.boundary` proves the rows' classification and
+  `NestedAt`, not recovery: an unwinder's recovery of `ret` at a signed row needs `PacReady`'s
+  valid translation parameters and signable `ret` besides (`Pac.ValidRanges`,
+  `Pac.Signable`). Without FEAT_PAuth
   `Pac.lr none` is `ret`, and without `pacRet` no row is signed, so the unsigned boundary is
   unchanged (proved: `signedIdx_nil`, for every function `Frame.function` emits, and
-  `ownState_unsigned`). `OwnState InFn InCie Signed s ret` exempts a CIE-row state that is `NestedAt` under
-  its row's signing state. `boundaryRows` checks the rows at the states where an activation is
+  `ownState_unsigned`). `OwnState InFn InCie Signed s ret` exempts a CIE-row state that is
+  `NestedAt` under its row's signing state. For a signed frame that is more than before signed
+  rows, when a signed CIE row was no CIE row and every state at it was own: `StaysOut` is a
+  weaker premise, so signed recursion is admitted, and a weaker conclusion, so the trace
+  contracts' invariant (`FunctionContractP`, `FunctionContractPK`, through `BodyInvP`) no longer
+  excludes a callee state at the caller's `sp` at a signed CIE row with `x30` the signed
+  continuation. At an address whose row is unsigned `OwnState` is the old one
+  (`OwnState.iff_of_unsigned`). `boundaryRows` checks the rows at the states where an activation is
   at its entry `sp`; `Frame.function` runs it for every frame with a stack (`N > 0`), in one
   pass linear in the function's length, and `function_boundaryRows` reads it back from a
   function's emission. `FnStates.boundary`
@@ -4606,8 +4625,9 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   without FEAT_PAuth, and the row-sensitive negatives). The acceptance proof is
   `tests/A64PacRecursionTests.lean`: a recursive function with `pacRet = some .adjacent` proved
   at every depth through `functionPK_correct`, for every PAuth state the frame can sign in
-  (`pr_correct`; `pr_correct_none` and `pr_correct_some` for the two regimes), its callee kept
-  out of the caller's own states by these two theorems. The dynamic contracts use
+  (`pr_correct`; `pr_correct_none` and `pr_correct_some` for FEAT_PAuth absent and present,
+  present with key A enabled or not), its callee kept out of the caller's own states by these
+  two theorems. The dynamic contracts use
   `StaysOutD`, by `x29`, so they need no further theorem: `tests/A64DynPacRecursionTests.lean`
   proves `tests/A64DynRecursionTests.lean`'s function, its block live across the call, signed
   with either return form at every depth (`sd_correct`; `sd_correct_none`, `sd_correct_some`),

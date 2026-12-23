@@ -1259,6 +1259,14 @@ def manyParts : List Frame.FnPart :=
       (Frame.epilogue (ck many)).items.length + 1
   | .error _ => false
 
+-- A frame near the checker's limit (`N + realignMax < 2 ^ 31`): its prologue's loop probes
+-- about `2 ^ 19` pages. `Frame.function` checks its boundary rows over the prologue's code, the
+-- loop's pages from its ends (`Frame.proItems`), not once per page probed (2.5 s before, 3 ms).
+def huge : FrameConfig := { slots := [{ size := 2 ^ 31 - 4096 }] }
+#guard huge.N + huge.realignMax ≥ 2 ^ 31 - 8192 && huge.checked.isOk
+#guard [none, some PacRet.adjacent, some PacRet.combined].all fun pr =>
+  (Frame.function { huge with pacRet := pr } "huge_fn" [code [nop], .earlyReturn]).isOk
+
 /-! ### Body CFI -/
 
 -- Codex's example: a frame without a frame pointer whose body copies `sp` to `x29` and moves

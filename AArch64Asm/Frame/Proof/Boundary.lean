@@ -15,9 +15,13 @@ of its caller's body is at the caller's `sp` (its own entry `sp` `E`) only at it
 entry; with `pacRet`, just after `paciasp`; and once its epilogue has restored `sp`, at the
 epilogue's return instructions (`autiasp` and `ret`, or `retaa`), up to the return. Each is at a
 CIE row (`cieCode`), signed after `paciasp` and before `autiasp` or at `retaa`, unsigned at the
-entry and the `ret` (`signedCode`), and unwinds there to the call site (`NestedAt`): `x30` the
+entry and the `ret` (`signedCode`), with the registers `NestedAt` asks: `x30` the
 continuation, or under a signed row the continuation signed with key A and `E`, and `x19`–`x29`
-the entry's.
+the entry's. These theorems classify the rows and prove that register equality; they are not
+unwind recovery of the continuation. Under a signed row an unwinder recovers it by
+authenticating `x30`, which gives the continuation only with FEAT_PAuth's valid translation
+parameters and a signable continuation (`Pac.ValidRanges`, `Pac.Signable`, in `PacReady`):
+`NestedAt.auth_signed`.
 
 * `function_boundaryRows`: a function `Frame.function` emits with a stack (`0 < N`) has the
   rows `boundaryRows` checks, which `Frame.function` checks on emission;
@@ -27,21 +31,27 @@ the entry's.
   invariant keeps `sp` off `E`;
 * `FnStates.staysOut`: so a recursive callee stays out of its caller's own states
   (`StaysOut … OwnState`), the premise `EntersValidCallee` asks at the recursive call;
+* `NestedAt.auth_signed`: at a signed boundary, an unwinder's authentication of `x30` gives the
+  continuation, given `PacReady`'s valid ranges and signable continuation;
 * `signedIdx_nil` and `ownState_unsigned`: without `pacRet` no row of an emitted function is
-  signed, and `OwnState` is the unsigned boundary.
+  signed, and `OwnState` is the unsigned boundary; `OwnState.iff_of_unsigned`: at any address
+  whose row is unsigned it is too;
+* `proItems_ops`, `proItems_pcs` and `proItemsOk_sound`: the prologue's run with each probe
+  loop's iterations as one item, which `boundaryRows` walks, is the prologue's run.
 
 The rows are read from the function's code (`fnFrag`, at the default probe label), and the
 states' addresses from the linked unit: distinct instructions of the function have distinct
 addresses (`idx_addr_inj`), the probe loop's label aside (`fnFrag_kinds`).
 
 `boundaryRows` is part of `Frame.function`'s checked emission, not a theorem for every emitted
-function: it is false for a frame with no stack (`N = 0`, the `.empty` shape, a leaf, which makes
-no call to recurse through, and which the emission lets through unchecked), and a theorem would
-need what the library does not have: the rows of the generated CFI at the prologue's and the
-epilogues' instructions (`rowAt` of `enterFrag`, `leaveFrag` and `epilogueFrag`) for every shape,
-probe loop, realignment and protector, matched against `proGhost` and `epiGhost`. The check is
-linear in the function's length (`boundaryRows`), and its row queries are `cieRowAt`'s
-(`cieRowIn_eq`). Only the signing bit's absence without `pacRet` is proved (`signedIdx_nil`).
+function: it is false for a frame with no stack (`N = 0`, the `.empty` shape, a leaf, which makes no
+call to recurse through, and which the emission lets through unchecked), and a theorem would need
+what the library does not have: the rows of the generated CFI at the prologue's and the epilogues'
+instructions (`rowAt` of `enterFrag`, `leaveFrag` and `epilogueFrag`) for every shape, probe loop,
+realignment and protector, matched against `proGhost` and `epiGhost`. The check is linear in the
+function's code (`boundaryRows`), not in the pages its prologue probes, and its row queries are
+`cieRowAt`'s (`cieRowIn_eq`). Only the signing bit's absence without `pacRet` is proved
+(`signedIdx_nil`).
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -252,6 +262,165 @@ theorem cieRowIn_eq (c : CheckedFrameConfig) (parts : List FnPart) (i : Nat) (b 
   | none => simp
   | some d => cases d <;> simp
 
+/-! ## The prologue's run, compressed -/
+
+theorem lineItems_ops : ∀ (off : Nat) (ops : List ProOp),
+    (lineItems off ops).flatMap ProItem.ops = ops
+  | _, [] => rfl
+  | off, o :: ops => by
+    simp only [lineItems, List.flatMap_cons, ProItem.ops, lineItems_ops (off + 1) ops,
+      List.singleton_append]
+
+theorem lineItems_pcs : ∀ (off : Nat) (ops : List ProOp),
+    (lineItems off ops).flatMap ProItem.pcs = List.range' off ops.length
+  | _, [] => rfl
+  | off, o :: ops => by
+    simp only [lineItems, List.flatMap_cons, ProItem.pcs, lineItems_pcs (off + 1) ops,
+      List.singleton_append, List.length_cons]
+    rfl
+
+theorem stepItems_ops (d off : Nat) (s : Step) :
+    (stepItems d off s).flatMap ProItem.ops = ProOp.ofStep d s := by
+  cases s <;> simp only [stepItems, lineItems_ops, List.flatMap_append, List.flatMap_cons,
+    List.flatMap_nil, ProItem.ops, List.append_nil, ProOp.ofStep]
+
+theorem stepItems_pcs (d off : Nat) {s : Step} (h : s.IsPro) :
+    (stepItems d off s).flatMap ProItem.pcs = s.pcs.map (off + ·) := by
+  have key : ∀ {s : Step}, s.isLoop = false →
+      stepItems d off s = lineItems off (ProOp.ofStep d s) := by
+    intro s h; cases s <;> first | rfl | simp [Step.isLoop] at h
+  cases hl : s.isLoop
+  · rw [key hl, lineItems_pcs, ProOp.ofStep_length d h, Step.pcs_of_noLoop hl, List.length_range,
+      List.range'_eq_map_range]
+  · cases s <;> simp only [Step.isLoop, Bool.false_eq_true] at hl
+    rename_i q
+    simp only [stepItems, List.flatMap_append, lineItems_pcs, List.flatMap_cons,
+      List.flatMap_nil, ProItem.pcs, List.append_nil, Step.pcs, List.map_append, List.map_map,
+      List.length_map, movScratch_length .X16, List.range'_eq_map_range]
+    simp [Function.comp_def, Nat.add_assoc]
+
+theorem stepsItems_ops : ∀ (d off : Nat) (l : List Step),
+    (stepsItems d off l).flatMap ProItem.ops = stepsOps d l
+  | _, _, [] => rfl
+  | d, off, s :: l => by
+    simp only [stepsItems, stepsOps, List.flatMap_append, stepItems_ops, stepsItems_ops _ _ l]
+
+theorem stepsItems_pcs : ∀ (d off : Nat) (l : List Step), (∀ s ∈ l, s.IsPro) →
+    (stepsItems d off l).flatMap ProItem.pcs = (segPcs (l.map Step.seg)).map (off + ·)
+  | _, _, [], _ => rfl
+  | d, off, s :: l, h => by
+    simp only [stepsItems, List.flatMap_append, stepItems_pcs d off (h s (by simp)),
+      stepsItems_pcs _ _ l (fun x hx => h x (by simp [hx])), List.map_cons, segPcs, Step.seg,
+      List.map_append, List.map_map]
+    simp [Function.comp_def, Nat.add_assoc]
+
+/-- **The compressed run's ops are the prologue's.** -/
+theorem proItems_ops (g : Geometry) : g.proItems.flatMap ProItem.ops = g.proOps := by
+  cases hp : g.prologue <;> simp only [Geometry.proItems, Geometry.proOps, hp,
+    List.flatMap_append, lineItems_ops, stepItems_ops, stepsItems_ops]
+
+/-- **The compressed run's executed indices are the prologue's.** -/
+theorem proItems_pcs (cfg : FrameConfig) :
+    (geometry cfg).proItems.flatMap ProItem.pcs = (geometry cfg).proPcs := by
+  have hpro := cfg.prologue_isPro
+  have hsv : (storeOps ProOp.saves (geometry cfg).saveSlots).length =
+      (geometry cfg).saveProg.prog.length := by
+    rw [storeOps_length, Geometry.saveProg, storesProg_length, List.length_map]
+  have hgp : (storeOps ProOp.gps (geometry cfg).gpRegs).length =
+      (geometry cfg).gpSaveProg.prog.length := by
+    rw [storeOps_length, Geometry.gpSaveProg, storesProg_length]
+  rw [Geometry.proItems, Geometry.proPcs, Geometry.enterSegs]
+  simp only [geometry_prologue] at hpro ⊢
+  cases hp : cfg.prologue with
+  | nil =>
+    simp only [List.flatMap_append, lineItems_pcs, hsv, hgp, segPcs, List.map_nil,
+      List.append_nil, List.range'_eq_map_range]
+    simp
+  | cons s rest =>
+    rw [hp] at hpro
+    simp only [List.flatMap_append, lineItems_pcs, hsv, hgp, segPcs, Step.seg,
+      stepItems_pcs _ _ (hpro s (by simp)),
+      stepsItems_pcs _ _ rest (fun x hx => hpro x (List.mem_cons_of_mem _ hx)),
+      List.range'_eq_map_range, List.map_append, List.map_map]
+    simp [Function.comp_def, Nat.add_assoc]
+
+/-- **A probe loop's iterations, folded**, are `afterLoop`. -/
+theorem afterLoop_eq : ∀ (q : Nat) (g : ProGhost),
+    (iterOps q).foldl (fun a o => o.apply a) g = g.afterLoop q
+  | 0, g => by simp [iterOps, ProGhost.afterLoop]
+  | r + 1, g => by
+    simp only [iterOps, List.cons_append, List.nil_append, List.foldl_cons]
+    rw [afterLoop_eq r]
+    simp only [ProOp.apply]
+    by_cases hr : r = 0
+    · subst hr
+      simp [ProGhost.afterLoop]
+    · simp only [ProGhost.afterLoop, hr, ↓reduceIte, Nat.add_one_ne_zero, SpAt.down_down]
+      congr 2
+      omega
+
+/-- **`sp` within a probe loop's iterations**: after `j` of its ops, `⌈j / 4⌉` pages down. -/
+theorem iterOps_take_sp : ∀ (q j : Nat) (g : ProGhost), j ≤ 4 * q →
+    (((iterOps q).take j).foldl (fun a o => o.apply a) g).sp = g.sp.down (4096 * ((j + 3) / 4))
+  | 0, j, g, h => by
+    obtain rfl : j = 0 := by omega
+    simp [SpAt.down_zero]
+  | r + 1, j, g, h => by
+    rcases j with _ | _ | _ | _ | j
+    · simp [SpAt.down_zero]
+    · simp [iterOps, ProOp.apply]
+    · simp [iterOps, ProOp.apply]
+    · simp [iterOps, ProOp.apply]
+    · simp only [iterOps, List.cons_append, List.nil_append, List.take_succ_cons,
+        List.foldl_cons]
+      rw [iterOps_take_sp r j _ (by omega)]
+      simp only [ProOp.apply, SpAt.down_down]
+      congr 1
+      omega
+
+/-- `strictlyBelow` is an interval: between two pages' `sp`, every page's. -/
+theorem SpAt.strictlyBelow_mid {sp : SpAt} {m q k : Nat} (h0 : sp.strictlyBelow m = true)
+    (h1 : (sp.down (4096 * q)).strictlyBelow m = true) (hk : k ≤ q) :
+    (sp.down (4096 * k)).strictlyBelow m = true := by
+  cases sp <;> simp_all [SpAt.down, SpAt.strictlyBelow]
+  omega
+
+/-- **What `proItemsOk` says**, for an `ok` that holds wherever `sp` is strictly below the
+entry's: `ok` at every executed instruction of the run, with the ghost before it and its index. -/
+theorem proItemsOk_sound {ok : ProGhost → Nat → Bool} {m : Nat} :
+    ∀ {items : List ProItem} {g : ProGhost}, proItemsOk ok m g items = true →
+      (∀ g pc, g.sp.strictlyBelow m = true → ok g pc = true) →
+      ∀ n < (items.flatMap ProItem.ops).length,
+        ok (((items.flatMap ProItem.ops).take n).foldl (fun a o => o.apply a) g)
+          ((items.flatMap ProItem.pcs)[n]?.getD 0) = true
+  | [], _, _, _, n, hn => by simp at hn
+  | .one o pc :: rest, g, h, hok, n, hn => by
+    simp only [proItemsOk, Bool.and_eq_true] at h
+    cases n with
+    | zero => simpa [ProItem.pcs] using h.1
+    | succ k =>
+      have := proItemsOk_sound h.2 hok k (by
+        simp only [List.flatMap_cons, ProItem.ops, List.length_append, List.length_singleton]
+          at hn
+        omega)
+      simpa [ProItem.ops, ProItem.pcs] using this
+  | .loop q b :: rest, g, h, hok, n, hn => by
+    simp only [proItemsOk, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+    obtain ⟨hl, hr⟩ := h
+    have hlen : (iterOps q).length = 4 * q := iterOps_length q
+    have hplen : ((iterPcs q).map (b + ·)).length = 4 * q := by
+      rw [List.length_map, iterPcs_length]
+    simp only [List.flatMap_cons, ProItem.ops, ProItem.pcs, List.length_append, hlen] at hn ⊢
+    by_cases hnq : n < 4 * q
+    · apply hok
+      rw [List.take_append_of_le_length (by omega), iterOps_take_sp q n g (by omega)]
+      rcases hl with hq | ⟨h0, h1⟩
+      · omega
+      · exact SpAt.strictlyBelow_mid h0 h1 (by omega)
+    · rw [List.take_append, List.take_of_length_le (by omega), List.foldl_append, afterLoop_eq,
+        List.getElem?_append_right (by omega), hlen, hplen]
+      exact proItemsOk_sound hr hok (n - 4 * q) (by omega)
+
 /-- **What `boundaryRows` says, unpacked**: its row queries are `cieRowAt`'s (`cieRowIn_eq`), its
 ghosts and executed indices read from the scans are `proGhost`'s and `proPc`'s, and its exits are
 `exits`' (`exitsW_eq`). -/
@@ -273,30 +442,33 @@ theorem boundaryRows_spec {c : CheckedFrameConfig} {parts : List FnPart}
           cieRowAt c parts (headLen c + j + L + 1) false = true) := by
   have hlen := proOps_length c.cfg
   simp only [boundaryRows, Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, beq_iff_eq,
-    List.all_eq_true, List.mem_range, bne_iff_ne, ne_eq, List.size_toArray] at h
+    List.all_eq_true, List.mem_range, bne_iff_ne, ne_eq] at h
   obtain ⟨⟨⟨⟨hN, hS⟩, hpro⟩, hepiK⟩, hepi⟩ := h
   have hex : exitsW (epilogue c false).prog.length 0 parts = exits c parts := exitsW_eq c 0 parts
   simp only [cieRowIn_eq c parts, hex] at hS hpro hepi
-  have hgs : ∀ n < enterSteps c,
-      ((geometry c.cfg).proGhosts.toArray[n]?.getD {}) = (geometry c.cfg).proGhost n := by
-    intro n hn
-    have hk : n ≤ (geometry c.cfg).proOps.length := by rw [hlen]; exact Nat.le_of_lt hn
-    rw [List.getElem?_toArray, Geometry.proGhosts_getElem?]
-    simp only [hk, ↓reduceIte, Option.getD_some]
-  have hpcs : ∀ n < enterSteps c,
-      ((geometry c.cfg).proPcs.toArray[n]?.getD 0) = proPc c n := by
+  have hit := proItemsOk_sound hpro (fun g pc hb => by
+    have hne : g.sp ≠ .depth 0 := by intro h0; rw [h0] at hb; simp [SpAt.strictlyBelow] at hb
+    simp only [hne, ↓reduceIte, hb])
+  rw [proItems_ops, proItems_pcs] at hit
+  have hpro' : ∀ n < enterSteps c,
+      (if ((geometry c.cfg).proGhost n).sp = .depth 0 then
+        ((geometry c.cfg).proGhost n).fp.isNone &&
+          cieRowAt c parts ((sign c).prog.length + proPc c n) c.cfg.pacRet.isSome
+      else ((geometry c.cfg).proGhost n).sp.strictlyBelow
+        ((geometry c.cfg).N + c.cfg.realignMax)) = true := by
     intro n hn
     have hn' : n < (geometry c.cfg).proPcs.length := hn
-    simp only [proPc, Geometry.proPc, List.getElem?_toArray, List.getD_eq_getElem?_getD,
-      List.getElem?_eq_getElem hn', Option.getD_some]
+    have := hit n (by rw [hlen]; exact hn)
+    simp only [List.getElem?_eq_getElem hn', Option.getD_some] at this
+    simp only [proPc, Geometry.proPc, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hn',
+      Option.getD_some]
+    exact this
   refine ⟨hN, fun hpos => hS.resolve_left (by omega), fun n hn h0 => ?_, fun n hn h0 => ?_,
     fun j hj => ?_⟩
-  · have := hpro n hn
-    rw [hgs n hn, hpcs n hn] at this
+  · have := hpro' n hn
     simp only [h0, ↓reduceIte, Bool.and_eq_true, Option.isNone_iff_eq_none] at this
     exact this
-  · have := hpro n hn
-    rw [hgs n hn] at this
+  · have := hpro' n hn
     simpa only [h0, ↓reduceIte] using this
   · obtain ⟨hr, ha⟩ := hepi j hj
     exact ⟨hepiK, hr, fun hadj => ha.resolve_left fun h => h hadj⟩
@@ -321,14 +493,35 @@ theorem toInt64_of_bits {x : UInt64} {ra : Int64} (h : x.toBitVec = ra.toBitVec)
     x.toInt64 = ra :=
   Int64.toBitVec_inj.mp (by simpa using h)
 
+/-- **A signed boundary's return address is recovered** by the unwinder's authentication: at a
+state `NestedAt true s ret st` with FEAT_PAuth (`st`'s PAuth state `pa`), valid translation
+parameters and a signable `ret` (`Pac.ValidRanges`, `Pac.Signable`, as `PacReady` has them),
+authenticating `x30` with key A and the CFA, `st`'s `sp`, as libgcc does under
+`RA_SIGN_STATE`, gives `ret` (`Pac.auth_lr`). `FnStates.boundary` proves `NestedAt`, not this:
+it needs these premises besides. -/
+theorem NestedAt.auth_signed [PACFunction] {s : MachineData} {ret : Int64} {st : MachineState}
+    {pa : PAuth} (h : NestedAt true s ret st) (hp : st.data.pauth = some pa)
+    (hv : Pac.ValidRanges (some pa)) (hs : Pac.Signable (some pa) ret) :
+    pa.auth .A false st.data.regs.X30.toBitVec st.data.regs.SP.toBitVec = some ret.toBitVec := by
+  have h1 := h.1
+  simp only [NestedLr, ↓reduceIte, hp] at h1
+  have hx : st.data.regs.X30.toBitVec =
+      (Pac.lr (some pa) .A ret st.data.regs.SP.toBitVec).toBitVec := by
+    rw [← h1]; simp
+  rw [hx]
+  exact Pac.auth_lr hv hs .A false _
+
 /-- **The activation's boundary at its entry `sp`** (step 21.8b's signed entry boundary): for a
 function `Frame.function` emits with a stack (`0 < N`; its rows are then those `boundaryRows`
 checks, `function_boundaryRows`), linked as `fl` at `before`, entered in `t` with room and
 `AAPCS64.Call`, and whose body's own invariant `Jb` keeps `sp` off the entry's `E`, its trace
 decomposition with its frame states (`FnStates`) gives: every state of every raw prefix
 from the entry at `sp = E` is the return (`Returned ra E`) or at a CIE-row address (`cieCode`)
-and unwinds there, under the address's signing state (`signedCode`), to the call site with the
-continuation `ra` and `x19`–`x29` as at `t` (`NestedAt`). These states are the entry
+with, under the address's signing state (`signedCode`), the registers `NestedAt` asks: `x30`
+the continuation `ra` (`NestedLr`: signed with key A and `E` under a signed row) and `x19`–`x29`
+as at `t`. This classifies the states and proves the register equality; that an unwinder
+recovers `ra` there under a signed row needs `PacReady`'s `Pac.ValidRanges` and `Pac.Signable`
+besides (`NestedAt.auth_signed`). These states are the entry
 (unsigned), the state after `paciasp` (signed, `x30 = Pac.lr pauth .A ra E`), the epilogue's
 end with `sp` restored (signed before `autiasp` and at `retaa`, `x30` the link-register value
 `lr`; unsigned without `pacRet`), and with `autiasp; ret` the `ret` (unsigned, `x30 = ra`). -/
@@ -1042,6 +1235,19 @@ theorem nestedAt_false [PACFunction] {s : MachineData} {ret : Int64} {st : Machi
     NestedAt false s ret st ↔
       st.data.regs.X30.toInt64 = ret ∧ AAPCS64.SavedRegs s st.data := by
   simp [NestedAt, NestedLr]
+
+/-- **At an address whose row is unsigned, `OwnState` is the unsigned one**, the form before
+signed rows (step 21.8a's): exempted exactly when at a CIE-row address with `x30` the
+continuation and `x19`–`x29` the call site's. So a trace conclusion's `StaysOut … OwnState`
+says there what it said before; only at signed CIE rows does it exempt more (a state whose `x30`
+is the signed continuation, `NestedLr`). -/
+theorem OwnState.iff_of_unsigned [PACFunction] {InFn InCie : Int64 → Prop}
+    {Signed : Int64 → Bool} {s : MachineData} {ret : Int64} {st : MachineState}
+    (h : Signed st.pc = false) :
+    OwnState InFn InCie Signed s ret st ↔
+      InFn st.pc ∧ ¬(InCie st.pc ∧ st.data.regs.X30.toInt64 = ret ∧
+        AAPCS64.SavedRegs s st.data) := by
+  rw [OwnState, h, nestedAt_false]
 
 /-- **Without signed rows, the function's own states are the unsigned ones**: `OwnState` under
 `signedCode` exempts a CIE-row state exactly when `x30` is the continuation and `x19`–`x29` the

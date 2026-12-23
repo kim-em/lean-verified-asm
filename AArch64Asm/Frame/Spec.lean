@@ -780,9 +780,11 @@ def UnwindOk (cfg : FrameConfig) (ra : Int64) (t s : MachineData) : Prop :=
     (g.record = false → s.regs.X30.toBitVec = ra.toBitVec ∧ s.regs.X29 = t.regs.X29) ∧
     (∀ f, g.fpToCfa = some f → s.regs.X29.toBitVec = below t.regs.SP.toBitVec f)
 
-/-- **The return address a CIE row recovers as `ret`**: in `x30`, `ret` itself when the row's
+/-- **The `x30` of a nested activation's boundary under a CIE row**: `ret` itself when the row's
 return address is unsigned, and `ret` signed with key A and the CFA `C` (`Pac.lr`) when it is
-signed (`signed`, the row's `RA_SIGN_STATE`), in the PAuth state `pauth`. -/
+signed (`signed`, the row's `RA_SIGN_STATE`), in the PAuth state `pauth`. An unwinder takes the
+unsigned value as is, and authenticates the signed one, which gives `ret` with valid
+translation parameters and a signable `ret` (`NestedAt.auth_signed`). -/
 def NestedLr [PACFunction] (signed : Bool) (pauth : Option PAuth) (ret : Int64) (C : BitVec 64) :
     Int64 :=
   if signed then Pac.lr pauth .A ret C else ret
@@ -790,20 +792,23 @@ def NestedLr [PACFunction] (signed : Bool) (pauth : Option PAuth) (ret : Int64) 
 /-- **The state is a nested activation's boundary for the call from `s`**, under a CIE row whose
 return address is signed when `signed` (the row at a function's entry, unsigned; after its
 `paciasp`, signed; at its epilogues' return instructions once `sp` is restored, signed before
-`autiasp` and at `retaa`, unsigned after `autiasp`). A CIE row's CFA is `sp + 0`, and it
-recovers every register but the return address from itself. The return address is in `x30`:
-unwinding the unsigned row gives `x30`; unwinding the signed one, an unwinder (libgcc's
-`RA_SIGN_STATE`, AADWARF64) authenticates `x30` with key A and the CFA as modifier. So unwinding
-`st` there gives the call site's frame, with the continuation `ret` and `x19`–`x29` as at `s`,
-exactly when `x30` is `ret`, or with the row signed the value whose authentication is `ret`, and
-`x19`–`x29` are `s`'s. That value is `ret` signed with key A and the CFA, `st`'s `sp` (the call
-site's `sp` `B` where `StaysOut` asks), in `st`'s PAuth state (`NestedLr`): for a signable `ret`
-under valid translation parameters its authentication is `ret` (`Pac.auth_lr`), and it is
-what a recursive activation's `paciasp` leaves, signing `ret` with its entry `sp`, the call
-site's. Without FEAT_PAuth it is `ret` itself, so for an unsigned frame, and for any frame on a
-processor without PAuth, the boundary is the unsigned one. A recursive activation entered from
-that call is such a state at its entry, after its `paciasp`, and at its epilogue's return
-instructions once the epilogue has reloaded `x30`, `x29` and the saved registers. -/
+`autiasp` and at `retaa`, unsigned after `autiasp`): a register equality. `x30` is `ret` under
+an unsigned row, and under a signed one `ret` signed with key A and the CFA, `st`'s `sp` (the
+call site's `sp` `B` where `StaysOut` asks), in `st`'s PAuth state (`NestedLr`); and
+`x19`–`x29` are `s`'s. That is what a recursive activation's `paciasp` leaves, signing `ret`
+with its entry `sp`, the call site's. Without FEAT_PAuth `NestedLr` is `ret` itself, so for an
+unsigned frame, and for any frame on a processor without PAuth, the boundary is the unsigned one.
+
+**Recovery is a further step.** A CIE row's CFA is `sp + 0`, and it recovers every register but
+the return address from itself; the return address is in `x30`, which an unwinder takes as is
+under the unsigned row and, under the signed one (libgcc's `RA_SIGN_STATE`, AADWARF64),
+authenticates with key A and the CFA. Under the unsigned row `NestedAt` gives `ret`. Under the
+signed one the authentication gives `ret` only with FEAT_PAuth's valid translation parameters
+and a signable `ret` (`Pac.ValidRanges`, `Pac.Signable`, as `PacReady` has them:
+`NestedAt.auth_signed`, from `Pac.auth_lr`), premises `NestedAt` does not have. A recursive
+activation entered from that call is such a state at its entry, after its `paciasp`, and at its
+epilogue's return instructions once the epilogue has reloaded `x30`, `x29` and the saved
+registers. -/
 def NestedAt [PACFunction] (signed : Bool) (s : MachineData) (ret : Int64) (st : MachineState) :
     Prop :=
   st.data.regs.X30.toInt64 = NestedLr signed st.data.pauth ret st.data.regs.SP.toBitVec ∧
@@ -818,8 +823,9 @@ instance [PACFunction] (signed : Bool) (s : MachineData) (ret : Int64) (st : Mac
 nested activation's boundary (`NestedAt`), under the address's signing state (`Signed`:
 `signedCode`). A callee of that call must be in none of them at the caller's `sp` before it
 returns (`StaysOut`): at a body-row address, or any other row's but a CIE row's, it must not be
-there at all, and at a CIE-row address only as an unwinder applying that row would recover the
-call site. -/
+there at all, and at a CIE-row address only with the registers `NestedAt` asks, from which an
+unwinder applying that row recovers the call site (under a signed row, with
+`NestedAt.auth_signed`'s premises). -/
 def OwnState [PACFunction] (InFn InCie : Int64 → Prop) (Signed : Int64 → Bool) (s : MachineData)
     (ret : Int64) (st : MachineState) : Prop :=
   InFn st.pc ∧ ¬(InCie st.pc ∧ NestedAt (Signed st.pc) s ret st)

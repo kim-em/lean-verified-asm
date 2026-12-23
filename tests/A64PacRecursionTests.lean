@@ -10,13 +10,13 @@ import AArch64Asm.Frame.Proof.CallExample
 /-!
 # The signed recursive acceptance proof (milestone 21, step 21.8b)
 
-A recursive framed function with return-address signing, `pr_fn`, proved at every depth `n`
-over raw runs, under every PAuth state: with the keys off (`pauth = none`, `paciasp` and
-`autiasp` do nothing) and with them on (`pauth = some pa`, the record holds the signed return
-address). Its frame has a record and a frame pointer (`N = 16`) and `pacRet = some .adjacent`
-(`paciasp` first, `autiasp; ret` last). Its body is one part, `Frame.function`'s
-(`prParts_function`): `cbz x0, .Lpr_base; sub x0, x0, #1; bl pr_fn; .Lpr_base:`, so the call's
-continuation is the epilogue's entry.
+A recursive framed function with return-address signing, `pr_fn`, proved at every depth `n` over raw
+runs, under every PAuth state: with FEAT_PAuth absent (`pauth = none`, `paciasp` and `autiasp` do
+nothing) and present (`pauth = some pa`, the record holds the link-register value: the return
+address signed with key A, or itself when key A is disabled). Its frame has a record and a frame
+pointer (`N = 16`) and `pacRet = some .adjacent` (`paciasp` first, `autiasp; ret` last). Its body is
+one part, `Frame.function`'s (`prParts_function`): `cbz x0, .Lpr_base; sub x0, x0, #1; bl pr_fn;
+.Lpr_base:`, so the call's continuation is the epilogue's entry.
 
 The unit is linked at a fixed AArch64 layout (`0x4000`, the `bl` resolved to the entry), so
 every address is a literal:
@@ -832,8 +832,8 @@ theorem pr_correct [PACFunction] (M : LinkModel)
   | 0 => pr_of_body M 0 (pr_body0 M)
   | n + 1 => pr_of_body M (n + 1) (pr_bodyStep M hval (pr_correct M hval n))
 
-/-- **With the keys off** (`pauth = none`: `paciasp` and `autiasp` do nothing, `x30` is never
-signed), `PacReady` and the continuation's signability hold, so the contract asks only the
+/-- **With FEAT_PAuth absent** (`pauth = none`: `paciasp` and `autiasp` do nothing, `x30` is
+never signed), `PacReady` and the continuation's signability hold, so the contract asks only the
 unsigned premises. -/
 theorem pr_correct_none [PACFunction] (M : LinkModel)
     (hval : M.addrValue prNull prName = some (addr 0)) (n e : Nat) (he : 16 * n ≤ e)
@@ -854,9 +854,10 @@ theorem pr_correct_none [PACFunction] (M : LinkModel)
   rw [hlr] at h
   exact h.weaken (fun _ h => h) fun _ _ h => ⟨h.1, h.2.1, h.2.2.1, (h.2.2.2.2 rfl).trans hpa⟩
 
-/-- **With the keys on** (`pauth = some pa`: the record holds `ra` signed with key A and the
-entry's `sp`, `autiasp` authenticates it), given valid address ranges and a signable `ra` and
-continuation: the contract, with the keys kept at the return. -/
+/-- **With FEAT_PAuth present** (`pauth = some pa`: the record holds `ra` signed with key A and the
+entry's `sp`, or `ra` itself when key A is disabled, and `autiasp` authenticates it), given valid
+address ranges and a signable `ra` and continuation: the contract, with the keys kept at the return.
+-/
 theorem pr_correct_some [PACFunction] (M : LinkModel)
     (hval : M.addrValue prNull prName = some (addr 0)) (n e : Nat) (he : 16 * n ≤ e)
     (F : Mem 64 → Prop) (ra : Int64) (t : MachineData) (pa : PAuth) (hpa : t.pauth = some pa)

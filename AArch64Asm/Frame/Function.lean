@@ -861,6 +861,78 @@ def cieRowIn (p : Array Directive) (rows : Array UnwindRow) (br : UnwindRow) (i 
   (match p[i]? with | some (.instr _) => true | _ => false) && (r.isCie && r != br) &&
     (r.raSigned == b)
 
+/-! ### The prologue's run, its probe loop compressed
+
+The prologue's run executes the probe loop's four instructions once per page, so its ops
+(`Geometry.proOps`) and executed indices (`Geometry.proPcs`) are as long as the pages it probes,
+up to `2 ^ 19` iterations for a frame near 2 GiB. `Geometry.proItems` is the same run with each
+loop's iterations as one item (`ProItem.loop`): as long as the prologue's code. -/
+
+/-- **One item of the prologue's run**: an executed instruction, its op and its index in
+`enterProg`; or a probe loop's `q` iterations, from the index `base` of the instruction after its
+head (`iterOps q`, at `iterPcs q` from `base`). -/
+inductive ProItem where
+  | one (o : ProOp) (pc : Nat)
+  | loop (q base : Nat)
+  deriving Repr, Inhabited
+
+/-- An item's ops. -/
+def ProItem.ops : ProItem → List ProOp
+  | .one o _ => [o]
+  | .loop q _ => iterOps q
+
+/-- An item's executed indices. -/
+def ProItem.pcs : ProItem → List Nat
+  | .one _ pc => [pc]
+  | .loop q b => (iterPcs q).map (b + ·)
+
+/-- Straight-line ops, at consecutive indices from `off`. -/
+def lineItems : Nat → List ProOp → List ProItem
+  | _, [] => []
+  | off, o :: ops => .one o off :: lineItems (off + 1) ops
+
+/-- A prologue step's items, from `sp = E − d`, its code at index `off`: its ops, but for the
+probe loop, its `movz`/`movk x16`s and then its iterations as one item. -/
+def stepItems (d off : Nat) : Step → List ProItem
+  | .probeLoop q => lineItems off ((movScratch q).map .scratch) ++
+      [.loop q (off + (movInto .X16 q).length + 1)]
+  | s => lineItems off (ProOp.ofStep d s)
+
+/-- Consecutive steps' items, as `stepsOps` (each step's at the depth the steps before it
+leave), their code from index `off`. -/
+def stepsItems : Nat → Nat → List Step → List ProItem
+  | _, _, [] => []
+  | d, off, s :: rest => stepItems d off s ++
+      stepsItems (d + s.amount) (off + (stepProg defaultProbeLabel s).length) rest
+
+/-- **The prologue's run, compressed**, in `proOps`' order: its ops are `proOps` and its
+executed indices `proPcs` (`proItems_ops`, `proItems_pcs`). -/
+def Geometry.proItems (g : Geometry) : List ProItem :=
+  let sv := g.saveProg.prog.length
+  let gp := g.gpSaveProg.prog.length
+  match g.prologue with
+  | [] => lineItems 0 (storeOps .saves g.saveSlots) ++ lineItems sv (storeOps .gps g.gpRegs)
+  | s :: rest =>
+    let l := (stepProg defaultProbeLabel s).length
+    stepItems g.storeDepth 0 s ++ (lineItems l (storeOps .saves g.saveSlots) ++
+      (lineItems (l + sv) (storeOps .gps g.gpRegs) ++ stepsItems g.storeDepth (l + sv + gp) rest))
+
+/-- The ghost after a probe loop's `q` iterations (`iterOps q`, `afterLoop_eq`): `sp` down `q`
+pages, `x16` at `0`. -/
+def ProGhost.afterLoop (q : Nat) (g : ProGhost) : ProGhost :=
+  if q = 0 then g else { g with sp := g.sp.down (4096 * q), x16 := some (.const 0) }
+
+/-- **The items' check**, from the ghost `g`: `ok` at each executed instruction, with its ghost
+before it and its index; a probe loop's `q > 0` iterations have `sp` strictly below the entry's,
+by at most `m`, at their first and last page, so at each (`SpAt.strictlyBelow` is an interval,
+and the iterations move `sp` down a page at a time). -/
+def proItemsOk (ok : ProGhost → Nat → Bool) (m : Nat) : ProGhost → List ProItem → Bool
+  | _, [] => true
+  | g, .one o pc :: rest => ok g pc && proItemsOk ok m (o.apply g) rest
+  | g, .loop q _ :: rest =>
+    (q == 0 || (g.sp.strictlyBelow m && (g.sp.down (4096 * q)).strictlyBelow m)) &&
+      proItemsOk ok m (g.afterLoop q) rest
+
 /-- **The rows where an activation is at its entry `sp`** (milestone 21, step 21.8b), checked
 over the function's code and its frame code's ghosts, at the indices of `fnProg c name parts`:
 the frame has a positive size; with `pacRet`, the entry, before the signing, is at an unsigned
@@ -872,9 +944,11 @@ its end has `sp` so below, its end (the first return instruction: `autiasp`, `re
 is at a CIE row whose signing state is `pacRet`'s, and with `autiasp; ret` the `ret` is at an
 unsigned CIE row. `Frame.function` checks it for every frame with a stack (`N > 0`), in one
 pass: the function's code and rows built once (`fnFrag`, `fragRows`) and each row query two
-array lookups (`cieRowIn`, which is `cieRowAt`: `cieRowIn_eq`), the prologue's ghosts and
-executed indices built once (`proGhosts`, `proPcs`), the epilogue's ghosts read once for all the
-exits, and the exits with the early epilogue built once (`exitsW`). `boundaryRows_spec` unpacks
+array lookups (`cieRowIn`, which is `cieRowAt`: `cieRowIn_eq`), the prologue's run walked once
+with its probe loop's iterations as one item each (`proItems`, `proItemsOk`: the loop's pages
+checked at their ends), the epilogue's ghosts read once for all the exits, and the exits with
+the early epilogue built once (`exitsW`): linear in the function's code, not in the pages its
+prologue probes. `boundaryRows_spec` unpacks
 it, and `FnStates.boundary` reads from it that every state of the activation at the entry's `sp`
 is the return or a nested activation's boundary (`NestedAt`). -/
 def boundaryRows (c : CheckedFrameConfig) (parts : List FnPart) : Bool :=
@@ -887,14 +961,10 @@ def boundaryRows (c : CheckedFrameConfig) (parts : List FnPart) : Bool :=
   let p := f.prog.toArray
   let rows := fragRows f
   let br := bodyRow c
-  let gs := G.proGhosts.toArray
-  let pcs := G.proPcs.toArray
   let n0 := headLen c
   0 < G.N && (S == 0 || cieRowIn p rows br 0 false) &&
-    (List.range pcs.size).all (fun n =>
-      let g := gs[n]?.getD {}
-      if g.sp = .depth 0 then g.fp.isNone && cieRowIn p rows br (S + pcs[n]?.getD 0) sg
-      else g.sp.strictlyBelow m) &&
+    proItemsOk (fun g pc => if g.sp = .depth 0 then g.fp.isNone && cieRowIn p rows br (S + pc) sg
+      else g.sp.strictlyBelow m) m {} G.proItems &&
     (List.range L).all (fun k => (G.epiGhost k).sp.strictlyBelow m) &&
     (exitsW (epilogue c false).prog.length 0 parts).all fun j =>
       cieRowIn p rows br (n0 + j + L) sg &&
