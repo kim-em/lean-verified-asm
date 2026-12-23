@@ -22,12 +22,16 @@
 # same way, must fail that claim, every case of it, with exactly the summary `expect` gives:
 #   noprobe    (claim 4) no probes: every guard case reaches the sentinel without a fault, with
 #              the system's pages and with 64 KiB ones (noprobe-64k);
-#   norelease  (claim 1) no write of sp by the loops' releases: sp at the callback moves, and sp
-#              at the loop's exit is not its entry's, in every loop run;
-#   lastrelease  (claim 1) the last iteration's release skipped: sp at the callback stays, and
-#              only the exit check fails, in every loop run;
-#   staticcfa  (claim 3) dyn_unwind with a static frame's CFI (the CFA on sp): every unwinding
-#              case fails a named unwind assertion, and none faults.
+#   norelease  (claim 1) no write of sp by the loops' releases: sp at the callback moves in every
+#              run of more than one iteration, sp at the loop's exit is not its entry's in every
+#              run (N = 1 included), and no other check fails;
+#   lastrelease  (claim 1) the last iteration's release skipped: in every run (N = 1 included)
+#              the exit check fails and no other check does;
+#   staticcfa  (claim 3) dyn_unwind with a static frame's CFI (the CFA on sp): in every unwinding
+#              case the only failures are named unwind assertions at the probe with the blocks
+#              live, and none faults.
+# The probe-less control must also run exactly the positive run's guard cases (the driver's
+# "guard case:" lines), with each page geometry.
 # The controls of claim 2 (a block released before the call is overwritten) and of the
 # trampoline's checks (sp moved, x19 changed) are in the driver's mode all.
 # Prints "a64-dynstack: ok" when every run is as expected.
@@ -111,15 +115,19 @@ run() {
   return 0
 }
 
-# The summary each control must print, every one of its C cases failing the claim (C > 0).
+# The summary each control must print, every one of its C cases failing the claim (C > 0; for
+# the loops, M of them of more than one iteration).
 expect() {
-  local c=$2
+  local c=$2 m=${3:-M}
   case $1 in
     noprobe) echo "guard: $c cases, 0 faulted in the gap with the sentinel intact," \
       "$c reached the sentinel" ;;
-    norelease) echo "loops: $c runs, $c with a moving sp, $c not restored at the loop's exit" ;;
-    lastrelease) echo "loops: $c runs, 0 with a moving sp, $c not restored at the loop's exit" ;;
-    staticcfa) echo "unwind: $c cases, $c failed an unwind assertion, 0 faulted" ;;
+    norelease) echo "loops: $c runs, $m of more than one iteration, $m with a moving sp," \
+      "$c not restored at the loop's exit, 0 with another failure" ;;
+    lastrelease) echo "loops: $c runs, $m of more than one iteration, 0 with a moving sp," \
+      "$c not restored at the loop's exit, 0 with another failure" ;;
+    staticcfa) echo "unwind: $c cases, $c failed only unwind assertions with the blocks live," \
+      "0 failed another check, 0 faulted" ;;
   esac
 }
 
@@ -138,6 +146,7 @@ for seed in "${seeds[@]}"; do
         bad "seed $seed $cm${pg:+ (pages of $pg)}: exit $st: $line"
         grep '^FAIL' "$base/run.log" | head -20
       fi
+      grep '^guard case: ' "$base/run.log" > "$base/cases${pg:+-64k}.txt"
     done
     for k in noprobe noprobe-64k norelease lastrelease staticcfa; do
       kind=${k%-64k}; pg=; [ "$k" = "$kind" ] || pg=65536
@@ -154,10 +163,23 @@ for seed in "${seeds[@]}"; do
         staticcfa) run "$out" unwind "$seed" ;;
       esac
       c=$(sed -n 's/^[a-z]*: \([0-9][0-9]*\) .*/\1/p' <<< "$line")
-      if [ $st -eq 0 ] && [ "${c:-0}" -gt 0 ] && [ "$line" = "$(expect "$kind" "$c")" ]; then
+      m=$(sed -n 's/^loops: [0-9]* runs, \([0-9][0-9]*\) of .*/\1/p' <<< "$line")
+      if [ "$kind" = noprobe ]; then
+        # The probe-less control runs exactly the positive run's guard cases, in order.
+        grep '^guard case: ' "$out/run.log" > "$out/cases.txt"
+        if [ -s "$out/cases.txt" ] && cmp -s "$out/cases.txt" "$base/cases${pg:+-64k}.txt"; then
+          echo "seed $seed $cm: control $k: the positive run's" \
+            "$(wc -l < "$out/cases.txt") guard cases"
+        else
+          bad "seed $seed $cm: control $k runs other guard cases than the positive run"
+          diff "$base/cases${pg:+-64k}.txt" "$out/cases.txt" | head -5
+        fi
+      fi
+      if [ $st -eq 0 ] && [ "${c:-0}" -gt 0 ] && [ "$line" = "$(expect "$kind" "$c" "$m")" ]; then
         echo "seed $seed $cm: control $k fails its claim, every case: $line"
       else
-        bad "seed $seed $cm: control $k: exit $st: $line (want: $(expect "$kind" "${c:-C}"))"
+        bad "seed $seed $cm: control $k: exit $st: $line" \
+          "(want: $(expect "$kind" "${c:-C}" "${m:-M}"))"
         tail -n 5 "$out/run.log"
       fi
     done

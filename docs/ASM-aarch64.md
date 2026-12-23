@@ -4369,23 +4369,27 @@ dynamic-area parts and checked by `emit` for that model, are linked with the C d
   function, its caller (with `x19`–`x28` recovered through the CFI and the CFA equal to the
   function's entry `sp`) and `main`; `backtrace()` shows the function, its caller and then
   `main`. The callback fills the dynamic area with the address of read-only data that has no
-  FDE, so an unwinder that reads its return address there stops instead of faulting. Signed
-  frames wait for step 21.8a.
+  FDE, so an unwinder that reads its return address there stops instead of faulting. A second
+  call, after the release, sees `sp` back where it was before the allocations. Signed frames
+  wait for step 21.8a.
 * **The guard gap.** On an `mmap`'d region of a 64 KiB sentinel, a 64 KiB gap and a usable stack
   sized so that the block's lowest byte lands in the sentinel (the mapping is rounded to a page,
   the usable stack is not): with the gap mapped, the function returns with its block in the
   sentinel; with the gap `PROT_NONE`, the first fault is a `SIGSEGV` with `SEGV_ACCERR` in the
   gap, and the sentinel is unchanged. It runs with the system's pages and again with the
   mappings rounded to 64 KiB pages, a 64 KiB-page kernel's geometry, which QEMU user mode cannot
-  give.
+  give. Its random sizes come from a generator of their own, seeded by the seed alone, so every
+  build and mode runs the same cases, which each run logs.
 
 Each claim has a negative control that must fail it in every case, with an exact summary: the
-source with every probe deleted reaches the sentinel without a fault (in both page geometries);
-the loops' releases without their write of `sp` move `sp` at every call and at the loop's exit;
-the release skipped in the last iteration only fails the exit check alone; `dyn_unwind` with a
-static frame's CFI (the CFA on `sp`) fails a named unwind assertion in every case, without a
-fault; a block released before the call lies in the call's locals and reads the call's writes;
-and the trampoline sees a function that moves `sp` or changes `x19`.
+source with every probe deleted reaches the sentinel without a fault (in both page geometries),
+on the same cases as the positive run; the loops' releases without their write of `sp` move `sp`
+at every call of the loops of more than one iteration and fail the exit check in every run; the
+release skipped in the last iteration fails the exit check in every run, one-iteration runs
+included, and no other check; `dyn_unwind` with a static frame's CFI (the CFA on `sp`) fails
+unwind assertions with its blocks live, and no other check, in every case, without a fault; a
+block released before the call lies in the call's locals and reads the call's writes; and the
+trampoline sees a function that moves `sp` or changes `x19`.
 
 ### Tests and the frames harness
 

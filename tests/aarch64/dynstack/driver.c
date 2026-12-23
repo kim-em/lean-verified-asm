@@ -28,7 +28,8 @@
  *     generated function (within its symbol, dladdr), then its caller (dyn_call, with x19-x28
  *     recovered through the generated CFI and the generated function's CFA equal to dyn_top; or
  *     the C function unwind_caller), then main; backtrace() shows the function, its caller and
- *     then main. The callback fills dyn_unwind's whole dynamic area with the address of
+ *     then main; at the probe after the release, sp is back at its level before the
+ *     allocations. The callback fills dyn_unwind's whole dynamic area with the address of
  *     not_code (read-only data, no FDE), so an unwinder that reads its return address from
  *     there (a wrong CFA) stops at a readable address instead of faulting.
  *  4. The guard gap (dyn_big_*: one alloca of more than 96 KiB, register or constant size, also
@@ -39,7 +40,9 @@
  *     lowest byte in the sentinel (so the allocation does span the gap). Then with the gap
  *     PROT_NONE: the first fault (on a sigaltstack) is a SIGSEGV with SEGV_ACCERR at an address
  *     in the gap, and the sentinel is unchanged. The entry sp is placed at several offsets
- *     within its page.
+ *     within its page. The random sizes come from a generator seeded by SEED alone, and each
+ *     case is logged ("guard case: NAME SIZE PAD"), so run.sh can check that the probe-less
+ *     control runs exactly the positive run's cases.
  *
  * The trampoline's own controls: dyn_bad_sp (returns with sp moved) must set dyn_bad, and
  * dyn_bad_reg (changes x19) must show in out.
@@ -47,9 +50,14 @@
  * Usage: dynstack_test MODE SEED [PAGE], MODE one of
  *   all     every claim; prints "dynstack: N checks, M failures";
  *   loops   claim 1 only, with N = 1 and 4 (run.sh's controls without the releases' sp write):
- *           prints "loops: C runs, X with a moving sp, Y not restored at the loop's exit";
+ *           prints "loops: R runs, M of more than one iteration, X with a moving sp, Y not
+ *           restored at the loop's exit, Z with another failure" (a run's other failures are
+ *           those of its other checks);
  *   unwind  claim 3 only, each case in a child process (run.sh's control with a static frame's
- *           CFA): prints "unwind: C cases, A failed an unwind assertion, F faulted";
+ *           CFA): prints "unwind: C cases, A failed only unwind assertions with the blocks live,
+ *           O failed another check, F faulted" (A: a case whose only failures are unwind
+ *           assertions at the probe with the blocks live; O: any other failure; F: a fault or
+ *           any other exit);
  *   guard   claim 4 with the gap PROT_NONE only (the probe-less control):
  *           "guard: C cases, F faulted in the gap with the sentinel intact, R reached the
  *           sentinel".
@@ -189,7 +197,10 @@ static _Unwind_Reason_Code unwind_cb(struct _Unwind_Context *ctx, void *arg) {
   return st->frame > 64 ? _URC_END_OF_STACK : _URC_NO_REASON;
 }
 
-static int unwind_assert_failed; /* a claim 3 unwind assertion failed (this process) */
+/* The claim 3 unwind assertions that failed (this process), and how many of them at a probe
+   with the blocks live (the first). */
+static long unwind_assert_fails, unwind_assert_fails_live;
+static int unwind_live;
 
 /* From a callback of gen: the frames gen, after, ..., main. */
 static void check_unwind(const char *what, void *gen, void *after, int want_regs) {
@@ -213,7 +224,9 @@ static void check_unwind(const char *what, void *gen, void *after, int want_regs
   CHECK(ok2,
         "claim 3: %s: backtrace() (generated function and caller at %d of %d frames, main %d)",
         what, at, n, ok2);
-  if (!ok1 || !ok2) unwind_assert_failed = 1;
+  long nf = !ok1 + !ok2;
+  unwind_assert_fails += nf;
+  if (unwind_live) unwind_assert_fails_live += nf;
 }
 
 /* --- 1. VLAs in a loop ---------------------------------------------------------------------- */
@@ -256,7 +269,10 @@ void dyn_observe(unsigned char *block, long size, long iter) {
     check_unwind(obs.c->name, (void *)obs.c->fn, (void *)dyn_call, 1);
 }
 
-static long loop_runs, loop_moving, loop_unrestored;
+/* The loops-mode tally: runs (N = 1 and N = many), those of more than one iteration, those
+   whose callback's sp moved (N > 1), those not restored at the loop's exit, and those with
+   any other failure (the comparison of N = 1 with N = many included). */
+static long loop_runs, loop_runs_many, loop_moving, loop_unrestored, loop_other;
 
 static uintptr_t run_loop(const struct loop_case *c, long n, long size) {
   memset(&obs, 0, sizeof obs);
@@ -264,6 +280,7 @@ static uintptr_t run_loop(const struct loop_case *c, long n, long size) {
   obs.size = size;
   char what[96];
   snprintf(what, sizeof what, "claim 1: %s(n=%ld, size=%ld)", c->name, n, size);
+  long f0 = failures;
   call_checked(what, (void *)c->fn, n, size, 0);
   CHECK(obs.count == n && !obs.bad_iter, "%s: callback reached %ld times", what, obs.count);
   CHECK(!obs.bad_bytes, "%s: block contents wrong", what);
@@ -275,10 +292,12 @@ static uintptr_t run_loop(const struct loop_case *c, long n, long size) {
   CHECK(restored,
         "%s: sp at the loop's exit %#lx is not sp at its entry %#lx (begin %ld, end %ld calls)",
         what, (unsigned long)obs.end_cfa, (unsigned long)obs.begin_cfa, obs.begins, obs.ends);
-  if (n > 1) {
+  if (n >= 1) {
     loop_runs++;
-    if (obs.bad_cfa || obs.bad_block) loop_moving++;
+    loop_runs_many += n > 1;
+    if (n > 1 && (obs.bad_cfa || obs.bad_block)) loop_moving++;
     if (!restored) loop_unrestored++;
+    if (failures - f0 != !!obs.bad_cfa + !!obs.bad_block + !restored) loop_other++;
   }
   return obs.cfa;
 }
@@ -293,6 +312,7 @@ static void loop_tests(long many) {
       if (!loops_only) run_loop(c, 0, size);
       uintptr_t one = run_loop(c, 1, size);
       uintptr_t lots = run_loop(c, many, size);
+      if (one != lots) loop_other++;
       CHECK(one == lots,
             "claim 1: %s(size=%ld): sp at the callback differs between N=1 and N=%ld "
             "(%#lx vs %#lx): the stack grows",
@@ -462,22 +482,30 @@ static void alloca_tests(void) {
 
 static long unwind_size, unwind_probes;
 static int unwind_direct;
+static uintptr_t unwind_pre; /* sp before the allocations: b1's 16-rounded end */
 
 void dyn_unwind_probe(unsigned char *b1, unsigned char *b2, unsigned char *b3) {
   unwind_probes++;
   char what[64];
   snprintf(what, sizeof what, "dyn_unwind(size=%ld)%s%s", unwind_size,
            unwind_direct ? " from C" : "", b1 ? "" : " after release");
+  uintptr_t cfa = (uintptr_t)__builtin_dwarf_cfa();
+  unwind_live = b1 != NULL;
   if (b1) {
-    uintptr_t cfa = (uintptr_t)__builtin_dwarf_cfa();
+    unwind_pre = (uintptr_t)b1 + ((unwind_size + 15) & -16l);
     CHECK((uintptr_t)b1 % 16 == 0 && (uintptr_t)b3 % 64 == 0, "claim 3: %s: blocks misaligned",
           what);
     CHECK(b3 + 24 <= b2 && b2 + 40000 <= b1 && (uintptr_t)b3 == cfa,
           "claim 3: %s: blocks not stacked below each other from sp", what);
     /* The whole dynamic area, from sp (b3) up to the static frame (b1's 16-rounded end), holds
        the address of not_code. */
-    uintptr_t *w = (uintptr_t *)b3, *end = (uintptr_t *)(b1 + ((unwind_size + 15) & -16l));
+    uintptr_t *w = (uintptr_t *)b3, *end = (uintptr_t *)unwind_pre;
     while (w < end) *w++ = (uintptr_t)not_code;
+  } else {
+    /* After the release, sp (the probe's CFA) is back at its level before the allocations. */
+    CHECK(unwind_probes == 2 && cfa == unwind_pre,
+          "claim 3: %s: sp %#lx at the probe is not sp before the allocations %#lx", what,
+          (unsigned long)cfa, (unsigned long)unwind_pre);
   }
   check_unwind(what, (void *)dyn_unwind, unwind_direct ? (void *)unwind_caller : (void *)dyn_call,
                !unwind_direct);
@@ -499,11 +527,12 @@ static void unwind_case(long size, int direct) {
         direct ? " from C" : "", unwind_probes);
 }
 
-static long unwind_cases, unwind_cases_asserted, unwind_cases_faulted;
+static long unwind_cases, unwind_cases_asserted, unwind_cases_other, unwind_cases_faulted;
 
 /* Every unwinding case; with isolate (the control), each in a child process, which exits 1 if
-   an unwind assertion failed (and every other check passed), 2 if another check failed, and 3
-   on a fault (its SIGSEGV handler). */
+   its only failures are unwind assertions at the probe with the blocks live (every other check,
+   the probe after the release included, passed), 2 if any other check failed, and 3 on a fault
+   (its SIGSEGV handler). */
 static void unwind_tests(int isolate) {
   static const long sizes[] = {1, 100, 3 * 4096 + 123, 65536, 1 << 20};
   for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++)
@@ -518,17 +547,23 @@ static void unwind_tests(int isolate) {
       if (pid == 0) {
         child_mode = 1;
         failures = 0;
-        unwind_assert_failed = 0;
+        unwind_assert_fails = unwind_assert_fails_live = 0;
         unwind_case(sizes[i], direct);
         fflush(stdout);
-        _exit(failures == 0 ? 0 : unwind_assert_failed ? 1 : 2);
+        /* 1: the only failures are unwind assertions, every one at the probe with the blocks
+           live; 2: any other failure (a check that is not an unwind assertion, or an unwind
+           assertion after the release). */
+        _exit(failures == 0 ? 0
+              : failures == unwind_assert_fails && unwind_assert_fails == unwind_assert_fails_live
+                  ? 1 : 2);
       }
       int status = 0;
       if (waitpid(pid, &status, 0) != pid) { perror("waitpid"); exit(2); }
       unwind_cases++;
-      if (WIFEXITED(status) && WEXITSTATUS(status) == 1) unwind_cases_asserted++;
-      else if (WIFEXITED(status) && WEXITSTATUS(status) == 3) unwind_cases_faulted++;
-      else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) unwind_cases_faulted++;
+      int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+      if (code == 1) unwind_cases_asserted++;
+      else if (code == 2) unwind_cases_other++;
+      else if (code != 0) unwind_cases_faulted++;
     }
 }
 
@@ -638,6 +673,7 @@ static void big_case(const char *name, void *fn, unsigned long size, unsigned lo
   for (size_t pi = 0; pi < sizeof pads / sizeof pads[0]; pi++) {
     char what[96];
     snprintf(what, sizeof what, "claim 4: %s(size=%lu, pad=%zu)", name, size, pads[pi]);
+    printf("guard case: %s %lu %zu\n", name, size, pads[pi]); /* run.sh compares the lists */
     if (!guard_only) {
       /* The gap mapped: the allocation reaches the sentinel, and the function returns. */
       int f = run_on_region(fn, size, pads[pi], 0);
@@ -677,9 +713,12 @@ static void big_tests(unsigned long seed) {
   }
   for (int i = 0; i < NBIGIMM; i++)
     big_case(big_imm_cases[i].name, (void *)big_imm_cases[i].fn, big_imm_cases[i].size, 16);
-  rng ^= seed;
+  /* Random sizes from a generator of their own, seeded by SEED alone: every build and mode
+     runs the same cases. */
+  uint64_t g = seed * 0x9e3779b97f4a7c15ull + 0x2545f4914f6cdd1dull;
   for (int i = 0; i < 4; i++) {
-    unsigned long s = 98304 + rnd() % 400000;
+    g = g * 6364136223846793005ull + 1442695040888963407ull;
+    unsigned long s = 98304 + (g >> 11) % 400000;
     big_case("dyn_big_r", (void *)dyn_big_r, s, 16);
   }
   if (region) munmap(region, region_size);
@@ -740,14 +779,16 @@ int main(int argc, char **argv) {
   if (strcmp(mode, "loops") == 0) {
     loops_only = 1;
     loop_tests(4);
-    printf("loops: %ld runs, %ld with a moving sp, %ld not restored at the loop's exit\n",
-           loop_runs, loop_moving, loop_unrestored);
+    printf("loops: %ld runs, %ld of more than one iteration, %ld with a moving sp, %ld not "
+           "restored at the loop's exit, %ld with another failure\n",
+           loop_runs, loop_runs_many, loop_moving, loop_unrestored, loop_other);
     return 0;
   }
   if (strcmp(mode, "unwind") == 0) {
     unwind_tests(1);
-    printf("unwind: %ld cases, %ld failed an unwind assertion, %ld faulted\n", unwind_cases,
-           unwind_cases_asserted, unwind_cases_faulted);
+    printf("unwind: %ld cases, %ld failed only unwind assertions with the blocks live, %ld failed "
+           "another check, %ld faulted\n",
+           unwind_cases, unwind_cases_asserted, unwind_cases_other, unwind_cases_faulted);
     return 0;
   }
   if (strcmp(mode, "guard") == 0) {
