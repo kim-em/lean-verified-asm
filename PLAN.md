@@ -589,16 +589,15 @@ alias for the word, not necessarily the one a caller had in mind
     check, over the object's items, passes for the whole object,
     including raw and inline assembly. BTI's check (`BtiSpec`) is about
     the object's items: its escaping code labels, its declared table
-    cases and the form of its `br`s. That every address reached
-    indirectly at run time has a compatible landing instruction is its
-    reading on the linked code, under BT1–BT4 below and, for a checked
-    dispatch, the linked-code premises of `Jump.dispatch_lands_compatible`
-    (the exact linked instruction sequence, the symbols resolved,
-    `CheckedPre`: the loaded table image and the selected entry's range,
-    an index in bounds, fewer than `2^32` cases, and in the linked unit
-    a `bti j` right after the
-    selected case's first definition: `BtiSpec` checks pads in the
-    object's items, not at the resolved addresses). The items:
+    cases and the form of its `br`s. `BtiSpec` checks pads in the
+    object's items, not at the resolved addresses. That every address
+    reached indirectly at run time has a compatible landing instruction
+    is its reading on the linked code: under BT1–BT4 below; under the
+    linked-entry premise that the code each indirect call or tail
+    transfer reaches (the binding selected at run time) is a label's
+    definition as checked, with the pad `BtiSpec` checked after it; and,
+    for a checked dispatch, under the premises of
+    `Jump.dispatch_lands_compatible`. The items:
     - every escaping code label defined in the object lands on `bti c`,
       `bti jc` or `paciasp`/`pacibsp`, taken with addend 0. A label
       escapes when it is a global, weak or `@function` symbol, a declared
@@ -637,8 +636,9 @@ alias for the word, not necessarily the one a caller had in mind
     is refused where reachable), and every exit the check models (the
     returns and tail transfers, not unwinding or other nonlocal exits)
     uses it only after authenticating it with the signing key and the
-    same modifier (the `sp` at signing). That control enters code only
-    at those entries is a premise (P1). The check traces the incoming return address
+    same modifier (the `sp` at signing). Where control may enter code
+    is a premise (P1, `docs/ASM-aarch64.md`, "The PAC check"). The
+    check traces the incoming return address
     through its saves and restores, tracking `sp`, to each exit. What
     it traces is provenance, not memory contents: the signed value is
     the one the signing produced, or one reloaded from a cell the
@@ -847,11 +847,15 @@ the scratch registers it is given, plus the ones its specification names.
   descent: from an incoming touch within 1 KiB above the entry `sp`,
   the prologue's first new lowest touch is at most 1024 + 4096 bytes
   below it, and every later new lowest touch at most 4096 (the smallest
-  page size Linux supports) below the one before (`enter_gaps`,
-  `dynAlloc_touches`). A small static descent may be a bare `sub`, and
-  an allocation whose descent is zero (target equal to the current `sp`;
-  a zero-size request can still descend, for alignment or the outgoing
-  area) probes nothing. That a touch then hits the
+  page size Linux supports) below the one before (`enter_gaps`). An
+  allocation's touches keep the 4096 stride from its own starting `sp`
+  (`dynAlloc_touches`). Two such runs chain when the earlier run's
+  lowest touch is at or below the later one's starting `sp`
+  (`Stride.chain`); no theorem composes them for a whole dynamic
+  function (*Milestones*, 21). A small static descent may be a bare
+  `sub`, and an allocation whose descent is zero (target equal to the
+  current `sp`; a zero-size request can still descend, for alignment or
+  the outgoing area) probes nothing. That a touch then hits the
   guard gap rests on the caller convention below and on A5 (a guard gap
   of at least the first gap's bound), for 4, 16 and 64 KiB pages:
   - a static body area of 1 KiB or more ends its descent with a probe at
@@ -864,10 +868,9 @@ the scratch registers it is given, plus the ones its specification names.
     refused (decision 45, Q7 a);
   - the calling convention is that at every call, `sp` is at most
     1 KiB below an address the caller has touched (GCC's convention,
-    decision 45, Q5 a). The probes rely on it of their own callers, so
-    the first new lowest touch of a prologue is at most 1024 + 4096
-    bytes below the caller's, and every later one at most 4096 below the
-    one before. That generated code keeps the convention is proved only
+    decision 45, Q5 a). The probes rely on it of their own callers: it
+    is the incoming touch `enter_gaps` starts from. That generated code
+    keeps the convention is proved only
     at the call states `fn_callerGuard` and `fn_callerGuard_static`
     cover (the activation's own calls under the unprotected body
     contracts) and at a protected static function's failure call
@@ -890,19 +893,21 @@ the scratch registers it is given, plus the ones its specification names.
   restores the entry `sp` and the signed `x30` before `autiasp`,
   immediately followed by `ret`, or `retaa` behind the `PAUTH` feature,
   so over-aligned and dynamic frames authenticate with the same
-  modifier. `.cfi_negate_ra_state` follows the signing and the
-  authentication, keeping the AADWARF64 return-address state exact at
-  every instruction.
+  modifier. `.cfi_negate_ra_state` follows the signing and, in the
+  adjacent form, the `autiasp`; the combined `retaa` form authenticates
+  and returns in one instruction, so its row stays signed and it emits no
+  toggle after authentication. That this CFI tracks AADWARF64's
+  return-address state is tested (the unwinding claims of *Testing*),
+  not proved.
 - `Frame.enter`/`Frame.leave` refine `AAPCS64` call and return
   predicates through a frame invariant, as on x86-64. The contracts are
   stated over the link-register value (`Pac.lr`), for every PAC
   algorithm: with `pacRet`, the return address signed when FEAT_PAuth is
   present and the key enabled, and `ra` itself without FEAT_PAuth or
   with the key disabled. With `pacRet` they ask `PacReady` at entry
-  (valid translation ranges, a signable return address, A4, and, for
-  the combined `retaa` form only, FEAT_PAuth present; the adjacent form
-  is covered without it), and hold with `PSTATE.PACM` clear (A8,
-  Kraken's model). The unprotected
+  (`docs/ASM-aarch64.md`, "Return-address signing"; it asks FEAT_PAuth
+  only for the combined `retaa` form), and hold with `PSTATE.PACM`
+  clear (A8, Kraken's model). The unprotected
   contracts ask each callee to return the PAuth state it was called with
   (A3); the protected compositions ask it only at body entry and at an
   intact exit.
@@ -1514,12 +1519,11 @@ Prove these with it:
   soundness against its specification (`btiIssues_sound`), the entry
   pad of every function `Frame.functionWith` emits with `opts.bti`
   (`functionWith_entry_compat`; the default `Frame.function` adds no
-  pad of its own: its entry is a pad with `pacRet`'s `paciasp`, or when
-  the body itself starts with one)
-  and the
-  checked dispatch's landing on a `bti j` already after the selected
-  case's label, in linked code with the table image resolved and an
-  index in bounds (`Jump.dispatch_lands_compatible`), under BT1–BT4.
+  pad of its own: with `pacRet` its entry is `paciasp`, an entry pad),
+  and the checked dispatch's landing on a `bti j` already after the
+  selected case's label, under the premises of
+  `Jump.dispatch_lands_compatible`. The bit's reading on hardware rests
+  on BT1–BT4 (*ELF hygiene*).
 - **Range.** Every relocation is representable under the premises stated
   in the range theorem. The checker's code-model rules establish its
   structural premises: which relocation kinds may appear, and in which
@@ -1580,10 +1584,11 @@ kinds, their arithmetic and its lowerings.
   Each checks the program and sets its bit of the property note when its
   check passes. Otherwise the bit is omitted and the reasons are printed
   on stderr, with exit 0 either way, as `--cet` does for SHSTK.
-  `--stack-protector` is supported on both targets: a return without the
-  canary check is exit 4. `--decls-at-use` is a printing option:
-  when object output is selected (`--emit=obj`) it is a usage error
-  on either target (exit 1). On AArch64, once the usage checks pass,
+  `--stack-protector` is supported on both targets: a return
+  instruction item in code without the canary check is exit 4.
+  `--decls-at-use` is a printing option: when object output is selected
+  (`--emit=obj`) it is a usage error on either target (exit 1). On
+  AArch64, once the usage checks pass,
   `--emit=obj` and `--peephole` are refused as not yet supported
   (exit 2; milestone 22).
 - **Direct ELF output** (`--emit=obj`). It writes an ELF relocatable object
@@ -1690,11 +1695,10 @@ one.
     unaffected by allocation, and a release that does not trap restores
     the mark;
   - the protected and dynamic compositions, which have normal and
-    terminal outcomes. On AArch64, from a body that reaches a protected
-    exit with `CanaryExit` and `K v` (with the canary intact, also the
-    frame invariant, `Q` and `KeysKept`; with it overwritten, in a
-    dynamic frame, `Sk`), a protected function returns when the canary
-    is intact and reaches the exit's `bl __stack_chk_fail` otherwise. On
+    terminal outcomes. On AArch64, under the premises of
+    `function_correct_sp` and `function_correct_dyn_sp`, a protected
+    function returns when the canary is intact and reaches the exit's
+    `bl __stack_chk_fail` otherwise. On
     x86-64, for dynamic frames only, the body must end in `FrameInvD`
     with the guard and the `%fs` base kept and `Q`, on either path; the
     function then returns when the canary is intact and otherwise stops
@@ -1714,14 +1718,13 @@ one.
     the caller's touch, and the 4 KiB stride) and of every dynamic
     allocation (the stride from its starting `sp`), and the caller's
     1 KiB guard at the own calls of every unprotected function
-    `Frame.function` emits, under its body contract and, in a dynamic
-    frame, `x29` the frame pointer at the body's start;
+    `Frame.function` emits, under the premises of `fn_callerGuard`
+    (dynamic) and `fn_callerGuard_static` (static);
   - on AArch64, with FEAT_PAuth, that a signed epilogue reaches its
     authenticating instruction from whatever `x30` it restored, and that
-    a failed authentication, under the translation-range premise
-    (`Pac.ValidRanges`), faults at once or branches to no directive's
-    address of a unit whose code is at canonical addresses
-    (`Pac.CodeCanonical`, `pacEpilogue_failed_outside`). These are
+    a failed authentication faults at once or branches to no directive's
+    address of the unit, under the premises of
+    `pacEpilogue_failed_outside`. These are
     Kraken runs. Their hardware reading also needs A6, A8, no EL2 or EL3
     trap of the PAuth instructions, BTI-compatible entry to the
     authentication, GCS off or its check met, and the epilogue laid out
@@ -2302,14 +2305,14 @@ its plan; they are done.
     - **BTI is modelled in this repository** (decision 45, Q1 a), as a
       landing relation and a whole-object check. The check is proved
       sound against its specification, `BtiSpec`. Its completeness,
-      `Frame.btiIssues_functionWith`, is for programs whose code sections
-      are BTI-padded `Frame.functionWith` functions with `PartsOk`
-      bodies, whose escaping labels are those functions' entries taken
-      with addend 0, and whose declared cases are defined in code with no
-      reserved prefix. `check` gives only the cases' conditions
-      (`btiIssues_checked`), so neither generation nor `check` alone
-      guarantees the bit. `BtiSpec` is not proved over runs, because
-      Kraken checks no landing pad (gap L4). Its reading on hardware
+      `Frame.btiIssues_functionWith`, is for programs of BTI-padded
+      `Frame.functionWith` functions, under its premises
+      (`docs/ASM-aarch64.md`, "BTI"). `check` discharges only those about
+      the declared cases (`btiIssues_checked`); that every escaping code
+      label is a function's entry taken with addend 0 stays the user's,
+      so neither generation nor `check` alone guarantees the bit.
+      `BtiSpec` is not proved over runs, because Kraken checks no
+      landing pad (gap L4). Its reading on hardware
       rests on BT1–BT4. Enforcement is tested on the local QEMU gate
       only, because the hosted runner hides BTI.
     - **The checked dispatch's run is not derived from `check`.**
@@ -2328,33 +2331,19 @@ its plan; they are done.
       more lines, and was not chosen. The rules are about the
       instruction sequence, and cover the exits the check models (returns
       and tail transfers, not unwinding or other nonlocal exits). Their
-      reading on hardware also needs premises P0–P5: the checked code
-      image, entry only at permitted points, the linked dispatches and
-      tail destinations, and a stack that does not wrap; and FEAT_PAuth
-      with the key enabled. What authenticating a changed value does is
-      A6's (`docs/ASM-aarch64.md`, "The PAC check", lists them all).
+      reading on hardware also needs premises P0–P5 and FEAT_PAuth with
+      the key enabled. What authenticating a changed value does is A6's
+      (`docs/ASM-aarch64.md`, "The PAC check", lists them all).
     - **PAC completeness is narrowed.** `Pac.Gen.pacIssues_functionWith`
       proves that code generated with `pacRet` passes the check (unsigned
       `functionWith` output is not covered), under two premises
-      `Frame.function` does not enforce (the full list is
-      `docs/ASM-aarch64.md`'s, "The PAC check"). `PacProgram` says that
-      code sections are runs of generated functions and lone non-entry
-      labels, that no code section is writable, that labels are defined
-      once, and (`refs`) that the other sections' items outside verified
-      table slots have the check's operand forms. `PacBody` restricts
-      each body's code and dispatch parts. At the states the body's
-      typing reaches: no signing, no authentication and no `x29` write,
-      `x30` written only by a call, and no placed store into the
-      record's `x30` cell nor of a still-signed `x30` anywhere. At every
-      instruction of those parts, reached or not: every `adrp` paired,
-      and the check's operand forms. Each reached dispatch `br` ends an
-      exact declared dispatch, and every case it may go to is among the
-      part's declared targets (`ts`). And label bindings: no label a body
-      defines is a callable entry or names a symbol without a callable
-      binding. Of the frame's reserved names, an emitted probe-loop label
-      must be no callable entry, and the canary checks' skip labels no
-      callable entry and no name without a callable binding.
-      These label facts are premises: `Pac.Ctx.of` computes them from
+      `Frame.function` does not enforce: `PacProgram`, about the whole
+      program, and `PacBody`, about each body's code and dispatch parts
+      (the full list is `docs/ASM-aarch64.md`'s, "The PAC check"). Among
+      them are label facts: that the bodies' labels and the frame's
+      reserved labels are not callable entries, and that some name no
+      symbol without a callable binding. These label facts are premises:
+      `Pac.Ctx.of` computes them from
       the whole `Target` and `Program` (their symbol declarations, the
       sections' items, the table slots and the declared branch targets),
       so `Frame.functionWith` cannot establish them for one function.
@@ -2366,19 +2355,15 @@ its plan; they are done.
       protected function's contracts are total-correctness contracts.
       `function_correct_sp` has two outcomes: a return with the canary
       intact, with `K v`, `Q` and the keys kept, or the failure call with
-      `K v` and `CanaryExit` (`sp` at the body's in a static frame). Its
-      body premise must reach a protected exit with `K v` and
-      `CanaryExit`, and, with the canary intact, the static invariant
-      `FrameInvS`, `Q` and `KeysKept`. `function_correct_dyn_sp`, whose
-      intact exits are in `FrameInvD`, has three:
+      `K v` and `CanaryExit` (`sp` at the body's in a static frame).
+      `function_correct_dyn_sp` has three:
       the return; the failure call, which keeps `CanaryExit` (aligned
       `sp`, `x29` at the record, the guard's and the canary's cells), the
       caller's `K` of the canary's value and the caller's predicate `Sk`
       that the check keeps, but derives no particular `sp` of the live
       blocks and no probe guard there; and a trap of an allocation,
       `alloca` or release part
-      (`DynTrapAtSP`, with `Tr`). Its body premise asks `FrameInvD`, `Q`
-      and `KeysKept` at an intact exit and `Sk` at a mismatching one.
+      (`DynTrapAtSP`, with `Tr`).
       Without a trace-level form, four things are missing for protected
       frames:
       - the caller's guard at a protected body's own calls;
@@ -2398,12 +2383,11 @@ its plan; they are done.
       call under the body's unwind row and the branch unrelaxed. The
       check's specification (`ProtectorSpec`) is about item lists. Its
       completeness, `Protector.protectorIssues_function`, asks nothing
-      of the bodies, but asks every section to be a sequence of
-      `ProtPiece`s (protected generated functions, or items with no
-      return and no skip label) and `__stack_chk_fail` to be an imported
-      global function (`FailImport`; the check itself asks it only of a
-      program that calls `__stack_chk_fail`, as generated protected
-      functions do, so without that declaration they fail the check). That
+      of the bodies (its premises are about the program:
+      `docs/ASM-aarch64.md`, "The stack-protector check"). Generated
+      protected functions call
+      `__stack_chk_fail`, so a program of them without its import
+      declaration fails the check. That
       `sp` is unchanged between the store and the check is not checked,
       and that the guard import is not weak is the caller's to keep:
       `check` accepts a weak guard import.

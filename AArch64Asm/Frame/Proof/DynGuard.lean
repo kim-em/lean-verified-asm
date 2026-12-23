@@ -453,10 +453,14 @@ theorem head_reachT [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
 
 /-- **The caller's guard at every call of a dynamic function, from its entry** (milestone 21,
 step 21.6; plan F5): for every function `Frame.function` emits with a dynamic area (the code
-shape is checked at emission, `function_guard`), every state its body's run reaches is the
-activation's own (`OwnSt`) or a callee's before its return, and at every own call state there
-is an address the activation itself touched (in the prologue, or at an own state of the body:
-`ReachO`, the callees' touches excluded) at most 1 KiB above `sp`. -/
+shape is checked at emission, `function_guard`), linked (`LinkedAs`), entered with `sp`
+16-byte aligned (`hal`) and room for the frame and its realignment (`hroom`), after the
+completed prologue's trace (`hpro`), with `x29` the frame pointer at the body's start (`hx29`)
+and a body guarantee whose invariant implies `BodyInvPD` and whose exits stop (`hG`, `hinv`,
+`hexit`): every state its body's run reaches is the activation's own (`OwnSt`) or a callee's
+before its return, and at every own call state there is an address the activation itself
+touched (in the prologue, or at an own state of the body: `ReachO`, the callees' touches
+excluded) at most 1 KiB above `sp`. -/
 theorem fn_callerGuard [PACFunction] {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))] {items : List Item}
     (hf : Frame.function c.cfg name parts = .ok items) (hd : c.cfg.dynamic = true)

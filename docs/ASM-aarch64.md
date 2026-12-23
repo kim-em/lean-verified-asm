@@ -3896,11 +3896,12 @@ claims, each with the trust boundary it checks:
 5. **stack smashing** (glibc's guard and handler): an overflowing copy reaches glibc's
    `__stack_chk_fail` (SIGABRT) and a replacement that exits 42, in static frames with and
    without a frame pointer and in a dynamic frame with a block live (the canary at exactly
-   `x29 − 8`), each byte of its copy checked to run with `sp` at the block. The controls are
-   that dynamic function without its failure call, with its canary moved to `x29 − 16`, with its
-   block freed before the copy, and with `sp` moved for the copy's first byte only (`earlysp-d`:
-   exactly its copies of one byte or more fail, by the per-byte `sp` check alone), each failing
-   exactly its own checks;
+   `x29 − 8`). Each byte of every copy that does not overflow (the lengths 0 to the gap `G` to
+   the canary) is checked to run with `sp` at the block; the overflowing copies are checked for
+   the handler's signal or exit and its stderr only. The controls are that dynamic function
+   without its failure call, with its canary moved to `x29 − 16`, with its block freed before the
+   copy, and with `sp` moved for the copy's first byte only (`earlysp-d`: exactly its copies of 1
+   to `G` bytes fail, by the per-byte `sp` check alone), each failing exactly its own checks;
 6. **unwinding through signed frames** (libgcc, `as`'s CFI): the dynamic-stack harness's
    functions, signed with either return form, unwind in all 10 of its cases; on a PAuth CPU the
    control without `.cfi_negate_ra_state` fails all 10 at the unwinding probe, in one of up to
@@ -3939,8 +3940,9 @@ version fails. The claims:
 4. **the AND**: the PAC bit is the AND of the inputs' (PAC-only and disjoint inputs included),
    and `-z force-bti` sets BTI only, with an unmarked input alone too.
 
-Every linked output's feature set is read twice, from `readelf -n` and from the one
-`PT_GNU_PROPERTY` segment the loader reads.
+Every linked output's feature set is read twice, from `readelf -n` and as the loader reads it:
+from the one `PT_GNU_PROPERTY` segment when the expected set is not empty, and as no such segment
+and no `.note.gnu.property` section when it is empty.
 
 ## Frames on AArch64
 
@@ -4101,10 +4103,9 @@ a 1008-byte local emits only `sub sp, sp, #1008`, and its body starts up to 2032
 caller's touch, within the first gap's bound, and the leaf makes no call. The first gap, from the
 caller's touch, and the stride are proved for every prologue (`enter_gaps`); an allocation's
 stride is proved from its starting `sp = C` (`dynAlloc_touches`), which chains with the
-prologue's or an earlier allocation's when `C` is known to be touched or within a page of the
-lowest touch. The
-guard at an endpoint is proved after a completed prologue of a frame with a record
-(`callerGuard_static`) and after a completed allocation from a guarded start
+prologue's or an earlier allocation's when that run's lowest touch is at or below `C`
+(`Stride.chain`). The guard at an endpoint is proved after a completed prologue of a frame with
+a record (`callerGuard_static`) and after a completed allocation from a guarded start
 (`callerGuard_dynAlloc`). The guard at the activation's own calls is proved over the trace under
 the unprotected body contracts, static and dynamic, and at a protected static function's failure
 call, but not at a protected body's own calls or a protected dynamic frame's failure call (step

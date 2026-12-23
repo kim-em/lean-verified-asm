@@ -1158,9 +1158,11 @@ theorem enter_attempts [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolv
   · exact List.mem_append_left _ h
   · exact List.mem_append_right _ (hpre.subset h)
 
-/-- **The docs' bounds**: from any incoming touch `lo₀ ≤ E + 1024` (the caller convention), the
-prologue's first new lowest is at most 1024 + 4096 below `lo₀`, and every later one at most a
-page below the one before, over every attempted prefix, a rejected last step included. -/
+/-- **The docs' bounds**: for the prologue `enter c lbl` at `W`'s index `i`, run from an entry
+`sp` that is 16-byte aligned (`hal`) with room for the frame (`hroom`), from any incoming touch
+`lo₀ ≤ E + 1024` (the caller convention), the prologue's first new lowest is at most 1024 + 4096
+below `lo₀`, and every later one at most a page below the one before, over every attempted
+prefix, a rejected last step included. -/
 theorem enter_gaps [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog)
     {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)

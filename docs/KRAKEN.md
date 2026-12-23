@@ -398,16 +398,14 @@ met in this repository, as follows.
   `Bti.compat` (`bti c` and `paciasp` for `01`/`10`, `bti j` for `01`/`11`, `bti jc` for all
   three; `paciasp` with Linux's `SCTLR_EL1.BT0 = 1`). The whole-object check `Bti.btiIssues`,
   behind the property note's BTI bit, is proved sound against its declarative specification
-  `Bti.BtiSpec` (`btiIssues_sound`), and to pass for programs whose code sections are BTI-padded
-  `Frame.functionWith` functions with `PartsOk` bodies, whose escaping labels are those
-  functions' entries with addend 0, and whose declared cases are defined in code with no
-  reserved prefix (`Frame.btiIssues_functionWith`; `check` gives the last two,
-  `btiIssues_checked`); every padded function starts with a compatible pad
-  (`Frame.functionWith_entry_compat`), and a bounds-checked dispatch, in linked code with its
-  table image and symbols resolved and an index in bounds, reaches the instruction after the
-  selected case's label, which is compatible when it is already `bti j`
-  (`Jump.dispatch_lands_compatible`: the pad is a premise, not derived from `--bti`). What stays
-  open is L4 itself: `BtiSpec` is not proved over Kraken runs, since a run checks no pad. Its
+  `Bti.BtiSpec` (`btiIssues_sound`), and to pass for programs of BTI-padded generated functions
+  under the premises of `Frame.btiIssues_functionWith` (`check` gives the two on declared cases,
+  `btiIssues_checked`); a function emitted with `bti` starts with an entry pad
+  (`Frame.functionWith_entry_compat`), and a bounds-checked dispatch whose selected case's
+  label is followed by `bti j` reaches that `bti j`, which is compatible with the dispatch's
+  `br`, under the premises of `Jump.dispatch_lands_compatible` (the pad is a premise, not
+  derived from `--bti`). What stays open is L4 itself: `BtiSpec` is not proved over Kraken
+  runs, since a run checks no pad. Its
   reading on hardware rests on the assumptions BT1–BT4 (`docs/ASM-aarch64.md`, "BTI": indirect
   transfers target escaping entries, `ld`'s stubs, return-address integrity, no interior entry
   to a checked dispatch): `check` refuses this program's own direct branches and `adr`s into a
@@ -448,11 +446,11 @@ met in this repository, as follows.
   raises `pac_fail`) and `.FPACCombine` (a failed `autiasp` and a failed `retaa`/`retab` both
   do; under `.FPAC` alone a failed `retaa` does not fault at once). The contracts cover every
   level, relying on neither fault. `pacEpilogue_integrity` reaches the authenticating
-  instruction; after a failed authentication (`Pac.AuthFails`, under `Pac.ValidRanges`)
-  `pacEpilogue_failed` gives an immediate fault or a target that is not canonical
-  (`Pac.failedAuth_not_canonical`, `Pac.failedTarget_not_canonical`, with `bottomPACBit` at most
-  52, which Kraken does not check). Kraken does not check canonicality at fetch, so a
-  non-canonical target is not by itself a stop: `pacEpilogue_failed_outside` adds
+  instruction; after a failed authentication, under the premises of `pacEpilogue_failed`, it
+  gives an immediate fault or a target that is not canonical (`Pac.failedAuth_not_canonical`,
+  `Pac.failedTarget_not_canonical`). One premise, `Pac.ValidRanges`, bounds `bottomPACBit` by 52,
+  which Kraken does not check. Nor does Kraken check canonicality at fetch, so a non-canonical
+  target is not by itself a stop: `pacEpilogue_failed_outside` adds
   `Pac.CodeCanonical` (the unit's code at canonical addresses) to show the target is no
   directive's address, where a run stutters (`.done`), so a failed return does not continue in
   the unit, but is not a rejection either. On hardware without FPAC or FPACCOMBINE the fault

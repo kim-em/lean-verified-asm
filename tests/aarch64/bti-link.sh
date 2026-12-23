@@ -69,7 +69,9 @@
 #      naming u.o): the linker supplies the bit with no BTI input.
 #      u.o has no .note.gnu.property section.
 # Every linked output's feature set is checked twice: `readelf -n`'s, and the loader's, read
-# from the one PT_GNU_PROPERTY segment at its address, with p_align 8 (elf_view.py property).
+# from the one PT_GNU_PROPERTY segment at its address, with p_align 8 (elf_view.py property),
+# when the expected set is not empty; when it is empty, there must be no PT_GNU_PROPERTY and no
+# .note.gnu.property section.
 # Prints the claims x profiles table, then "a64-bti-link: ok".
 set -uo pipefail
 export LC_ALL=C
