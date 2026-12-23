@@ -10,18 +10,20 @@
  *    and within the 16 bytes past its end (the slot's alignment padding), at gap = canary - buf
  *    (the address checked, and 8-aligned, before it is read); and x29 at the call shows the
  *    layout: the driver's for sp_copy_s, the function's own frame record, linked to the
- *    driver's, for sp_copy_f and sp_copy_d (the driver is built with frame pointers). For
- *    sp_copy_d the canary is at exactly x29 - 8, and the block lies below the buffer, with
- *    sp_observe's own frame below the block (the call is made with sp lowered past it). Before
- *    each observation the stack below the driver's sp is cleared, so a canary left there by an
- *    earlier call cannot pass for this one's;
+ *    driver's, for sp_copy_f and sp_copy_d (the driver is built with frame pointers). The sp of
+ *    the call, captured by sp_observe's entry stub before any prologue, is the buffer's address
+ *    in the static frames (no outgoing area) and exactly the block's in sp_copy_d (sp lowered
+ *    past the block, which lies below the buffer); sp_copy_d's canary is at exactly x29 - 8.
+ *    These layout checks are one check, and the guard value another, made only once the layout
+ *    passed: each has its own diagnostic. Before each observation the stack below the driver's
+ *    sp is cleared, so a canary left there by an earlier call cannot pass for this one's;
  *  - every copy of len 0..gap (the canary untouched) returns the buffer's first bytes;
  *  - overflowing, in a forked child (len gap + 1, the canary's first byte, and 64): with glibc's
  *    __stack_chk_fail the child must die by SIGABRT with "*** stack smashing detected ***" on
  *    stderr; built with -DOWN_CHK_FAIL the driver defines __stack_chk_fail itself (it reports on
  *    stderr and _exit(42)s), and the child must exit with status 42 after reporting.
- * After a valid observation it prints "sp: FN gap G"; after an invalid one it skips that
- * function's copies. Prints "sp: N checks, M failures"; run.sh requires N = sum of (2 G + 5).
+ * After a valid layout it prints "sp: FN gap G"; after an invalid layout or guard it skips that
+ * function's copies. Prints "sp: N checks, M failures"; run.sh requires N = sum of (2 G + 6).
  */
 #define _GNU_SOURCE
 #include <signal.h>
@@ -48,45 +50,72 @@ static long checks, failures;
     }                               \
   } while (0)
 
-static int observed, observe_bad;
+static int observed, layout_bad, guard_bad;
 static long gap;
 static uintptr_t observed_fp; /* the caller's x29 at the call of sp_observe */
-static uintptr_t observed_buf, observed_block, observed_canary, observed_frame;
-void sp_observe(unsigned char *buf, uint64_t canary, uint64_t *canary_addr, unsigned char *block) {
+static uintptr_t observed_buf, observed_block, observed_canary;
+static uint64_t observed_value, observed_slot; /* the canary passed, and the slot's contents */
+/* The sp of the generated function's call, stored by sp_observe's entry stub (below) before
+   any prologue runs. */
+__attribute__((visibility("hidden"))) uintptr_t observed_entry_sp;
+
+/* sp_observe: a stub that records sp at entry, then a tail branch to sp_observe_c, with x29,
+   x30 and the arguments untouched (bti c: the pic link reaches it through the PLT). */
+__asm__(".text\n"
+        "\t.globl sp_observe\n"
+        "\t.type sp_observe, %function\n"
+        "\t.p2align 2\n"
+        "sp_observe:\n"
+        "\thint #34\n"
+        "\tmov x9, sp\n"
+        "\tadrp x10, observed_entry_sp\n"
+        "\tstr x9, [x10, :lo12:observed_entry_sp]\n"
+        "\tb sp_observe_c\n"
+        "\t.size sp_observe, .-sp_observe\n"
+        "\t.previous\n");
+
+void sp_observe_c(unsigned char *buf, uint64_t canary, uint64_t *canary_addr,
+                  unsigned char *block);
+__attribute__((used)) void sp_observe_c(unsigned char *buf, uint64_t canary,
+                                        uint64_t *canary_addr, unsigned char *block) {
   observed++;
   observed_buf = (uintptr_t)buf;
   observed_block = (uintptr_t)block;
   observed_canary = (uintptr_t)canary_addr;
-  observed_frame = (uintptr_t)__builtin_frame_address(0);
+  /* Built with frame pointers (run.sh), so this function's frame record holds its caller's x29
+     (the stub leaves x29 alone): the generated function's own frame record under a frame
+     pointer, else the driver's. */
+  observed_fp = *(uintptr_t *)__builtin_frame_address(0);
   uintptr_t b = (uintptr_t)buf, a = (uintptr_t)canary_addr;
   gap = a >= b && a - b < 4096 ? (long)(a - b) : -1;
   /* The address is checked before it is read: above the buffer, within the slot's padding,
      8-aligned. */
   if (gap < 32 || gap >= 48 || (a & 7) != 0) {
-    observe_bad = 1;
+    layout_bad = 1;
     return;
   }
-  if (canary != __stack_chk_guard || *canary_addr != __stack_chk_guard) observe_bad = 1;
-  /* Built with frame pointers (run.sh), so this function's frame record holds its caller's x29:
-     the generated function's own frame record under a frame pointer, else the driver's. */
-  observed_fp = *(uintptr_t *)__builtin_frame_address(0);
+  observed_value = canary;
+  observed_slot = *canary_addr;
+  if (canary != __stack_chk_guard || *canary_addr != __stack_chk_guard) guard_bad = 1;
 }
 
 /* The x29 the generated function was called with (main's frame). */
 static uintptr_t driver_fp;
 
-/* The frame-pointer layout k shows at the probe: sp_copy_s (k = 0) leaves x29 alone, so
-   sp_observe sees the driver's; sp_copy_f (k = 1) and sp_copy_d (k = 2) set x29 to their own
-   frame record, above the buffer in their frame, linked to the driver's. sp_copy_d's canary is
-   at x29 - 8, and its block (passed as the fourth argument; null from the others) is below the
-   buffer, and sp_observe's frame below the block. */
-static int fp_layout_ok(int k, uintptr_t buf_fp) {
-  if (k == 0) return observed_fp == driver_fp && observed_block == 0;
+/* The layout k shows at the probe: sp_copy_s (k = 0) leaves x29 alone, so sp_observe sees the
+   driver's; sp_copy_f (k = 1) and sp_copy_d (k = 2) set x29 to their own frame record, above
+   the buffer in their frame, linked to the driver's. The call's sp is the buffer's address in
+   the static frames (k = 0, 1: the buffer is the body's bottom slot); in sp_copy_d it is
+   exactly the block's (passed as the fourth argument; null from the others), 200 bytes or more
+   below the buffer, and the canary is at x29 - 8. */
+static int layout_ok(int k, uintptr_t buf_fp) {
+  if (k == 0)
+    return observed_fp == driver_fp && observed_block == 0 && observed_entry_sp == buf_fp;
   int own = observed_fp != driver_fp && observed_fp > buf_fp && observed_fp - buf_fp < 512 &&
             *(uintptr_t *)observed_fp == driver_fp;
-  if (k == 1) return own && observed_block == 0;
+  if (k == 1) return own && observed_block == 0 && observed_entry_sp == buf_fp;
   return own && observed_canary == observed_fp - 8 && observed_block != 0 &&
-         observed_block + 200 <= buf_fp && observed_frame < observed_block;
+         observed_block + 200 <= buf_fp && observed_entry_sp == observed_block;
 }
 
 /* Zero the stack below the caller's sp, where the generated function's frame will be. */
@@ -160,29 +189,36 @@ int main(void) {
   unsigned char src[64];
   for (int i = 0; i < 64; i++) src[i] = (unsigned char)(0x80 + 3 * i);
   for (int k = 0; k < NFNS; k++) {
-    observed = observe_bad = 0;
-    observed_fp = 0;
+    observed = layout_bad = guard_bad = 0;
+    observed_fp = observed_entry_sp = 0;
     clear_stack();
     fns[k].fn(src, 0);
-    int fp_ok = observed == 1 && !observe_bad && fp_layout_ok(k, observed_buf);
-    CHECK(observed == 1 && !observe_bad && fp_ok,
-          "%s: the canary slot does not hold __stack_chk_guard within 16 bytes above the buffer "
-          "(gap %ld), or x29 at the probe (%#lx; the driver's %#lx; canary %#lx, block %#lx) "
-          "is not the %s layout's", fns[k].name, gap, (unsigned long)observed_fp,
-          (unsigned long)driver_fp, (unsigned long)observed_canary,
-          (unsigned long)observed_block, layouts[k]);
-    /* An invalid observation gives no copy limit: report it and go on to the next function. */
-    if (!fp_ok) continue;
+    int lay_ok = observed == 1 && !layout_bad && layout_ok(k, observed_buf);
+    CHECK(lay_ok,
+          "%s: the layout at the probe is not the %s one: the canary slot not 8-aligned within "
+          "16 bytes above the buffer (gap %ld), or x29 (%#lx; the driver's %#lx), the call's sp "
+          "(%#lx; the buffer %#lx), the canary (%#lx) or the block (%#lx) misplaced",
+          fns[k].name, layouts[k], gap, (unsigned long)observed_fp, (unsigned long)driver_fp,
+          (unsigned long)observed_entry_sp, (unsigned long)observed_buf,
+          (unsigned long)observed_canary, (unsigned long)observed_block);
+    /* An invalid layout gives no copy limit (and no slot to read): go on to the next function. */
+    if (!lay_ok) continue;
     long g = gap;
     printf("sp: %s gap %ld\n", fns[k].name, g);
+    CHECK(!guard_bad, "%s: the canary slot at buffer + %ld does not hold __stack_chk_guard "
+          "(passed %#lx, the slot %#lx, the guard %#lx)", fns[k].name, g,
+          (unsigned long)observed_value, (unsigned long)observed_slot,
+          (unsigned long)__stack_chk_guard);
+    if (guard_bad) continue;
     for (long len = 0; len <= g; len++) {
-      observed = observe_bad = 0;
+      observed = layout_bad = guard_bad = 0;
       uint64_t want = 0, got = fns[k].fn(src, len);
       memcpy(&want, src, len < 8 ? len : 8);
       uint64_t mask = len >= 8 ? ~0ull : (1ull << (8 * len)) - 1;
       CHECK((got & mask) == want, "%s(len=%ld) returned %#lx", fns[k].name, len, (unsigned long)got);
-      CHECK(observed == 1 && !observe_bad && gap == g, "%s(len=%ld): the canary slot moved or "
-            "does not hold __stack_chk_guard", fns[k].name, len);
+      CHECK(observed == 1 && !layout_bad && !guard_bad && gap == g,
+            "%s(len=%ld): the canary slot moved or does not hold __stack_chk_guard", fns[k].name,
+            len);
     }
     overflow(k, g + 1);
     overflow(k, 64);

@@ -64,13 +64,15 @@
 #      __stack_chk_fail (SIGABRT, "stack smashing detected") and with the driver's own (exit 42),
 #      without and with a frame pointer (x29 at the probe shows which: the driver's, or the
 #      function's own frame record linked to it), and in a dynamic frame (sp_copy_d: a live
-#      block below the buffer, the probe called with sp below it, the canary at exactly
-#      x29 - 8); the check count must be 2 G + 5 per function, for the canary gap G
-#      (32 <= G < 48) each of the three reports. The negative controls (control.py, glibc's
-#      handler) are sp_copy_d without its failure call (nocheck-d: exactly its two overflows
-#      fail, the child not killed by glibc's abort) and with its canary moved to x29 - 16
-#      (moveslot-d: exactly its observation fails, x29 - 8 not holding the guard); each run must
-#      exit 1 with exactly those failures, the other functions passing.
+#      block below the buffer, the probe called with sp exactly at the block, captured before
+#      the probe's prologue, the canary at exactly x29 - 8); the check count must be 2 G + 6
+#      per function, for the canary gap G (32 <= G < 48) each of the three reports. The negative
+#      controls (control.py, glibc's handler) are sp_copy_d without its failure call
+#      (nocheck-d: exactly its two overflows fail, the G + 1 copy's child returning normally to
+#      _exit(0), the 64-byte one not killed by glibc's abort) and with its canary moved to
+#      x29 - 16 (moveslot-d: its layout passes, gap reported, and exactly its guard check fails,
+#      x29 - 8 not holding the guard); each run must exit 1 with exactly those failures, the
+#      other functions passing.
 #   6. Unwinding through signed frames (libgcc, as's CFI): the dynamic-stack harness's
 #      functions, signed (a64-dynstack-gen SEED MODEL DIR adjacent|combined), linked with its
 #      driver and trampoline per code model; the linked dyn_unwind must return in the form asked
@@ -551,20 +553,21 @@ for p in "${profiles[@]}"; do
       [ -n "${built[sp$own,$cm]:-}" ] || continue
       run "$p" "$o-sp$own"
       line=$(tail -n 1 "$tmp/out")
-      # 2 G + 5 checks per function of gap G: the observation, 2 per copy of len 0..G, 2
-      # overflows; both functions observed validly, with 32 <= G < 48.
+      # 2 G + 6 checks per function of gap G: the layout and the guard at the probe, 2 per copy
+      # of len 0..G, 2 overflows; all three functions observed validly, with 32 <= G < 48.
       want=0; ng=0
       while read -r fn gg; do
-        [ "$gg" -ge 32 ] && [ "$gg" -lt 48 ] && want=$((want + 2 * gg + 5)) && ng=$((ng + 1))
+        [ "$gg" -ge 32 ] && [ "$gg" -lt 48 ] && want=$((want + 2 * gg + 6)) && ng=$((ng + 1))
       done < <(sed -n 's/^sp: \(sp_copy_[sfd]\) gap \([0-9][0-9]*\)$/\1 \2/p' "$tmp/out")
       if [ $st -eq 0 ] && [ $ng = 3 ] && [ "$line" = "sp: $want checks, 0 failures" ]; then
         echo "  $cm: stack smashing ($([ $own = 1 ] && echo "own handler, exit 42" || echo "glibc's handler, SIGABRT")): $line"
         note 5 "$p" ok
       else claimfail 5 "$p" "$cm ($own): exit $st: $line ($ng valid gaps, want $want checks)"; grep '^FAIL' "$tmp/out" | head -5; fi
     done
-    # The controls: exactly sp_copy_d's overflows fail (nocheck-d; G + 1 and 64 bytes), or
-    # exactly its observation (moveslot-d, whose copies are then skipped); sp_copy_s and
-    # sp_copy_f pass, with their 2 G + 5 checks.
+    # The controls: exactly sp_copy_d's overflows fail (nocheck-d; the G + 1 copy's child
+    # returns normally, status 0, and the 64-byte one is not killed by glibc's abort), or
+    # exactly its guard check, its layout passing (moveslot-d, whose copies are then skipped);
+    # sp_copy_s and sp_copy_f pass, with their 2 G + 6 checks.
     for k in nocheck-d moveslot-d; do
       [ -n "${built[sp-$k,$cm]:-}" ] || continue
       run "$p" "$o-sp-$k"
@@ -572,24 +575,25 @@ for p in "${profiles[@]}"; do
       want=0; ng=0; gd=""
       while read -r fn gg; do
         if [ "$fn" = sp_copy_d ]; then gd=$gg
-        elif [ "$gg" -ge 32 ] && [ "$gg" -lt 48 ]; then want=$((want + 2 * gg + 5)) ng=$((ng + 1)); fi
+        elif [ "$gg" -ge 32 ] && [ "$gg" -lt 48 ]; then want=$((want + 2 * gg + 6)) ng=$((ng + 1)); fi
       done < <(sed -n 's/^sp: \(sp_copy_[sfd]\) gap \([0-9][0-9]*\)$/\1 \2/p' "$tmp/out")
-      fails=$(grep '^FAIL: ' "$tmp/out" | sed 's/ (status .*//; s/ (gap .*//')
+      fails=$(grep '^FAIL: ' "$tmp/out")
       if [ "$k" = nocheck-d ]; then
-        [ -n "$gd" ] && [ "$gd" -ge 32 ] && [ "$gd" -lt 48 ] && want=$((want + 2 * gd + 5))
-        wantf="FAIL: sp_copy_d(len=$((${gd:-0} + 1))): child not killed by glibc's stack-smashing abort
+        [ -n "$gd" ] && want=$((want + 2 * gd + 6))
+        fails=$(echo "$fails" | sed '2s/ (status .*//')
+        wantf="FAIL: sp_copy_d(len=$((${gd:-0} + 1))): child not killed by glibc's stack-smashing abort (status 0, stderr '')
 FAIL: sp_copy_d(len=64): child not killed by glibc's stack-smashing abort"
         wantl="sp: $want checks, 2 failures"
       else
-        want=$((want + 1))
-        wantf="FAIL: sp_copy_d: the canary slot does not hold __stack_chk_guard within 16 bytes above the buffer"
+        want=$((want + 2))
+        fails=$(echo "$fails" | sed 's/ (passed .*//')
+        wantf="FAIL: sp_copy_d: the canary slot at buffer + ${gd:-?} does not hold __stack_chk_guard"
         wantl="sp: $want checks, 1 failures"
       fi
-      # nocheck-d keeps sp_copy_d's observation (its gap reported); moveslot-d must fail it.
-      gdok=0; { [ "$k" = nocheck-d ] && [ -n "$gd" ]; } || { [ "$k" = moveslot-d ] && [ -z "$gd" ]; } && gdok=1
-      if [ $st -eq 1 ] && [ $ng = 2 ] && [ $gdok = 1 ] &&
+      # Both keep sp_copy_d's layout (its gap reported, 32 <= G < 48).
+      if [ $st -eq 1 ] && [ $ng = 2 ] && [ -n "$gd" ] && [ "$gd" -ge 32 ] && [ "$gd" -lt 48 ] &&
         [ "$line" = "$wantl" ] && [ "$fails" = "$wantf" ]; then
-        echo "  $cm: control $k: caught, exactly sp_copy_d's $([ "$k" = nocheck-d ] && echo "two overflows" || echo "observation") failing: $line"
+        echo "  $cm: control $k: caught, exactly sp_copy_d's $([ "$k" = nocheck-d ] && echo "two overflows (G + 1: status 0)" || echo "guard check (layout ok)") failing: $line"
       else
         claimfail 5 "$p" "$cm: control $k: exit $st: $line (want exit 1, '$wantl', and exactly:" \
           "$(echo "$wantf" | tr '\n' ';'); got: $(echo "$fails" | tr '\n' ';'))"

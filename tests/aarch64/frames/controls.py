@@ -27,11 +27,12 @@ KIND (FORMS is a64-frames-gen's frames_forms.txt, which says which functions hav
             each protected function's missing check (protected dynamic ones included: their
             smash runs corrupt the canary with the block live);
   moveslot  in every protected dynamic function, the canary's store and its checks' loads moved
-            together from x29 - 8 to x29 - 16 (`stur`/`ldur x17, [x29, #-16]`): every protected
-            dynamic case must fail first at its protector trap (`the canary at sp + C is ...,
-            not __stack_chk_guard`, x29 - 8 holding no guard, the driver having cleared the
-            stack), the run must finish, and check_cfi.py --forms must report each such
-            function's store and load not at x29 - 8;
+            together from x29 - 8 to x29 - 16 (`stur`/`ldur x17, [x29, #-16]`): every run of
+            every protected dynamic case (normal, early return, smash and smash with the early
+            return) must fail first at its protector trap (`the canary at sp + C is ..., not
+            __stack_chk_guard`, x29 - 8 holding no guard, the driver having cleared the stack),
+            the run must finish, and check_cfi.py --forms must report each such function's store
+            not at x29 - 8 and each check's comparison not of a load from there;
   nobti     every `bti c` removed: check_cfi.py --forms must report every function asked to be
             BTI-padded without signing (no run: BTI is not enforced here);
   nopair    in every function signed by `autiasp; ret`, the `paciasp`, the `autiasp`s and their
@@ -97,7 +98,8 @@ FORM_ERRORS = {
     "noalloc": [r"form: dynamic, but no allocation's descent"],
     "nocheck": [r"form: protected, but no __stack_chk_fail check before the return"],
     "moveslot": [r"form: protected dynamic, but 0 canary stores at x29 - 8",
-                 r"form: protected dynamic, but no canary load from x29 - 8"],
+                 r"form: protected dynamic, but the guard comparison of the check of the "
+                 r"return at \+0x[0-9a-f]+ does not compare the canary loaded from x29 - 8"],
     "nobti": [r"form: BTI-padded but the first instruction is not bti c"],
     "nopair": [r"form: signed \(pac=1\) but the first instruction is not paciasp",
                r"form: a return \(ret\) at \+0x[0-9a-f]+ not by autiasp; ret"],
@@ -179,11 +181,19 @@ def expect(kind, forms, run_log, cfi_log, status):
                 errs.append(f"the run does not fail {n} first by its block's placement: "
                             f"{got[0] if got else 'no failure'}")
         elif kind == "moveslot":
-            ps = [rf"^case {i}{MODE}: the canary at sp \+ \d+ is (?:0|0x[0-9a-f]+), "
-                  r"not __stack_chk_guard"]
-            if not got or not re.search(ps[0], got[0]):
-                errs.append(f"the run does not fail {n} first at its protector trap's canary: "
-                            f"{got[0] if got else 'no failure'}")
+            # Every run of the case (normal, early return, and both smash runs) must fail first
+            # at its protector trap: the run's own first line.
+            modes = ["", " \\(early return\\)"] if f.get("early") else [""]
+            modes += [" \\(smash\\)"] + ([" \\(smash, early return\\)"] if f.get("early") else [])
+            ps = [rf"^case {i}{MODE}{md}: the canary at sp \+ \d+ is (?:0|0x[0-9a-f]+), "
+                  r"not __stack_chk_guard" for md in modes]
+            for md, p in zip(modes, ps):
+                of = [x for x in got if re.match(rf"^case {i}{MODE}{md}: ", x)]
+                if not of or not re.search(p, of[0]):
+                    run = md.replace("\\", "")
+                    errs.append(f"the run{run} does not fail {n} first at its protector trap's "
+                                f"canary: {of[0] if of else 'no failure'}")
+            ps = []
         else:
             modes = ["smash", "smash, early return"] if f.get("early") else ["smash"]
             ps = [rf"^case {i}{MODE} \({md}\): __stack_chk_fail called 0 times" for md in modes]

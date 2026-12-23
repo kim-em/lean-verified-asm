@@ -2118,8 +2118,10 @@ def check_forms(funcs, forms):
     an `autiasp; ret`, `pac=2`: every return a `retaa`, `pac=0`: no PAuth instruction, and with
     `paciasp` only first); with the protector, a call of `__stack_chk_fail` between each return
     and the one before it (or the entry), and none without; with both, the canary at `x29 - 8`
-    (`canary_dyn`): one store `stur x17, [x29, #-8]`, and before each of those calls a load
-    `ldur x17, [x29, #-8]` after the previous return; with a dynamic area, an allocation's
+    (`canary_dyn`): one store `stur x17, [x29, #-8]`, and for each return the guard comparison
+    of its check (the last such call before it: `cmp x17, x16; mov; mov; b.eq` just before the
+    call) compares the `x17` of a load `ldur x17, [x29, #-8]` (the nearest write of `x17` before
+    the comparison, after the previous return); with a dynamic area, an allocation's
     descent (`dyn_descent_at`, summarised by `check_function`, which runs first), and none
     without (no `sub sp, sp, x17`); with `pages=1` (an allocation of at least a page), a descent
     whose probe loop is reached, with a count of at least 1. Every function must have a line."""
@@ -2176,12 +2178,31 @@ def check_forms(funcs, forms):
             if len(stores) != 1:
                 bad.append(f"protected dynamic, but {len(stores)} canary stores at x29 - 8 "
                            f"(stur x17, [x29, #-8]), not one")
+            def writes(i, reg):
+                m, o, _ = ins[i]
+                first = o.split(",")[0].strip()
+                return not m.startswith(("st", "cmp", "cmn", "tst", "b", "cb", "tb", "ret")) and \
+                    first in (reg, "w" + reg[1:])
+
+            def compares_canary(j, prev):
+                # cmp x17, x16 (or subs xzr, x17, x16); the two clearing movs; b.eq; then the call.
+                if j < 4 or mn[j - 1] != "b.eq":
+                    return False
+                m, o, _ = ins[j - 4]
+                o = o.replace(" ", "")
+                if not ((m == "cmp" and o == "x17,x16") or (m == "subs" and o == "xzr,x17,x16")):
+                    return False
+                for i in range(j - 5, prev, -1):
+                    if writes(i, "x17"):
+                        return i in loads
+                return False
             prev = -1
             for k in rets:
                 calls = [j for j in chk if prev < j < k]
-                if calls and not any(prev < l < calls[-1] for l in loads):
-                    bad.append(f"protected dynamic, but no canary load from x29 - 8 (ldur x17, "
-                               f"[x29, #-8]) before the check of the return at +{4 * k:#x}")
+                if calls and not compares_canary(calls[-1], prev):
+                    bad.append(f"protected dynamic, but the guard comparison of the check of the "
+                               f"return at +{4 * k:#x} does not compare the canary loaded from "
+                               f"x29 - 8 (ldur x17, [x29, #-8])")
                 prev = k
         descents = sum(1 for m, o, _ in ins if m == "sub" and o.replace(" ", "") in
                        ("sp,sp,x17", "sp,sp,x17,uxtx"))
@@ -3111,8 +3132,19 @@ FORMS_SELF_TESTS = [
      r"form: protected dynamic, but 0 canary stores at x29 - 8"),
     ("forms: a protected dynamic frame checking its canary at x29 - 16",
      mutate(DYN_PROT, "\tldur x17, [x29, #-8]\n", "\tldur x17, [x29, #-16]\n"), DYN_PROT_FORM,
-     r"form: protected dynamic, but no canary load from x29 - 8 \(ldur x17, \[x29, #-8\]\) "
-     r"before the check of the return"),
+     r"form: protected dynamic, but the guard comparison of the check of the return at \+0x\w+ "
+     r"does not compare the canary loaded from x29 - 8"),
+    ("forms: a protected dynamic frame whose check compares a load from x29 - 16 after an "
+     "unrelated load from x29 - 8",
+     mutate(DYN_PROT, "\tldur x17, [x29, #-8]\n",
+            "\tldur x17, [x29, #-8]\n\tldur x17, [x29, #-16]\n"), DYN_PROT_FORM,
+     r"form: protected dynamic, but the guard comparison of the check of the return at \+0x\w+ "
+     r"does not compare the canary loaded from x29 - 8"),
+    ("forms: a protected dynamic frame whose canary load is overwritten before the comparison",
+     mutate(DYN_PROT, "\tldr x16, [x16]\n\tsubs xzr, x17, x16\n",
+            "\tldr x16, [x16]\n\tadd x17, x16, #0\n\tsubs xzr, x17, x16\n"), DYN_PROT_FORM,
+     r"form: protected dynamic, but the guard comparison of the check of the return at \+0x\w+ "
+     r"does not compare the canary loaded from x29 - 8"),
     ("forms: a protected dynamic frame without its check's failure call",
      mutate(DYN_PROT, "\tbl __stack_chk_fail\n", ""), DYN_PROT_FORM,
      r"form: protected, but no __stack_chk_fail check before the return"),
