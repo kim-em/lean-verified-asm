@@ -24,11 +24,21 @@ the entry's.
   such a boundary state, given the rows `boundaryRows` checks (decided for a concrete function)
   and a body whose own invariant keeps `sp` off `E`;
 * `FnStates.staysOut`: so a recursive callee stays out of its caller's own states
-  (`StaysOut … OwnState`), the premise `EntersValidCallee` asks at the recursive call.
+  (`StaysOut … OwnState`), the premise `EntersValidCallee` asks at the recursive call;
+* `signedIdx_nil` and `ownState_unsigned`: without `pacRet` no row of an emitted function is
+  signed, and `OwnState` is the unsigned boundary.
 
 The rows are read from the function's code (`fnFrag`, at the default probe label), and the
 states' addresses from the linked unit: distinct instructions of the function have distinct
 addresses (`idx_addr_inj`), the probe loop's label aside (`fnFrag_kinds`).
+
+`boundaryRows` stays a per-function decision. It is false for a frame with no stack (`N = 0`,
+the `.empty` shape, a leaf, which makes no call to recurse through), and a theorem for every other
+emitted function would need what the library does not have: the rows of the generated CFI at
+the prologue's and the epilogues' instructions (`rowAt` of `enterFrag`, `leaveFrag` and
+`epilogueFrag`) for every shape, probe loop, realignment and protector, matched against
+`proGhost` and `epiGhost`. Only the signing bit's absence without `pacRet` is proved
+(`signedIdx_nil`).
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -508,5 +518,468 @@ theorem FnStates.within [PACFunction] (c : CheckedFrameConfig) (parts : List FnP
         split
         · exact ⟨by rw [SP_setXReg']; exact hsp ▸ Nat.le_refl _, .inr (keep hmem)⟩
         · exact ⟨hsp ▸ Nat.le_refl _, .inr (keep hmem)⟩
+
+/-! ## Without `pacRet`, no row is signed
+
+The unsigned reading of the signed boundary, proved: a function `Frame.function` emits without
+`pacRet` has no signed row (`signedIdx_nil`), since only the signing's and the authentication's
+`.cfi_negate_ra_state` toggle the signing state (`NoNegate`: the prologue's, the epilogues' and
+the body's CFI have none; `fragRows_unsigned`), so `signedCode` is `false` there
+(`signedCode_false`) and `OwnState` is the unsigned boundary (`ownState_unsigned`,
+`nestedAt_false`). -/
+
+/-- **A fragment's CFI toggles no signing state**: no `.cfi_negate_ra_state`. -/
+def NoNegate (f : Fragment) : Prop := ∀ p ∈ f.cfi, p.2 ≠ .negateRaState
+
+/-- `++` keeps `NoNegate`. -/
+theorem noNegate_append {a b : Fragment} (ha : NoNegate a) (hb : NoNegate b) :
+    NoNegate (a ++ b) := by
+  intro p hp
+  have hp' : p ∈ a.cfi ++ b.cfi.map (fun x => (x.fst + a.prog.length, x.snd)) := hp
+  rw [List.mem_append, List.mem_map] at hp'
+  rcases hp' with hp | ⟨q, hq, rfl⟩
+  · exact ha p hp
+  · exact hb q hq
+
+/-- `concat`'s loop pushes only its fragments' directives. -/
+theorem concat_noNegate_aux : ∀ (l : List Fragment) (a : Array Directive)
+    (b : Array (Nat × VerifiedAsm.CfiDirective)) (t : Array (Nat × Kraken.Label))
+    (c : Array XReg) (d : Clobbers),
+    (∀ p ∈ b.toList, p.2 ≠ .negateRaState) → (∀ f ∈ l, NoNegate f) →
+    let r := List.foldl
+      (fun b a =>
+        (List.foldl Array.push b.fst a.prog,
+          List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.fst a.cfi,
+          List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.snd.fst
+            a.tlsdescCalls,
+          List.foldl Array.push b.snd.snd.snd.fst a.clobbers.xregs,
+          b.snd.snd.snd.snd ∪ { a.clobbers with xregs := [] }))
+      (a, b, t, c, d) l
+    ∀ p ∈ r.2.1.toList, p.2 ≠ .negateRaState
+  | [], _, _, _, _, _, hb, _ => hb
+  | f :: l, a, b, t, c, d, hb, hl => by
+    simp only [List.foldl_cons]
+    refine concat_noNegate_aux l _ _ _ _ _ ?_ fun g hg => hl g (List.mem_cons_of_mem _ hg)
+    intro p hp
+    rw [foldl_push_map_toList (fun x : Nat × CfiDirective => (x.1 + a.size, x.2)), List.mem_append,
+      List.mem_map] at hp
+    rcases hp with hp | ⟨q, hq, rfl⟩
+    · exact hb p hp
+    · exact hl f (List.mem_cons_self ..) q hq
+
+/-- `concat` keeps `NoNegate`. -/
+theorem noNegate_concat {l : List Fragment} (h : ∀ f ∈ l, NoNegate f) : NoNegate (concat l) := by
+  unfold NoNegate concat concatArrays
+  simp only [Id.run, List.forIn_pure_yield_eq_foldl]
+  exact concat_noNegate_aux l #[] #[] #[] #[] {} (by simp) h
+
+/-- A piece with no `.cfi_negate_ra_state` among its directives. -/
+theorem noNegate_piece {c : Code} {w : Clobbers} {ds : List CfiDirective}
+    (h : ∀ d ∈ ds, d ≠ .negateRaState) : NoNegate (piece c w ds) := by
+  intro p hp
+  simp only [piece, List.mem_map] at hp
+  obtain ⟨d, hd, rfl⟩ := hp
+  exact h d hd
+
+/-- A CFA change is a `.cfi_def_cfa` or `.cfi_def_cfa_offset`. -/
+theorem cfaChange_noNegate {a b : Cfa} : ∀ d ∈ cfaChange a b, d ≠ .negateRaState := by
+  intro d hd hn
+  subst hn
+  unfold cfaChange at hd
+  repeat' split at hd
+  all_goals simp at hd
+
+/-- The members of `pairs l` are `l`'s. -/
+theorem mem_pairs {α : Type} {a : α} {b : Option α} :
+    ∀ {l : List α}, (a, b) ∈ pairs l → a ∈ l ∧ ∀ x ∈ b, x ∈ l
+  | [], h => by simp [pairs] at h
+  | [_], h => by
+    simp only [pairs, List.mem_singleton, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    simp
+  | x :: y :: rest, h => by
+    simp only [pairs, List.mem_cons, Prod.mk.injEq] at h
+    rcases h with ⟨rfl, rfl⟩ | h
+    · simp
+    · obtain ⟨h1, h2⟩ := mem_pairs h
+      exact ⟨by simp [h1], fun z hz => by simp [h2 z hz]⟩
+
+/-- A pair's or single's CFI, from its registers'. -/
+theorem pairs_noNegate {regs : List (XReg × Nat × List CfiDirective)}
+    (h : ∀ x ∈ regs, ∀ d ∈ x.2.2, d ≠ .negateRaState) {x : _} (hx : x ∈ pairs regs) :
+    ∀ d ∈ x.1.2.2 ++ (x.2.map (·.2.2)).getD [], d ≠ .negateRaState := by
+  obtain ⟨ha, hb⟩ := mem_pairs hx
+  intro d hd
+  rcases List.mem_append.mp hd with hd | hd
+  · exact h _ ha d hd
+  · cases hx2 : x.2 with
+    | none => simp [hx2] at hd
+    | some y =>
+      simp only [hx2, Option.map_some, Option.getD_some] at hd
+      exact h y (hb y (by simp [hx2])) d hd
+
+/-- Stores of registers with no `.cfi_negate_ra_state`. -/
+theorem noNegate_storesProg {depth : Nat} {regs : List (XReg × Nat × List CfiDirective)}
+    (h : ∀ x ∈ regs, ∀ d ∈ x.2.2, d ≠ .negateRaState) : NoNegate (storesProg depth regs) := by
+  refine noNegate_concat fun f hf => ?_
+  obtain ⟨⟨⟨a, ka, ca⟩, b⟩, hp, rfl⟩ := List.mem_map.mp hf
+  have := pairs_noNegate h hp
+  cases b with
+  | none => exact noNegate_piece (by simpa using this)
+  | some b =>
+    obtain ⟨b, kb, cb⟩ := b
+    exact noNegate_piece (by simpa using this)
+
+/-- Reloads of registers with no `.cfi_negate_ra_state`. -/
+theorem noNegate_reloadsProg {depth : Nat} {regs : List (XReg × Nat × List CfiDirective)}
+    (h : ∀ x ∈ regs, ∀ d ∈ x.2.2, d ≠ .negateRaState) : NoNegate (reloadsProg depth regs) := by
+  refine noNegate_concat fun f hf => ?_
+  obtain ⟨⟨⟨a, ka, ca⟩, b⟩, hp, rfl⟩ := List.mem_map.mp hf
+  have := pairs_noNegate h (List.mem_reverse.mp hp)
+  cases b with
+  | none => exact noNegate_piece (by simpa using this)
+  | some b =>
+    obtain ⟨b, kb, cb⟩ := b
+    exact noNegate_piece (by simpa using this)
+
+/-- The saves' CFI is `.cfi_offset`s. -/
+theorem noNegate_saveProg (g : Geometry) : NoNegate g.saveProg :=
+  noNegate_storesProg fun x hx d hd hn => by
+    obtain ⟨⟨r, k⟩, -, rfl⟩ := List.mem_map.mp hx
+    subst hn
+    simp at hd
+
+/-- The general-purpose save area has no CFI. -/
+theorem noNegate_gpSaveProg (g : Geometry) : NoNegate g.gpSaveProg :=
+  noNegate_storesProg fun x hx d hd => by
+    obtain ⟨i, -, rfl⟩ := List.mem_map.mp hx
+    simp at hd
+
+/-- The reloads' CFI is `.cfi_restore`s. -/
+theorem noNegate_reloadProg (g : Geometry) : NoNegate g.reloadProg :=
+  noNegate_reloadsProg fun x hx d hd hn => by
+    obtain ⟨⟨r, k⟩, -, rfl⟩ := List.mem_map.mp hx
+    subst hn
+    simp at hd
+
+/-- **The prologue toggles no signing state**: CFA changes and the record's and saves'
+rules. -/
+theorem noNegate_enterFrag (g : Geometry) (lbl : Kraken.Label) : NoNegate (g.enterFrag lbl) := by
+  have hst : ∀ f ∈ g.prologue.zipIdx.map (fun (s, k) => g.enterStep lbl k s), NoNegate f := by
+    intro f hf
+    obtain ⟨⟨s, k⟩, -, rfl⟩ := List.mem_map.mp hf
+    refine noNegate_piece fun d hd => ?_
+    rcases List.mem_append.mp hd with hd | hd
+    · exact cfaChange_noNegate d hd
+    · intro hn
+      subst hn
+      revert hd
+      split <;> simp
+  unfold Geometry.enterFrag
+  dsimp only
+  split
+  · exact noNegate_append (noNegate_saveProg g) (noNegate_gpSaveProg g)
+  · rename_i first rest heq
+    rw [heq] at hst
+    refine noNegate_concat fun f hf => ?_
+    simp only [List.mem_cons] at hf
+    rcases hf with rfl | rfl | rfl | hf
+    · exact hst _ (List.mem_cons_self ..)
+    · exact noNegate_saveProg g
+    · exact noNegate_gpSaveProg g
+    · exact hst _ (List.mem_cons_of_mem _ hf)
+
+/-- **Nor does the epilogue without its return**: CFA changes and restores. -/
+theorem noNegate_leaveFrag (g : Geometry) : NoNegate g.leaveFrag := by
+  have hst : ∀ f ∈ (g.epilogue.zipIdx.map (fun (s, k) => g.leaveStep k s)).reverse,
+      NoNegate f := by
+    intro f hf
+    obtain ⟨⟨s, k⟩, -, rfl⟩ := List.mem_map.mp (List.mem_reverse.mp hf)
+    refine noNegate_piece fun d hd => ?_
+    rcases List.mem_append.mp hd with hd | hd
+    · intro hn
+      subst hn
+      revert hd
+      split <;> simp
+    · exact cfaChange_noNegate d hd
+  unfold Geometry.leaveFrag
+  dsimp only
+  split
+  · exact noNegate_reloadProg g
+  · rename_i last init heq
+    rw [heq] at hst
+    refine noNegate_concat fun f hf => ?_
+    simp only [List.mem_append, List.mem_reverse, List.mem_cons, List.not_mem_nil,
+      or_false] at hf
+    rcases hf with hf | rfl | rfl
+    · exact hst _ (List.mem_cons_of_mem _ hf)
+    · exact noNegate_reloadProg g
+    · exact hst _ (List.mem_cons_self ..)
+
+/-- **Nor does an epilogue with its return, but after `autiasp`**: with `retaa` or without
+`pacRet`, the return has no CFI, and an early epilogue adds a remember and a restore. -/
+theorem noNegate_epilogueFrag (g : Geometry) (h : g.pacRet ≠ some .adjacent) (last : Bool) :
+    NoNegate (g.epilogueFrag last) := by
+  have hf : NoNegate (g.leave ++ retFrag g.pacRet) :=
+    noNegate_append (noNegate_leaveFrag g) (by intro p hp; simp [retFrag, h] at hp)
+  unfold Geometry.epilogueFrag
+  dsimp only
+  split
+  · exact hf
+  · intro p hp
+    simp only [List.mem_cons, List.mem_append, List.not_mem_nil, or_false] at hp
+    rcases hp with (rfl | hp) | rfl
+    · nofun
+    · exact hf p hp
+    · nofun
+
+/-- **An unsigned unwind state**: its row and every remembered row have the return address
+unsigned. -/
+def UnsignedSt (st : UnwindRow × List UnwindRow) : Prop :=
+  st.1.raSigned = false ∧ ∀ r ∈ st.2, r.raSigned = false
+
+/-- A directive other than `.cfi_negate_ra_state` keeps the state unsigned. -/
+theorem unsignedSt_step {st : UnwindRow × List UnwindRow} {d : CfiDirective}
+    (hd : d ≠ .negateRaState) (h : UnsignedSt st) : UnsignedSt (UnwindRow.step st d) := by
+  obtain ⟨r, stk⟩ := st
+  obtain ⟨h1, h2⟩ := h
+  simp only at h1 h2
+  cases d with
+  | restoreState =>
+    cases stk with
+    | nil => exact ⟨h1, by simp [UnwindRow.step]⟩
+    | cons r' stk =>
+      exact ⟨h2 r' (List.mem_cons_self ..), fun x hx => h2 x (List.mem_cons_of_mem _ hx)⟩
+  | negateRaState => exact absurd rfl hd
+  | rememberState =>
+    refine ⟨h1, fun x hx => ?_⟩
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact h1
+    · exact h2 x hx
+  | _ => exact ⟨by simp [UnwindRow.step, UnwindRow.setSaved, h1], h2⟩
+
+/-- So do a position's directives. -/
+theorem unsignedSt_foldl : ∀ (ds : List CfiDirective) {st : UnwindRow × List UnwindRow},
+    (∀ d ∈ ds, d ≠ .negateRaState) → UnsignedSt st → UnsignedSt (ds.foldl UnwindRow.step st)
+  | [], _, _, h => h
+  | d :: ds, _, hds, h =>
+    unsignedSt_foldl ds (fun x hx => hds x (List.mem_cons_of_mem _ hx))
+      (unsignedSt_step (hds d (List.mem_cons_self ..)) h)
+
+/-- So does the one pass, from an unsigned state, with no toggle in its buckets. -/
+theorem rowsScan_unsigned {bk : Nat → List CfiDirective}
+    (hbk : ∀ k, ∀ d ∈ bk k, d ≠ .negateRaState) :
+    ∀ (m : Nat) {st : UnwindRow × List UnwindRow} (k : Nat), UnsignedSt st →
+      ∀ x ∈ rowsScan bk st k m, UnsignedSt x
+  | 0, _, _, _, _, hx => by simp [rowsScan] at hx
+  | m + 1, _, k, h, x, hx => by
+    have h' := unsignedSt_foldl (bk k) (hbk k) h
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact h'
+    · exact rowsScan_unsigned hbk m (k + 1) h' x hx
+
+/-- The buckets' loop adds only the CFI's directives. -/
+theorem cfiBuckets_aux (n : Nat) : ∀ (l : List (Nat × CfiDirective))
+    (b : Array (List CfiDirective)),
+    (∀ k : Nat, ∀ d ∈ b[k]?.getD [], d ≠ CfiDirective.negateRaState) →
+    (∀ p ∈ l, p.2 ≠ CfiDirective.negateRaState) →
+    ∀ k : Nat, ∀ d ∈ (l.foldl (fun (b : Array (List CfiDirective)) (x : Nat × CfiDirective) =>
+      if x.1 < n then b.modify x.1 (x.2 :: ·) else b) b)[k]?.getD [], d ≠ CfiDirective.negateRaState
+  | [], _, hb, _ => hb
+  | p :: l, b, hb, hl => by
+    simp only [List.foldl_cons]
+    refine cfiBuckets_aux n l _ ?_ fun q hq => hl q (List.mem_cons_of_mem _ hq)
+    intro k d hd
+    split at hd
+    · rw [Array.getElem?_modify] at hd
+      split at hd
+      · cases hbk : b[k]? with
+        | none => simp [hbk] at hd
+        | some xs =>
+          simp only [hbk, Option.map_some, Option.getD_some, List.mem_cons] at hd
+          rcases hd with rfl | hd
+          · exact hl p (List.mem_cons_self ..)
+          · exact hb k d (by simp [hbk, hd])
+      · exact hb k d hd
+    · exact hb k d hd
+
+/-- A bucket, reversed, has its members. -/
+theorem mem_getD_map_reverse {α : Type} {d : α} :
+    ∀ {o : Option (List α)}, d ∈ (o.map List.reverse).getD [] → d ∈ o.getD []
+  | none, h => h
+  | some _, h => List.mem_reverse.mp h
+
+/-- A fragment's buckets have only its CFI's directives. -/
+theorem cfiBuckets_noNegate {f : Fragment} (h : NoNegate f) (k : Nat) :
+    ∀ d ∈ f.cfiBuckets[k]?.getD [], d ≠ .negateRaState := by
+  intro d hd
+  unfold VerifiedAsm.Fragment.cfiBuckets at hd
+  simp only [Array.getElem?_map] at hd
+  refine cfiBuckets_aux (f.prog.length + 1) f.cfi _ (fun k d hd => ?_) h k d
+    (mem_getD_map_reverse hd)
+  rw [Array.getElem?_replicate] at hd
+  split at hd <;> simp at hd
+
+/-- **A fragment that toggles no signing state has no signed row.** -/
+theorem fragRows_unsigned {f : Fragment} (h : NoNegate f) (j : Nat) :
+    ((fragRows f)[j]?.getD cieRow).raSigned = false := by
+  unfold fragRows
+  simp only [List.getElem?_toArray, List.getElem?_map]
+  cases hx : (rowsScan (fun k => f.cfiBuckets[k]?.getD []) (cieRow, []) 0
+      f.prog.length)[j]? with
+  | none => rfl
+  | some x =>
+    exact (rowsScan_unsigned (cfiBuckets_noNegate h) _ 0 ⟨rfl, by simp⟩ x
+      (List.mem_of_getElem? hx)).1
+
+/-- **So is a function with no `.cfi_negate_ra_state`**: no instruction is at a signed row. -/
+theorem signedIdx_nil_of {c : CheckedFrameConfig} {parts : List FnPart}
+    (h : NoNegate (fnFrag c parts)) : signedIdx c parts = [] := by
+  unfold signedIdx idxWhere
+  simp only
+  rw [List.filter_eq_nil_iff]
+  intro j _
+  simp [fragRows_unsigned h j]
+
+/-- A code part `markProblem` accepts has no CFI. -/
+theorem markProblem_cfi {f : Fragment} (h : FnPart.markProblem f = none) : f.cfi = [] := by
+  cases hc : f.cfi with
+  | nil => rfl
+  | cons x xs =>
+    obtain ⟨k, d⟩ := x
+    simp [FnPart.markProblem, hc] at h
+
+/-- Nor does a dynamic-area part `dynProblem` accepts. -/
+theorem dynProblem_cfi {cx : FnPart.Ctx} {what : String} {lbl : Option String}
+    {built : Except String Fragment} {f : Fragment}
+    (h : FnPart.dynProblem cx what lbl built f = none) :
+    f.cfi = [] := by
+  cases hc : f.cfi with
+  | nil => rfl
+  | cons x xs =>
+    obtain ⟨k, d⟩ := x
+    unfold FnPart.dynProblem at h
+    split at h
+    · cases h
+    · simp only [hc] at h
+      repeat' split at h
+      all_goals first | cases h | simp at h
+
+/-- **An accepted part's fragment carries no CFI** (`FnPart.problem?`), but for an early return,
+the early epilogue. -/
+theorem FnPart.frag_cfi {cx : FnPart.Ctx} {p : FnPart} (h : p.problem? cx = none)
+    (early : Fragment) (hp : p ≠ .earlyReturn) : (p.frag early).cfi = [] := by
+  cases p with
+  | code f =>
+    simp only [FnPart.problem?, Option.or_eq_none_iff] at h
+    exact markProblem_cfi h.2
+  | dispatch f ts =>
+    simp only [FnPart.problem?] at h
+    split at h
+    · cases h
+    · simp only [Option.or_eq_none_iff] at h
+      exact markProblem_cfi h.2.2
+  | earlyReturn => exact absurd rfl hp
+  | dynAlloc _ _ _ _ f => exact dynProblem_cfi (f := f) h
+  | alloca _ _ _ _ f => exact dynProblem_cfi (f := f) h
+  | mark _ f =>
+    simp only [FnPart.problem?] at h
+    exact dynProblem_cfi h
+  | release _ _ f => exact dynProblem_cfi (f := f) h
+
+/-- **Without `pacRet`, a function whose parts carry no CFI toggles no signing state.** -/
+theorem noNegate_fnFrag {c : CheckedFrameConfig} {parts : List FnPart}
+    (hp : c.cfg.pacRet = none) (hparts : ∀ p ∈ parts, p ≠ .earlyReturn →
+      (p.frag (epilogue c (last := false))).cfi = []) (lbl : Kraken.Label) :
+    NoNegate (fnFrag c parts lbl) := by
+  have hadj : (geometry c.cfg).pacRet ≠ some .adjacent := by rw [geometry_pacRet, hp]; nofun
+  refine noNegate_concat fun f hf => ?_
+  simp only [bodyFrags, List.mem_cons, List.mem_append, List.not_mem_nil, or_false] at hf
+  rcases hf with rfl | rfl | hf | rfl
+  · intro q hq
+    simp [sign, signFrag, hp] at hq
+  · exact noNegate_enterFrag _ lbl
+  · obtain ⟨p, hp', rfl⟩ := List.mem_map.mp hf
+    by_cases he : p = .earlyReturn
+    · subst he
+      exact noNegate_epilogueFrag _ hadj false
+    · intro q hq
+      rw [hparts p hp' he] at hq
+      cases hq
+  · exact noNegate_epilogueFrag _ hadj true
+
+/-- A loop in `Except` that never stops early and succeeds ran every iteration
+successfully. -/
+theorem forIn_except_ok {α ε : Type} {f : α → PUnit → Except ε (ForInStep PUnit)}
+    (hy : ∀ a s, f a PUnit.unit ≠ .ok (.done s)) :
+    ∀ (l : List α) {v : PUnit}, forIn l PUnit.unit f = .ok v →
+      ∀ a ∈ l, ∃ s, f a PUnit.unit = .ok s
+  | [], _, _, a, ha => absurd ha List.not_mem_nil
+  | b :: l, v, h, a, ha => by
+    rw [List.forIn_cons] at h
+    cases hb : f b PUnit.unit with
+    | error e => simp [hb, bind, Except.bind] at h
+    | ok s =>
+      rcases List.mem_cons.mp ha with rfl | ha
+      · exact ⟨s, hb⟩
+      · cases s with
+        | done s => exact absurd hb (hy b s)
+        | yield s =>
+          simp only [hb, bind, Except.bind] at h
+          exact forIn_except_ok hy l h a ha
+
+/-- **The parts `Frame.function` accepts**: none has a problem (`FnPart.problem?`). -/
+theorem function_parts {cfg : FrameConfig} {name : String} {parts : List FnPart}
+    {items : List Item} (hf : Frame.function cfg name parts = .ok items) :
+    ∀ p ∈ parts, p.problem? (FnPart.Ctx.of cfg name parts) = none := by
+  intro p hp
+  cases hq : p.problem? (FnPart.Ctx.of cfg name parts) with
+  | none => rfl
+  | some e =>
+    exfalso
+    cases hc : cfg.checked with
+    | error => simp [Frame.function, hc, bind, Except.bind] at hf
+    | ok c =>
+      simp only [Frame.function, hc, bind, Except.bind, pure, Except.pure] at hf
+      generalize FnPart.Ctx.of cfg name parts = cx at hf hq
+      split at hf
+      · cases hf
+      · rename_i v heq
+        obtain ⟨s, hs⟩ := forIn_except_ok (fun a s h => by
+          revert h; split <;> simp [throw, throwThe, MonadExceptOf.throw]) parts heq p hp
+        simp [hq, throw, throwThe, MonadExceptOf.throw] at hs
+
+/-- **Without `pacRet`, no row of a function `Frame.function` emits is signed** (milestone 21,
+step 21.8b): `signedIdx` is empty. Only `paciasp`'s and `autiasp`'s
+`.cfi_negate_ra_state` toggle the signing state, and the body's parts carry no CFI. -/
+theorem signedIdx_nil {cfg : FrameConfig} {name : String} {parts : List FnPart}
+    {items : List Item} (hf : Frame.function cfg name parts = .ok items)
+    {c : CheckedFrameConfig} (hp : c.cfg.pacRet = none) : signedIdx c parts = [] :=
+  signedIdx_nil_of (noNegate_fnFrag hp (fun p hp' he =>
+    FnPart.frag_cfi (function_parts hf p hp') _ he) _)
+
+/-- **So no address of it is signed** (`signedCode`). -/
+theorem signedCode_false {c : CheckedFrameConfig} {parts : List FnPart}
+    (h : signedIdx c parts = []) (W : Code) [Layout W] (start : Nat) (pc : Int64) :
+    signedCode c parts W start pc = false := by
+  simp [signedCode, h, atIdx]
+
+/-- **An unsigned boundary is the unsigned one**: `NestedAt false` asks `x30` the continuation
+itself. -/
+theorem nestedAt_false [PACFunction] {s : MachineData} {ret : Int64} {st : MachineState} :
+    NestedAt false s ret st ↔
+      st.data.regs.X30.toInt64 = ret ∧ AAPCS64.SavedRegs s st.data := by
+  simp [NestedAt, NestedLr]
+
+/-- **Without signed rows, the function's own states are the unsigned ones**: `OwnState` under
+`signedCode` exempts a CIE-row state exactly when `x30` is the continuation and `x19`–`x29` the
+call site's. -/
+theorem ownState_unsigned [PACFunction] {c : CheckedFrameConfig} {parts : List FnPart}
+    (h : signedIdx c parts = []) {W : Code} [Layout W] {start : Nat} {InFn InCie : Int64 → Prop}
+    {s : MachineData} {ret : Int64} {st : MachineState} :
+    OwnState InFn InCie (signedCode c parts W start) s ret st ↔
+      InFn st.pc ∧ ¬(InCie st.pc ∧ st.data.regs.X30.toInt64 = ret ∧
+        AAPCS64.SavedRegs s st.data) := by
+  rw [OwnState, signedCode_false h, nestedAt_false]
 
 end AArch64Asm.Frame

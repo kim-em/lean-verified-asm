@@ -4568,7 +4568,8 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   `ret` under valid translation parameters that authentication of `Pac.lr pauth .A ret C` is
   `ret` (`Pac.auth_lr`), and it is what the activation's `paciasp` left. Without FEAT_PAuth
   `Pac.lr none` is `ret`, and without `pacRet` no row is signed, so the unsigned boundary is
-  unchanged. `OwnState InFn InCie Signed s ret` exempts a CIE-row state that is `NestedAt` under
+  unchanged (proved: `signedIdx_nil`, for every function `Frame.function` emits, and
+  `ownState_unsigned`). `OwnState InFn InCie Signed s ret` exempts a CIE-row state that is `NestedAt` under
   its row's signing state. `boundaryRows` (decided for a concrete function) checks the rows at
   the states where an activation is at its entry `sp`, and `FnStates.boundary`
   (`AArch64Asm.Frame.Proof.Boundary`) proves from the trace decomposition with its frame
