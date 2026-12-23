@@ -483,6 +483,13 @@ name = "a64-dynstack-gen"
 root = "A64DynStackGen"
 srcDir = "tests"
 
+# The AArch64 hardening harness's generator (milestone 21, step 21.14;
+# tests/aarch64/hardening/run.sh).
+[[lean_exe]]
+name = "a64-hardening-gen"
+root = "A64HardeningGen"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "pic-harness"
 root = "PicHarness"

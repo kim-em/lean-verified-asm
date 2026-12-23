@@ -8,7 +8,9 @@ import AArch64Asm.Marking
 /-!
 # AArch64 dynamic-stack harness: generator
 
-`a64-dynstack-gen SEED MODEL OUTDIR` (`MODEL` one of `nonpic`, `pie`, `pic`) writes
+`a64-dynstack-gen SEED MODEL OUTDIR [SIGN]` (`MODEL` one of `nonpic`, `pie`, `pic`; `SIGN`, for
+the hardening harness's signed unwinding (step 21.14), `adjacent` or `combined`: every frame signs
+its return address with that authentication form, `FrameConfig.pacRet`) writes
 `OUTDIR/dyn.s`, functions with dynamic frames built with `Frame.function` and the dynamic-area
 parts (`FnPart.markOf`, `dynAllocOf`, `releaseOf`, `allocaOf`), checked and printed by
 `AArch64Asm.emit` for `{ codeModel := MODEL }`, and `OUTDIR/dyn_cases.h`, the table of cases the C
@@ -127,12 +129,16 @@ structure LoopCase where
   imm : Option Nat
   log2Align : Nat
 
+/-- The frame `cfg`, signed with `sg` (the optional argument `adjacent` or `combined`, for the
+hardening harness's signed unwinding, step 21.14). -/
+def signed (sg : Option PacRet) (cfg : FrameConfig) : FrameConfig := { cfg with pacRet := sg }
+
 def loopCfg : FrameConfig :=
   { dynamic := true, saved := [.x19, .x20, .x21, .x22], slots := [{ size := 8 }] }
 
 /-- `dyn_loop_{i}(n, size)`. -/
-def loopFn (cm : CodeModel) (name : String) (lc : LoopCase) : Except String (List FnPart) := do
-  let cfg := loopCfg
+def loopFn (sg : Option PacRet) (cm : CodeModel) (name : String) (lc : LoopCase) : Except String (List FnPart) := do
+  let cfg := signed sg loopCfg
   let L := s!".L{name}"
   let size : DynSize := match lc.imm with | some n => .imm n | none => .reg .X20
   return [code ([mov .X19 .X0, mov .X20 .X1, ins (.MOVZ (xr .X21) (int 0) .LSL0)] ++
@@ -156,9 +162,9 @@ def relCfg : FrameConfig :=
 
 /-- `dyn_alloca_r(k, size, out)`, or with `rel` the control `dyn_alloca_rel`, whose blocks are
 released before the call. -/
-def allocaFn (cm : CodeModel) (rel : Bool) : Except String (List FnPart) := do
+def allocaFn (sg : Option PacRet) (cm : CodeModel) (rel : Bool) : Except String (List FnPart) := do
   let name := if rel then "dyn_alloca_rel" else "dyn_alloca_r"
-  let cfg := if rel then relCfg else allocaCfg
+  let cfg := signed sg (if rel then relCfg else allocaCfg)
   let L := s!".L{name}"
   let alloc : List FnPart ←
     if rel then
@@ -181,8 +187,8 @@ def allocaMix : List (Nat × Nat) :=
 
 def mixCfg : FrameConfig := { dynamic := true, alloca := true, saved := [.x19] }
 
-def allocaMixFn (cm : CodeModel) : Except String (List FnPart) := do
-  let cfg := mixCfg
+def allocaMixFn (sg : Option PacRet) (cm : CodeModel) : Except String (List FnPart) := do
+  let cfg := signed sg mixCfg
   let name := "dyn_alloca_c"
   let blocks ← allocaMix.zipIdx.flatMapM fun ((n, k), j) => do
     let L := s!".L{name}_{j}"
@@ -199,8 +205,8 @@ def unwindCfg : FrameConfig :=
   { dynamic := true, saved := [.x19, .x20, .x21, .x22, .x23, .x24, .x25, .x26, .x27, .x28],
     slots := [{ size := 8 }] }
 
-def unwindFn (cm : CodeModel) : Except String (List FnPart) := do
-  let cfg := unwindCfg
+def unwindFn (sg : Option PacRet) (cm : CodeModel) : Except String (List FnPart) := do
+  let cfg := signed sg unwindCfg
   let name := "dyn_unwind"
   let junk (rs : List XReg) (base : Nat) : Code :=
     rs.zipIdx.flatMap fun (r, k) => movImm r (0x0bad0bad0bad0000 + base + k)
@@ -218,9 +224,9 @@ def unwindFn (cm : CodeModel) : Except String (List FnPart) := do
 def bigCfg : FrameConfig := { dynamic := true, alloca := true, saved := [.x19, .x20] }
 
 /-- A big allocation: `size` from `x0` or a constant, alignment `2 ^ k`. -/
-def bigFn (cm : CodeModel) (name : String) (imm : Option Nat) (k : Nat) :
+def bigFn (sg : Option PacRet) (cm : CodeModel) (name : String) (imm : Option Nat) (k : Nat) :
     Except String (List FnPart) := do
-  let cfg := bigCfg
+  let cfg := signed sg bigCfg
   let size : DynSize := match imm with | some n => .imm n | none => .reg .X19
   return [code ((match imm with | some n => movImm .X0 n | none => []) ++ [mov .X19 .X0]),
    ← FnPart.allocaOf cfg size .X20 s!".L{name}_a" k,
@@ -243,7 +249,7 @@ def loopCases (seed : Nat) : List LoopCase :=
 
 /-! ## The program -/
 
-def configOf (n : String) : FrameConfig :=
+def configOf (sg : Option PacRet) (n : String) : FrameConfig := signed sg <|
   if n.startsWith "dyn_loop_" then loopCfg
   else if n == "dyn_alloca_r" then allocaCfg
   else if n == "dyn_alloca_rel" then relCfg
@@ -261,8 +267,17 @@ def modelOf : String → Option CodeModel
   | _ => none
 
 def main (args : List String) : IO UInt32 := do
-  let [seedS, model, out] := args
-    | IO.eprintln "usage: a64-dynstack-gen SEED nonpic|pie|pic OUTDIR"; return 2
+  let (seedS, model, out, sgS) ← match args with
+    | [a, b, c] => pure (a, b, c, "")
+    | [a, b, c, d] => pure (a, b, c, d)
+    | _ =>
+      IO.eprintln "usage: a64-dynstack-gen SEED nonpic|pie|pic OUTDIR [adjacent|combined]"
+      return 2
+  let sg : Option PacRet ← match sgS with
+    | "" => pure none
+    | "adjacent" => pure (some .adjacent)
+    | "combined" => pure (some .combined)
+    | _ => IO.eprintln "bad signing (adjacent or combined)"; return 2
   let some seed := seedS.toNat? | IO.eprintln "bad seed"; return 2
   let some cm := modelOf model | IO.eprintln "bad code model"; return 2
   -- An `alloca` frame refuses marks and releases.
@@ -279,18 +294,18 @@ def main (args : List String) : IO UInt32 := do
     String.join (allocaMix.map fun (n, k) => s!"  \{{n}, {2 ^ k}},\n") ++ "};\n"
   for (lc, i) in lcs.zipIdx do
     let name := s!"dyn_loop_{i}"
-    fns := fns ++ [(name, loopFn cm name lc)]
+    fns := fns ++ [(name, loopFn sg cm name lc)]
     hdr := hdr ++ s!"extern void {name}(long, long);\n"
   hdr := hdr ++ "static const struct loop_case loop_cases[] = {\n" ++
     String.join (lcs.zipIdx.map fun (lc, i) =>
       s!"  \{dyn_loop_{i}, \"dyn_loop_{i}\", {lc.imm.getD 0}, {2 ^ (max 4 lc.log2Align)}},\n") ++
     "};\n" ++ s!"#define NLOOP {lcs.length}\n"
-  fns := fns ++ [("dyn_alloca_r", allocaFn cm false), ("dyn_alloca_rel", allocaFn cm true),
-    ("dyn_alloca_c", allocaMixFn cm), ("dyn_unwind", unwindFn cm),
-    ("dyn_big_r", bigFn cm "dyn_big_r" none 4), ("dyn_big_a", bigFn cm "dyn_big_a" none 12)]
+  fns := fns ++ [("dyn_alloca_r", allocaFn sg cm false), ("dyn_alloca_rel", allocaFn sg cm true),
+    ("dyn_alloca_c", allocaMixFn sg cm), ("dyn_unwind", unwindFn sg cm),
+    ("dyn_big_r", bigFn sg cm "dyn_big_r" none 4), ("dyn_big_a", bigFn sg cm "dyn_big_a" none 12)]
   for (n, i) in bigSizes.zipIdx do
     let name := s!"dyn_big_i{i}"
-    fns := fns ++ [(name, bigFn cm name (some n) 4)]
+    fns := fns ++ [(name, bigFn sg cm name (some n) 4)]
     hdr := hdr ++ s!"extern void {name}(void);\n"
   hdr := hdr ++ "static const struct big_case big_imm_cases[] = {\n" ++
     String.join (bigSizes.zipIdx.map fun (n, i) =>
@@ -298,13 +313,14 @@ def main (args : List String) : IO UInt32 := do
     "};\n" ++ s!"#define NBIGIMM {bigSizes.length}\n"
   let mut items : List Item := []
   for (n, parts) in fns do
-    match parts >>= Frame.function (configOf n) n with
+    match parts >>= Frame.function (configOf sg n) n with
     | .ok its => items := items ++ its ++ [Item.label s!".Lend_{n}"]
     | .error e => IO.eprintln s!"a64-dynstack-gen: {n}: {e}"; return 1
   let syms : List Symbol := fns.map (fun (n, _) => fnSym n) ++
     callbacks.map fun n => ({ name := n, type := .function } : Symbol)
   let p : AArch64Asm.Program := { sections := [{ name := .text, items }], symbols := syms }
-  match AArch64Asm.emit { codeModel := cm } p with
+  let features : FeatureSet := if sg == some .combined then [.pauth] else []
+  match AArch64Asm.emit { codeModel := cm, features } p with
   | .error es =>
     for e in es.toList.take 20 do IO.eprintln s!"a64-dynstack-gen: check: {e}"
     return 1
