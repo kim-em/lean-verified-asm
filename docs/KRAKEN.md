@@ -415,8 +415,10 @@ met in this repository, as follows.
   indirect transfers, returns and the direct branches of other link inputs. Enforcement is
   tested, on the local QEMU gate only (the hosted runner hides BTI): the hardening harness's BTI
   claims and the BTI link oracle, each with a padless negative control that must fault. Kraken's
-  PAuth model has no `BTYPE` check at `autiasp` and `retaa` either; the epilogue reaches them in
-  sequence, with `BTYPE = 00`.
+  PAuth model has no `BTYPE` check at `autiasp` and `retaa` either, and `pacEpilogue_integrity`
+  has no `BTYPE` state or premise on how its start is reached. On hardware, ordinary sequential
+  entry through the epilogue reaches them with `BTYPE = 00`; compatible entry stays a hardware
+  premise.
 - **PACM.** Kraken has no `PSTATE.PACM`: its PAuth semantics are those with PACM clear, so
   FEAT_PAuth_LR's second modifier never applies. The signed contracts hold under platform
   assumption A8, that PACM is clear at every signing and authentication, which is not a Lean

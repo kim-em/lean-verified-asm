@@ -595,7 +595,8 @@ alias for the word, not necessarily the one a caller had in mind
     dispatch, the linked-code premises of `Jump.dispatch_lands_compatible`
     (the exact linked instruction sequence, the symbols resolved,
     `CheckedPre`: the loaded table image and the selected entry's range,
-    an index in bounds, and in the linked unit a `bti j` right after the
+    an index in bounds, fewer than `2^32` cases, and in the linked unit
+    a `bti j` right after the
     selected case's first definition: `BtiSpec` checks pads in the
     object's items, not at the resolved addresses). The items:
     - every escaping code label defined in the object lands on `bti c`,
@@ -627,16 +628,17 @@ alias for the word, not necessarily the one a caller had in mind
     - BT4: no other link input branches into a checked dispatch past its
       first instruction.
 
-    PAC: every function in every executable
-    section signs its return address (a path that first ends at a trap,
-    `brk` or `udf`, or at a `bl __stack_chk_fail` to that plain label
-    when the program does not define it, need not; every other `bl` to
-    a plain label, and every `blr`, is an ordinary call, and a `bl` to
-    anything but a plain label is refused where reachable) and every
-    exit the check models (the returns and tail transfers, not unwinding
-    or other nonlocal exits) uses it only after
-    authenticating it with the signing key and the same modifier (the
-    `sp` at signing). The check traces the incoming return address
+    PAC: over the object's items, every callable entry the check finds
+    (`entryLabels`) in every executable section signs its return
+    address (a path that first ends at a trap, `brk` or `udf`, or at a
+    `bl __stack_chk_fail` to that plain label when the program does not
+    define it, need not; every other `bl` to a plain label, and every
+    `blr`, is an ordinary call, and a `bl` to anything but a plain label
+    is refused where reachable), and every exit the check models (the
+    returns and tail transfers, not unwinding or other nonlocal exits)
+    uses it only after authenticating it with the signing key and the
+    same modifier (the `sp` at signing). That control enters code only
+    at those entries is a premise (P1). The check traces the incoming return address
     through its saves and restores, tracking `sp`, to each exit. What
     it traces is provenance, not memory contents: the signed value is
     the one the signing produced, or one reloaded from a cell the
@@ -1512,7 +1514,8 @@ Prove these with it:
   soundness against its specification (`btiIssues_sound`), the entry
   pad of every function `Frame.functionWith` emits with `opts.bti`
   (`functionWith_entry_compat`; the default `Frame.function` adds no
-  `bti c`, so its entry is a pad only with `pacRet`'s `paciasp`)
+  pad of its own: its entry is a pad with `pacRet`'s `paciasp`, or when
+  the body itself starts with one)
   and the
   checked dispatch's landing on a `bti j` already after the selected
   case's label, in linked code with the table image resolved and an
@@ -1700,15 +1703,19 @@ one.
     compositions have no trap outcome, and its release does not check
     the mark. Every outcome takes the entry premise that the frame and
     the reservation fit below the entry `sp`, without wrapping; the
-    reservation holds the live blocks and the callees' needs, and an
-    intact exit's invariant (`FrameInvD`) keeps the blocks within it. On
+    reservation holds the live blocks and the callees' needs. On
+    AArch64 an intact exit's invariant (`FrameInvD`, with `BlocksOk`)
+    keeps the live blocks within it; x86-64's `FrameInvD` bounds `%rsp`
+    below the slot area and tracks no blocks or marks. On
     AArch64 the dynamic function contract has a trace-level form too.
     The trace-level form for protected frames is not proved yet
     (*Milestones*, 21);
-  - on AArch64, the probe coverage of the prologue and of every dynamic
-    allocation (the first gap and the 4 KiB stride), and the caller's
+  - on AArch64, the probe coverage of the prologue (the first gap from
+    the caller's touch, and the 4 KiB stride) and of every dynamic
+    allocation (the stride from its starting `sp`), and the caller's
     1 KiB guard at the own calls of every unprotected function
-    `Frame.function` emits, under its body contract;
+    `Frame.function` emits, under its body contract and, in a dynamic
+    frame, `x29` the frame pointer at the body's start;
   - on AArch64, with FEAT_PAuth, that a signed epilogue reaches its
     authenticating instruction from whatever `x30` it restored, and that
     a failed authentication, under the translation-range premise

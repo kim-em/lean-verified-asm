@@ -25,8 +25,9 @@
 #   1. The far `bl` (local QEMU gate only). far.s's bti_main calls lx_bt_far, a local label
 #      without a pad (it does not escape, so the BTI check needs none, and the object is marked
 #      BTI): far.o's R_AARCH64_CALL26 at the bl is to lx_bt_far (or .lx_far plus its offset), so
-#      the object brings no veneer of its own. It is placed 512 MiB away, beyond the linked bl's
-#      +-128 MiB (--section-start=.lx_far=0x20000000), linked -static with
+#      the object brings no veneer of its own. It is placed at 0x20000000
+#      (--section-start=.lx_far=0x20000000), and the script checks it is beyond the linked bl's
+#      +-128 MiB, linked -static with
 #      tests/aarch64/hardening/bti_start.S (marked BTI and PAC). In the image the bl goes to a
 #      veneer, `adrp x16; add x16; br x16` (BTYPE 01), whose target is ld's stub in the same
 #      link unit, `bti c; b lx_bt_far`, and lx_bt_far still starts with its own `mov x0, #42`

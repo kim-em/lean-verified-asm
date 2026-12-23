@@ -9,12 +9,14 @@ import AArch64Asm.Marking
 
 `a64-bti-link-gen OUTDIR` writes the programs of `tests/aarch64/bti-link.sh` (milestone 21, step
 21.16), each printed by `AArch64Asm.MarkedProgram.print` after `check`, so that its property note
-is the one the BTI and PAC checks justify. Every function is built by `Frame.functionWith` with
-`Target.frame` and `Target.fnOptions`, so under `--bti` it starts with `bti c`, or with `paciasp`
-under `--pac-ret` too:
+is the one the BTI and PAC checks justify. Every frame-generated function is built by
+`Frame.functionWith` with `Target.frame` and `Target.fnOptions`, so under `--bti` it starts with
+`bti c`, or with `paciasp` under `--pac-ret` too; `far.s`'s hand-built `lx_bt_far` is the
+exception, padless on purpose:
 
 * `far.s` (`nonPic`, `--bti`): `bti_main` calls `lx_bt_far` with `bl`. `lx_bt_far`, in `.lx_far`
-  (which the script places 512 MiB above `.text`), returns 42 and has **no pad**: it is a local
+  (which the script places at `0x20000000` and checks is beyond the linked `bl`'s reach),
+  returns 42 and has **no pad**: it is a local
   label reached only by a direct call, so it does not escape (`Bti.EscRef`), and the BTI check
   passes without one. This is BT2's case: a far branch to a padless target in the same link unit,
   which `ld` must route through a `bti c` stub of its own.
@@ -59,8 +61,8 @@ def function (t : Target) (cfg : FrameConfig) (name : String) (parts : List FnPa
 def leaf (t : Target) (name : String) (k : Nat) : Except String (List Item) :=
   function t { leaf := true } name [code (movInto .X0 k)]
 
-/-- The far section, which the script places 512 MiB above `.text`
-(`--section-start=.lx_far=0x20000000`). -/
+/-- The far section, which the script places at `0x20000000`
+(`--section-start=.lx_far=0x20000000`) and checks is beyond the linked `bl`'s reach. -/
 def farSec : SectionName := .custom ".lx_far" { exec := true }
 
 /-- The far call's padless target: `mov x0, #42; ret`, at a label that does not escape. -/

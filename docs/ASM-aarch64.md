@@ -3923,7 +3923,8 @@ one the checks justify, and every link is `ld` alone (`-nostdlib`). The expectat
 version, each measured (2.42 on the hosted runner, 2.45.1 and 2.46 on the local gate); another
 version fails. The claims:
 
-1. **the far `bl`**: a `bl` to a padless local label placed 512 MiB away goes through `ld`'s
+1. **the far `bl`**: a `bl` to a padless local label in a section placed at `0x20000000`, which
+   the script checks is beyond the linked `bl`'s reach, goes through `ld`'s
    veneer (`adrp x16; add x16; br x16`) to a stub in the same link unit, `bti c; b`, and the
    image exits 42. **With BTI enforced, on the local QEMU gate only** (`-cpu max`, every
    instruction traced), the run goes veneer, stub, target, and the control, the stub's `bti c`
@@ -3971,7 +3972,7 @@ PAC check (steps 21.10a and 21.10b, "The PAC check"), and the BTI entry pad and 
 | `AArch64Asm.Frame.Proof.BoundaryBti` | the signed entry boundary of the BTI-padded function, along the pad's step (`FnStates.boundary_pad`, `FnStates.staysOut_pad`, `FnStates.within_pad`) (steps 21.8b, 21.9) |
 | `AArch64Asm.Frame.Spec` | the aligned machine (`alignedMachine`), the frame invariants and the frame, call and `va_start` contracts |
 | `AArch64Asm.Frame.Proof.Pac` | the authentication lemmas over Kraken's PAuth model (`Pac.auth_lr`, `Pac.failedTarget_ne`), the signing's and the return's runs and the split states (step 21.8a) |
-| `AArch64Asm.Frame.Proof.PacIntegrity` | the signed epilogue from an arbitrary record value (`pacEpilogue_integrity`: a `pac_fail` at the authenticating instruction, `Pac.autisp_fail_step`/`Pac.reta_fail_step`, or a return to the authenticated value), a failed authentication's non-canonical target (`pacEpilogue_failed`, `pacEpilogue_failed_outside`), the genuine return (`pacEpilogue_genuine`) and the canonical-code premise (`Pac.CodeCanonical`, `Pac.codeCanonical_of_lt`) (step 21.8b) |
+| `AArch64Asm.Frame.Proof.PacIntegrity` | the signed epilogue entered in `FrameInv` with FEAT_PAuth, from an arbitrary saved return-address value (`pacEpilogue_integrity`: a `pac_fail` at the authenticating instruction, `Pac.autisp_fail_step`/`Pac.reta_fail_step`, or a branch to the form's target `Pac.authTarget`, the authenticated value for `autiasp; ret` and its `branchAddr` for `retaa`), a failed authentication's non-canonical target (`pacEpilogue_failed`, `pacEpilogue_failed_outside`), the genuine return (`pacEpilogue_genuine`) and the canonical-code premise (`Pac.CodeCanonical`, `Pac.codeCanonical_of_lt`) (step 21.8b) |
 | `AArch64Asm.Frame.Proof.Boundary` | the signed entry boundary (`FnStates.boundary`, `FnStates.staysOut`, `FnStates.within`) and the boundary rows' check read back (`boundaryRows_spec`) (step 21.8b, "Return-address signing") |
 | `AArch64Asm.Program.Pac`, `AArch64Asm.Program.PacFix` | the PAC check (`Pac.pacIssues`, `PacSpec`, `pacIssues_sound`) and its fixpoint's convergence, coverage and typings (`certOf_ok`, `certOf_covers`, `certOf_typed`, `entryIssues_nil`) (steps 21.10a and 21.10b, "The PAC check") |
 | `AArch64Asm.Frame.Proof.PacSection`, `Proof.PacGen`, `Proof.PacFn`, `Proof.PacBody`, `Proof.PacReach`, `Proof.PacSeg`, `Proof.PacChain`, `Proof.PacFrame`, `Proof.PacParts`, `Proof.PacDyn`, `Proof.PacForms`, `Proof.PacSteps` | generated code passes the PAC check (`Pac.Gen.pacIssues_functionWith`, under `Pac.Gen.PacProgram` and the body predicate `Pac.Gen.PacBody`): a section entry typed by segments, the head's from the frame's exact states and the body's by its least typing (step 21.10b, "The PAC check") |
@@ -4097,8 +4098,11 @@ record, whose `stp` touches its new `sp`, and a descent of the body area of 1 Ki
 a probe `ldr xzr, [sp]` at the new `sp` (`descentSteps`), so a body area below 1 KiB leaves `sp`
 less than 1 KiB below a touch. The guard is not kept at every prologue exit: a recordless leaf with
 a 1008-byte local emits only `sub sp, sp, #1008`, and its body starts up to 2032 bytes below the
-caller's touch, within the first gap's bound, and the leaf makes no call. The first gap and the
-stride are proved for every frame (`enter_gaps`) and every allocation (`dynAlloc_touches`). The
+caller's touch, within the first gap's bound, and the leaf makes no call. The first gap, from the
+caller's touch, and the stride are proved for every prologue (`enter_gaps`); an allocation's
+stride is proved from its starting `sp = C` (`dynAlloc_touches`), which chains with the
+prologue's or an earlier allocation's when `C` is known to be touched or within a page of the
+lowest touch. The
 guard at an endpoint is proved after a completed prologue of a frame with a record
 (`callerGuard_static`) and after a completed allocation from a guarded start
 (`callerGuard_dynAlloc`). The guard at the activation's own calls is proved over the trace under
@@ -4185,7 +4189,8 @@ gaps from any `lo₀ ≤ E + m`.
   states, never a callee's) at most 1 KiB above `sp`. The premises are the contracts' on the
   body (`FunctionContractPD`'s `BodyInvPD`, `FunctionContractP`'s `BodyInvP`: any guarantee whose
   invariant has it and whose stop holds at the exits), the prologue's run from the entry (an
-  aligned `sp = E` with room for the frame, any memory) and emission success; the activation's
+  aligned `sp = E` with room for the frame, any memory) and emission success, and in a dynamic
+  frame, separately, `x29` the frame pointer at the body's start; the activation's
   states are told from its callees' by the contracts' identity, `x29 = F` in a dynamic frame and
   `sp = B` in a static one. `fn_callerGuard` (dynamic) and `fn_callerGuard_static` (static, with
   `sp = B` at every own state derived from the run, not assumed) state it from the entry;
