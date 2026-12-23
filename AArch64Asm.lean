@@ -85,6 +85,12 @@ public import AArch64Asm.Program.LandingPads
 public import AArch64Asm.Program.Protector
 public import AArch64Asm.Program.Pac
 public import AArch64Asm.Program.PacFix
+public import AArch64Asm.Frame.Proof.PacSteps
+public import AArch64Asm.Frame.Proof.PacSeg
+public import AArch64Asm.Frame.Proof.PacBody
+public import AArch64Asm.Frame.Proof.PacParts
+public import AArch64Asm.Frame.Proof.PacDyn
+public import AArch64Asm.Frame.Proof.PacFrame
 public import AArch64Asm.Feasibility.ConstPool
 public import AArch64Asm.Feasibility.JumpTable
 public import AArch64Asm.Program.AArch64
