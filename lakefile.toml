@@ -171,6 +171,13 @@ srcDir = "tests"
 name = "A64DynRecursionTests"
 srcDir = "tests"
 
+# The signed dynamic self-call with a live block (milestone 21, step 21.8b):
+# `A64DynRecursionTests`'s recursive function with `pacRet`, both return forms, at every depth
+# and PAuth state.
+[[lean_lib]]
+name = "A64DynPacRecursionTests"
+srcDir = "tests"
+
 # The AArch64 block copy and block set code (milestone 19, step 19.4).
 [[lean_lib]]
 name = "A64BlockTests"

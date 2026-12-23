@@ -4581,7 +4581,11 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   at every depth through `functionPK_correct`, for every PAuth state the frame can sign in
   (`pr_correct`; `pr_correct_none` and `pr_correct_some` for the two regimes), its callee kept
   out of the caller's own states by these two theorems. The dynamic contracts use
-  `StaysOutD`, by `x29`, and the protected ones no `OwnState`;
+  `StaysOutD`, by `x29`, so they need no further theorem: `tests/A64DynPacRecursionTests.lean`
+  proves `tests/A64DynRecursionTests.lean`'s function, its block live across the call, signed
+  with either return form at every depth (`sd_correct`; `sd_correct_none`, `sd_correct_some`),
+  a signed callee at its caller's `sp` being in its frame code, not body-row code. The
+  protected contracts use no `OwnState`;
 * `Q` must be disjoint from `exitClobbers`, which adds `x30` (written by `autiasp`) to
   `leaveClobbers`.
 
@@ -4596,7 +4600,8 @@ state's (`EpiStateAt`) is `EpiAt` with `lr`, the state after `autiasp` with `x30
 return. `exitRetAt_of` (`AArch64Asm.Frame.Proof.FunctionP`) runs an epilogue and its return from
 the epilogue's guarantee; `exitRetAt` (static) and `exitRetAtD` (dynamic) are its instances.
 
-The integrity of a tampered return address (`pacEpilogue_integrity`) is the rest of step 21.8b.
+The integrity of a tampered return address is `pacEpilogue_integrity`
+(`AArch64Asm.Frame.Proof.PacIntegrity`, step 21.8b).
 
 ### Tests and the frames harness
 
