@@ -43,9 +43,10 @@ contracts' own identity: `x29 = F` in a dynamic frame (`StaysOutD`), `sp = B` in
   every function `Frame.function` emits with a static frame, with a frame pointer or without, a
   touch of the prologue at most 1 KiB above `sp` at every own call (`own_callAt_record`: a body
   that calls has a record; `enter_end_sp`: the prologue ends at `B`).
-* `fnSP_failGuard`: with a stack protector, at the canary check's failure call
+* `fnSP_failGuard`: with a stack protector, in a static frame, at the canary check's failure call
   `bl __stack_chk_fail` (`function_correct_sp`'s overwritten outcome, `CanaryExit` at `B`), a
-  touch of the prologue at most 1 KiB above `sp`.
+  touch of the prologue at most 1 KiB above `sp`. In a dynamic frame the failure call is at the
+  body's current `sp`, below its live blocks, whose touches the exit state does not record.
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -758,13 +759,16 @@ theorem fn_callerGuard_static [PACFunction] {c : CheckedFrameConfig} {name : Str
   omega
 
 /-- **The guard at a protected function's failure call** (milestone 21, step 21.6; plan F5): in a
-frame with a stack protector (`fnProgSP`: the signing, the prologue, then the canary store), at
-the canary check's failure call `bl __stack_chk_fail`, whose state `function_correct_sp`'s
-overwritten outcome gives with `CanaryExit` (`sp` the body's `B`), there is an address the
-prologue of this activation touched at most 1 KiB above `sp`. -/
+static frame with a stack protector (`fnProgSP`: the signing, the prologue, then the canary
+store), at the canary check's failure call `bl __stack_chk_fail`, whose state
+`function_correct_sp`'s overwritten outcome gives with `CanaryExit` (`sp` the body's `B`), there
+is an address the prologue of this activation touched at most 1 KiB above `sp`. A dynamic
+frame's `CanaryExit` is at `x29`, with `sp` wherever the live blocks put it, so its failure call's
+guard is not this one. -/
 theorem fnSP_failGuard [PACFunction] {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
-    (hp : c.cfg.stackProtector = true) (hlink : LinkedAs (fnProgSP c name parts) fl)
+    (hp : c.cfg.stackProtector = true) (hd : c.cfg.dynamic = false)
+    (hlink : LinkedAs (fnProgSP c name parts) fl)
     {Rs : SymbolResolver} {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
     {s : MachineData} {logP : List Nat}
@@ -808,8 +812,10 @@ theorem fnSP_failGuard [PACFunction] {c : CheckedFrameConfig} {name : String} {p
   replace hlt : lowest (spN t') logP < spN s + probeMin := hlt
   refine ⟨_, hm, ?_⟩
   have : spN st = spN s := by
+    have h1 := hst.2.1
+    simp only [CanaryBase, hd, Bool.false_eq_true, ↓reduceIte] at h1
     show st.regs.SP.toBitVec.toNat = s.regs.SP.toBitVec.toNat
-    rw [hst.1, hB]
+    rw [h1, hB]
   omega
 
 /-- **The canary check keeps `sp`**: its failure call is at the check's `sp`. -/

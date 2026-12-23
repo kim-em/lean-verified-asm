@@ -450,15 +450,29 @@ theorem canaryAddr_in {g : Geometry} {D : List Directive} {co : Nat} {x : Instr}
     · cases hx
       exact ⟨frameI_plain rfl rfl rfl, rfl, fun t ht => by simp [FnPart.branchTarget?] at ht⟩
 
-theorem canaryLoad_in {g : Geometry} {D : List Directive} {co : Nat} :
-    FrameIn g D ⟨.W64, .LDR (xz .X17) (.addr (canaryMem co))⟩ := by
-  unfold canaryMem
-  split <;>
+theorem slotAddr_in {g : Geometry} {D : List Directive} {sl : CanarySlot} {x : Instr}
+    (hx : Kraken.Directive.instr x ∈ slotAddrProg sl) : FrameIn g D x := by
+  cases sl
+  · exact canaryAddr_in hx
+  · cases hx
+
+theorem canaryLoad_in {g : Geometry} {D : List Directive} {sl : CanarySlot} {x : Instr}
+    (hx : Kraken.Directive.instr x = canaryLdr sl) : FrameIn g D x := by
+  cases sl with
+  | sp co =>
+    simp only [canaryLdr, Emit.ins, Kraken.Directive.instr.injEq] at hx
+    subst hx
+    unfold canaryMem
+    split <;>
+      exact ⟨frameI_plain rfl rfl rfl, rfl, fun t ht => by simp [FnPart.branchTarget?] at ht⟩
+  | fp =>
+    simp only [canaryLdr, Emit.ins, Kraken.Directive.instr.injEq] at hx
+    subst hx
     exact ⟨frameI_plain rfl rfl rfl, rfl, fun t ht => by simp [FnPart.branchTarget?] at ht⟩
 
 /-- The canary check's code, split at the guard's address. -/
-theorem canaryCheckProg_eq (co : Nat) (ok : Kraken.Label) :
-    canaryCheckProg co ok = (canaryAddrProg co ++ [Emit.ins (.LDR (xz .X17) (.addr (canaryMem co)))])
+theorem canaryCheckProg_eq (sl : CanarySlot) (ok : Kraken.Label) :
+    canaryCheckProg sl ok = (slotAddrProg sl ++ [canaryLdr sl])
       ++ guardAddrProg ++
       [Emit.ldr .X16 .X16 (.int64 0),
        Emit.ins (.SUBS_s (.low .XZR .W64) (xz .X17) ⟨xz .X16, 0, .LSL⟩), movZero .X16, movZero .X17,
@@ -466,22 +480,22 @@ theorem canaryCheckProg_eq (co : Nat) (ok : Kraken.Label) :
   simp [canaryCheckProg, canaryCmpProg]
 
 /-- **The canary check's instructions**, in a frame with a record (every protected one). -/
-theorem check_in {g : Geometry} (hrec : g.record = true) {co : Nat} {ok : Kraken.Label} :
-    ∀ x, Kraken.Directive.instr x ∈ canaryCheckProg co ok →
+theorem check_in {g : Geometry} (hrec : g.record = true) {sl : CanarySlot} {ok : Kraken.Label} :
+    ∀ x, Kraken.Directive.instr x ∈ canaryCheckProg sl ok →
       FrameI g x ∧ ∀ t, FnPart.branchTarget? x = some t →
-        ∃ l, t = .label l ∧ Kraken.Directive.label l ∈ canaryCheckProg co ok := by
+        ∃ l, t = .label l ∧ Kraken.Directive.label l ∈ canaryCheckProg sl ok := by
   intro x hx
   rw [canaryCheckProg_eq] at hx
   simp only [guardAddrProg, Emit.gotLoad, List.mem_append, List.mem_cons, List.mem_nil_iff,
     or_false] at hx
-  have hin : ∀ {y}, FrameIn g (canaryCheckProg co ok) y → FrameI g y ∧ ∀ t,
+  have hin : ∀ {y}, FrameIn g (canaryCheckProg sl ok) y → FrameI g y ∧ ∀ t,
       FnPart.branchTarget? y = some t →
-        ∃ l, t = .label l ∧ Kraken.Directive.label l ∈ canaryCheckProg co ok :=
+        ∃ l, t = .label l ∧ Kraken.Directive.label l ∈ canaryCheckProg sl ok :=
     fun h => ⟨h.1, h.2.2⟩
   repeat' (obtain hx | hx := hx)
-  · exact hin (canaryAddr_in hx)
+  · exact hin (slotAddr_in hx)
+  · exact hin (canaryLoad_in hx)
   all_goals (try cases hx)
-  · exact hin canaryLoad_in
   all_goals first
     | exact ⟨frameI_plain rfl rfl rfl, fun t ht => by
         first
@@ -506,25 +520,32 @@ theorem canaryAddr_label {co : Nat} {l : Kraken.Label} :
   · simp only [List.mem_append, List.mem_singleton, not_or]
     exact ⟨movInto_label, by simp [Emit.ins]⟩
 
+theorem slotAddr_label {sl : CanarySlot} {l : Kraken.Label} :
+    Kraken.Directive.label l ∉ slotAddrProg sl := by
+  cases sl
+  · exact canaryAddr_label
+  · simp [slotAddrProg]
+
 /-- **The canary check** as a segment of a closed typing of the body's states, in a frame with a
 record, its label `ok` the function's own. -/
 theorem canarySeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
-    {g : Geometry} {off co : Nat} {ok : Kraken.Label} {T : Nat → St → Prop} {Tn : St → Prop}
+    {g : Geometry} {off : Nat} {sl : CanarySlot} {ok : Kraken.Label} {T : Nat → St → Prop} {Tn : St → Prop}
     (hrec : g.record = true)
-    (hplace : ∀ k (h : k < (canaryCheckProg co ok).length),
-      ds[off + k]? = some (canaryCheckProg co ok)[k])
-    (hTB : ∀ i σ, i < (canaryCheckProg co ok).length → T i σ → Body g σ)
-    (hcl : Closed (canaryCheckProg co ok) T L Tn
+    (hplace : ∀ k (h : k < (canaryCheckProg sl ok).length),
+      ds[off + k]? = some (canaryCheckProg sl ok)[k])
+    (hTB : ∀ i σ, i < (canaryCheckProg sl ok).length → T i σ → Body g σ)
+    (hcl : Closed (canaryCheckProg sl ok) T L Tn
       (fun i x => kind cx (hereOf ds) ds (off + i) x)
       (fun i x => edgeLabels cx (hereOf ds) ds (off + i) x)) (hI : Inner cx ds ok) :
-    SegOk cx ds L off ⟨canaryCheckProg co ok, T⟩ Tn := by
+    SegOk cx ds L off ⟨canaryCheckProg sl ok, T⟩ Tn := by
   refine frameSeg_ok hplace hTB hcl (fun l hl => ?_) ?_ (fun x hx => (check_in hrec x hx).1)
     (fun x t hx ht => (check_in hrec x hx).2 t ht)
   · rw [canaryCheckProg_eq] at hl
     simp only [guardAddrProg, Emit.gotLoad, List.mem_append, List.mem_cons, List.mem_nil_iff,
       or_false] at hl
     rcases hl with ((hl | hl) | hl | hl) | hl | hl | hl | hl | hl | hl | hl
-    · exact absurd hl canaryAddr_label
+    · exact absurd hl slotAddr_label
+    · cases sl <;> simp [canaryLdr, Emit.ins] at hl
     all_goals first
       | (simp [Emit.ins, Emit.adrp, Emit.ldr, movZero, beqOk, failCall, Emit.bl] at hl; done)
       | (cases hl; exact hI)
@@ -532,8 +553,8 @@ theorem canarySeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St 
     refine adrp_guard (fun x hx => ?_) (fun x hx => ?_)
     · simp only [List.mem_append, List.mem_singleton] at hx
       rcases hx with hx | hx
-      · exact (canaryAddr_in (g := g) (D := []) hx).2.1
-      · cases hx; exact (canaryLoad_in (g := g) (D := [])).2.1
+      · exact (slotAddr_in (g := g) (D := []) hx).2.1
+      · exact (canaryLoad_in (g := g) (D := []) hx).2.1
     · simp only [List.mem_cons, List.mem_nil_iff, or_false] at hx
       rcases hx with hx | hx | hx | hx | hx | hx | hx <;> cases hx <;> rfl
 

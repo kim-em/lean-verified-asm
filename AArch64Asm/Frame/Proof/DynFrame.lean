@@ -409,7 +409,7 @@ theorem dyn_geometry {c : CheckedFrameConfig} (hd : c.cfg.dynamic = true) {E : B
     ((geometry c.cfg).bodySp E).toNat = E.toNat - c.cfg.N ∧
       (geometry c.cfg).bodyAddr E = (geometry c.cfg).bodySp E ∧
       (geometry c.cfg).fpToCfa = some c.cfg.P := by
-  have hsh := c.cfg.dynamic_shape hd (c.cfg.valid_layoutValid c.valid)
+  have hsh := c.cfg.dynamic_shape hd c.valid
   obtain ⟨hB, hbase, -, -, hfp, -⟩ := (c.cfg.geometry_spec E.toNat).2.2.2.1 hsh
   refine ⟨?_, ?_, ?_⟩
   · rw [Geometry.bodySp, hB, BitVec.toNat_ofNat, geometry_N]
@@ -738,7 +738,7 @@ theorem atExit_dyn [PACFunction] {c : CheckedFrameConfig} {e : Nat} {L Out R : M
       ARun R' p post ⟨s', p.toExecutable.addrOf (leave c).prog.length⟩) :
     ARun R' p post ⟨s, p.toExecutable.addrOf 0⟩ := by
   have hd := hinv.1
-  have hsh := c.cfg.dynamic_shape hd (c.cfg.valid_layoutValid c.valid)
+  have hsh := c.cfg.dynamic_shape hd c.valid
   obtain ⟨-, -, hrecE, hdepth, hfpE, -⟩ :=
     (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.2.2.1 hsh
   simp only [geometry_recordFromE, geometry_storeDepth, geometry_fpToCfa, geometry_P,
@@ -786,7 +786,7 @@ theorem mem_keeps {g : Geometry} {r : XReg} {n : String} (hr : (r, n) ∈ FnPart
 /-- A dynamic frame's frame pointer is `x29`, `P` below `E`. -/
 theorem dyn_fpToCfa {c : CheckedFrameConfig} (hd : c.cfg.dynamic = true) :
     (geometry c.cfg).fpToCfa = some c.cfg.P := by
-  have hsh := c.cfg.dynamic_shape hd (c.cfg.valid_layoutValid c.valid)
+  have hsh := c.cfg.dynamic_shape hd c.valid
   obtain ⟨-, -, -, -, hfp, -⟩ := (c.cfg.geometry_spec 0).2.2.2.1 hsh
   rw [hfp, c.cfg.dynamic_fp hd]; rfl
 
@@ -1298,7 +1298,7 @@ theorem FrameInvD.slotAddr_out (h : FrameInvD c.cfg e L Out R ra gh t s) {i : Na
     ((geometry c.cfg).slotAddr i).value (regsOf s) =
       some ((s.regs.SP.toNat + (geometry c.cfg).slotOff i : Nat) : Int) := by
   obtain ⟨hdyn, -⟩ := h
-  have hsh := c.cfg.dynamic_shape hdyn (c.cfg.valid_layoutValid c.valid)
+  have hsh := c.cfg.dynamic_shape hdyn c.valid
   have hbb : (geometry c.cfg).bodyBase = 0 := by
     simp [geometry_bodyBase, FrameConfig.bodyBase, hsh]
   have ho : (geometry c.cfg).slotOut i = true := by rw [geometry_slotOut, hp]; rfl

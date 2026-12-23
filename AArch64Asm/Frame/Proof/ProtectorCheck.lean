@@ -24,20 +24,20 @@ well as one that defines one, and a TLS-descriptor call marker of one (`FnPart.m
 
 The proof follows `Frame.functionWith`'s items (`functionWith_eq`, `AArch64Asm.Frame.Bti`):
 `name:`, `.cfi_startproc`, the entry pad, the signing and the prologue, the canary store of the
-slot `co = bodyBase + canaryOff`, the body (`bodyItems`) and the final exit, then
+slot `sl = bodyBase + canaryOff`, the body (`bodyItems`) and the final exit, then
 `.cfi_endproc`.
 * The entry pad (`bti c` or nothing, `pad_props`), the signing and the prologue are prologue
   items (`head_pro`: `stepProg_pro`, `storesProg_pro` and their CFI, which has no bound,
   `NoBound`) with no return (`sign_plain`, `enter_plain`).
-* After the store, the code is `TailOk co`: no procedure bound, and every return an exit checking
-  `co` (`Wins`, `Window`). `TailOk` is closed under `++` (`TailOk.append`). A code part has no
+* After the store, the code is `TailOk sl`: no procedure bound, and every return an exit checking
+  `sl` (`Wins`, `Window`). `TailOk` is closed under `++` (`TailOk.append`). A code part has no
   return (`directiveProblem_noRet`), no CFI (`markProblem_cfi`) and no reserved label
   (`directiveProblem_okFree`). A protected frame has no
   dynamic-area part (`dyn_problem`). An exit's items are the check, the notes at its end (an
   early exit's `.cfi_remember_state` first, `exitFrag_cfi`, `atItems_eq`), the epilogue's
   directives (`leaveProg_epi`, `retProg_eq`) and notes, the return and the notes after it (an
   early exit's `.cfi_restore_state` last) (`items_split`, `exit_ok`); the last exit is followed by
-  `.cfi_endproc`. So the body (`body_ok`) is `TailOk co`, and with the final exit and
+  `.cfi_endproc`. So the body (`body_ok`) is `TailOk sl`, and with the final exit and
   `.cfi_endproc` the whole function's returns are guarded (`retsOk_proc`).
 * Each check names its skip label only in its `b.eq` (`checkItems_refsOk`), and nothing else
   of the frame code names one (`mentions_of_safe`, `isOkName_probeLabel`, `okFree_of`).
@@ -319,13 +319,13 @@ def RetFree (L : List Item) : Prop := ∀ x ∈ L, retItem x = false
 /-- No item of `L` names a reserved label. -/
 def OkFree (L : List Item) : Prop := ∀ x ∈ L, ∀ l ∈ mentions x, isOkName l = false
 
-/-- **Every return of `L` is an exit checking `co`** (`Window`, within `L`). -/
-def Wins (co : Nat) (L : List Item) : Prop :=
-  ∀ pre i post, L = pre ++ .kraken (.instr i) :: post → isRet i = true → Window pre post co
+/-- **Every return of `L` is an exit checking `sl`** (`Window`, within `L`). -/
+def Wins (sl : CanarySlot) (L : List Item) : Prop :=
+  ∀ pre i post, L = pre ++ .kraken (.instr i) :: post → isRet i = true → Window pre post sl
 
-/-- **A protected procedure's code after its canary store of `co`**: no procedure bound, and
-every return an exit checking `co`. -/
-def TailOk (co : Nat) (L : List Item) : Prop := (∀ x ∈ L, procItem x = false) ∧ Wins co L
+/-- **A protected procedure's code after its canary store of `sl`**: no procedure bound, and
+every return an exit checking `sl`. -/
+def TailOk (sl : CanarySlot) (L : List Item) : Prop := (∀ x ∈ L, procItem x = false) ∧ Wins sl L
 
 /-- Where an item of `A ++ B` is: in `B`, after all of `A`, or in `A`. -/
 theorem split_append {α : Type} {A B pre post : List α} {x : α}
@@ -341,32 +341,32 @@ theorem split_append {α : Type} {A B pre post : List α} {x : α}
       obtain ⟨rfl, rfl⟩ := h2
       exact .inr ⟨c', h1, rfl⟩
 
-theorem Window.append_left {pre post : List Item} {co : Nat} (A : List Item)
-    (h : Window pre post co) : Window (A ++ pre) post co := by
+theorem Window.append_left {pre post : List Item} {sl : CanarySlot} (A : List Item)
+    (h : Window pre post sl) : Window (A ++ pre) post sl := by
   obtain ⟨q, ok, early, E, rfl, hok, hE, hp⟩ := h
   exact ⟨A ++ q, ok, early, E, by simp, hok, hE, hp⟩
 
-theorem Window.append_right {pre post : List Item} {co : Nat} (B : List Item)
-    (h : Window pre post co) : Window pre (post ++ B) co := by
+theorem Window.append_right {pre post : List Item} {sl : CanarySlot} (B : List Item)
+    (h : Window pre post sl) : Window pre (post ++ B) sl := by
   obtain ⟨q, ok, early, E, hpre, hok, hE, R, post', rfl, hR⟩ := h
   exact ⟨q, ok, early, E, hpre, hok, hE, R, post' ++ B, by simp, hR⟩
 
-theorem StoredIn.append_left {pre : List Item} {co : Nat} (A : List Item) (h : StoredIn pre co) :
-    StoredIn (A ++ pre) co := by
+theorem StoredIn.append_left {pre : List Item} {sl : CanarySlot} (A : List Item) (h : StoredIn pre sl) :
+    StoredIn (A ++ pre) sl := by
   obtain ⟨hco, a, b, c, rfl, hb, hc⟩ := h
   exact ⟨hco, A ++ a, b, c, by simp, hb, hc⟩
 
 /-- **A guarded return stays guarded with anything before it**, -/
 theorem Guarded.append_left {pre post : List Item} (A : List Item) (h : Guarded pre post) :
     Guarded (A ++ pre) post := by
-  obtain ⟨co, hw, hs⟩ := h
-  exact ⟨co, Window.append_left A hw, StoredIn.append_left A hs⟩
+  obtain ⟨sl, hw, hs⟩ := h
+  exact ⟨sl, Window.append_left A hw, StoredIn.append_left A hs⟩
 
 /-- **and with anything after it.** -/
 theorem Guarded.append_right {pre post : List Item} (B : List Item) (h : Guarded pre post) :
     Guarded pre (post ++ B) := by
-  obtain ⟨co, hw, hs⟩ := h
-  exact ⟨co, Window.append_right B hw, hs⟩
+  obtain ⟨sl, hw, hs⟩ := h
+  exact ⟨sl, Window.append_right B hw, hs⟩
 
 /-- **And a reference to a reserved label stays right with anything after it.** -/
 theorem FailRef.append_right {it : Item} {post : List Item} (B : List Item) (h : FailRef it post) :
@@ -387,15 +387,15 @@ theorem RefsOk.append {A B : List Item} (ha : RefsOk A) (hb : RefsOk B) : RefsOk
   · exact hb pre' it post h'
   · exact FailRef.append_right B (ha pre it post' h')
 
-theorem Wins.append {co : Nat} {A B : List Item} (ha : Wins co A) (hb : Wins co B) :
-    Wins co (A ++ B) := by
+theorem Wins.append {sl : CanarySlot} {A B : List Item} (ha : Wins sl A) (hb : Wins sl B) :
+    Wins sl (A ++ B) := by
   intro pre i post h hr
   rcases split_append h with ⟨pre', rfl, h'⟩ | ⟨post', h', rfl⟩
   · exact Window.append_left A (hb pre' i post h' hr)
   · exact Window.append_right B (ha pre i post' h' hr)
 
-theorem TailOk.append {co : Nat} {A B : List Item} (ha : TailOk co A) (hb : TailOk co B) :
-    TailOk co (A ++ B) := by
+theorem TailOk.append {sl : CanarySlot} {A B : List Item} (ha : TailOk sl A) (hb : TailOk sl B) :
+    TailOk sl (A ++ B) := by
   refine ⟨fun x hx => ?_, ha.2.append hb.2⟩
   rcases List.mem_append.mp hx with hx | hx
   · exact ha.1 x hx
@@ -427,8 +427,8 @@ theorem OkFree.refsOk {L : List Item} (h : OkFree L) : RefsOk L := by
   cases this
 
 /-- With no return and no procedure bound, a list is a protected procedure's code. -/
-theorem tailOk_of_plain {co : Nat} {L : List Item} (hr : RetFree L)
-    (hp : ∀ x ∈ L, procItem x = false) : TailOk co L := by
+theorem tailOk_of_plain {sl : CanarySlot} {L : List Item} (hr : RetFree L)
+    (hp : ∀ x ∈ L, procItem x = false) : TailOk sl L := by
   refine ⟨hp, fun pre i post hL hi => ?_⟩
   have := hr (.kraken (.instr i)) (by rw [hL]; simp)
   simp [retItem, hi] at this
@@ -461,34 +461,52 @@ theorem canaryAddrProg_noRet (co : Nat) : NoRet (canaryAddrProg co) := by
   · nofun
   · exact (movInto_noRet _ _).append (by intro d hd; simp at hd; subst hd; rfl)
 
-theorem canaryStoreProg_noRet (co : Nat) : NoRet (canaryStoreProg co) := by
-  unfold canaryStoreProg
-  refine ((NoRet.append ?_ ?_).append (canaryAddrProg_noRet co)).append ?_ <;>
-    intro d hd <;> simp [guardAddrProg, Emit.gotLoad] at hd <;> rcases hd with rfl | rfl <;> rfl
+theorem slotAddrProg_noRet (sl : CanarySlot) : NoRet (slotAddrProg sl) := by
+  cases sl
+  · exact canaryAddrProg_noRet _
+  · intro d hd; cases hd
 
-theorem canaryCheckProg_noRet (co : Nat) (ok : Kraken.Label) : NoRet (canaryCheckProg co ok) := by
+theorem canaryStr_noRet (sl : CanarySlot) : retItem (.kraken (canaryStr sl)) = false := by
+  cases sl <;> rfl
+
+theorem canaryLdr_noRet (sl : CanarySlot) : retItem (.kraken (canaryLdr sl)) = false := by
+  cases sl <;> rfl
+
+theorem canaryStoreProg_noRet (sl : CanarySlot) : NoRet (canaryStoreProg sl) := by
+  unfold canaryStoreProg
+  refine ((NoRet.append ?_ ?_).append (slotAddrProg_noRet sl)).append ?_ <;>
+    intro d hd <;> simp [guardAddrProg, Emit.gotLoad] at hd
+  · rcases hd with rfl | rfl <;> rfl
+  · subst hd; rfl
+  · rcases hd with rfl | rfl
+    · exact canaryStr_noRet sl
+    · rfl
+
+theorem canaryCheckProg_noRet (sl : CanarySlot) (ok : Kraken.Label) :
+    NoRet (canaryCheckProg sl ok) := by
   unfold canaryCheckProg canaryCmpProg
-  refine ((((canaryAddrProg_noRet co).append ?_).append ?_).append ?_).append ?_ <;>
-    intro d hd <;> simp [guardAddrProg, Emit.gotLoad] at hd <;>
-    (repeat' rcases hd with rfl | hd) <;> first | rfl | (subst hd; rfl)
+  refine ((((slotAddrProg_noRet sl).append ?_).append ?_).append ?_).append ?_ <;>
+    intro d hd <;> simp [guardAddrProg, Emit.gotLoad] at hd
+  · subst hd; exact canaryLdr_noRet sl
+  all_goals (repeat' rcases hd with rfl | hd) <;> first | rfl | (subst hd; rfl)
 
 /-- **A protected procedure**: its returns are guarded when it is entered at `.cfi_startproc`, then
-prologue items with no return (`b`), the canary store of `co`, and code `M` with no procedure
-bound, `.cfi_endproc` after it, whose returns are exits checking `co`. -/
-theorem retsOk_proc {co : Nat} (hco : co < 2 ^ 64) {a b M : List Item} (ha : RetFree a)
+prologue items with no return (`b`), the canary store of `sl`, and code `M` with no procedure
+bound, `.cfi_endproc` after it, whose returns are exits checking `sl`. -/
+theorem retsOk_proc {sl : CanarySlot} (hco : sl.Fits) {a b M : List Item} (ha : RetFree a)
     (hb : RetFree b) (hbp : ∀ x ∈ b, proItem x = true) (hM : ∀ x ∈ M, procItem x = false)
-    (hW : Wins co (M ++ [.cfi .endproc])) :
-    RetsOk (a ++ .cfi .startproc :: (b ++ storeItems co) ++ (M ++ [.cfi .endproc])) := by
-  have hH : RetFree (a ++ .cfi .startproc :: (b ++ storeItems co)) := by
+    (hW : Wins sl (M ++ [.cfi .endproc])) :
+    RetsOk (a ++ .cfi .startproc :: (b ++ storeItems sl) ++ (M ++ [.cfi .endproc])) := by
+  have hH : RetFree (a ++ .cfi .startproc :: (b ++ storeItems sl)) := by
     refine ha.append fun x hx => ?_
     rcases List.mem_cons.mp hx with rfl | hx
     · rfl
     · rcases List.mem_append.mp hx with hx | hx
       · exact hb x hx
-      · exact (canaryStoreProg_noRet co).items x hx
+      · exact (canaryStoreProg_noRet sl).items x hx
   intro pre i post h hr
   rcases split_append h with ⟨pre', rfl, h'⟩ | ⟨post', h', rfl⟩
-  · refine ⟨co, Window.append_left _ (hW pre' i post h' hr), hco, a, b, pre', by simp, hbp, ?_⟩
+  · refine ⟨sl, Window.append_left _ (hW pre' i post h' hr), hco, a, b, pre', by simp, hbp, ?_⟩
     rcases split_append h' with ⟨pre'', rfl, h''⟩ | ⟨post'', h'', -⟩
     · cases pre'' with
       | nil => cases h''
@@ -702,9 +720,9 @@ theorem noBound_epi (g : Geometry) : NoBound (g.leave ++ retFrag g.pacRet) :=
 
 theorem canaryCheck_eq {cfg : FrameConfig} (hp : cfg.stackProtector = true) (ok : Kraken.Label) :
     (geometry cfg).canaryCheck ok =
-      { prog := canaryCheckProg (cfg.bodyBase + cfg.canaryOff) ok,
+      { prog := canaryCheckProg cfg.canarySlot ok,
         clobbers := { checkClobbers with xregs := [.X16, .X17, .X30] } } := by
-  simp [Geometry.canaryCheck, hp]
+  simp [Geometry.canaryCheck, hp, geometry_canarySlot hp]
 
 /-- An exit's CFI: the epilogue's and the return's, after the check, and an early exit's
 remember after the check and restore after the return. -/
@@ -714,7 +732,7 @@ theorem exitFrag_cfi {cfg : FrameConfig} (hp : cfg.stackProtector = true) (ok : 
         else (0, .rememberState) :: ((geometry cfg).leave ++ retFrag (geometry cfg).pacRet).cfi ++
           [(((geometry cfg).leave ++ retFrag (geometry cfg).pacRet).prog.length,
             .restoreState)])).map
-        fun x => (x.1 + (canaryCheckProg (cfg.bodyBase + cfg.canaryOff) ok).length, x.2) := by
+        fun x => (x.1 + (canaryCheckProg (cfg.canarySlot) ok).length, x.2) := by
   show ((geometry cfg).canaryCheck ok).cfi ++ ((geometry cfg).epilogueFrag last).cfi.map
     (fun x => (x.1 + ((geometry cfg).canaryCheck ok).prog.length, x.2)) = _
   rw [canaryCheck_eq hp]
@@ -895,17 +913,27 @@ theorem canaryMem_safe (co : Nat) :
 
 theorem guard_okFree : guardAddrProg.all okFreeDir = true := by decide
 
-theorem canaryStoreProg_okFree (co : Nat) : (canaryStoreProg co).all okFreeDir = true := by
+theorem slotAddrProg_safe (sl : CanarySlot) : (slotAddrProg sl).all frameSafe = true := by
+  cases sl
+  · exact canaryAddrProg_safe _
+  · rfl
+
+theorem canaryAccess_safe (sl : CanarySlot) :
+    frameSafe (canaryLdr sl) = true ∧ frameSafe (canaryStr sl) = true := by
+  cases sl
+  · exact canaryMem_safe _
+  · exact ⟨rfl, rfl⟩
+
+theorem canaryStoreProg_okFree (sl : CanarySlot) : (canaryStoreProg sl).all okFreeDir = true := by
   simp only [canaryStoreProg, List.all_append, guard_okFree,
-    all_okFreeDir_of_safe (canaryAddrProg_safe co),
-    List.all_cons, List.all_nil, okFreeDir_of_safe (canaryMem_safe co).2]
+    all_okFreeDir_of_safe (slotAddrProg_safe sl),
+    List.all_cons, List.all_nil, okFreeDir_of_safe (canaryAccess_safe sl).2]
   decide
 
-
-theorem canaryCmpProg_okFree (co : Nat) : (canaryCmpProg co).all okFreeDir = true := by
+theorem canaryCmpProg_okFree (sl : CanarySlot) : (canaryCmpProg sl).all okFreeDir = true := by
   simp only [canaryCmpProg, List.all_append, guard_okFree,
-    all_okFreeDir_of_safe (canaryAddrProg_safe co), List.all_cons, List.all_nil,
-    okFreeDir_of_safe (canaryMem_safe co).1]
+    all_okFreeDir_of_safe (slotAddrProg_safe sl), List.all_cons, List.all_nil,
+    okFreeDir_of_safe (canaryAccess_safe sl).1]
   decide
 
 theorem mentions_beqOk (ok : Kraken.Label) : mentions (.kraken (beqOk ok)) = [ok] := rfl
@@ -942,12 +970,12 @@ theorem skip_refsOk {ok : Kraken.Label} :
     simp [Emit.items] at h
 
 /-- **The check names its skip label only in its `b.eq`.** -/
-theorem checkItems_refsOk (co : Nat) (ok : Kraken.Label) : RefsOk (checkItems co ok) := by
-  have : checkItems co ok = Emit.items (canaryCmpProg co) ++
+theorem checkItems_refsOk (sl : CanarySlot) (ok : Kraken.Label) : RefsOk (checkItems sl ok) := by
+  have : checkItems sl ok = Emit.items (canaryCmpProg sl) ++
       Emit.items [beqOk ok, failCall, .label ok] := by
     simp [checkItems, canaryCheckProg, Emit.items]
   rw [this]
-  exact (okFree_of (canaryCmpProg_okFree co)).refsOk.append skip_refsOk
+  exact (okFree_of (canaryCmpProg_okFree sl)).refsOk.append skip_refsOk
 
 /-! ## An exit -/
 
@@ -986,8 +1014,8 @@ theorem retItem_of_epi {x : Item} (h : epiItem x = true) : retItem x = false := 
   | _ => rfl
 
 /-- The only return of an exit is its last instruction. -/
-theorem wins_last {co : Nat} {A B : List Item} {r : Instr} (hw : Window A B co)
-    (hA : RetFree A) (hB : RetFree B) : Wins co (A ++ .kraken (.instr r) :: B) := by
+theorem wins_last {sl : CanarySlot} {A B : List Item} {r : Instr} (hw : Window A B sl)
+    (hA : RetFree A) (hB : RetFree B) : Wins sl (A ++ .kraken (.instr r) :: B) := by
   intro pre i post h hi
   rcases split_append h with ⟨pre', rfl, h'⟩ | ⟨post', h', -⟩
   · cases pre' with
@@ -1024,13 +1052,13 @@ theorem notes_noBound {F : Fragment} (hF : NoBound F) (k : Nat) :
 procedure bound and names its skip label only in its check's `b.eq`. -/
 theorem exit_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) {ok : Kraken.Label}
     (hok : isOkName ok = true) (last : Bool) :
-    Wins (cfg.bodyBase + cfg.canaryOff)
+    Wins (cfg.canarySlot)
         (((geometry cfg).exitFrag ok last).items ++ exitTail last) ∧
       (∀ x ∈ ((geometry cfg).exitFrag ok last).items, procItem x = false) ∧
       RefsOk ((geometry cfg).exitFrag ok last).items := by
   let g := geometry cfg
-  let co := cfg.bodyBase + cfg.canaryOff
-  let C := canaryCheckProg co ok
+  let sl := cfg.canarySlot
+  let C := canaryCheckProg sl ok
   let F := g.leave ++ retFrag g.pacRet
   let X := g.exitFrag ok last
   obtain ⟨P, r, hret, hP, hr⟩ := retProg_eq g.pacRet
@@ -1147,7 +1175,7 @@ theorem exit_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) {ok : Krake
   refine ⟨?_, ?_, ?_⟩
   · -- the window
     have hw : Window (Emit.items C ++ atItems X C.length ++ E)
-        (atItems X X.prog.length ++ exitTail last) co := by
+        (atItems X X.prog.length ++ exitTail last) sl := by
       rw [hA0, hR]
       refine ⟨[], ok, !last, ((F.cfi.filter (·.1 == 0)).map (·.2)).map .cfi ++
         (X.tlsdescCallBuckets[C.length]?.getD []).map .tlsdescCall ++ E, by simp [checkItems, C],
@@ -1170,7 +1198,7 @@ theorem exit_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) {ok : Krake
           · exact (hT _ x hx).note
     rw [hI, List.append_assoc _ _ (exitTail last), List.cons_append]
     refine wins_last hw ?_ ?_
-    · refine (((canaryCheckProg_noRet co ok).items).append fun x hx => ?_).append
+    · refine (((canaryCheckProg_noRet sl ok).items).append fun x hx => ?_).append
         fun x hx => (hEepi x hx).2.1
       rcases mem_atItems hx with ⟨c, -, rfl⟩ | ⟨l, -, rfl⟩ <;> rfl
     · intro x hx
@@ -1184,7 +1212,7 @@ theorem exit_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) {ok : Krake
       exact hproc _ ⟨k, hk⟩
     · rfl
   · rw [hI, List.append_assoc, List.append_assoc]
-    refine (checkItems_refsOk co ok).append (OkFree.refsOk fun x hx l hl => ?_)
+    refine (checkItems_refsOk sl ok).append (OkFree.refsOk fun x hx l hl => ?_)
     simp only [List.mem_append, List.mem_cons] at hx
     rcases hx with hx | hx | rfl | hx
     · rcases mem_atItems hx with ⟨c, -, rfl⟩ | ⟨l', hl', rfl⟩
@@ -1531,9 +1559,9 @@ theorem markProblem_cfi {f : Fragment} (h : FnPart.markProblem f = none) : f.cfi
     | cons e _ => exact absurd hf (hc e.1 e.2 _)
 
 /-- **A code part**: no return, no procedure bound, and no reserved label. -/
-theorem code_ok {cx : FnPart.Ctx} {br : Bool} {f : Fragment} {co : Nat}
+theorem code_ok {cx : FnPart.Ctx} {br : Bool} {f : Fragment} {sl : CanarySlot}
     (h : (f.prog.findSome? (FnPart.directiveProblem cx br)).or (FnPart.markProblem f) = none) :
-    TailOk co f.items ∧ RefsOk f.items := by
+    TailOk sl f.items ∧ RefsOk f.items := by
   rw [Option.or_eq_none_iff, List.findSome?_eq_none_iff] at h
   have hc := markProblem_cfi h.2
   obtain ⟨hr, hp, ho⟩ := plain_items (fun d hd => directiveProblem_noRet (h.1 d hd))
@@ -1541,51 +1569,151 @@ theorem code_ok {cx : FnPart.Ctx} {br : Bool} {f : Fragment} {co : Nat}
     (fun d hd => directiveProblem_okFree (h.1 d hd))
   exact ⟨tailOk_of_plain hr hp, ho.refsOk⟩
 
-theorem checkDynamic_error {d : DynCtx} (h : d.cfg.dynamic = false) (what : String) :
-    ∃ e, checkDynamic d what = .error e := by
-  simp [checkDynamic, h, throw, throwThe, MonadExceptOf.throw, bind, Except.bind]
+/-! ### The dynamic area's parts -/
 
-/-- **A protected frame has no dynamic-area part**: their builders refuse a frame without a
-dynamic area. -/
-theorem dyn_problem {cfg : FrameConfig} (hd : cfg.dynamic = false) {name : String}
-    {parts : List FnPart} {p : FnPart}
-    (h : p.problem? (FnPart.Ctx.of cfg name parts) = none) :
-    (∃ f, p = .code f) ∨ (∃ f ts, p = .dispatch f ts) ∨ p = .earlyReturn := by
-  have hc : (FnPart.Ctx.of cfg name parts).dyn.cfg.dynamic = false := hd
-  obtain ⟨e, he⟩ := checkDynamic_error hc "Frame.dynAlloc"
-  obtain ⟨e', he'⟩ := checkDynamic_error hc "Frame.mark/release"
-  cases p with
-  | code f => exact .inl ⟨f, rfl⟩
-  | dispatch f ts => exact .inr (.inl ⟨f, ts, rfl⟩)
-  | earlyReturn => exact .inr (.inr rfl)
-  | dynAlloc size dst lbl la f =>
-    simp [FnPart.problem?, FnPart.dynProblem, dynAllocIn, he, bind, Except.bind] at h
-  | alloca size dst lbl la f =>
-    simp [FnPart.problem?, FnPart.dynProblem, allocaIn, dynAllocIn, he, bind, Except.bind] at h
-    split at h
-    · simp at h
-    · cases h' : (FnPart.Ctx.of cfg name parts).dyn.cfg.alloca <;>
-        simp [h', throw, throwThe, MonadExceptOf.throw] at *
-  | mark i f =>
-    simp [FnPart.problem?, FnPart.dynProblem, markIn, checkMarkSlotIn, he', bind, Except.bind] at h
-  | release i lbl f =>
-    simp [FnPart.problem?, FnPart.dynProblem, releaseIn, checkMarkSlotIn, he', bind,
-      Except.bind] at h
+/-- Code whose every directive is no return, by evaluation. -/
+theorem NoRet.of_all {C : Code} (h : C.all (fun d => !retItem (.kraken d)) = true) : NoRet C :=
+  fun d hd => by simpa using List.all_eq_true.mp h d hd
 
-theorem nil_ok (co : Nat) : TailOk co (#[] : Array Item).toList ∧ RefsOk (#[] : Array Item).toList :=
+theorem prep_noRet (size : DynSize) : NoRet size.prep := by
+  cases size
+  · exact .of_all rfl
+  · exact movInto_noRet _ _
+
+theorem subsOut_noRet (O : Nat) : NoRet (subsOut O) := by
+  unfold subsOut
+  split
+  · exact .of_all rfl
+  · exact (movInto_noRet _ _).append (.of_all rfl)
+
+theorem dynResult_noRet (O : Nat) (dst : XReg) : NoRet (dynResult O dst) := by
+  unfold dynResult
+  split
+  · exact .of_all rfl
+  · exact (movInto_noRet _ _).append (.of_all rfl)
+
+theorem dynAllocProg_noRet (size : DynSize) (k O : Nat) (lbl : String) (dst : XReg) :
+    NoRet (dynAllocProg size k O lbl ++ dynResult O dst) := by
+  unfold dynAllocProg dynCheck dynDescent
+  exact (((((prep_noRet size).append (.of_all rfl)).append (subsOut_noRet O)).append
+    (.of_all rfl)).append (.of_all rfl)).append (dynResult_noRet O dst)
+
+theorem fpBelowX17_noRet (m : Nat) : NoRet (fpBelowX17 m) :=
+  (movInto_noRet _ _).append (.of_all rfl)
+
+theorem markProg_noRet (m : Nat) : NoRet (markProg m) := by
+  have : markProg m = [addImm (xs .X16) spReg 0] ++ storeMark m := rfl
+  rw [this]
+  refine NoRet.append (.of_all rfl) ?_
+  unfold storeMark
+  split
+  · exact .of_all rfl
+  · exact (fpBelowX17_noRet m).append (.of_all rfl)
+
+theorem releaseProg_noRet (m : Nat) (lbl : String) : NoRet (releaseProg m lbl) := by
+  unfold releaseProg
+  refine NoRet.append ?_ (.of_all rfl)
+  unfold loadMark
+  split
+  · exact .of_all rfl
+  · exact (fpBelowX17_noRet m).append (.of_all rfl)
+
+/-- **What `dynProblem` passing gives**: the builder's code, and a fragment with no CFI, no
+TLS-descriptor call marker and no mention of a reserved label. -/
+theorem dynProblem_props {cx : FnPart.Ctx} {what : String} {lbl : Option String}
+    {built : Except String Fragment} {f : Fragment}
+    (h : FnPart.dynProblem cx what lbl built f = none) :
+    (∃ f', built = .ok f' ∧ f'.prog = f.prog) ∧ f.cfi = [] ∧ f.tlsdescCalls = [] ∧
+      ∀ d ∈ f.prog, FnPart.reservedMention d = none := by
+  cases built with
+  | error e => simp [FnPart.dynProblem] at h
+  | ok f' =>
+    simp only [FnPart.dynProblem] at h
+    have hp : f'.prog = f.prog := by
+      by_cases hp : f'.prog = f.prog
+      · exact hp
+      · simp [hp] at h
+    have hcl : f'.clobbers = f.clobbers := by
+      by_cases hcl : f'.clobbers = f.clobbers
+      · exact hcl
+      · simp [hp, hcl] at h
+    refine ⟨⟨f', rfl, hp⟩, ?_, ?_, ?_⟩
+    · cases hc : f.cfi with
+      | nil => rfl
+      | cons e t => simp [hp, hcl, hc] at h
+    · cases ht : f.tlsdescCalls with
+      | nil => rfl
+      | cons e t => cases hc : f.cfi <;> simp [hp, hcl, hc, ht] at h
+    · intro d hd
+      cases hr : f.prog.findSome? FnPart.reservedMention with
+      | none => exact List.findSome?_eq_none_iff.mp hr d hd
+      | some l =>
+        cases h1 : Option.filter (fun l => !Names.isLocalLabel l) lbl <;>
+          cases h2 : Option.filter (fun l => isProbeName l || isOkName l) lbl <;>
+          cases hc : f.cfi <;> cases ht : f.tlsdescCalls <;> simp [hp, hcl, hc, ht, hr, h1, h2] at h
+
+/-- A dynamic-area part's fragment. -/
+def dynFrag? : FnPart → Option Fragment
+  | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f | .release _ _ f => some f
+  | _ => none
+
+/-- **A dynamic-area part** (protected or not): no return, no procedure bound, and no reserved
+label. Its code is the frame's own (`dynAllocProg`, `markProg`, `releaseProg`), with no return,
+and `dynProblem` refuses CFI, markers and a mention of a reserved label. -/
+theorem dynPart_ok {cfg : FrameConfig} {name : String} {parts : List FnPart} {p : FnPart}
+    {f : Fragment} (hn : p.problem? (FnPart.Ctx.of cfg name parts) = none)
+    (hf : dynFrag? p = some f) {sl : CanarySlot} :
+    TailOk sl f.items ∧ RefsOk f.items := by
+  have H : ∃ what lbl built, FnPart.dynProblem (FnPart.Ctx.of cfg name parts) what lbl built f =
+      none ∧ ∀ f', built = .ok f' → NoRet f'.prog := by
+    cases p with
+    | code _ | dispatch _ _ | earlyReturn => cases hf
+    | dynAlloc size dst lbl la f₀ =>
+      cases hf
+      refine ⟨_, _, _, hn, fun f' hb => ?_⟩
+      rw [(dynAlloc_ok (cfg := cfg) hb).1]
+      exact dynAllocProg_noRet _ _ _ _ _
+    | alloca size dst lbl la f₀ =>
+      cases hf
+      refine ⟨_, _, _, hn, fun f' hb => ?_⟩
+      rw [(dynAlloc_ok (alloca_ok (cfg := cfg) hb).2).1]
+      exact dynAllocProg_noRet _ _ _ _ _
+    | mark i f₀ =>
+      cases hf
+      unfold FnPart.problem? at hn
+      refine ⟨_, _, _, hn, fun f' hb => ?_⟩
+      rw [(mark_ok (cfg := cfg) hb).1]
+      exact markProg_noRet _
+    | release i lbl f₀ =>
+      cases hf
+      unfold FnPart.problem? at hn
+      refine ⟨_, _, _, hn, fun f' hb => ?_⟩
+      rw [(release_ok (cfg := cfg) hb).1]
+      exact releaseProg_noRet _ _
+  obtain ⟨_, _, _, hd, hnr⟩ := H
+  obtain ⟨⟨f', hb, he⟩, hc, ht, hm⟩ := dynProblem_props hd
+  obtain ⟨hr, hp, ho⟩ := plain_items (he ▸ hnr f' hb)
+    ⟨fun q hq => (by rw [hc] at hq; cases hq), fun q hq => (by rw [ht] at hq; cases hq)⟩
+    (fun d hd l hl => by
+      have := List.find?_eq_none.mp (hm d hd) l hl
+      simp only [FnPart.isReservedName, Bool.or_eq_true, not_or, Bool.not_eq_true] at this
+      exact this.2)
+  exact ⟨tailOk_of_plain hr hp, ho.refsOk⟩
+
+theorem nil_ok (sl : CanarySlot) : TailOk sl (#[] : Array Item).toList ∧ RefsOk (#[] : Array Item).toList :=
   ⟨tailOk_of_plain (fun _ h => by cases h) (fun _ h => by cases h),
     OkFree.refsOk fun _ h => by cases h⟩
 
 /-- **The body's items**, each part's and each early exit's, are a protected procedure's code
 after its canary store, and name the skip labels only in their checks. -/
-theorem body_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) (hd : cfg.dynamic = false)
+theorem body_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true)
     {name : String} {parts : List FnPart}
     (hprob : ∀ p ∈ parts, p.problem? (FnPart.Ctx.of cfg name parts) = none) :
-    TailOk (cfg.bodyBase + cfg.canaryOff) (bodyItems (geometry cfg) name parts).1.toList ∧
+    TailOk (cfg.canarySlot) (bodyItems (geometry cfg) name parts).1.toList ∧
       RefsOk (bodyItems (geometry cfg) name parts).1.toList := by
   suffices H : ∀ ps : List FnPart, (∀ p ∈ ps, p ∈ parts) → ∀ (acc : Array Item) (n : Nat),
-      TailOk (cfg.bodyBase + cfg.canaryOff) acc.toList ∧ RefsOk acc.toList →
-      TailOk (cfg.bodyBase + cfg.canaryOff) (ps.foldl (bodyStep (geometry cfg) name) (acc, n)).1.toList ∧
+      TailOk (cfg.canarySlot) acc.toList ∧ RefsOk acc.toList →
+      TailOk (cfg.canarySlot) (ps.foldl (bodyStep (geometry cfg) name) (acc, n)).1.toList ∧
         RefsOk (ps.foldl (bodyStep (geometry cfg) name) (acc, n)).1.toList from
     H parts (fun _ h => h) #[] 0 (nil_ok _)
   intro ps
@@ -1596,19 +1724,26 @@ theorem body_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) (hd : cfg.d
     rw [List.foldl_cons]
     have hpp := hps p List.mem_cons_self
     refine ih (fun q hq => hps q (List.mem_cons_of_mem _ hq)) _ _ ?_
-    rcases dyn_problem hd (hprob p hpp) with ⟨f, rfl⟩ | ⟨f, ts, rfl⟩ | rfl
-    · have := code_ok (co := cfg.bodyBase + cfg.canaryOff) (hprob _ hpp)
+    cases p with
+    | code f =>
+      have := code_ok (sl := cfg.canarySlot) (hprob _ hpp)
       simp only [foldl_push_toList]
       exact ⟨h.1.append this.1, h.2.append this.2⟩
-    · have hq := hprob _ hpp
+    | dynAlloc _ _ _ _ f | alloca _ _ _ _ f | mark _ f | release _ _ f =>
+      have := dynPart_ok (sl := cfg.canarySlot) (hprob _ hpp) rfl
+      simp only [foldl_push_toList]
+      exact ⟨h.1.append this.1, h.2.append this.2⟩
+    | dispatch f ts =>
+      have hq := hprob _ hpp
       simp only [FnPart.problem?] at hq
       split at hq
       · cases hq
-      have := code_ok (co := cfg.bodyBase + cfg.canaryOff) (Option.or_eq_none_iff.mp hq).2
+      have := code_ok (sl := cfg.canarySlot) (Option.or_eq_none_iff.mp hq).2
       simp only [foldl_push_toList]
       exact ⟨h.1.append this.1, h.2.append this.2⟩
-    · obtain ⟨hw, hpr, hrf⟩ := exit_ok hp (isOkName_okLabel name n) false
-      have ht : TailOk (cfg.bodyBase + cfg.canaryOff)
+    | earlyReturn =>
+      obtain ⟨hw, hpr, hrf⟩ := exit_ok hp (isOkName_okLabel name n) false
+      have ht : TailOk (cfg.canarySlot)
           ((geometry cfg).exitFrag (okLabel name n) false).items :=
         ⟨hpr, by simpa [exitTail] using hw⟩
       simp only [foldl_push_toList]
@@ -1645,39 +1780,37 @@ theorem function_ok {cfg : FrameConfig} {name : String} {parts : List FnPart} {o
   obtain ⟨c, hc, hprob, rfl⟩ := functionWith_eq hf
   simp only [FnPart.Ctx.of, DynCtx.of_g]
   have hv : cfg.valid = true := checked_cfg_eq hc ▸ c.valid
-  have hd : cfg.dynamic = false := by
-    have := (cfg.check_spec.1 hv).1
-    cases h : cfg.dynamic
-    · rfl
-    · simp_all
-  have hco : cfg.bodyBase + cfg.canaryOff < 2 ^ 64 := by
-    rw [cfg.noOnePush_bodyBase (by simp [FrameConfig.noOnePush, hp])]
-    have := cfg.valid_N hv
-    have := cfg.canary_top hp
-    have : cfg.N = cfg.P + cfg.A_b := rfl
-    omega
-  have hst : (geometry cfg).canaryStore.items = storeItems (cfg.bodyBase + cfg.canaryOff) := by
+  have hco : cfg.canarySlot.Fits := by
+    unfold FrameConfig.canarySlot
+    split
+    · trivial
+    · show cfg.canaryOff < 2 ^ 64
+      have := cfg.valid_N hv
+      have := cfg.canary_top hp
+      have : cfg.N = cfg.P + cfg.A_b := rfl
+      omega
+  have hst : (geometry cfg).canaryStore.items = storeItems (cfg.canarySlot) := by
     have : (geometry cfg).canaryStore =
-        { prog := canaryStoreProg (cfg.bodyBase + cfg.canaryOff), clobbers := storeClobbers } := by
-      simp [Geometry.canaryStore, hp]
+        { prog := canaryStoreProg (cfg.canarySlot), clobbers := storeClobbers } := by
+      simp [Geometry.canaryStore, hp, geometry_canarySlot hp]
     rw [this, items_of_nil rfl rfl]
     rfl
   obtain ⟨hpr, -, hpo, hpp⟩ := pad_props opts cfg.pacRet
   obtain ⟨hsr, -, hso⟩ := sign_plain cfg.pacRet
   obtain ⟨her, -, heo⟩ := enter_plain (geometry cfg) name
-  obtain ⟨hbt, hbr⟩ := body_ok hp hd hprob
+  obtain ⟨hbt, hbr⟩ := body_ok hp hprob
   obtain ⟨hxw, hxp, hxr⟩ := exit_ok hp (isOkName_okLabel name (bodyItems (geometry cfg) name parts).2)
     true
   rw [hst]
   refine ⟨?_, ?_⟩
   · have e : [Item.kraken (A := aarch64) (.label name), .cfi .startproc] ++ entryPad opts cfg.pacRet ++
         (signFrag cfg.pacRet).items ++ ((geometry cfg).enter (probeLabel name)).items ++
-        storeItems (cfg.bodyBase + cfg.canaryOff) ++ (bodyItems (geometry cfg) name parts).1.toList ++
+        storeItems (cfg.canarySlot) ++ (bodyItems (geometry cfg) name parts).1.toList ++
         ((geometry cfg).exitFrag (okLabel name (bodyItems (geometry cfg) name parts).2)).items ++
           [.cfi .endproc] =
         [Item.kraken (.label name)] ++ .cfi .startproc :: ((entryPad opts cfg.pacRet ++
           ((signFrag cfg.pacRet).items ++ ((geometry cfg).enter (probeLabel name)).items)) ++
-          storeItems (cfg.bodyBase + cfg.canaryOff)) ++
+          storeItems (cfg.canarySlot)) ++
         (((bodyItems (geometry cfg) name parts).1.toList ++
           ((geometry cfg).exitFrag (okLabel name (bodyItems (geometry cfg) name parts).2)).items) ++
           [.cfi .endproc]) := by simp

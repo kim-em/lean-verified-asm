@@ -110,12 +110,13 @@ open AArch64Asm.Frame
 
 /-! ## The forms -/
 
-/-- The canary store of the slot `co` bytes above `sp`, as items. -/
-def storeItems (co : Nat) : List Item := Emit.items (canaryStoreProg co)
+/-- The canary store of the slot `sl`, as items. -/
+def storeItems (sl : CanarySlot) : List Item := Emit.items (canaryStoreProg sl)
 
-/-- The canary check of the slot `co` bytes above `sp`, skipping its failure call to `ok`, as
-items: `canaryCheckProg co ok`, ending with `b.eq ok; bl __stack_chk_fail; ok:`. -/
-def checkItems (co : Nat) (ok : Kraken.Label) : List Item := Emit.items (canaryCheckProg co ok)
+/-- The canary check of the slot `sl`, skipping its failure call to `ok`, as items:
+`canaryCheckProg sl ok`, ending with `b.eq ok; bl __stack_chk_fail; ok:`. -/
+def checkItems (sl : CanarySlot) (ok : Kraken.Label) : List Item :=
+  Emit.items (canaryCheckProg sl ok)
 
 /-- A return instruction: `ret`, `retaa` or `retab`, through any register. -/
 def isRet : Instr → Bool
@@ -267,25 +268,26 @@ def exitClose : Bool → Item
 
 /-! ## The specification -/
 
-/-- **The prologue of the procedure of `pre` stored the guard into the slot `co`**: `pre` ends
+/-- **The prologue of the procedure of `pre` stored the guard into the slot `sl`**: `pre` ends
 inside a procedure (a `.cfi_startproc`, and no procedure bound since) that begins with prologue
-items (`proItem`) and then the canary store of `co` (`storeItems co`), and `co < 2 ^ 64`. -/
-def StoredIn (pre : List Item) (co : Nat) : Prop :=
-  co < 2 ^ 64 ∧ ∃ a b c, pre = a ++ .cfi .startproc :: (b ++ storeItems co ++ c) ∧
+items (`proItem`) and then the canary store of `sl` (`storeItems sl`), and `sl` fits
+(`CanarySlot.Fits`: `co < 2 ^ 64` above `sp`). -/
+def StoredIn (pre : List Item) (sl : CanarySlot) : Prop :=
+  sl.Fits ∧ ∃ a b c, pre = a ++ .cfi .startproc :: (b ++ storeItems sl ++ c) ∧
     (∀ x ∈ b, proItem x = true) ∧ ∀ x ∈ c, procItem x = false
 
-/-- **A return between `pre` and `post` is an exit checking the slot `co`**: `pre` ends with the
+/-- **A return between `pre` and `post` is an exit checking the slot `sl`**: `pre` ends with the
 check, skipping to a reserved label `ok`, then for an early exit `.cfi_remember_state`
 (`exitOpen`), then only epilogue items (`epiItem`); `post` starts with notes and then
 `.cfi_restore_state` for an early exit, `.cfi_endproc` for the last (`exitClose`). -/
-def Window (pre post : List Item) (co : Nat) : Prop :=
-  ∃ q ok early E, pre = q ++ checkItems co ok ++ exitOpen early ++ E ∧ isOkName ok = true ∧
+def Window (pre post : List Item) (sl : CanarySlot) : Prop :=
+  ∃ q ok early E, pre = q ++ checkItems sl ok ++ exitOpen early ++ E ∧ isOkName ok = true ∧
     (∀ x ∈ E, epiItem x = true) ∧
     ∃ R post', post = R ++ exitClose early :: post' ∧ ∀ x ∈ R, noteItem x = true
 
 /-- **A return between the items `pre` and `post` is guarded**: it is an exit checking a slot
 that the prologue of its procedure stored. -/
-def Guarded (pre post : List Item) : Prop := ∃ co, Window pre post co ∧ StoredIn pre co
+def Guarded (pre post : List Item) : Prop := ∃ sl, Window pre post sl ∧ StoredIn pre sl
 
 /-- **An item `it`, followed by `post`, names reserved skip labels only as their check does**:
 every reserved label `l` it names (`isOkName`), it is `b.eq l`, followed by
@@ -357,45 +359,49 @@ def slotCo (m : AddrExpr) (r : List Item) : Option Nat :=
     | _ :: r' => movRev 3 r'
     | [] => none
 
-/-- A candidate slot `co`, kept if `co < 2 ^ 64` and `r` starts with `code co`, reversed. -/
-def matchAt (cand : Option Nat) (code : Nat → Code) (r : List Item) : Option Nat :=
+/-- A candidate slot `sl`, kept if it fits and `r` starts with `code sl`, reversed. -/
+def matchAt (cand : Option CanarySlot) (code : CanarySlot → Code) (r : List Item) :
+    Option CanarySlot :=
   match cand with
-  | some co => if co < 2 ^ 64 ∧ endsWith r (code co) = true then some co else none
+  | some sl => if sl.Fits ∧ endsWith r (code sl) = true then some sl else none
   | none => none
 
-/-- The address of a `str`, if the item is one. -/
-def strAddr : Item → Option AddrExpr
-  | .kraken (.instr ⟨_, .STR _ m⟩) => some m
-  | _ => none
+/-- The slot a `str` (`slotCo` of its address, `r` the reversed items before it) or a `stur`
+(`x29 − 8`) names, if the item is one. A candidate only, as `slotCo`'s. -/
+def strSlot : Item → List Item → Option CanarySlot
+  | .kraken (.instr ⟨_, .STR _ m⟩), r => (slotCo m r).map .sp
+  | .kraken (.instr ⟨_, .STUR _ _⟩), _ => some .fp
+  | _, _ => none
 
-/-- The address of an `ldr` from memory, if the item is one. -/
-def ldrAddr : Item → Option AddrExpr
-  | .kraken (.instr ⟨_, .LDR _ (.addr m)⟩) => some m
-  | _ => none
+/-- The slot an `ldr` from memory or an `ldur` names, if the item is one (as `strSlot`). -/
+def ldrSlot : Item → List Item → Option CanarySlot
+  | .kraken (.instr ⟨_, .LDR _ (.addr m)⟩), r => (slotCo m r).map .sp
+  | .kraken (.instr ⟨_, .LDUR _ _⟩), _ => some .fp
+  | _, _ => none
 
 /-- **The slot whose canary store `r` (reversed) starts with**, if any: the store ends with
-`str x17, m; mov x17, #0`. -/
-def storeEnd (r : List Item) : Option Nat :=
+`str x17, m; mov x17, #0` (`stur x17, m` for `x29 − 8`). -/
+def storeEnd (r : List Item) : Option CanarySlot :=
   matchAt (match r with
-    | _ :: s :: r' => (strAddr s).bind (slotCo · r')
+    | _ :: s :: r' => strSlot s r'
     | _ => none) canaryStoreProg r
 
 /-- **The slot whose canary check `w` (reversed) starts with**, if any: the check ends with
 `ok:` (a reserved label), after `b.eq ok` and `bl __stack_chk_fail`, and the comparison's
-`ldr x17, m` is 6 instructions before them. -/
-def checkEnd (w : List Item) : Option Nat :=
+`ldr x17, m` (`ldur` for `x29 − 8`) is 6 instructions before them. -/
+def checkEnd (w : List Item) : Option CanarySlot :=
   match w with
   | .kraken (.label ok) :: _ :: _ :: r' =>
     if isOkName ok then
       matchAt (match r'.drop 6 with
-        | s :: r'' => (ldrAddr s).bind (slotCo · r'')
+        | s :: r'' => ldrSlot s r''
         | [] => none) (canaryCheckProg · ok) w
     else none
   | _ => none
 
 /-- **The exit before a return**, `r` the reversed items before it: after the epilogue items,
 `.cfi_remember_state` for an early exit (`true`), then the check of the slot. -/
-def retWindow (r : List Item) : Option (Nat × Bool) :=
+def retWindow (r : List Item) : Option (CanarySlot × Bool) :=
   match r.dropWhile epiItem with
   | .cfi .rememberState :: w => (checkEnd w).map (·, true)
   | w => (checkEnd w).map (·, false)
@@ -412,18 +418,18 @@ def closeOf (post : List Item) : Option Bool :=
 
 /-- **Where the scan is**: outside a procedure (`out`); in one whose canary store has not
 ended, `k` items after the first that is not a prologue item (`pre k`, `pre 0` while every item
-since `.cfi_startproc` is one); after the procedure's canary store of `co` (`stored co`). -/
+since `.cfi_startproc` is one); after the procedure's canary store of `sl` (`stored sl`). -/
 inductive PState
   | out
   | pre (k : Nat)
-  | stored (co : Nat)
+  | stored (sl : CanarySlot)
 
 /-- The state at the `k`-th item after the prologue's items, `r` the reversed items up to it:
-`stored co` if they end with the store of `co` and the store began right after the prologue's
+`stored sl` if they end with the store of `sl` and the store began right after the prologue's
 items. -/
 def afterBody (k : Nat) (r : List Item) : PState :=
   match storeEnd r with
-  | some co => if (storeItems co).length = k then .stored co else .pre k
+  | some sl => if (storeItems sl).length = k then .stored sl else .pre k
   | none => .pre k
 
 /-- One item of the procedure's state, `r` the reversed items up to it (it first). -/
@@ -435,7 +441,7 @@ def stepState (st : PState) (r : List Item) : PState :=
     | .out => .out
     | .pre 0 => if proItem x then .pre 0 else afterBody 1 r
     | .pre (k + 1) => afterBody (k + 2) r
-    | .stored co => .stored co
+    | .stored sl => .stored sl
   | [] => st
 
 /-- **The state of the procedure the reversed items `r` end in.** -/
@@ -451,16 +457,16 @@ def retIssue (r post : List Item) (st : PState) : Option String :=
     some "a return without the stack protector's canary check right before it (the canary \
       compared with __stack_chk_guard, b.eq to a .Lssp_ok label after bl __stack_chk_fail, then \
       only the epilogue)"
-  | some (co, early) =>
+  | some (sl, early) =>
     if closeOf post = some early then
       match st with
-      | .stored co' =>
-        if co' = co then none
-        else some s!"a canary check of the slot sp + {co}, but the procedure's prologue stores \
-          the guard into sp + {co'}"
+      | .stored sl' =>
+        if sl' = sl then none
+        else some s!"a canary check of the slot {sl.describe}, but the procedure's prologue \
+          stores the guard into {sl'.describe}"
       | .pre _ =>
-        some s!"a canary check of the slot sp + {co} in a procedure whose prologue does not end \
-          with the canary store"
+        some s!"a canary check of the slot {sl.describe} in a procedure whose prologue does not \
+          end with the canary store"
       | .out => some "a return outside a procedure (no .cfi_startproc before it)"
     else if early then
       some "an early exit (.cfi_remember_state after its canary check) whose return is not \
@@ -574,13 +580,14 @@ theorem endsWith_iff {r : List Item} {c : Code} :
   rw [endsWith, decide_eq_true_iff, ← List.length_reverse, take_map_dirOf_iff]
   simp [Emit.items, List.map_reverse]
 
-theorem matchAt_eq_some {cand : Option Nat} {code : Nat → Code} {r : List Item} {co : Nat} :
-    matchAt cand code r = some co ↔ cand = some co ∧ co < 2 ^ 64 ∧ endsWith r (code co) = true := by
+theorem matchAt_eq_some {cand : Option CanarySlot} {code : CanarySlot → Code} {r : List Item}
+    {sl : CanarySlot} :
+    matchAt cand code r = some sl ↔ cand = some sl ∧ sl.Fits ∧ endsWith r (code sl) = true := by
   unfold matchAt
   cases cand with
   | none => simp
   | some c =>
-    by_cases h : c < 2 ^ 64 ∧ endsWith r (code c) = true
+    by_cases h : c.Fits ∧ endsWith r (code c) = true
     · simp only [h, and_self, ↓reduceIte, Option.some.injEq]
       constructor
       · rintro rfl; exact ⟨rfl, h⟩
@@ -685,14 +692,32 @@ theorem slotCo_canary {co : Nat} (h : co < 2 ^ 64) (t : List Item) :
     simp only [Emit.items] at this
     exact this
 
-theorem storeItems_rev (co : Nat) : (storeItems co).reverse =
-    [.kraken (movZero .X17), .kraken (Emit.ins (.STR (xz .X17) (canaryMem co)))] ++
-      (Emit.items (canaryAddrProg co)).reverse ++
+/-- `strSlot` decodes the store of every slot that fits, after its address code. -/
+theorem strSlot_canary {sl : CanarySlot} (h : sl.Fits) (t : List Item) :
+    strSlot (.kraken (canaryStr sl)) ((Emit.items (slotAddrProg sl)).reverse ++ t) = some sl := by
+  cases sl with
+  | sp co =>
+    simp only [canaryStr, slotAddrProg, Emit.ins, strSlot]
+    rw [slotCo_canary h]; rfl
+  | fp => rfl
+
+/-- `ldrSlot` decodes the load of every slot that fits, after its address code. -/
+theorem ldrSlot_canary {sl : CanarySlot} (h : sl.Fits) (t : List Item) :
+    ldrSlot (.kraken (canaryLdr sl)) ((Emit.items (slotAddrProg sl)).reverse ++ t) = some sl := by
+  cases sl with
+  | sp co =>
+    simp only [canaryLdr, slotAddrProg, Emit.ins, ldrSlot]
+    rw [slotCo_canary h]; rfl
+  | fp => rfl
+
+theorem storeItems_rev (sl : CanarySlot) : (storeItems sl).reverse =
+    [.kraken (movZero .X17), .kraken (canaryStr sl)] ++
+      (Emit.items (slotAddrProg sl)).reverse ++
       (Emit.items (guardAddrProg ++ [Emit.ldr .X17 .X16 (.int64 0)])).reverse := by
   simp [storeItems, canaryStoreProg, Emit.items, List.reverse_append]
 
-theorem storeEnd_eq_some {r : List Item} {co : Nat} :
-    storeEnd r = some co ↔ co < 2 ^ 64 ∧ ∃ t, r = (storeItems co).reverse ++ t := by
+theorem storeEnd_eq_some {r : List Item} {sl : CanarySlot} :
+    storeEnd r = some sl ↔ sl.Fits ∧ ∃ t, r = (storeItems sl).reverse ++ t := by
   constructor
   · intro h
     obtain ⟨-, h1, h2⟩ := matchAt_eq_some.mp h
@@ -700,22 +725,21 @@ theorem storeEnd_eq_some {r : List Item} {co : Nat} :
   · rintro ⟨h1, t, rfl⟩
     refine matchAt_eq_some.mpr ⟨?_, h1, endsWith_iff.mpr ⟨t, rfl⟩⟩
     rw [storeItems_rev]
-    simp only [List.cons_append, List.append_assoc, strAddr, Emit.ins,
-      Option.bind_some]
-    exact slotCo_canary h1 _
+    simp only [List.cons_append, List.append_assoc]
+    exact strSlot_canary h1 _
 
-theorem checkItems_rev (co : Nat) (ok : Kraken.Label) : (checkItems co ok).reverse =
+theorem checkItems_rev (sl : CanarySlot) (ok : Kraken.Label) : (checkItems sl ok).reverse =
     [.kraken (.label ok), .kraken failCall, .kraken (beqOk ok), .kraken (movZero .X17),
       .kraken (movZero .X16),
       .kraken (Emit.ins (.SUBS_s (.low .XZR .W64) (xz .X17) ⟨xz .X16, 0, .LSL⟩)),
       .kraken (Emit.ldr .X16 .X16 (.int64 0))] ++ (Emit.items guardAddrProg).reverse ++
-      [.kraken (Emit.ins (.LDR (xz .X17) (.addr (canaryMem co))))] ++
-      (Emit.items (canaryAddrProg co)).reverse := by
+      [.kraken (canaryLdr sl)] ++
+      (Emit.items (slotAddrProg sl)).reverse := by
   simp [checkItems, canaryCheckProg, canaryCmpProg, Emit.items, List.reverse_append]
 
-theorem checkEnd_eq_some {w : List Item} {co : Nat} :
-    checkEnd w = some co ↔
-      co < 2 ^ 64 ∧ ∃ ok t, w = (checkItems co ok).reverse ++ t ∧ isOkName ok = true := by
+theorem checkEnd_eq_some {w : List Item} {sl : CanarySlot} :
+    checkEnd w = some sl ↔
+      sl.Fits ∧ ∃ ok t, w = (checkItems sl ok).reverse ++ t ∧ isOkName ok = true := by
   constructor
   · intro h
     unfold checkEnd at h
@@ -733,9 +757,11 @@ theorem checkEnd_eq_some {w : List Item} {co : Nat} :
     simp only [List.cons_append, List.append_assoc, checkEnd, hok,
       ↓reduceIte]
     refine matchAt_eq_some.mpr ⟨?_, h1, endsWith_iff.mpr ⟨t, ?_⟩⟩
-    · simp [guardAddrProg, Emit.gotLoad, Emit.items, ldrAddr, Emit.ins]
-      exact slotCo_canary h1 _
-    · have := checkItems_rev co ok
+    · simp only [guardAddrProg, Emit.gotLoad, Emit.items, List.map_cons, List.map_nil,
+        List.reverse_cons, List.reverse_nil, List.nil_append, List.cons_append,
+        List.singleton_append, List.drop_succ_cons, List.drop_zero, List.append_assoc]
+      exact ldrSlot_canary h1 _
+    · have := checkItems_rev sl ok
       simp only [checkItems] at this
       rw [this]; simp
 
@@ -761,9 +787,9 @@ theorem mem_takeWhile {p : Item → Bool} {x : Item} :
 theorem exitOpen_reverse (early : Bool) : (exitOpen early).reverse = exitOpen early := by
   cases early <;> rfl
 
-theorem retWindow_eq_some {r : List Item} {co : Nat} {early : Bool} :
-    retWindow r = some (co, early) ↔ co < 2 ^ 64 ∧ ∃ ok E t,
-      r = E ++ exitOpen early ++ (checkItems co ok).reverse ++ t ∧ isOkName ok = true ∧
+theorem retWindow_eq_some {r : List Item} {sl : CanarySlot} {early : Bool} :
+    retWindow r = some (sl, early) ↔ sl.Fits ∧ ∃ ok E t,
+      r = E ++ exitOpen early ++ (checkItems sl ok).reverse ++ t ∧ isOkName ok = true ∧
         ∀ x ∈ E, epiItem x = true := by
   have hsplit := (List.takeWhile_append_dropWhile (p := epiItem) (l := r)).symm
   constructor
@@ -785,12 +811,12 @@ theorem retWindow_eq_some {r : List Item} {co : Nat} {early : Bool} :
       rw [ht]
       simp [exitOpen]
   · rintro ⟨h1, ok, E, t, rfl, hok, hE⟩
-    have hc : checkEnd ((checkItems co ok).reverse ++ t) = some co :=
+    have hc : checkEnd ((checkItems sl ok).reverse ++ t) = some sl :=
       checkEnd_eq_some.mpr ⟨h1, ok, t, rfl, hok⟩
     unfold retWindow
     cases early
-    · have : (E ++ exitOpen false ++ (checkItems co ok).reverse ++ t).dropWhile epiItem =
-          (checkItems co ok).reverse ++ t := by
+    · have : (E ++ exitOpen false ++ (checkItems sl ok).reverse ++ t).dropWhile epiItem =
+          (checkItems sl ok).reverse ++ t := by
         rw [checkItems_rev]
         simp only [exitOpen, List.append_nil, List.append_assoc, List.cons_append]
         exact dropWhile_append_of_neg rfl E _ hE
@@ -798,8 +824,8 @@ theorem retWindow_eq_some {r : List Item} {co : Nat} {early : Bool} :
       rw [checkItems_rev] at hc ⊢
       simp only [List.cons_append, List.append_assoc, List.nil_append] at hc ⊢
       simp [hc]
-    · have : (E ++ exitOpen true ++ (checkItems co ok).reverse ++ t).dropWhile epiItem =
-          .cfi .rememberState :: ((checkItems co ok).reverse ++ t) := by
+    · have : (E ++ exitOpen true ++ (checkItems sl ok).reverse ++ t).dropWhile epiItem =
+          .cfi .rememberState :: ((checkItems sl ok).reverse ++ t) := by
         simp only [exitOpen, List.append_assoc, List.cons_append, List.nil_append]
         exact dropWhile_append_of_neg rfl E _ hE
       rw [this]
@@ -837,8 +863,8 @@ def InProcR (r : List Item) : Prop :=
   ∃ b a, r = b ++ .cfi .startproc :: a ∧ ∀ x ∈ b, procItem x = false
 
 /-- `StoredIn`, on the reversed items. -/
-def StoredInR (r : List Item) (co : Nat) : Prop :=
-  co < 2 ^ 64 ∧ ∃ c b a, r = c ++ (storeItems co).reverse ++ b ++ .cfi .startproc :: a ∧
+def StoredInR (r : List Item) (sl : CanarySlot) : Prop :=
+  sl.Fits ∧ ∃ c b a, r = c ++ (storeItems sl).reverse ++ b ++ .cfi .startproc :: a ∧
     (∀ x ∈ b, proItem x = true) ∧ ∀ x ∈ c, procItem x = false
 
 theorem inProcR_cons {x : Item} {r : List Item} (hx : procItem x = false) :
@@ -870,7 +896,7 @@ theorem proItem_procItem {x : Item} (h : proItem x = true) : procItem x = false 
   | cfi c => cases c <;> first | rfl | cases h
   | _ => rfl
 
-theorem storeItems_noProc (co : Nat) : ∀ y ∈ storeItems co, procItem y = false := by
+theorem storeItems_noProc (sl : CanarySlot) : ∀ y ∈ storeItems sl, procItem y = false := by
   intro y hy
   simp only [storeItems, Emit.items, List.mem_map] at hy
   obtain ⟨_, _, rfl⟩ := hy
@@ -879,27 +905,30 @@ theorem storeItems_noProc (co : Nat) : ∀ y ∈ storeItems co, procItem y = fal
 /-- The store's first item, `adrp x16, :got:__stack_chk_guard`. -/
 abbrev adrpItem : Item := .kraken (Emit.adrp .X16 (.got_entry .got stackChkGuard))
 
-theorem storeItems_cons (co : Nat) : ∃ S, storeItems co = adrpItem :: S := ⟨_, rfl⟩
+theorem storeItems_cons (sl : CanarySlot) : ∃ S, storeItems sl = adrpItem :: S := ⟨_, rfl⟩
 
 /-- The store's first item is not a prologue item. -/
 theorem adrp_not_pro : proItem adrpItem = false := rfl
 
-theorem storeItems_rev_ne_nil (co : Nat) : (storeItems co).reverse ≠ [] := by
+theorem storeItems_rev_ne_nil (sl : CanarySlot) : (storeItems sl).reverse ≠ [] := by
   rw [storeItems_rev]; simp
 
 /-- The store's items before its last, `mov x17, #0`, are not it. -/
-theorem storeItems_init (co : Nat) : ∃ I, storeItems co = I ++ [.kraken (movZero .X17)] ∧
+theorem storeItems_init (sl : CanarySlot) : ∃ I, storeItems sl = I ++ [.kraken (movZero .X17)] ∧
     .kraken (movZero .X17) ∉ I := by
-  refine ⟨Emit.items (guardAddrProg ++ [Emit.ldr .X17 .X16 (.int64 0)] ++ canaryAddrProg co ++
-    [Emit.ins (.STR (xz .X17) (canaryMem co))]), by simp [storeItems, canaryStoreProg, Emit.items],
-    ?_⟩
+  refine ⟨Emit.items (guardAddrProg ++ [Emit.ldr .X17 .X16 (.int64 0)] ++ slotAddrProg sl ++
+    [canaryStr sl]), by simp [storeItems, canaryStoreProg, Emit.items], ?_⟩
   intro h
   simp only [Emit.items, List.map_append, List.mem_append, List.mem_map] at h
   rcases h with ((⟨d, hd, he⟩ | ⟨d, hd, he⟩) | ⟨d, hd, he⟩) | ⟨d, hd, he⟩
   · simp [guardAddrProg, Emit.gotLoad, Emit.adrp, Emit.ldr] at hd
     rcases hd with rfl | rfl <;> simp [movZero, Emit.ins, xz] at he
   · simp at hd; subst hd; simp [movZero, Emit.ins, Emit.ldr] at he
-  · unfold canaryAddrProg at hd
+  · cases sl with
+    | fp => cases hd
+    | sp co =>
+    simp only [slotAddrProg] at hd
+    unfold canaryAddrProg at hd
     split at hd
     · cases hd
     · rcases List.mem_append.mp hd with hd | hd
@@ -909,13 +938,13 @@ theorem storeItems_init (co : Nat) : ∃ I, storeItems co = I ++ [.kraken (movZe
         · simp only [List.mem_cons, List.mem_map] at hd
           rcases hd with rfl | ⟨_, -, rfl⟩ <;> simp [movZero, Emit.ins, xz] at he
       · simp at hd; subst hd; simp [movZero, Emit.ins, xz] at he
-  · simp at hd; subst hd; simp [movZero, Emit.ins, xz] at he
+  · simp at hd; subst hd; cases sl <;> simp [canaryStr, movZero, Emit.ins, xz] at he
 
 /-- **No canary store is a proper prefix of another.** -/
-theorem storeItems_prefix {co co' : Nat} {u : List Item} (h : storeItems co = storeItems co' ++ u) :
+theorem storeItems_prefix {sl sl' : CanarySlot} {u : List Item} (h : storeItems sl = storeItems sl' ++ u) :
     u = [] := by
-  obtain ⟨I, hI, hn⟩ := storeItems_init co
-  obtain ⟨I', hI', -⟩ := storeItems_init co'
+  obtain ⟨I, hI, hn⟩ := storeItems_init sl
+  obtain ⟨I', hI', -⟩ := storeItems_init sl'
   rcases List.eq_nil_or_concat u with rfl | ⟨u', y, rfl⟩
   · rfl
   · exfalso
@@ -925,10 +954,10 @@ theorem storeItems_prefix {co co' : Nat} {u : List Item} (h : storeItems co = st
     rw [h'.1]
     simp
 
-theorem storeEnd_unique {co co' : Nat} (h : (storeItems co).reverse = (storeItems co').reverse)
-    (h1 : co < 2 ^ 64) (h2 : co' < 2 ^ 64) : co = co' := by
-  have e1 : storeEnd ((storeItems co).reverse ++ []) = some co := storeEnd_eq_some.mpr ⟨h1, _, rfl⟩
-  have e2 : storeEnd ((storeItems co').reverse ++ []) = some co' :=
+theorem storeEnd_unique {sl sl' : CanarySlot} (h : (storeItems sl).reverse = (storeItems sl').reverse)
+    (h1 : sl.Fits) (h2 : sl'.Fits) : sl = sl' := by
+  have e1 : storeEnd ((storeItems sl).reverse ++ []) = some sl := storeEnd_eq_some.mpr ⟨h1, _, rfl⟩
+  have e2 : storeEnd ((storeItems sl').reverse ++ []) = some sl' :=
     storeEnd_eq_some.mpr ⟨h2, _, rfl⟩
   rw [h] at e1
   rw [e1] at e2
@@ -975,47 +1004,47 @@ def Inv (r : List Item) : PState → Prop
   | .pre k => ∃ m b a, r = m ++ b ++ .cfi .startproc :: a ∧ m.length = k ∧
       (∀ x ∈ m, procItem x = false) ∧ (∀ x ∈ b, proItem x = true) ∧
       (∀ m' n, m = m' ++ [n] → proItem n = false) ∧
-      ∀ co t, co < 2 ^ 64 → m ≠ t ++ (storeItems co).reverse
-  | .stored co => StoredInR r co
+      ∀ sl t, sl.Fits → m ≠ t ++ (storeItems sl).reverse
+  | .stored sl => StoredInR r sl
 
 theorem afterBody_inv {x : Item} {r m b a : List Item} {k : Nat}
     (hr : x :: r = (x :: m) ++ b ++ .cfi .startproc :: a) (hk : (x :: m).length = k)
     (hm : ∀ y ∈ x :: m, procItem y = false) (hb : ∀ y ∈ b, proItem y = true)
     (hl : ∀ m' n, x :: m = m' ++ [n] → proItem n = false)
-    (hs : ∀ co t, co < 2 ^ 64 → m ≠ t ++ (storeItems co).reverse) :
+    (hs : ∀ sl t, sl.Fits → m ≠ t ++ (storeItems sl).reverse) :
     Inv (x :: r) (afterBody k (x :: r)) := by
   unfold afterBody
   have hpre : Inv (x :: r) (.pre k) ∨
-      ∃ co, co < 2 ^ 64 ∧ x :: m = (storeItems co).reverse := by
-    by_cases hc : ∃ co, co < 2 ^ 64 ∧ x :: m = (storeItems co).reverse
+      ∃ sl, sl.Fits ∧ x :: m = (storeItems sl).reverse := by
+    by_cases hc : ∃ sl, sl.Fits ∧ x :: m = (storeItems sl).reverse
     · exact .inr hc
-    · refine .inl ⟨x :: m, b, a, hr, hk, hm, hb, hl, fun co t h64 he => ?_⟩
+    · refine .inl ⟨x :: m, b, a, hr, hk, hm, hb, hl, fun sl t h64 he => ?_⟩
       cases t with
-      | nil => exact hc ⟨co, h64, by simpa using he⟩
+      | nil => exact hc ⟨sl, h64, by simpa using he⟩
       | cons y t =>
         simp only [List.cons_append, List.cons.injEq] at he
-        exact hs co t h64 he.2
+        exact hs sl t h64 he.2
   cases he : storeEnd (x :: r) with
   | none =>
-    rcases hpre with h | ⟨co, h64, hc⟩
+    rcases hpre with h | ⟨sl, h64, hc⟩
     · exact h
     · exfalso
       have := (storeEnd_eq_some (r := x :: r)).mpr
         ⟨h64, b ++ .cfi .startproc :: a, by rw [hr, hc]; simp⟩
       rw [he] at this; cases this
-  | some co =>
+  | some sl =>
     obtain ⟨h64, t, ht⟩ := storeEnd_eq_some.mp he
-    by_cases hl' : (storeItems co).length = k
+    by_cases hl' : (storeItems sl).length = k
     · simp only [hl', ↓reduceIte]
-      have : x :: m = (storeItems co).reverse := by
+      have : x :: m = (storeItems sl).reverse := by
         rw [hr, List.append_assoc] at ht
         exact (List.append_inj ht (by simp [hk, hl'])).1
       exact ⟨h64, [], b, a, by rw [hr, this]; simp, hb, by simp⟩
     · simp only [hl', ↓reduceIte]
-      rcases hpre with h | ⟨co', h64', hc⟩
+      rcases hpre with h | ⟨sl', h64', hc⟩
       · exact h
       · exfalso
-        have e : storeEnd (x :: r) = some co' :=
+        have e : storeEnd (x :: r) = some sl' :=
           (storeEnd_eq_some (r := x :: r)).mpr
             ⟨h64', b ++ .cfi .startproc :: a, by rw [hr, hc]; simp⟩
         rw [he] at e
@@ -1028,7 +1057,7 @@ theorem stepState_cons {x : Item} {r : List Item} (st : PState) (hx : procItem x
       | .out => .out
       | .pre 0 => if proItem x then .pre 0 else afterBody 1 (x :: r)
       | .pre (k + 1) => afterBody (k + 2) (x :: r)
-      | .stored co => .stored co := by
+      | .stored sl => .stored sl := by
   cases x with
   | cfi c => cases c <;> first | rfl | cases hx
   | _ => rfl
@@ -1044,7 +1073,7 @@ theorem pstate_inv : ∀ r : List Item, Inv r (pstate r)
     by_cases hsp : x = .cfi .startproc
     · subst hsp
       exact ⟨[], [], r, rfl, rfl, nofun, nofun, fun m n h => by simp at h,
-        fun co t _ h => storeItems_rev_ne_nil co (List.append_eq_nil_iff.mp h.symm).2⟩
+        fun sl t _ h => storeItems_rev_ne_nil sl (List.append_eq_nil_iff.mp h.symm).2⟩
     by_cases hep : x = .cfi .endproc
     · subst hep
       exact not_inProcR_endproc r
@@ -1059,7 +1088,7 @@ theorem pstate_inv : ∀ r : List Item, Inv r (pstate r)
     | out =>
       intro ih
       exact fun h => ih ((inProcR_cons hx).mp h)
-    | stored co =>
+    | stored sl =>
       rintro ⟨h64, c, b, a, rfl, hb, hc⟩
       refine ⟨h64, x :: c, b, a, rfl, hb, fun y hy => ?_⟩
       rcases List.mem_cons.mp hy with rfl | hy
@@ -1079,7 +1108,7 @@ theorem pstate_inv : ∀ r : List Item, Inv r (pstate r)
         cases hpx : proItem x
         · simp only [Bool.false_eq_true, ↓reduceIte]
           refine afterBody_inv (m := []) (b := b) (a := a) rfl rfl hm' hb ?_
-            (fun co t _ h => storeItems_rev_ne_nil co (List.append_eq_nil_iff.mp h.symm).2)
+            (fun sl t _ h => storeItems_rev_ne_nil sl (List.append_eq_nil_iff.mp h.symm).2)
           intro m' n h
           rcases List.eq_nil_or_concat m' with rfl | ⟨m'', y, rfl⟩
           · simp only [List.nil_append, List.cons.injEq] at h
@@ -1087,7 +1116,7 @@ theorem pstate_inv : ∀ r : List Item, Inv r (pstate r)
           · have := congrArg List.length h; simp at this
         · simp only [↓reduceIte]
           refine ⟨[], x :: b, a, by simp, rfl, nofun, fun y hy => ?_, fun m n h => by simp at h,
-            fun co t _ h => storeItems_rev_ne_nil co (List.append_eq_nil_iff.mp h.symm).2⟩
+            fun sl t _ h => storeItems_rev_ne_nil sl (List.append_eq_nil_iff.mp h.symm).2⟩
           rcases List.mem_cons.mp hy with rfl | hy
           · exact hpx
           · exact hb y hy
@@ -1107,28 +1136,28 @@ theorem pstate_inv : ∀ r : List Item, Inv r (pstate r)
             simp only [List.concat_eq_append, List.cons_append, List.cons.injEq] at h
             exact hl (m'' ++ [y]) n (by rw [h.2])
 
-theorem storeTail {c : List Item} {co : Nat} :
-    ∀ m n, c ++ (storeItems co).reverse = m ++ [n] → proItem n = false := by
+theorem storeTail {c : List Item} {sl : CanarySlot} :
+    ∀ m n, c ++ (storeItems sl).reverse = m ++ [n] → proItem n = false := by
   intro m n h
-  obtain ⟨S, hS⟩ := storeItems_cons co
+  obtain ⟨S, hS⟩ := storeItems_cons sl
   rw [hS, List.reverse_cons, ← List.append_assoc] at h
   have := (List.append_inj' h rfl).2
   simp only [List.cons.injEq, and_true] at this
   rw [← this]; exact adrp_not_pro
 
-/-- **The state is `stored co` exactly when the prologue stored `co`.** -/
-theorem stored_iff {r : List Item} {co : Nat} : pstate r = .stored co ↔ StoredInR r co := by
+/-- **The state is `stored sl` exactly when the prologue stored `sl`.** -/
+theorem stored_iff {r : List Item} {sl : CanarySlot} : pstate r = .stored sl ↔ StoredInR r sl := by
   have hi := pstate_inv r
   constructor
   · intro h; rw [h] at hi; exact hi
   · intro hS
     obtain ⟨h64, c, b, a, hr, hb, hc⟩ := hS
-    have hX : ∀ x ∈ c ++ (storeItems co).reverse ++ b, procItem x = false := by
+    have hX : ∀ x ∈ c ++ (storeItems sl).reverse ++ b, procItem x = false := by
       intro x hx
       simp only [List.mem_append, List.mem_reverse] at hx
       rcases hx with (hx | hx) | hx
       · exact hc x hx
-      · exact storeItems_noProc co x hx
+      · exact storeItems_noProc sl x hx
       · exact proItem_procItem (hb x hx)
     revert hi
     cases pstate r with
@@ -1145,19 +1174,19 @@ theorem stored_iff {r : List Item} {co : Nat} : pstate r = .stored co ↔ Stored
         · exact proItem_procItem (hb' x hx)
       have e1 := startproc_unique hX hX' (by rw [← hr, hr'])
       have e2 := pro_unique e1 hb hb' storeTail hl
-      exact hs co c h64 e2.symm
-    | stored co' =>
+      exact hs sl c h64 e2.symm
+    | stored sl' =>
       rintro ⟨h64', c', b', a', hr', hb', hc'⟩
-      have hX' : ∀ x ∈ c' ++ (storeItems co').reverse ++ b', procItem x = false := by
+      have hX' : ∀ x ∈ c' ++ (storeItems sl').reverse ++ b', procItem x = false := by
         intro x hx
         simp only [List.mem_append, List.mem_reverse] at hx
         rcases hx with (hx | hx) | hx
         · exact hc' x hx
-        · exact storeItems_noProc co' x hx
+        · exact storeItems_noProc sl' x hx
         · exact proItem_procItem (hb' x hx)
       have e1 := startproc_unique hX hX' (by rw [← hr, hr'])
       have e2 := pro_unique e1 hb hb' storeTail storeTail
-      have key : (storeItems co).reverse = (storeItems co').reverse := by
+      have key : (storeItems sl).reverse = (storeItems sl').reverse := by
         rcases List.append_eq_append_iff.mp e2 with ⟨d, rfl, hd⟩ | ⟨d, rfl, hd⟩
         · have := congrArg List.reverse hd
           simp only [List.reverse_append, List.reverse_reverse] at this
@@ -1170,13 +1199,13 @@ theorem stored_iff {r : List Item} {co : Nat} : pstate r = .stored co ↔ Stored
       rw [storeEnd_unique key h64 h64']
 
 /-- `Window`, on the reversed items before the return. -/
-def WindowR (r post : List Item) (co : Nat) : Prop :=
-  ∃ ok early E t, r = E ++ exitOpen early ++ (checkItems co ok).reverse ++ t ∧
+def WindowR (r post : List Item) (sl : CanarySlot) : Prop :=
+  ∃ ok early E t, r = E ++ exitOpen early ++ (checkItems sl ok).reverse ++ t ∧
     isOkName ok = true ∧ (∀ x ∈ E, epiItem x = true) ∧
     ∃ R post', post = R ++ exitClose early :: post' ∧ ∀ x ∈ R, noteItem x = true
 
 /-- `Guarded`, on the reversed items before the return. -/
-def GuardedR (r post : List Item) : Prop := ∃ co, WindowR r post co ∧ StoredInR r co
+def GuardedR (r post : List Item) : Prop := ∃ sl, WindowR r post sl ∧ StoredInR r sl
 
 theorem retIssue_eq_none {r post : List Item} :
     retIssue r post (pstate r) = none ↔ GuardedR r post := by
@@ -1185,28 +1214,28 @@ theorem retIssue_eq_none {r post : List Item} :
     unfold retIssue at h
     split at h
     · cases h
-    · rename_i co early hw
+    · rename_i sl early hw
       by_cases hc : closeOf post = some early
       · simp only [hc, ↓reduceIte] at h
         split at h
-        · rename_i co' hs
-          by_cases he : co' = co
+        · rename_i sl' hs
+          by_cases he : sl' = sl
           · subst he
             obtain ⟨-, ok, E, t, ht, hok, hE⟩ := retWindow_eq_some.mp hw
             obtain ⟨R, post', hp, hR⟩ := closeOf_eq_some.mp hc
-            exact ⟨co', ⟨ok, early, E, t, ht, hok, hE, R, post', hp, hR⟩, stored_iff.mp hs⟩
+            exact ⟨sl', ⟨ok, early, E, t, ht, hok, hE, R, post', hp, hR⟩, stored_iff.mp hs⟩
           · simp [he] at h
         · cases h
         · cases h
       · simp only [hc, ↓reduceIte] at h
         split at h <;> cases h
-  · rintro ⟨co, ⟨ok, early, E, t, ht, hok, hE, R, post', hp, hR⟩, hS⟩
-    have hw : retWindow r = some (co, early) := retWindow_eq_some.mpr ⟨hS.1, ok, E, t, ht, hok, hE⟩
+  · rintro ⟨sl, ⟨ok, early, E, t, ht, hok, hE, R, post', hp, hR⟩, hS⟩
+    have hw : retWindow r = some (sl, early) := retWindow_eq_some.mpr ⟨hS.1, ok, E, t, ht, hok, hE⟩
     have hc : closeOf post = some early := closeOf_eq_some.mpr ⟨R, post', hp, hR⟩
     simp [retIssue, hw, hc, stored_iff.mpr hS]
 
-theorem window_iff {pre post : List Item} {co : Nat} :
-    Window pre post co ↔ WindowR pre.reverse post co := by
+theorem window_iff {pre post : List Item} {sl : CanarySlot} :
+    Window pre post sl ↔ WindowR pre.reverse post sl := by
   constructor
   · rintro ⟨q, ok, early, E, rfl, hok, hE, hp⟩
     refine ⟨ok, early, E.reverse, q.reverse, ?_, hok, fun x hx => hE x (List.mem_reverse.mp hx), hp⟩
@@ -1218,7 +1247,7 @@ theorem window_iff {pre post : List Item} {co : Nat} :
     exact ⟨t.reverse, ok, early, E.reverse, by simp [ht', checkItems], hok,
       fun x hx => hE x (List.mem_reverse.mp hx), hp⟩
 
-theorem storedIn_iff {pre : List Item} {co : Nat} : StoredIn pre co ↔ StoredInR pre.reverse co := by
+theorem storedIn_iff {pre : List Item} {sl : CanarySlot} : StoredIn pre sl ↔ StoredInR pre.reverse sl := by
   constructor
   · rintro ⟨h64, a, b, c, rfl, hb, hc⟩
     exact ⟨h64, c.reverse, b.reverse, a.reverse, by simp,

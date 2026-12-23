@@ -164,23 +164,44 @@ theorem epilogueFrag_ok (hl : L defaultProbeLabel = true) (last : Bool) :
   rw [Geometry.epilogueFrag_prog, List.all_append, leaveProg_ok g hl, retProg_ok]
   rfl
 
-theorem canaryStore_ok : g.canaryStore.prog.all (dirOk L) = true := by
-  unfold Geometry.canaryStore
-  split
-  · simp only [canaryStoreProg, canaryAddrProg, guardAddrProg, Emit.gotLoad, List.all_append]
+omit g in
+theorem slotAddrProg_ok (sl : CanarySlot) : (slotAddrProg sl).all (dirOk L) = true := by
+  cases sl with
+  | sp co =>
+    simp only [slotAddrProg, canaryAddrProg]
     split
     · rfl
     · simp only [List.all_append, movInto_ok, Bool.true_and]; rfl
+  | fp => rfl
+
+omit g in
+theorem canaryStr_ok (sl : CanarySlot) : dirOk L (canaryStr sl) = true := by
+  cases sl with
+  | sp co => unfold canaryStr canaryMem; split <;> rfl
+  | fp => rfl
+
+omit g in
+theorem canaryLdr_ok (sl : CanarySlot) : dirOk L (canaryLdr sl) = true := by
+  cases sl with
+  | sp co => unfold canaryLdr canaryMem; split <;> rfl
+  | fp => rfl
+
+theorem canaryStore_ok : g.canaryStore.prog.all (dirOk L) = true := by
+  unfold Geometry.canaryStore
+  split
+  · simp only [canaryStoreProg, guardAddrProg, Emit.gotLoad, List.all_append, slotAddrProg_ok,
+      List.all_cons, List.all_nil, canaryStr_ok, Bool.and_true]
+    rfl
   · rfl
 
 theorem canaryCheck_ok {ok : Kraken.Label} (hl : L ok = true) :
     (g.canaryCheck ok).prog.all (dirOk L) = true := by
   unfold Geometry.canaryCheck
   split
-  · simp only [canaryCheckProg, canaryCmpProg, canaryAddrProg, guardAddrProg, Emit.gotLoad,
-      List.all_append]
-    split <;> simp only [List.all_append, List.all_cons, List.all_nil, movInto_ok, dirOk_label,
-      hl, Bool.true_and, Bool.and_true] <;> rfl
+  · simp only [canaryCheckProg, canaryCmpProg, guardAddrProg, Emit.gotLoad, List.all_append,
+      slotAddrProg_ok, List.all_cons, List.all_nil, canaryLdr_ok, dirOk_label, hl, Bool.true_and,
+      Bool.and_true]
+    rfl
   · rfl
 
 theorem exitFrag_ok {ok : Kraken.Label} (hl : L ok = true) (hp : L defaultProbeLabel = true)

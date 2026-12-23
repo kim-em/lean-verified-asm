@@ -1291,14 +1291,14 @@ theorem dynAlloc_ok {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : Str
     {la : Nat} {f : Fragment} (h : dynAlloc cfg size dst lbl la = .ok f) :
     f.prog = dynAllocProg size (max 4 la) cfg.outPad lbl ++ dynResult cfg.outPad dst ∧
       f.clobbers = dynClobbers dst ∧ cfg.dynamic = true ∧ size.ok ∧ la ≤ maxDynLog2Align ∧
-      dst ≠ .X16 ∧ dst ≠ .X17 ∧ dst ≠ .X18 ∧ cfg.layoutValid = true ∧
+      dst ≠ .X16 ∧ dst ≠ .X17 ∧ dst ≠ .X18 ∧ cfg.valid = true ∧
       ∀ x ∈ FnPart.keeps (geometry cfg), x.1 ≠ dst := by
   unfold dynAlloc dynAllocIn checkDynamic at h
   simp only [DynCtx.of_cfg, DynCtx.of_g, DynCtx.of_layout] at h
   cases hdyn : cfg.dynamic <;>
     simp only [hdyn, bind, Except.bind, throw, throwThe, MonadExceptOf.throw,
       pure, Except.pure, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at h
-  cases hcl : cfg.checkLayout <;> simp only [hcl, reduceCtorEq] at h
+  cases hcl : cfg.check <;> simp only [hcl, reduceCtorEq] at h
   cases h16 : (dst == .X16 || dst == .X17 || dst == .X18) <;>
     simp only [h16, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at h
   cases hk : (FnPart.keeps (geometry cfg)).find? (·.1 == dst) with
@@ -1309,7 +1309,7 @@ theorem dynAlloc_ok {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : Str
       have := List.find?_eq_none.mp hk x hx
       rw [he] at this
       cases dst <;> exact absurd this (by decide)
-    have hlv : cfg.layoutValid = true := by simp [FrameConfig.layoutValid, hcl]
+    have hlv : cfg.valid = true := by simp [FrameConfig.valid, hcl]
     simp only [Bool.or_eq_false_iff] at h16
     obtain ⟨⟨h16, h17⟩, h18⟩ := h16
     have hne : ∀ r : XReg, (dst == r) = false → dst ≠ r := fun r hb he => by
@@ -1321,7 +1321,7 @@ theorem dynAlloc_ok {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : Str
           dynResult (geometry cfg).outPad dst, clobbers := dynClobbers dst } →
         f.prog = dynAllocProg size (max 4 la) cfg.outPad lbl ++ dynResult cfg.outPad dst ∧
           f.clobbers = dynClobbers dst ∧ true = true ∧ size.ok ∧ la ≤ maxDynLog2Align ∧
-          dst ≠ .X16 ∧ dst ≠ .X17 ∧ dst ≠ .X18 ∧ cfg.layoutValid = true ∧
+          dst ≠ .X16 ∧ dst ≠ .X17 ∧ dst ≠ .X18 ∧ cfg.valid = true ∧
           ∀ x ∈ FnPart.keeps (geometry cfg), x.1 ≠ dst := by
       intro f' hsz hf hf'
       by_cases hla : la > maxDynLog2Align
@@ -1389,7 +1389,7 @@ theorem dynAlloc_spec [PACFunction] {cfg : FrameConfig} {size : DynSize} {dst : 
 slot `i` one of its slots, of at least 8 bytes, not an outgoing-argument slot. -/
 theorem checkMarkSlot_ok {cfg : FrameConfig} {i : Nat} {u : Unit}
     (h : checkMarkSlot cfg i = .ok u) :
-    cfg.dynamic = true ∧ cfg.layoutValid = true ∧ cfg.alloca = false ∧ i < cfg.slots.length ∧
+    cfg.dynamic = true ∧ cfg.valid = true ∧ cfg.alloca = false ∧ i < cfg.slots.length ∧
       8 ≤ (VerifiedAsm.Frame.slotAt cfg.slots i).size ∧
       (VerifiedAsm.Frame.slotAt cfg.slots i).purpose ≠
         VerifiedAsm.Frame.SlotPurpose.outgoingArgs := by
@@ -1398,8 +1398,8 @@ theorem checkMarkSlot_ok {cfg : FrameConfig} {i : Nat} {u : Unit}
   cases hdyn : cfg.dynamic <;>
     simp only [hdyn, bind, Except.bind, throw, throwThe, MonadExceptOf.throw,
       pure, Except.pure, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at h
-  cases hcl : cfg.checkLayout <;> simp only [hcl, reduceCtorEq] at h
-  have hlv : cfg.layoutValid = true := by simp [FrameConfig.layoutValid, hcl]
+  cases hcl : cfg.check <;> simp only [hcl, reduceCtorEq] at h
+  have hlv : cfg.valid = true := by simp [FrameConfig.valid, hcl]
   cases hal : cfg.alloca <;> simp only [hal, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at h
   by_cases hi : i < cfg.slots.length <;>
     simp [hi] at h

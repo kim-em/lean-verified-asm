@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import AArch64Asm.Frame.Proof.Function
+public import AArch64Asm.Frame.Proof.Dynamic
 public import AArch64Asm.Link.Aligned
 import Kraken.SeparationTactics
 import all Kraken.Separation
@@ -155,15 +156,19 @@ def fnFragSP (c : CheckedFrameConfig) (name : String) (parts : List FnPart) : Fr
   concat (sign c :: enter c (probeLabel name) :: canaryStore c ::
     (bodyFragsSP c name 0 parts ++ [(geometry c.cfg).exitFrag (okLabel name (earlyCount parts))]))
 
+/-- A protected frame's geometry addresses the canary at its configuration's slot. -/
+theorem geometry_canarySlot {cfg : FrameConfig} (h : cfg.stackProtector = true) :
+    (geometry cfg).canarySlot cfg.canaryOff = cfg.canarySlot := by
+  simp [Geometry.canarySlot, FrameConfig.canarySlot, geometry_dynamic,
+    cfg.noOnePush_bodyBase (by simp [FrameConfig.noOnePush, h])]
+
 theorem canaryStore_prog {c : CheckedFrameConfig} (h : c.cfg.stackProtector = true) :
-    (canaryStore c).prog = canaryStoreProg c.cfg.canaryOff := by
-  simp [canaryStore, Geometry.canaryStore, h,
-    c.cfg.noOnePush_bodyBase (by simp [FrameConfig.noOnePush, h])]
+    (canaryStore c).prog = canaryStoreProg c.cfg.canarySlot := by
+  simp [canaryStore, Geometry.canaryStore, h, geometry_canarySlot h]
 
 theorem canaryCheck_prog {c : CheckedFrameConfig} (h : c.cfg.stackProtector = true)
-    (ok : Kraken.Label) : (canaryCheck c ok).prog = canaryCheckProg c.cfg.canaryOff ok := by
-  simp [canaryCheck, Geometry.canaryCheck, h,
-    c.cfg.noOnePush_bodyBase (by simp [FrameConfig.noOnePush, h])]
+    (ok : Kraken.Label) : (canaryCheck c ok).prog = canaryCheckProg c.cfg.canarySlot ok := by
+  simp [canaryCheck, Geometry.canaryCheck, h, geometry_canarySlot h]
 
 theorem exitFrag_prog (c : CheckedFrameConfig) (ok : Kraken.Label) (last : Bool) :
     ((geometry c.cfg).exitFrag ok last).prog = protExit c ok := by
@@ -292,6 +297,43 @@ theorem canaryRegs_getXReg (co : Nat) (regs : Reg64s) {r : XReg} (hr : r ≠ .X1
   unfold canaryRegs
   split <;> simp [hr]
 
+/-- The registers after `slotAddrProg sl`: `canaryRegs`, or unchanged for `x29 − 8`. -/
+def slotRegs : CanarySlot → Reg64s → Reg64s
+  | .sp co, regs => canaryRegs co regs
+  | .fp, regs => regs
+
+/-- The address the canary's access in the slot `sl` names (`canaryStr`, `canaryLdr`). -/
+def slotAt : CanarySlot → Reg64s → BitVec 64
+  | .sp co, regs => canaryLoc co regs
+  | .fp, regs => (regs.getXReg .X29).toBitVec - .ofNat 64 8
+
+/-- **The canary's address in the slot `sl`**, from the registers before its code: `sp + co`, or
+`x29 − 8`. -/
+def slotLoc : CanarySlot → Reg64s → BitVec 64
+  | .sp co, regs => regs.SP.toBitVec + .ofNat 64 co
+  | .fp, regs => (regs.getXReg .X29).toBitVec - .ofNat 64 8
+
+theorem slotAt_slotRegs (sl : CanarySlot) (regs : Reg64s) :
+    slotAt sl (slotRegs sl regs) = slotLoc sl regs := by
+  cases sl
+  · exact canaryLoc_canaryRegs _ _
+  · rfl
+
+@[simp] theorem slotRegs_SP (sl : CanarySlot) (regs : Reg64s) : (slotRegs sl regs).SP = regs.SP := by
+  cases sl <;> simp [slotRegs]
+
+theorem slotRegs_getXReg (sl : CanarySlot) (regs : Reg64s) {r : XReg} (hr : r ≠ .X16) :
+    (slotRegs sl regs).getXReg r = regs.getXReg r := by
+  cases sl
+  · exact canaryRegs_getXReg _ _ hr
+  · rfl
+
+theorem slotLoc_setXReg (sl : CanarySlot) (regs : Reg64s) {r : XReg} (hr : r ≠ .X29)
+    (v : BitVec 64) : slotLoc sl (regs.setXReg r v) = slotLoc sl regs := by
+  cases sl
+  · simp [slotLoc]
+  · simp [slotLoc, getXReg_setXReg_ne _ _ (Ne.symm hr)]
+
 section Runs
 
 variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
@@ -358,28 +400,58 @@ theorem canaryLdr_run {a : XReg} {v : UInt64}
   · simp only [hco, ↓reduceIte] at hk hm
     exact ldrReg_run (b := .X16) hk ha hm h
 
+/-- `slotAddrProg sl`: `canaryAddrProg co` above `sp`, nothing for `x29 − 8`. -/
+theorem slotAddr_run {sl : CanarySlot} (hc : CodeAt p k (slotAddrProg sl)) (ha : SpAligned s)
+    (h : ARun R p post ⟨{ s with regs := slotRegs sl s.regs },
+      p.toExecutable.addrOf (k + (slotAddrProg sl).length)⟩) :
+    ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
+  cases sl with
+  | sp co => exact canaryAddr_run hc ha h
+  | fp => simpa [slotAddrProg, slotRegs] using h
+
+/-- `canaryStr sl` (`str x17` or `stur x17` at the slot) over 8 owned bytes. -/
+theorem slotStr_run {sl : CanarySlot} (hk : p[k]? = some (canaryStr sl)) (ha : SpAligned s)
+    (hm : s.dmem =⋆ Owned 8 (slotAt sl s.regs) ⋆ Rest)
+    (h : ∀ m, (m =⋆ Cell (s.regs.getXReg .X17) (slotAt sl s.regs) ⋆ Rest) →
+      ARun R p post ⟨{ s with dmem := m }, p.toExecutable.addrOf (k + 1)⟩) :
+    ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
+  cases sl with
+  | sp co => exact canaryStr_run hk ha hm h
+  | fp => exact sturFp_run (m := 8) hk ha hm fun mem _ hm' => h mem hm'
+
+/-- `canaryLdr sl` (`ldr x17` or `ldur x17` at the slot) of a cell. -/
+theorem slotLdr_run {sl : CanarySlot} {v : UInt64} (hk : p[k]? = some (canaryLdr sl))
+    (ha : SpAligned s) (hm : s.dmem =⋆ Cell v (slotAt sl s.regs) ⋆ Rest)
+    (h : ARun R p post ⟨{ s with regs := s.regs.setXReg .X17 v.toBitVec },
+      p.toExecutable.addrOf (k + 1)⟩) :
+    ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
+  cases sl with
+  | sp co => exact canaryLdr_run hk ha hm h
+  | fp => exact ldurFp_run (m := 8) hk ha hm h
+
 /-! ## The store and the check -/
 
 omit [PACFunction] in
-theorem canaryStoreProg_length (co : Nat) :
-    (canaryStoreProg co).length = (canaryAddrProg co).length + 5 := by
+theorem canaryStoreProg_length (sl : CanarySlot) :
+    (canaryStoreProg sl).length = (slotAddrProg sl).length + 5 := by
   simp [canaryStoreProg, guardAddrProg, Emit.gotLoad]
 
 omit [PACFunction] in
-theorem canaryCmpProg_length (co : Nat) :
-    (canaryCmpProg co).length = (canaryAddrProg co).length + 7 := by
+theorem canaryCmpProg_length (sl : CanarySlot) :
+    (canaryCmpProg sl).length = (slotAddrProg sl).length + 7 := by
   simp [canaryCmpProg, guardAddrProg, Emit.gotLoad]
 
-/-- **The canary store** (`canaryStoreProg co`), from a state with `sp` aligned, the guard's GOT
-slot holding its address `g` and the guard `G`, and 8 owned bytes `co` above `sp`: the canary
-then holds `G`, `x17` is cleared, and nothing but `x16` and `x17` changes. -/
-theorem canaryStore_spec {slot g : Int64} {G : UInt64}
+/-- **The canary store** (`canaryStoreProg sl`), from a state with `sp` aligned, the guard's GOT
+slot holding its address `g` and the guard `G`, and 8 owned bytes at the slot (`slotLoc`: `co`
+above `sp`, or `x29 − 8`): the canary then holds `G`, `x17` is cleared, and nothing but `x16` and
+`x17` changes. -/
+theorem canaryStore_spec {sl : CanarySlot} {slot g : Int64} {G : UInt64}
     (hslot : @symbol? R (.gotEntry .got) stackChkGuard = some slot)
-    (hc : CodeAt p k (canaryStoreProg co)) (ha : SpAligned s)
-    (hm : s.dmem =⋆ GuardCells slot g G ⋆ Owned 8 (s.regs.SP.toBitVec + .ofNat 64 co) ⋆ Rest)
+    (hc : CodeAt p k (canaryStoreProg sl)) (ha : SpAligned s)
+    (hm : s.dmem =⋆ GuardCells slot g G ⋆ Owned 8 (slotLoc sl s.regs) ⋆ Rest)
     (h : ∀ s', storeClobbers.Agree s s' → s'.regs.X17 = 0 →
-      (s'.dmem =⋆ GuardCells slot g G ⋆ Cell G (s.regs.SP.toBitVec + .ofNat 64 co) ⋆ Rest) →
-      ARun R p post ⟨s', p.toExecutable.addrOf (k + (canaryStoreProg co).length)⟩) :
+      (s'.dmem =⋆ GuardCells slot g G ⋆ Cell G (slotLoc sl s.regs) ⋆ Rest) →
+      ARun R p post ⟨s', p.toExecutable.addrOf (k + (canaryStoreProg sl).length)⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
   rw [canaryStoreProg_length] at h
   unfold canaryStoreProg at hc
@@ -391,32 +463,34 @@ theorem canaryStore_spec {slot g : Int64} {G : UInt64}
     show guardAddrProg.length = 2 from rfl, ← Nat.add_assoc] at hc2 hc3 hc4
   unfold GuardCells at hm h
   refine gotLoad_run (a := g)
-    (Rest := Cell G g.toBitVec ⋆ Owned 8 (s.regs.SP.toBitVec + BitVec.ofNat 64 co) ⋆ Rest)
+    (Rest := Cell G g.toBitVec ⋆ Owned 8 (slotLoc sl s.regs) ⋆ Rest)
     stackChkGuard .X16 hslot hc1 ha (by refine cast (congrFun ?_ _) hm; ac_rfl) ?_
   refine ldrReg_run (va := G) hc2 (by simpa [SpAligned] using ha)
-    (Rest := LinkModel.GotFilled slot g ⋆ Owned 8 (s.regs.SP.toBitVec + BitVec.ofNat 64 co) ⋆ Rest)
+    (Rest := LinkModel.GotFilled slot g ⋆ Owned 8 (slotLoc sl s.regs) ⋆ Rest)
     (by
       simp only [getXReg_setXReg_self, UInt64.toBitVec_ofBitVec]
       refine cast (congrFun ?_ _) hm; ac_rfl) ?_
-  refine canaryAddr_run (co := co) hc3 (by simpa [SpAligned] using ha) ?_
-  refine canaryStr_run (co := co) (a := .X17) (CodeAt.head hc4) (by simpa [SpAligned] using ha)
+  refine slotAddr_run (sl := sl) hc3 (by simpa [SpAligned] using ha) ?_
+  have hloc : slotAt sl (slotRegs sl ((s.regs.setXReg .X16 g.toBitVec).setXReg .X17 G.toBitVec)) =
+      slotLoc sl s.regs := by
+    rw [slotAt_slotRegs, slotLoc_setXReg _ _ (by decide), slotLoc_setXReg _ _ (by decide)]
+  refine slotStr_run (sl := sl) (CodeAt.head hc4) (by simpa [SpAligned] using ha)
     (Rest := LinkModel.GotFilled slot g ⋆ Cell G g.toBitVec ⋆ Rest)
     (by
-      simp only [canaryLoc_canaryRegs, SP_setXReg']
+      simp only [hloc]
       refine cast (congrFun ?_ _) hm; ac_rfl) fun m hm' => ?_
   refine movZero_run (CodeAt.head (CodeAt.tail hc4)) (by simpa [SpAligned] using ha) ?_
   have hx : ∀ r, r ∉ storeClobbers.xregs →
-      ((canaryRegs co ((s.regs.setXReg .X16 g.toBitVec).setXReg .X17 G.toBitVec)).setXReg
+      ((slotRegs sl ((s.regs.setXReg .X16 g.toBitVec).setXReg .X17 G.toBitVec)).setXReg
         .X17 0).getXReg r = s.regs.getXReg r := by
     intro r hr
     simp only [storeClobbers, List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
-    rw [getXReg_setXReg_ne _ _ hr.2, canaryRegs_getXReg _ _ hr.1, getXReg_setXReg_ne _ _ hr.2,
+    rw [getXReg_setXReg_ne _ _ hr.2, slotRegs_getXReg _ _ hr.1, getXReg_setXReg_ne _ _ hr.2,
       getXReg_setXReg_ne _ _ hr.1]
-  rw [show k + 2 + 1 + (canaryAddrProg co).length + 1 + 1 =
-    k + ((canaryAddrProg co).length + 5) by omega]
+  rw [show k + 2 + 1 + (slotAddrProg sl).length + 1 + 1 =
+    k + ((slotAddrProg sl).length + 5) by omega]
   refine h _ ⟨hx, fun _ => by simp, fun _ => rfl, fun _ => rfl, fun _ => rfl, rfl, rfl⟩ rfl ?_
-  simp only [canaryLoc_canaryRegs, SP_setXReg',
-    canaryRegs_getXReg _ _ (by decide : XReg.X17 ≠ .X16), getXReg_setXReg_self,
+  simp only [hloc, slotRegs_getXReg _ _ (by decide : XReg.X17 ≠ .X16), getXReg_setXReg_self,
     UInt64.ofBitVec_toBitVec] at hm'
   refine cast (congrFun ?_ _) hm'; ac_rfl
 
@@ -427,14 +501,14 @@ def CheckOut (v G : UInt64) (s s' : MachineData) : Prop :=
   checkClobbers.Agree s s' ∧ s'.regs.X16 = 0 ∧ s'.regs.X17 = 0 ∧
     s'.status.z = decide (v = G) ∧ s'.dmem = s.dmem
 
-/-- **The canary comparison** (`canaryCmpProg co`), with the canary `co` above `sp` holding `v`
-and the guard `G` reached through its GOT slot: `CheckOut v G`. -/
-theorem canaryCheck_spec {slot g : Int64} {G v : UInt64}
+/-- **The canary comparison** (`canaryCmpProg sl`), with the canary at the slot holding `v` and
+the guard `G` reached through its GOT slot: `CheckOut v G`. -/
+theorem canaryCheck_spec {sl : CanarySlot} {slot g : Int64} {G v : UInt64}
     (hslot : @symbol? R (.gotEntry .got) stackChkGuard = some slot)
-    (hc : CodeAt p k (canaryCmpProg co)) (ha : SpAligned s)
-    (hm : s.dmem =⋆ GuardCells slot g G ⋆ Cell v (s.regs.SP.toBitVec + .ofNat 64 co) ⋆ Rest)
+    (hc : CodeAt p k (canaryCmpProg sl)) (ha : SpAligned s)
+    (hm : s.dmem =⋆ GuardCells slot g G ⋆ Cell v (slotLoc sl s.regs) ⋆ Rest)
     (h : ∀ s', CheckOut v G s s' →
-      ARun R p post ⟨s', p.toExecutable.addrOf (k + (canaryCmpProg co).length)⟩) :
+      ARun R p post ⟨s', p.toExecutable.addrOf (k + (canaryCmpProg sl).length)⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
   rw [canaryCmpProg_length] at h
   unfold canaryCmpProg at hc
@@ -445,19 +519,18 @@ theorem canaryCheck_spec {slot g : Int64} {G v : UInt64}
   simp only [List.length_append, List.length_singleton, show guardAddrProg.length = 2 from rfl,
     ← Nat.add_assoc] at hc2 hc3 hc4
   unfold GuardCells at hm
-  refine canaryAddr_run (co := co) hc1 ha ?_
-  refine canaryLdr_run (co := co) (a := .X17) (v := v) hc2 (by simpa [SpAligned] using ha)
+  refine slotAddr_run (sl := sl) hc1 ha ?_
+  refine slotLdr_run (sl := sl) (v := v) hc2 (by simpa [SpAligned] using ha)
     (Rest := LinkModel.GotFilled slot g ⋆ Cell G g.toBitVec ⋆ Rest)
     (by
-      simp only [canaryLoc_canaryRegs]
+      simp only [slotAt_slotRegs]
       refine cast (congrFun ?_ _) hm; ac_rfl) ?_
   refine gotLoad_run (a := g)
-    (Rest := Cell G g.toBitVec ⋆ Cell v (s.regs.SP.toBitVec + BitVec.ofNat 64 co) ⋆ Rest)
+    (Rest := Cell G g.toBitVec ⋆ Cell v (slotLoc sl s.regs) ⋆ Rest)
     stackChkGuard .X16 hslot hc3 (by simpa [SpAligned] using ha)
     (by refine cast (congrFun ?_ _) hm; ac_rfl) ?_
   refine ldrReg_run (va := G) (CodeAt.head hc4) (by simpa [SpAligned] using ha)
-    (Rest := LinkModel.GotFilled slot g ⋆ Cell v (s.regs.SP.toBitVec + BitVec.ofNat 64 co) ⋆
-      Rest)
+    (Rest := LinkModel.GotFilled slot g ⋆ Cell v (slotLoc sl s.regs) ⋆ Rest)
     (by
       simp only [getXReg_setXReg_self, UInt64.toBitVec_ofBitVec]
       refine cast (congrFun ?_ _) hm; ac_rfl) ?_
@@ -467,32 +540,33 @@ theorem canaryCheck_spec {slot g : Int64} {G v : UInt64}
   refine movZero_run (CodeAt.head (CodeAt.tail hc5)) (by simpa [SpAligned] using ha) ?_
   refine movZero_run (CodeAt.head (CodeAt.tail (CodeAt.tail hc5)))
     (by simpa [SpAligned] using ha) ?_
-  rw [show k + (canaryAddrProg co).length + 1 + 2 + 1 + 1 + 1 + 1 =
-    k + ((canaryAddrProg co).length + 7) by omega]
+  rw [show k + (slotAddrProg sl).length + 1 + 2 + 1 + 1 + 1 + 1 =
+    k + ((slotAddrProg sl).length + 7) by omega]
   refine h _ ⟨⟨fun r hr => ?_, fun _ => by simp, fun h => absurd h (by decide),
     fun _ => rfl, fun _ => rfl, rfl, rfl⟩, rfl, rfl, ?_, rfl⟩
   · simp only [checkClobbers, List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
-    simp [hr.1, hr.2, canaryRegs_getXReg _ _ hr.1]
+    simp [hr.1, hr.2, slotRegs_getXReg _ _ hr.1]
   · simp only [subs_z]
     simp [ShiftRegExpr.interp, xz]
     exact UInt64.toBitVec_inj
 
-/-- **The canary check** (`canaryCheckProg co ok`: the comparison, `b.eq ok`, the failure call,
+/-- **The canary check** (`canaryCheckProg sl ok`: the comparison, `b.eq ok`, the failure call,
 here any instruction `i`, the call as linked, and `ok:`): past `ok` with `CheckOut` when the
 canary is intact, at the call with `CheckOut` when it is not. -/
-theorem canaryCheck_contract {ok : Kraken.Label} {i : Instr} {slot g : Int64} {G v : UInt64}
+theorem canaryCheck_contract {sl : CanarySlot} {ok : Kraken.Label} {i : Instr} {slot g : Int64}
+    {G v : UInt64}
     (hslot : @symbol? R (.gotEntry .got) stackChkGuard = some slot)
-    (hc : CodeAt p k (canaryCmpProg co ++ [beqOk ok, .instr i, .label ok]))
+    (hc : CodeAt p k (canaryCmpProg sl ++ [beqOk ok, .instr i, .label ok]))
     (ha : SpAligned s)
-    (hm : s.dmem =⋆ GuardCells slot g G ⋆ Cell v (s.regs.SP.toBitVec + .ofNat 64 co) ⋆ Rest)
+    (hm : s.dmem =⋆ GuardCells slot g G ⋆ Cell v (slotLoc sl s.regs) ⋆ Rest)
     (hok : ∀ s', CheckOut v G s s' → v = G →
-      ARun R p post ⟨s', p.toExecutable.addrOf (k + (canaryCmpProg co).length + 3)⟩)
+      ARun R p post ⟨s', p.toExecutable.addrOf (k + (canaryCmpProg sl).length + 3)⟩)
     (hbad : ∀ s', CheckOut v G s s' → v ≠ G →
-      ARun R p post ⟨s', p.toExecutable.addrOf (k + (canaryCmpProg co).length + 1)⟩) :
+      ARun R p post ⟨s', p.toExecutable.addrOf (k + (canaryCmpProg sl).length + 1)⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine canaryCheck_spec hslot (CodeAt.left hc) ha hm fun s' hout => ?_
   have hk := CodeAt.head (CodeAt.right hc)
-  have hl : p[k + (canaryCmpProg co).length + 2]? = some (.label ok) :=
+  have hl : p[k + (canaryCmpProg sl).length + 2]? = some (.label ok) :=
     CodeAt.head (CodeAt.tail (CodeAt.tail (CodeAt.right hc)))
   have ha' : SpAligned s' := by
     unfold SpAligned
@@ -500,7 +574,7 @@ theorem canaryCheck_contract {ok : Kraken.Label} {i : Instr} {slot g : Int64} {G
     exact ha
   have hz := hout.2.2.2.1
   by_cases hv : v = G
-  · refine .step _ (· = ⟨s', p.toExecutable.addrOf (k + (canaryCmpProg co).length + 2 + 1)⟩)
+  · refine .step _ (· = ⟨s', p.toExecutable.addrOf (k + (canaryCmpProg sl).length + 2 + 1)⟩)
       ⟨ha', ?_⟩ (fun _ h' => h' ▸ hok s' hout hv)
     rw [Step.step1_at R hk, Interp.b_cond, label_target hl, ← addrOf_label_succ hl]
     simp [CondCode.interp, hz, hv]
@@ -595,20 +669,73 @@ theorem frameInvS_canary_mem {v : UInt64} (hF : FrameInvS cfg e
 
 end Frame
 
-/-- **What the canary check reads**, at an exit of a frame entered with `sp = E`: `sp` at the
-body's, the guard through its GOT slot and the canary holding `v`, in any memory. -/
+/-- **Where the check finds the canary**, in a frame entered with `sp = E`: `sp` at the body's in
+a static frame, `x29` at the frame record `E − P` (`dynFp`) in a dynamic one, whose body moves
+`sp`. -/
+def CanaryBase (cfg : FrameConfig) (E : BitVec 64) (s : MachineData) : Prop :=
+  if cfg.dynamic then s.regs.X29.toBitVec = below E (geometry cfg).P
+  else s.regs.SP.toBitVec = (geometry cfg).bodySp E
+
+/-- **What the canary check reads**, at an exit of a frame entered with `sp = E`: `sp` aligned,
+the register it addresses the canary from where the frame put it (`CanaryBase`), the guard
+through its GOT slot and the canary holding `v`, in any memory. -/
 def CanaryExit (cfg : FrameConfig) (E : BitVec 64) (slot g : Int64) (G v : UInt64)
     (s : MachineData) : Prop :=
-  s.regs.SP.toBitVec = (geometry cfg).bodySp E ∧
+  SpAligned s ∧ CanaryBase cfg E s ∧
     ∃ F : Mem 64 → Prop, s.dmem =⋆ GuardCells slot g G ⋆ Cell v (canaryAddr cfg E) ⋆ F
+
+/-- **The canary's slot names the canary**: from `CanaryBase`, `slotLoc` of the configuration's
+slot is the canary's address, `co` above `B` (`canaryAddr_eq`) or `x29 − 8` (`canary_dyn`). -/
+theorem slotLoc_canary {cfg : FrameConfig} (h : cfg.stackProtector = true) (hv : cfg.valid = true)
+    {E : BitVec 64} (hN : cfg.N ≤ E.toNat) {s : MachineData} (hb : CanaryBase cfg E s) :
+    slotLoc cfg.canarySlot s.regs = canaryAddr cfg E := by
+  unfold CanaryBase at hb
+  unfold FrameConfig.canarySlot
+  cases hd : cfg.dynamic
+  · simp only [hd, Bool.false_eq_true, ↓reduceIte] at hb ⊢
+    rw [canaryAddr_eq h, slotLoc, hb]
+  · simp only [hd, ↓reduceIte] at hb ⊢
+    obtain ⟨-, hc⟩ := cfg.canary_dyn h hd hv hN
+    have htop := cfg.canary_top h
+    have hNP : cfg.N = cfg.P + cfg.A_b := rfl
+    have hE := E.isLt
+    rw [canaryAddr_eq h, slotLoc, show (s.regs.getXReg .X29) = s.regs.X29 from rfl, hb]
+    apply BitVec.eq_of_toNat_eq
+    simp only [below, Geometry.bodySp, geometry_bodyFromE, geometry_P, BitVec.toNat_sub,
+      BitVec.toNat_add, BitVec.toNat_ofNat]
+    rw [← Nat.add_mod (cfg.bodyFromE E.toNat), hc]
+    omega
+
+/-- `CanaryBase` holds in the frame invariant: `sp` is the body's, and `x29` the record's when
+there is a frame pointer, as every dynamic frame has. -/
+theorem FrameInvS.canaryBase {cfg : FrameConfig} {e : Nat} {S R : Mem 64 → Prop} {ra : Int64}
+    {t s : MachineData} (hv : cfg.valid = true) (hF : FrameInvS cfg e S R ra t s) :
+    CanaryBase cfg t.regs.SP.toBitVec s := by
+  unfold CanaryBase
+  cases hd : cfg.dynamic
+  · exact hF.2.2.1
+  · have hsh := cfg.dynamic_shape hd hv
+    have hP : (geometry cfg).fpToCfa = some (geometry cfg).P := by
+      simp [geometry_fpToCfa, FrameConfig.fpToCfa, cfg.dynamic_fp hd, FrameConfig.recordFromE,
+        cfg.dynamic_record hd, hsh, FrameConfig.P]
+    exact hF.2.2.2.1 _ hP
+
+/-- `CanaryBase` after code changing only `x16`, `x17` and the flags. -/
+theorem CanaryBase.of_regs {cfg : FrameConfig} {E : BitVec 64} {s s' : MachineData}
+    (h : CanaryBase cfg E s)
+    (hx : ∀ r, r ≠ .X16 → r ≠ .X17 → s'.regs.getXReg r = s.regs.getXReg r)
+    (hsp : s'.regs.SP = s.regs.SP) : CanaryBase cfg E s' := by
+  unfold CanaryBase at h ⊢
+  have e29 : s'.regs.X29 = s.regs.X29 := hx .X29 (by decide) (by decide)
+  rw [e29, hsp]; exact h
 
 /-- The frame invariant, with the guard in the rest of memory, gives what the check reads. -/
 theorem FrameInvS.canaryExit {cfg : FrameConfig} {e : Nat} {R : Mem 64 → Prop} {ra : Int64}
-    {t s : MachineData} {slot g : Int64} {G v : UInt64}
+    {t s : MachineData} {slot g : Int64} {G v : UInt64} (hv : cfg.valid = true)
     (hF : FrameInvS cfg e (CanaryBody cfg t.regs.SP.toBitVec v) (GuardCells slot g G ⋆ R)
       ra t s) :
     CanaryExit cfg t.regs.SP.toBitVec slot g G v s := by
-  refine ⟨hF.2.2.1, FrameParts cfg ra t ⋆
+  refine ⟨FrameInvS.sp_aligned hF, hF.canaryBase hv, FrameParts cfg ra t ⋆
     Owned cfg.canaryOff ((geometry cfg).bodyAddr t.regs.SP.toBitVec) ⋆
     Reserve e ((geometry cfg).bodySp t.regs.SP.toBitVec) ⋆ R, ?_⟩
   have hm := frameInvS_canary_mem hF
@@ -644,16 +771,21 @@ theorem canaryAddrProg_noCall (co : Nat) : (canaryAddrProg co).all (fun d => !is
   · rw [List.all_append, noCall_of_safe (movInto_safe _ _)]
     rfl
 
-theorem canaryStoreProg_noCall (co : Nat) :
-    (canaryStoreProg co).all (fun d => !isCall d) = true := by
-  simp only [canaryStoreProg, List.all_append, canaryAddrProg_noCall, Bool.and_true]
-  rfl
+theorem slotAddrProg_noCall (sl : CanarySlot) :
+    (slotAddrProg sl).all (fun d => !isCall d) = true := by
+  cases sl
+  · exact canaryAddrProg_noCall _
+  · rfl
 
+theorem canaryStoreProg_noCall (sl : CanarySlot) :
+    (canaryStoreProg sl).all (fun d => !isCall d) = true := by
+  simp only [canaryStoreProg, List.all_append, slotAddrProg_noCall, Bool.and_true]
+  cases sl <;> rfl
 
-theorem canaryCmpProg_noCall (co : Nat) :
-    (canaryCmpProg co).all (fun d => !isCall d) = true := by
-  simp only [canaryCmpProg, List.all_append, canaryAddrProg_noCall, Bool.true_and]
-  rfl
+theorem canaryCmpProg_noCall (sl : CanarySlot) :
+    (canaryCmpProg sl).all (fun d => !isCall d) = true := by
+  simp only [canaryCmpProg, List.all_append, slotAddrProg_noCall, Bool.true_and]
+  cases sl <;> rfl
 
 theorem leaveRet_noCall (c : CheckedFrameConfig) :
     ((leave c).prog ++ retProg c.cfg.pacRet).all (fun d => !isCall d) = true := by
@@ -662,7 +794,7 @@ theorem leaveRet_noCall (c : CheckedFrameConfig) :
 
 /-- **A protected exit as linked**, skipping to `ok`, its failure call the instruction `i`. -/
 def protExitL (c : CheckedFrameConfig) (ok : Kraken.Label) (i : Instr) : Code :=
-  (canaryCmpProg c.cfg.canaryOff ++ [beqOk ok, .instr i, .label ok]) ++
+  (canaryCmpProg c.cfg.canarySlot ++ [beqOk ok, .instr i, .label ok]) ++
     ((leave c).prog ++ retProg c.cfg.pacRet)
 
 theorem protExit_eq {c : CheckedFrameConfig} (h : c.cfg.stackProtector = true)
@@ -683,8 +815,8 @@ theorem protExit_linked {c : CheckedFrameConfig} (h : c.cfg.stackProtector = tru
     {ok : Kraken.Label} {q : Code} (hl : LinkedAs (protExit c ok) q) :
     ∃ i, q = protExitL c ok i := by
   rw [protExit_eq h, protExitL,
-    show canaryCmpProg c.cfg.canaryOff ++ [beqOk ok, .instr ⟨.W64, .BL (.label stackChkFail)⟩,
-      .label ok] = canaryCmpProg c.cfg.canaryOff ++ ([beqOk ok] ++
+    show canaryCmpProg c.cfg.canarySlot ++ [beqOk ok, .instr ⟨.W64, .BL (.label stackChkFail)⟩,
+      .label ok] = canaryCmpProg c.cfg.canarySlot ++ ([beqOk ok] ++
         ([.instr ⟨.W64, .BL (.label stackChkFail)⟩] ++ [.label ok])) from rfl] at hl
   obtain ⟨r₁, r₂, rfl, h₁, h₂⟩ := LinkedAs.split hl
   obtain ⟨r₃, r₄, rfl, h₃, h₄⟩ := LinkedAs.split h₁
@@ -825,7 +957,7 @@ theorem function_correct_sp [PACFunction] (c : CheckedFrameConfig)
       ∃ j ∈ exitsSP c name parts, st.pc = W.toExecutable.addrOf (base + j)
     let atFail : MachineState → Prop := fun st =>
       ∃ j ∈ exitsSP c name parts,
-        st.pc = W.toExecutable.addrOf (base + j + (canaryCmpProg c.cfg.canaryOff).length + 1)
+        st.pc = W.toExecutable.addrOf (base + j + (canaryCmpProg c.cfg.canarySlot).length + 1)
     @symbol? Rs (.gotEntry .got) stackChkGuard = some slot →
     LinkedAs (fnProgSP c name parts) fl →
     d.disjoint (exitClobbers c) = true →
@@ -882,15 +1014,16 @@ theorem function_correct_sp [PACFunction] (c : CheckedFrameConfig)
   replace hinv := Pac.frameInv_signState.1 hinv
   -- The canary store.
   have hcs : CodeAt W (before.length + (signProg c.cfg.pacRet).length + (enter c).prog.length)
-      (canaryStoreProg c.cfg.canaryOff) := by
+      (canaryStoreProg c.cfg.canarySlot) := by
     rw [← canaryStore_prog hsp]
     exact CodeAt.of_eq (A := before ++ (sign c).prog ++ (enter c (probeLabel name)).prog)
       (C := (bfl ++ protExitL c (okLabel name (earlyCount parts)) i₀) ++ after) (by simp [W])
       (by simp only [List.length_append, hel, hsl])
   have ha := FrameInvS.sp_aligned hinv
-  have hca : canaryAddr c.cfg t.regs.SP.toBitVec =
-      s.regs.SP.toBitVec + .ofNat 64 c.cfg.canaryOff := by
-    rw [canaryAddr_eq hsp, hinv.2.2.1]
+  have hNE : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by
+    have := (geometry_N c.cfg) ▸ hroom; omega
+  have hca : canaryAddr c.cfg t.regs.SP.toBitVec = slotLoc c.cfg.canarySlot s.regs :=
+    (slotLoc_canary hsp c.valid hNE (hinv.canaryBase c.valid)).symm
   have hm := frameInv_canary_mem hsp hinv
   rw [hca] at hm
   refine canaryStore_spec (R := Rs) (p := W)
@@ -914,19 +1047,19 @@ theorem function_correct_sp [PACFunction] (c : CheckedFrameConfig)
       (fun _ h => bodyArea_canary hsp hA h) h) (fun _ h => h) h) (fun _ h => h) h2
   have hkeys' : KeysKept c.cfg t s' := fun h => hag.2.2.2.2.2.1.trans (hkeys h)
   have hbase : before.length + (signProg c.cfg.pacRet).length + (enter c).prog.length +
-      (canaryStoreProg c.cfg.canaryOff).length = base := by
+      (canaryStoreProg c.cfg.canarySlot).length = base := by
     rw [← canaryStore_prog hsp, ← hsl]
     simp only [base, headLen, Nat.add_assoc]
   rw [hbase]
   -- The body, to a protected exit.
   refine eventually_trans _ _ _ _ (hbody s' hF (SameArgs.of_regs hargs hx) hkeys') ?_
-  rintro ⟨s3, pc⟩ ⟨⟨j, hj, hpc⟩, v, hK, ⟨hsp3, F, hm3⟩, hint⟩
-  dsimp only at hpc hsp3 hm3 hint
+  rintro ⟨s3, pc⟩ ⟨⟨j, hj, hpc⟩, v, hK, ⟨ha3, hb3, F, hm3⟩, hint⟩
+  dsimp only at hpc ha3 hb3 hm3 hint
   subst hpc
   obtain ⟨A, C, ok, i, hAC, hAl⟩ := exitSP_split hsp hb _ i₀ [] hj
   have hW : W = (before ++ (sign c).prog ++ (enter c (probeLabel name)).prog ++
       (canaryStore c).prog ++ A) ++
-      ((canaryCmpProg c.cfg.canaryOff ++ [beqOk ok, .instr i, .label ok]) ++
+      ((canaryCmpProg c.cfg.canarySlot ++ [beqOk ok, .instr i, .label ok]) ++
         ((leave c).prog ++ (retProg c.cfg.pacRet ++ (C ++ after)))) := by
     show before ++ (((sign c).prog ++ ((enter c (probeLabel name)).prog ++ ((canaryStore c).prog ++
       (bfl ++ protExitL c (okLabel name (earlyCount parts)) i₀)))) ++ after) = _
@@ -940,14 +1073,8 @@ theorem function_correct_sp [PACFunction] (c : CheckedFrameConfig)
     omega
   have hcc := CodeAt.of_eq hW hPl
   -- The canary check.
-  have ha3 : SpAligned s3 := by
-    have h1 : s.regs.SP.toBitVec.toNat % 16 = 0 := ha
-    show s3.regs.SP.toBitVec.toNat % 16 = 0
-    rw [hsp3, ← hinv.2.2.1]
-    exact h1
-  have hca3 : canaryAddr c.cfg t.regs.SP.toBitVec =
-      s3.regs.SP.toBitVec + .ofNat 64 c.cfg.canaryOff := by
-    rw [canaryAddr_eq hsp, hsp3]
+  have hca3 : canaryAddr c.cfg t.regs.SP.toBitVec = slotLoc c.cfg.canarySlot s3.regs :=
+    (slotLoc_canary hsp c.valid hNE hb3).symm
   rw [hca3] at hm3
   refine canaryCheck_contract (R := Rs) (p := W) (G := G) (g := g) (v := v) (Rest := F) hslot
     hcc ha3 hm3 (fun s4 hout hv => ?_) (fun s4 hout hv => ?_)
@@ -964,14 +1091,14 @@ theorem function_correct_sp [PACFunction] (c : CheckedFrameConfig)
     have hk4 : KeysKept c.cfg t s4 := fun h => hout.1.2.2.2.2.2.1.trans (hk3 h)
     have hW' : W = (before ++ (sign c).prog ++ (enter c (probeLabel name)).prog ++
         (canaryStore c).prog ++ A ++
-        (canaryCmpProg c.cfg.canaryOff ++ [beqOk ok, .instr i, .label ok])) ++
+        (canaryCmpProg c.cfg.canarySlot ++ [beqOk ok, .instr i, .label ok])) ++
         ((leave c).prog ++ (retProg c.cfg.pacRet ++ (C ++ after))) := by
       rw [hW]
       simp
     have hPl' : (before ++ (sign c).prog ++ (enter c (probeLabel name)).prog ++
         (canaryStore c).prog ++ A ++
-        (canaryCmpProg c.cfg.canaryOff ++ [beqOk ok, .instr i, .label ok])).length =
-        base + j + (canaryCmpProg c.cfg.canaryOff).length + 3 := by
+        (canaryCmpProg c.cfg.canarySlot ++ [beqOk ok, .instr i, .label ok])).length =
+        base + j + (canaryCmpProg c.cfg.canarySlot).length + 3 := by
       rw [List.length_append, hPl]
       simp
       omega
@@ -985,11 +1112,11 @@ theorem function_correct_sp [PACFunction] (c : CheckedFrameConfig)
     subst hpc
     have hku : KeysKept c.cfg t u := fun h => hag.2.2.2.2.2.1.trans (hk4 h)
     have hspu : u.regs.SP = t.regs.SP := UInt64.toBitVec_inj.1 hsp'
-    have hcr : CodeAt W (base + j + (canaryCmpProg c.cfg.canaryOff).length + 3 +
+    have hcr : CodeAt W (base + j + (canaryCmpProg c.cfg.canarySlot).length + 3 +
         (leave c).prog.length) (retProg c.cfg.pacRet) :=
       CodeAt.of_eq (A := before ++ (sign c).prog ++ (enter c (probeLabel name)).prog ++
         (canaryStore c).prog ++ A ++
-        (canaryCmpProg c.cfg.canaryOff ++ [beqOk ok, .instr i, .label ok]) ++ (leave c).prog)
+        (canaryCmpProg c.cfg.canarySlot ++ [beqOk ok, .instr i, .label ok]) ++ (leave c).prog)
         (C := C ++ after) (by rw [hW']; simp) (by rw [List.length_append, hPl'])
     refine Pac.ret_run Rs hcr hal (by rw [Pac.lr_congr hku hspu]; exact h30)
       (Pac.PacReady.congr hready hku)
@@ -1002,10 +1129,10 @@ theorem function_correct_sp [PACFunction] (c : CheckedFrameConfig)
       rw [Pac.retState_memory]; exact hdm
     · intro h; rw [Pac.retState_pauth]; exact hku h
   -- Overwritten: at the exit's failure call, in what the check read.
-  · refine .done _ ⟨v, hK, .inr ⟨hv, ⟨j, hj, rfl⟩, ?_, F, ?_⟩⟩
-    · show s4.regs.SP.toBitVec = _
-      rw [hout.1.2.1 rfl]
-      exact hsp3
+  · have hx4 : ∀ r, r ≠ .X16 → r ≠ .X17 → s4.regs.getXReg r = s3.regs.getXReg r :=
+      fun r h16 h17 => hout.1.1 r (by simp [checkClobbers, h16, h17])
+    refine .done _ ⟨v, hK, .inr ⟨hv, ⟨j, hj, rfl⟩, ?_, hb3.of_regs hx4 (hout.1.2.1 rfl), F, ?_⟩⟩
+    · unfold SpAligned; rw [hout.1.2.1 rfl]; exact ha3
     · rw [← hca3] at hm3
       exact hout.2.2.2.2 ▸ hm3
 
@@ -1049,7 +1176,7 @@ theorem function_correct_sp_intact [PACFunction] (c : CheckedFrameConfig)
   refine eventually_weaken _ _ _ _ ?_ (function_correct_sp c hsp parts before fl after Rs slot g G
     e R R' ra Q d t name (· = G) hslot hlink hdl hdc hQ hroom hready
     (fun s hs ha hk => eventually_weaken _ _ _ _
-      (fun _ ⟨hx, hF, hq, hk'⟩ => ⟨hx, G, rfl, hF.canaryExit, fun _ => ⟨hF, hq, hk'⟩⟩)
+      (fun _ ⟨hx, hF, hq, hk'⟩ => ⟨hx, G, rfl, hF.canaryExit c.valid, fun _ => ⟨hF, hq, hk'⟩⟩)
       (hbody s hs ha hk)) hcall)
   rintro st ⟨v, rfl, ⟨-, h⟩ | ⟨hne, -⟩⟩
   · exact h

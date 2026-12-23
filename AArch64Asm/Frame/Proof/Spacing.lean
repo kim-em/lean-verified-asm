@@ -481,7 +481,7 @@ theorem realign_touches {g : ProGhost} {d : Nat} (hg : g.sp = .depth d) (a : Adj
   · simpa [ProOp.apply] using hN
 
 theorem realignMax_le (c : CheckedFrameConfig) : c.cfg.realignMax ≤ 4080 := by
-  have h12 := (c.cfg.check_spec.mp c.valid).2.1
+  have h12 := (c.cfg.check_spec.mp c.valid).1
   unfold FrameConfig.realignMax
   split
   · have : 2 ^ c.cfg.maxLog2Align ≤ 2 ^ 12 := Nat.pow_le_pow_right (by decide) h12

@@ -832,8 +832,8 @@ theorem FnIn.dynOk (hc : FnIn cfg name parts cx pr ds fo L) {A B : List FnPart} 
       (fun l hl => hc.innerPart he hq hl) hin) hTn
 
 theorem check_cases (g : Geometry) (name : String) (n : Nat) :
-    checkProg g name n = [] ∨ ∃ co, g.canaryOff.isSome = true ∧
-      checkProg g name n = canaryCheckProg co (okLabel name n) := by
+    checkProg g name n = [] ∨ ∃ sl, g.canaryOff.isSome = true ∧
+      checkProg g name n = canaryCheckProg sl (okLabel name n) := by
   unfold checkProg Geometry.canaryCheck
   split
   · rename_i o ho; exact .inr ⟨_, by rw [ho]; rfl, rfl⟩
@@ -846,7 +846,7 @@ theorem FnIn.checkOk (hc : FnIn cfg name parts cx pr ds fo L) {o n : Nat}
     (hTn : ∀ σ, (rpiece cfg name parts cx o (checkProg (geometry cfg) name n)).Out σ → Tn σ) :
     SegOk cx ds L (fo + o) (rpiece cfg name parts cx o (checkProg (geometry cfg) name n)).seg
       Tn := by
-  rcases check_cases (geometry cfg) name n with hcp | ⟨co, hsome, hcp⟩
+  rcases check_cases (geometry cfg) name n with hcp | ⟨sl, hsome, hcp⟩
   · simp only [rpiece, hcp]; exact segOk_nil
   have hp : cfg.stackProtector = true := by
     rw [geometry_canaryOff] at hsome; split at hsome
@@ -855,7 +855,7 @@ theorem FnIn.checkOk (hc : FnIn cfg name parts cx pr ds fo L) {o n : Nat}
   have hrec : (geometry cfg).record = true := by
     rw [geometry_record]; exact cfg.protector_record hp
   rw [hcp] at hpos hTn ⊢
-  have hok : Kraken.Directive.label (okLabel name n) ∈ canaryCheckProg co (okLabel name n) := by
+  have hok : Kraken.Directive.label (okLabel name n) ∈ canaryCheckProg sl (okLabel name n) := by
     rw [canaryCheckProg_eq]; simp
   have hI : Inner cx ds (okLabel name n) := by
     obtain ⟨k, hk, hke⟩ := List.mem_iff_getElem.mp hok
@@ -1038,16 +1038,16 @@ theorem strB_post {first : Step} {r₁ : List Step} {q : Nat} {r₂ : List Step}
     ∀ d ∈ r₂.flatMap (stepProg lbl), strB d = true :=
   strB_flatMap lbl (pf_noLoop hf).2.2
 
-theorem canaryStoreProg_noLabel (co : Nat) (l : Kraken.Label) :
-    Kraken.Directive.label l ∉ canaryStoreProg co := fun hl => by
+theorem canaryStoreProg_noLabel (sl : CanarySlot) (l : Kraken.Label) :
+    Kraken.Directive.label l ∉ canaryStoreProg sl := fun hl => by
   simp only [canaryStoreProg, guardAddrProg, Emit.gotLoad, List.mem_append, List.mem_cons,
     List.mem_nil_iff, or_false] at hl
   rcases hl with (((hl | hl) | hl) | hl) | hl | hl
   · simp [Emit.adrp, Emit.ins] at hl
   · simp [Emit.ldr, Emit.ins] at hl
   · simp [Emit.ldr, Emit.ins] at hl
-  · exact canaryAddr_label hl
-  · simp [Emit.ins] at hl
+  · exact slotAddr_label hl
+  · exact canaryStr_label hl
   · simp [movZero, Emit.ins] at hl
 
 /-- **The canary store as a segment of start states**, placed. -/
@@ -1070,22 +1070,21 @@ theorem canarySeg_good {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → S
       exact (Option.some.inj ho).symm
     subst ho'
     simp only [ho] at hplace hend
-    have hbb : (geometry cfg).bodyBase = cfg.bodyBase := rfl
-    rw [hbb] at hplace hend
-    show SegOk cx ds L off ⟨canaryStoreProg (cfg.bodyBase + cfg.canaryOff),
-      straightT (Start (geometry cfg)) (canaryStoreProg (cfg.bodyBase + cfg.canaryOff))⟩ Tn
+    simp only [geometry_canarySlot hp] at hplace hend ⊢
+    show SegOk cx ds L off ⟨canaryStoreProg cfg.canarySlot,
+      straightT (Start (geometry cfg)) (canaryStoreProg cfg.canarySlot)⟩ Tn
     have hin := store_in hp hv
-    have hnl := canaryStoreProg_noLabel (cfg.bodyBase + cfg.canaryOff)
-    have hstep : ∀ i (hi : i < (canaryStoreProg (cfg.bodyBase + cfg.canaryOff)).length) (σ : St),
-        straightT (Start (geometry cfg)) (canaryStoreProg (cfg.bodyBase + cfg.canaryOff)) i σ →
-        Seg.after ⟨canaryStoreProg (cfg.bodyBase + cfg.canaryOff),
-          straightT (Start (geometry cfg)) (canaryStoreProg (cfg.bodyBase + cfg.canaryOff))⟩ Tn
-          (i + 1) (nextD σ (canaryStoreProg (cfg.bodyBase + cfg.canaryOff))[i]) := by
+    have hnl := canaryStoreProg_noLabel cfg.canarySlot
+    have hstep : ∀ i (hi : i < (canaryStoreProg cfg.canarySlot).length) (σ : St),
+        straightT (Start (geometry cfg)) (canaryStoreProg cfg.canarySlot) i σ →
+        Seg.after ⟨canaryStoreProg cfg.canarySlot,
+          straightT (Start (geometry cfg)) (canaryStoreProg cfg.canarySlot)⟩ Tn
+          (i + 1) (nextD σ (canaryStoreProg cfg.canarySlot)[i]) := by
       rintro i hi _ ⟨σ, hσ, rfl⟩
       simp only [Seg.after]
       split
       · exact ⟨σ, hσ, (run_take_succ hi σ).symm⟩
-      · have : i + 1 = (canaryStoreProg (cfg.bodyBase + cfg.canaryOff)).length := by omega
+      · have : i + 1 = (canaryStoreProg cfg.canarySlot).length := by omega
         rw [← run_take_succ hi, this, List.take_length]; exact hend σ hσ
     refine frameSeg_ok hplace (fun i σ hi ⟨σ₀, h₀, he⟩ => ?_)
       ⟨fun i l h => absurd (List.mem_of_getElem? h) (hnl l), fun i x h _ σ hσ => ?_,
@@ -1113,8 +1112,8 @@ theorem canarySeg_good {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → S
       simp only [List.mem_append, List.mem_cons, List.mem_nil_iff, or_false] at hx
       rcases hx with (hx | hx) | hx | hx
       · cases hx; rfl
-      · exact (canaryAddr_in (g := geometry cfg) (D := []) hx).2.1
-      · cases hx; rfl
+      · exact (slotAddr_in (g := geometry cfg) (D := []) hx).2.1
+      · exact canaryStr_adrp hx
       · cases hx; rfl
   · exact segOk_nil
 

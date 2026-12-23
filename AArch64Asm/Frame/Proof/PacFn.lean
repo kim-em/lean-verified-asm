@@ -33,8 +33,8 @@ exit, which only a dynamic-area part holds in the region (`body_counted`).
 The typing starts from **the body's start states** (`Gen.Start`), which the head reaches: the
 prologue ends in one in each of its forms (`head_start`: empty, `start_empty`; straight,
 `head_noLoop_start`; with a probe loop, `head_post_start` from the loop's exit), and the optional
-canary store keeps them (`canary_start`: it writes neither `sp` nor `x30`, and a protected frame
-is not dynamic, so its body states are at the start depth).
+canary store keeps them (`canary_start`: it keeps the body's states and writes neither `sp` nor
+`x30`).
 -/
 
 @[expose] public section
@@ -369,7 +369,7 @@ theorem start_empty {cfg : FrameConfig} (hv : cfg.valid = true) (hs : cfg.shape 
   have hd : cfg.dynamic = false := by
     cases h : cfg.dynamic
     · rfl
-    · rw [cfg.dynamic_shape h (cfg.valid_layoutValid hv)] at hs; cases hs
+    · rw [cfg.dynamic_shape h hv] at hs; cases hs
   have hsp : σs.sp = startSp (geometry cfg) := by
     simp [σs, St.entry, startSp, hs, h0]
   refine ⟨⟨?_, ?_, .inl rfl, ?_, rfl, rfl⟩, hsp, rfl⟩
@@ -438,30 +438,57 @@ theorem movInto_x30 {r : XReg} (hr : r ≠ .X30) {n : Nat} {x : Instr}
       simp only [Writes.ofInstr, Writes.ofOp, Writes.ofZr, xz] <;> cases r <;>
       first | exact absurd rfl hr | decide
 
-theorem canaryStore_x30 (co : Nat) :
-    ∀ x, Kraken.Directive.instr x ∈ canaryStoreProg co →
-      (Writes.ofInstr x).xregs.contains .X30 = false := by
-  intro x hx
-  simp only [canaryStoreProg, guardAddrProg, Emit.gotLoad, List.mem_append, List.mem_cons,
-    List.mem_nil_iff, or_false] at hx
-  rcases hx with (((hx | hx) | hx) | hx) | hx | hx
-  rotate_left 3
-  · unfold canaryAddrProg at hx
-    split at hx
-    · cases hx
-    · simp only [List.mem_append, List.mem_cons, List.mem_nil_iff, or_false] at hx
-      rcases hx with hx | hx
-      · exact movInto_x30 (by decide) hx
-      · cases hx; decide
-  all_goals
-    cases hx
-    (try unfold canaryMem)
-    (try split)
-    all_goals first
-      | decide
-      | simp [Writes.ofInstr, Writes.ofOp, Writes.ofAddr, spAddr, spReg]
+theorem run_sp : ∀ {D : List Directive},
+    (∀ x, Kraken.Directive.instr x ∈ D → (Writes.ofInstr x).sp = false) →
+      ∀ (σ : St), (run σ D).sp = σ.sp
+  | [], _, _ => rfl
+  | d :: D, h, σ => by
+    rw [run_cons, run_sp (fun x hx => h x (List.mem_cons_of_mem _ hx))]
+    cases d with
+    | instr x => simp [nextD, next, h x List.mem_cons_self]
+    | _ => rfl
 
-/-- **The canary store keeps the start states.** -/
+theorem movInto_sp {r : XReg} {n : Nat} {x : Instr}
+    (hx : Kraken.Directive.instr x ∈ movInto r n) : (Writes.ofInstr x).sp = false := by
+  unfold movInto at hx
+  split at hx
+  · simp at hx
+  · simp only [List.mem_cons, List.mem_map] at hx
+    rcases hx with hx | ⟨_, _, hx⟩ <;> cases hx <;> rfl
+
+/-- **The canary store writes neither `x30` nor `sp`.** -/
+theorem canaryStore_writes (sl : CanarySlot) :
+    ∀ x, Kraken.Directive.instr x ∈ canaryStoreProg sl →
+      (Writes.ofInstr x).xregs.contains .X30 = false ∧ (Writes.ofInstr x).sp = false := by
+  intro x hx
+  cases sl with
+  | fp =>
+    simp only [canaryStoreProg, slotAddrProg, canaryStr, guardAddrProg, Emit.gotLoad,
+      List.mem_append, List.mem_cons, or_false, List.not_mem_nil] at hx
+    repeat' (obtain hx | hx := hx)
+    all_goals decide
+  | sp co =>
+    simp only [canaryStoreProg, slotAddrProg, canaryStr, guardAddrProg, Emit.gotLoad,
+      List.mem_append, List.mem_cons, List.mem_nil_iff, or_false] at hx
+    rcases hx with (((hx | hx) | hx) | hx) | hx | hx
+    rotate_left 3
+    · unfold canaryAddrProg at hx
+      split at hx
+      · cases hx
+      · simp only [List.mem_append, List.mem_cons, List.mem_nil_iff, or_false] at hx
+        rcases hx with hx | hx
+        · exact ⟨movInto_x30 (by decide) hx, movInto_sp hx⟩
+        · cases hx; decide
+    all_goals
+      cases hx
+      (try unfold canaryMem)
+      (try split)
+      all_goals first
+        | decide
+        | simp [Writes.ofInstr, Writes.ofOp, Writes.ofAddr, spAddr, spReg]
+
+/-- **The canary store keeps the start states**: it keeps the body's states and writes neither
+`sp` nor `x30`. -/
 theorem canary_start {cfg : FrameConfig} (hv : cfg.valid = true) {σ : St}
     (h : Start (geometry cfg) σ) :
     Start (geometry cfg) (run σ (geometry cfg).canaryStore.prog) := by
@@ -476,14 +503,10 @@ theorem canary_start {cfg : FrameConfig} (hv : cfg.valid = true) {σ : St}
       rw [geometry_canaryOff] at ho; simp only [hp, ↓reduceIte] at ho
       exact (Option.some.inj ho).symm
     subst ho'
-    have hd : cfg.dynamic = false := by
-      have := (cfg.check_spec.1 hv).1
-      cases h' : cfg.dynamic
-      · rfl
-      · exact absurd ⟨h', hp⟩ this
+    simp only [geometry_canarySlot hp]
     have hb := run_keep (fun x hx => (store_in hp hv x hx).1.keep) h.body
-    exact ⟨hb, sp_of_body (by rw [geometry_dynamic]; exact hd) hb,
-      by rw [run_lr (canaryStore_x30 _)]; exact h.lr⟩
+    exact ⟨hb, by rw [run_sp fun x hx => (canaryStore_writes _ x hx).2]; exact h.sp,
+      by rw [run_lr fun x hx => (canaryStore_writes _ x hx).1]; exact h.lr⟩
   · exact h
 
 end AArch64Asm.Pac.Gen

@@ -112,8 +112,9 @@ def brTargets : List FnPart → List Kraken.Label
 label) and fragment `f` breaks the body's obligations, given what its builder makes of the
 part's arguments for the frame (`built`): the builder refuses them, or its fragment's code or
 clobbers differ from `f`'s, or `f` has CFI or a TLS-descriptor call marker; the prefix is not a
-`.L` local label or starts with one of the frame code's reserved prefixes; or one of `f`'s labels
-is the function's entry, or is defined more than once in the body's dynamic-area parts or at all
+`.L` local label or starts with one of the frame code's reserved prefixes; or the code names a
+label with a reserved prefix (`reservedMention`: a prefix such as `.Lssp` is not reserved, but its
+`.Lssp_ok` is the stack protector's); or one of `f`'s labels is the function's entry, or is defined more than once in the body's dynamic-area parts or at all
 in its code parts. -/
 def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except String Fragment)
     (f : Fragment) : Option String :=
@@ -131,6 +132,8 @@ def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except 
       some s!"{what}: the label prefix {l} is not a .L local label"
     else if let some l := lbl.filter fun l => isProbeName l || isOkName l then
       some s!"{what}: the label prefix {l} starts with a prefix reserved for the frame code"
+    else if let some l := f.prog.findSome? reservedMention then
+      some s!"{what}: its code names {l}, whose prefix is reserved for the frame code"
     else if let some l := (fragLabels f).find? (· == cx.entry) then
       some s!"{what}: its label {l} is the function's entry"
     else if let some l := (fragLabels f).find? cx.defs.contains then

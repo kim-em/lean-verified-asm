@@ -288,7 +288,7 @@ theorem functionWith_correct_sp [PACFunction] (c : CheckedFrameConfig)
       ∃ j ∈ exitsSP c name parts, st.pc = W.toExecutable.addrOf (base + j)
     let atFail : MachineState → Prop := fun st =>
       ∃ j ∈ exitsSP c name parts,
-        st.pc = W.toExecutable.addrOf (base + j + (canaryCmpProg c.cfg.canaryOff).length + 1)
+        st.pc = W.toExecutable.addrOf (base + j + (canaryCmpProg c.cfg.canarySlot).length + 1)
     @symbol? Rs (.gotEntry .got) stackChkGuard = some slot →
     LinkedAs (fnProgSP c name parts) fl →
     d.disjoint (exitClobbers c) = true →
