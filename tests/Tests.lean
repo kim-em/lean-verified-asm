@@ -41,6 +41,8 @@ import A64FrameTests
 import A64DynamicTests
 import A64DynRecursionTests
 import A64DynPacRecursionTests
+import A64ProtectorTests
+import HardeningCliTests
 import A64BlockTests
 import A64BuiltinTests
 import A64JumpTests
@@ -403,6 +405,7 @@ def main : IO UInt32 := do
     (A64EncodeTests.failures.map ({ name := "a64 encode: " ++ ·, msg := "" })).toArray ++
     (A64DecodeTests.failures.map ({ name := "a64 decode: " ++ ·, msg := "" })).toArray ++
     ((← A64JsonTests.failures).map ({ name := "json (aarch64): " ++ ·, msg := "" })).toArray ++
+    ((← HardeningCliTests.failures).map ({ name := "hardening cli: " ++ ·, msg := "" })).toArray ++
     ((← A64LinkTests.wordFixupFailures).map
       ({ name := "a64 word relocations: " ++ ·, msg := "" })).toArray ++
     (A64FrameTests.deepBodyFailures.map ({ name := "a64 frame: " ++ ·, msg := "" })).toArray

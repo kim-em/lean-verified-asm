@@ -15,7 +15,7 @@ lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encod
   DataOracleCore data-oracle link-oracle calls-harness frames-gen a64-frames-gen a64-dynstack-gen a64-jump-harness a64-blocks-gen a64-builtins-gen a64-calls-harness a64-pic-harness pic-harness builtins-gen blocks-gen \
   jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep encoding-oracle a64-encoding-oracle a64-data-oracle \
   inline-asm-gen inline-asm-kraken-diff att-roundtrip \
-  CommentProbe comment-probe a64-printed A64LayoutTests a64-layout A64LinkTests A64FrameTests A64DynamicTests A64DynRecursionTests A64DynPacRecursionTests A64BlockTests A64BuiltinTests A64JumpTests CfiRows A64AgreeParts \
+  CommentProbe comment-probe a64-printed A64LayoutTests a64-layout A64LinkTests A64FrameTests A64DynamicTests A64DynRecursionTests A64DynPacRecursionTests A64ProtectorTests HardeningCliTests A64BlockTests A64BuiltinTests A64JumpTests CfiRows A64AgreeParts \
   A64LinkSample A64TlsLinkSample a64-link-oracle a64-tls-gen A64AbiTsvTests A64CallTests A64VarargsTests
 # The libraries' modules as Lake's globs build them (`Lib.lean` and every `.lean` file under
 # `Lib/`), passed as paths, NUL-separated, so that every file name survives (audit names a
@@ -63,6 +63,8 @@ lake exe audit A64BlockTests
 lake exe audit A64DynamicTests
 lake exe audit A64DynRecursionTests
 lake exe audit A64DynPacRecursionTests
+lake exe audit A64ProtectorTests
+lake exe audit HardeningCliTests
 lake exe audit A64BuiltinTests
 lake exe audit A64JumpSample A64JumpTests
 lake exe audit A64AbiTsvTests A64CallTests A64VarargsTests

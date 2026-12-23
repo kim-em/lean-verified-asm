@@ -13,6 +13,11 @@ The text of the structural checker's errors, as the command-line tool prints the
 as a JSON path, and an error kind as its constructor and arguments, without the namespace
 qualifiers that `repr` writes (`VerifiedAsm.ErrorKind.`, `VerifiedAsm.`) but keeping every
 quoted name of the program as it is, and with the line breaks of the namespace's former name.
+
+`reasonLines` is the note both targets print when a property-note bit the target asks for is
+omitted because its check found issues (x86-64's SHSTK under `--cet`, AArch64's BTI and PAC
+under `--bti` and `--pac-ret`): a line naming the option, the bit and the count, then one line
+per issue with its position and reason.
 -/
 
 @[expose] public section
@@ -60,5 +65,27 @@ replacement, like the dropping, leaves the quoted names alone. -/
 def ErrorKind.describe (k : ErrorKind) : String :=
   mapOutsideStrings (fun t => (t.replace "X86Asm.ErrorKind." "").replace "X86Asm." "")
     (toString (mapFormatText (mapOutsideStrings (·.replace "VerifiedAsm." "X86Asm.")) (repr k)))
+
+/-- **An omitted bit's reasons**, as note lines: under the option `opt`, the issues `is` of the
+check for the bit `bit`, every line (the first one too) passed through `esc` (the target's
+escaping of control characters); none when there are none. The CLI prints them on stderr after the program name and
+the input, with exit 0. -/
+def reasonLines (opt bit : String) (is : List (Pos × String)) (esc : String → String := id) :
+    List String :=
+  if is.isEmpty then [] else
+  (s!"note: {opt}: the {bit} bit of the property note is not set; {is.length} reason(s):" ::
+    is.map fun (pos, w) => s!"note:   {pos.describe}: {w}").map esc
+
+/-- **Every line is escaped**, the first one too: the lines are the unescaped ones under `esc`. -/
+theorem reasonLines_esc (opt bit : String) (is : List (Pos × String)) (esc : String → String) :
+    reasonLines opt bit is esc = (reasonLines opt bit is).map esc := by
+  unfold reasonLines
+  split <;> simp
+
+/-- No reasons exactly when there are no issues. -/
+theorem reasonLines_eq_nil (opt bit : String) (is : List (Pos × String)) (esc : String → String) :
+    reasonLines opt bit is esc = [] ↔ is = [] := by
+  unfold reasonLines
+  cases is <;> simp
 
 end VerifiedAsm
