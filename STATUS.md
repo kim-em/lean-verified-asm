@@ -511,7 +511,7 @@
     `Frame/Proof/Function.lean`, the aligned `bl` in `Link/Aligned.lean` and the jump dispatch's
     `adrp`/`add` through `Link.pageAddr_at`),
     `AArch64Asm/Result.lean` (`Result`, `AtBrk`, `Terminal`, `Terminal.run_in`,
-    `run_in_withResolver`, `Verified.seqTerminal`) and `AArch64Asm/Aligned.lean`
+    `run_in_linked`, `Verified.seqTerminal`) and `AArch64Asm/Aligned.lean`
     (`Operation.writesSp`, `keepsSpB`, `KeepsSp`, `eventually_aligned`, `gstepUntil_aligned`,
     `Verified.toAligned`, `Linked.toAligned`). `AArch64Asm.Linked` gains `wordValue`,
     `DataImage`, the PC-relative table entry and `relTable`, `AdrpFits` and `Prel32Fits` with
@@ -2667,7 +2667,11 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes
 
-- Kraken is pinned to the `prep/v4.38.0-rc2` branch (`385120a3e`: `m20-integration` `ac6419f05` plus one commit, toolchain `v4.38.0-rc2` and lean-hardware-float at `780e83b78`, its toolchain-only rc2 bump; `m20-integration` is `ac6419f05`: `prep/hwfloat-value-types`
+- Kraken is pinned to the `prep/a64-reviewed` branch (`5e3ca8735`: `prep/v4.38.0-rc2`
+  `385120a3e` with the reviewed AArch64 groundwork and relocation operators of upstream #415
+  and #416 (`491390fde`: the `GotEntry` operators, `SymbolResolver` and `PACFunction` as
+  instance arguments of `step1`, no AArch64 `Executable.withResolver`, no `BLR_tlsdesc`) and
+  `a64-mem-untagged` merged; `prep/v4.38.0-rc2` is `m20-integration` `ac6419f05` plus one commit, toolchain `v4.38.0-rc2` and lean-hardware-float at `780e83b78`, its toolchain-only rc2 bump; `m20-integration` is `ac6419f05`: `prep/hwfloat-value-types`
   `ced3a53db` with milestone 20's `a64-ordered`, `a64-fuzz-readback`, `a64-exclusive`, `a64-lse`
   and `a64-tls-addend` merged: `dmb`, the load-acquires and store-releases, the exclusive monitor
   `MachineData.excl` with the exclusives and `clrex`, FEAT_LSE's atomics and compare and swaps,
@@ -2684,6 +2688,20 @@ this library at `076f3f98` (the milestone-13 split):
   at `cc7213acf`, the commit to be tagged `v4.38.0-rc1-patch1`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
   there: quoting (1; worked around on x86-64 by `X86.printInstr`, issue #56), operand grouping (2), symbolic unanchored targets (3), modifier placement
   (5), `nopalign` (8); the checker rejects those forms.
+- **Step 21.8a's obligations from the failed-return model** (`docs/ASM-aarch64.md`, "Features").
+  A failed `retaa`/`retab` under `.PAuth` (error code) or `.FPAC` (XORed address; `.FPAC` faults
+  only on `aut*`) branches to a non-canonical target after `PAuth.branchAddr`. Kraken stutters
+  there, or rejects at a data directive, which models the hardware's instruction abort only as
+  "the run does not continue successfully". It does not make the run free of faults: a stutter is
+  `.done`, not a rejection.
+  - 21.8a covers `.PAuth` and `.FPAC`, and relies neither on `pac_fail` nor on `.FPACCombine`.
+  - Its contracts require `bottomPACBit` at most 52 in both ranges.
+  - Its PAC contracts prove that the failed target never equals a return address or stop `pc`,
+    so they require canonical return addresses.
+  - It must place every modeled instruction at a canonical address, and must pick how: a
+    canonicality condition in the AArch64 layout check, or a contract premise. Today neither
+    `WellFormedLayout` nor `A64Layout` requires it.
+  - A claim of execution without a fault needs a separate proof that the failure is unreachable.
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
   gate is open (see "Waiting on").
 - **The tour page** (`site/Tour.lean`, a Verso document in its own Lake package `site/`, so

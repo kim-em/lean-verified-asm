@@ -117,19 +117,20 @@ def directiveRefs : Directive → List (SymModifier × Kraken.Label)
   | _ => []
 
 /-- The x86-64 resolver machine: Kraken's x86-64 symbol resolvers, looked up by modifier and
-symbol, with Kraken's resolver lemmas and `step1_withResolver_of_free` as its laws. -/
+symbol; a linked step is the step of Kraken's `Executable.withResolver`, with Kraken's resolver
+lemmas and `step1_withResolver_of_free` as its laws. -/
 instance resolverMachine : ResolverMachine machine where
   Resolver := SymbolResolver
   Key := SymModifier × Kraken.Label
   lookup R k := R.symbol? k.1 k.2
   refs := directiveRefs
   resolver e := e.resolver
-  withResolver e R := e.withResolver R
+  stepWith R e := step1 (e.withResolver R)
   interp L R d := @Directive.interp L R d
-  step_withResolver_resolver := step1_withResolver_resolver
-  step_withResolver_of_free R _ _ h := step1_withResolver_of_free R h
-  step_at_withResolver R _ _ _ _ hd _ _ h := step_at_withResolver R hd h
-  mono_withResolver R _ _ _ _ hl hc hd _ _ h := Eventually.mono_of_zeroSizePrefix R hl hc hd h
+  stepWith_resolver := step1_withResolver_resolver
+  stepWith_of_free R _ _ h := step1_withResolver_of_free R h
+  stepWith_at R _ _ _ _ hd _ _ h := step_at_withResolver R hd h
+  stepWith_mono R _ _ _ _ hl hc hd _ _ h := Eventually.mono_of_zeroSizePrefix R hl hc hd h
 
 /-! ## Linked fragments -/
 

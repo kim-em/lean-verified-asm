@@ -93,13 +93,12 @@ from a `Halt` state (the return to `0x1010` with `sp` at `B`, or a `Stop` at non
 addresses) keeps the slot's contents at every state and reaches the callee's entry `a` with
 `x30 = 0x1010`, `x16 = a` and the flags unchanged. The entry need not be a `Halt` state; the
 callee's run to its return is a separate phase. -/
-theorem gotCall_taken (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNat % 4 = 0)
+theorem gotCall_taken [PACFunction] (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNat % 4 = 0)
     (Rest : DataMem → Prop) (B : BitVec 64) (Stop : MachineState → Prop)
     (hStop : ∀ st, Stop st → st.pc ∉ Frame.callAddrs .pic true 0x1000) (s : MachineData)
     (h_mem : s.dmem =⋆ LinkModel.GotFilled slot a ⋆ Rest) (ha : SpAligned s) :
     Always (fun u => (LinkModel.GotFilled slot a ⋆ Rest) u.data.dmem)
-      (gstepUntil alignedMachine SpAligned
-        (Executable.withResolver gotUnit.toExecutable (boundModel slot a).resolver)
+      (gstepUntil (alignedMachine (boundModel slot a).resolver) SpAligned gotUnit.toExecutable
         (fun st => Frame.Returned 0x1010 B st ∨ Stop st))
       (fun st => st.pc = a ∧ st.data.regs.X30 = 0x1010 ∧ st.data.regs.X16 = a.toUInt64 ∧
         st.data.status = s.status)
@@ -121,12 +120,12 @@ theorem gotCall_taken (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNat %
 the `ldr` (`0x1004`) to the page of the slot, `Frame.gotPage slot`, which the `adrp` put there.
 `Frame.CallSeqState` lists that state exactly, so the premise at the call's own states is
 provable; with any value of `x16` allowed there it would not be. -/
-theorem gotCall_ldr_page (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNat % 4 = 0)
+theorem gotCall_ldr_page [PACFunction] (slot a : Int64) (ha0 : a ≠ 0)
+    (ha4 : a.toBitVec.toNat % 4 = 0)
     (hane : a ≠ 0x1004) (Rest : DataMem → Prop) (B : BitVec 64) (s : MachineData)
     (h_mem : s.dmem =⋆ LinkModel.GotFilled slot a ⋆ Rest) (ha : SpAligned s) :
     Always (fun u => u.pc = 0x1004 → u.data.regs.X16.toBitVec = Frame.gotPage slot)
-      (gstepUntil alignedMachine SpAligned
-        (Executable.withResolver gotUnit.toExecutable (boundModel slot a).resolver)
+      (gstepUntil (alignedMachine (boundModel slot a).resolver) SpAligned gotUnit.toExecutable
         (fun st => Frame.Returned 0x1010 B st))
       (fun st => st.pc = a)
       ⟨s, 0x1000⟩ := by
@@ -154,11 +153,11 @@ theorem gotCall_ldr_page (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNa
 
 /-- **The taken GOT call through `call_correct_aligned`**, whose binding premise is
 discharged by `boundModel_f`: the run reaches `a` (`Called`). -/
-theorem gotCall_taken_correct (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNat % 4 = 0)
+theorem gotCall_taken_correct [PACFunction] (slot a : Int64) (ha0 : a ≠ 0)
+    (ha4 : a.toBitVec.toNat % 4 = 0)
     (Rest : DataMem → Prop) (s : MachineData)
     (h_mem : s.dmem =⋆ LinkModel.GotFilled slot a ⋆ Rest) (ha : SpAligned s) :
-    Eventually (alignedStep (Executable.withResolver gotUnit.toExecutable
-        (boundModel slot a).resolver))
+    Eventually (alignedStep (boundModel slot a).resolver gotUnit.toExecutable)
       (fun st => st.pc = a ∧ st.data.regs.X30 = 0x1010)
       ⟨s, 0x1000⟩ := by
   have h := call_correct_aligned (boundModel slot a) .pic true "f" ".Lskip" 0 [] []
@@ -170,9 +169,9 @@ theorem gotCall_taken_correct (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec
 
 /-- **A skipped GOT call**: with 0 in the slot (an absent weak name), the run reaches the
 continuation `0x1010` with only `x16` changed, to 0. -/
-theorem gotCall_skipped (slot : Int64) (Rest : DataMem → Prop) (s : MachineData)
+theorem gotCall_skipped [PACFunction] (slot : Int64) (Rest : DataMem → Prop) (s : MachineData)
     (h_mem : s.dmem =⋆ LinkModel.GotFilled slot 0 ⋆ Rest) (ha : SpAligned s) :
-    Eventually (alignedStep (Executable.withResolver gotUnit.toExecutable (model slot).resolver))
+    Eventually (alignedStep (model slot).resolver gotUnit.toExecutable)
       (fun st => st.pc = 0x1010 ∧ st.data = { s with regs := s.regs.setXReg .X16 0 })
       ⟨s, 0x1000⟩ := by
   have h := call_correct_aligned (model slot) .pic true "f" ".Lskip" 0 [] [] (fun _ => true) 0
@@ -224,9 +223,8 @@ theorem blModel_f : (directModel 0x2008).addrValue (fun _ => false) "f" = some 0
 binding under `directModel` (with no veneer), reaches it with `x30 = 0x2004`, by an aligned
 run. The call site's resolution is the premise `Call26At`, here for the site target `T` that
 is `0x2008`. -/
-theorem blCall_aligned (s : MachineData) (ha : SpAligned s) :
-    Eventually (alignedStep (Executable.withResolver blUnit.toExecutable
-        (directModel 0x2008).resolver))
+theorem blCall_aligned [PACFunction] (s : MachineData) (ha : SpAligned s) :
+    Eventually (alignedStep (directModel 0x2008).resolver blUnit.toExecutable)
       (fun st => st.pc = 0x2008 ∧ st.data.regs.X30 = 0x2004)
       ⟨s, 0x2000⟩ := by
   have hsite : (directModel 0x2008).Call26At (fun _ => false) (fun _ _ _ => some 0x2008)
@@ -236,7 +234,7 @@ theorem blCall_aligned (s : MachineData) (ha : SpAligned s) :
   have h := call_correct_aligned (directModel 0x2008) .pic false "f" ".Lskip" 8 [] _
     (fun _ => false) 0x2008 (fun _ _ _ => some 0x2008) 0 (fun _ => True) s blUnit_a64 rfl
     blModel_f (fun _ => by decide) (fun _ => hsite) (fun h => nomatch h)
-    (fun _ => AlignedVeneer.refl _ _ _) trivial ha
+    (fun _ => AlignedVeneer.refl _ _ _ _) trivial ha
   exact eventually_weaken _ _ _ _ (fun st hst => by
     rw [ite_eq_right fun h => nomatch h.1] at hst
     exact ⟨hst.2.1, hst.2.2.2.1⟩) h
@@ -273,9 +271,8 @@ def vnPv (I : MachineData → Prop) (s : MachineData) : Prop := s.regs.X30 = 0x3
 
 /-- **The veneer**: one step, the `b` at `0x3008`, from a state that is not a return to `0x3004`
 and keeps `I`, to `f`. -/
-theorem vn_veneer (I : MachineData → Prop) (B : BitVec 64) :
-    AlignedVeneerAvoiding (Executable.withResolver vnUnit.toExecutable
-        (directModel 0x3010).resolver)
+theorem vn_veneer [PACFunction] (I : MachineData → Prop) (B : BitVec 64) :
+    AlignedVeneerAvoiding (directModel 0x3010).resolver vnUnit.toExecutable
       0x3008 0x3010 (fun st => (Frame.Returned 0x3004 B st ∨ False) ∨ ¬I st.data) (vnPv I) := by
   intro s hP hs
   have hk : vnUnit[2]? = some (.instr ⟨.W64, .B (.int64 8)⟩) := rfl
@@ -292,11 +289,10 @@ theorem vn_veneer (I : MachineData → Prop) (B : BitVec 64) :
 `0x3004` at `sp = B`, no `Stop`) and a memory invariant `I`, every guarded aligned run from the
 `bl` keeps `I`, steps through the veneer and reaches `f` at `0x3010` with `x30 = 0x3004`. The
 veneer premise is asked of the state the `bl` leaves (`vnPv` checks its `x30`). -/
-theorem vnCall_guarded (I : MachineData → Prop) (B : BitVec 64) (s : MachineData)
+theorem vnCall_guarded [PACFunction] (I : MachineData → Prop) (B : BitVec 64) (s : MachineData)
     (hI : ∀ u : MachineData, u.dmem = s.dmem → I u) (ha : SpAligned s) :
     Always (fun u => I u.data)
-      (gstepUntil alignedMachine SpAligned
-        (Executable.withResolver vnUnit.toExecutable (directModel 0x3010).resolver)
+      (gstepUntil (alignedMachine (directModel 0x3010).resolver) SpAligned vnUnit.toExecutable
         (fun st => Frame.Returned 0x3004 B st ∨ False))
       (fun st => st.pc = 0x3010 ∧ st.data.regs.X30 = 0x3004)
       ⟨s, 0x3000⟩ := by
@@ -387,6 +383,11 @@ def recInit (x0 : UInt64) : MachineState :=
      dmem := (List.replicate 0x400 (0 : UInt8)).At (recE - 0x400).toBitVec },
    recX.addrOf 0⟩
 
+section Run
+
+-- The unlinked run, on a processor without FEAT_PAuth: no symbol resolves and no PAC is computed.
+attribute [local instance] PACFunction.unimplemented SymbolResolver.empty
+
 /-- The run from `recInit x0` in Kraken's executable semantics, to the outer return. -/
 def recTrace (x0 : UInt64) : Except String (Array MachineState) := do
   let mut st := recInit x0
@@ -396,6 +397,8 @@ def recTrace (x0 : UInt64) : Except String (Array MachineState) := do
     st ← (recX.step st .done).run 0
     acc := acc.push st
   throw "out of fuel"
+
+end Run
 
 /-- **`StaysOut` along a trace, and the return**: for every call in `tr` (a state at which
 `Frame.CallAt` holds), from the call site `s` with `sp = B` and continuation `ret`, every state
@@ -431,7 +434,7 @@ def stayOutProblems (tr : Array MachineState) :
   return out
 
 -- **The guarded run from `x0 = 2`**: aligned at every state (so every call is at an aligned
--- state, as `gstepUntil alignedMachine SpAligned` needs), back at the outer return with `sp`,
+-- state, as `gstepUntil (alignedMachine R) SpAligned` needs), back at the outer return with `sp`,
 -- `x29` and `x19` restored; each of its two calls stays out of its caller's own states. The
 -- first's recursive activation (`x0 = 1`) is at its caller's `sp` in its caller's code only at
 -- its entry and at the early epilogue's `ret`; the second's (`x0 = 0`) at its entry and at the
@@ -537,14 +540,15 @@ and `BodyInv` there at the body's `sp` asks that the `br` land on `.La`. -/
 example : (Frame.enter leafCfg).prog = [] ∧ Frame.dispatchBrs leafCfg leafParts = [(0, [".La"])] ∧
     0 ∈ Frame.bodyIdx leafCfg leafParts := by decide +kernel
 
-example (ra : Int64) (t d : MachineData) (OwnF : MachineData → Int64 → MachineState → Prop)
+example [PACFunction] (R : SymbolResolver) (ra : Int64) (t d : MachineData)
+    (OwnF : MachineData → Int64 → MachineState → Prop)
     (VE : Int64 → Prop) (Targets : Int64 → Int64 → Prop)
-    (h : Frame.BodyInv leafCfg.cfg ra t leafProg.toExecutable
+    (h : Frame.BodyInv leafCfg.cfg ra t R leafProg.toExecutable
       (Frame.bodyCode leafCfg leafParts leafProg 0) OwnF VE Targets
       ⟨d, leafProg.toExecutable.addrOf 0⟩)
     (hsp : d.regs.SP.toBitVec = (Frame.geometry leafCfg.cfg).bodySp t.regs.SP.toBitVec)
     (hbr : Frame.BrAt leafProg.toExecutable ⟨d, leafProg.toExecutable.addrOf 0⟩) :
-    alignedStep leafProg.toExecutable ⟨d, leafProg.toExecutable.addrOf 0⟩
+    alignedStep R leafProg.toExecutable ⟨d, leafProg.toExecutable.addrOf 0⟩
       fun t' => Targets (leafProg.toExecutable.addrOf 0) t'.pc :=
   (h ⟨0, by decide +kernel, rfl⟩ hsp).2.2 hbr
 

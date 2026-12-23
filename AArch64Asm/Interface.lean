@@ -272,16 +272,16 @@ def formItems (structural : List CheckError) : Std.HashSet (Nat × Nat) :=
 
 /-- Whether the structural checker's form issues for `i` already give the reason of the
 instruction checker's error `e`. The encoder stops at its first error, so only errors whose
-reason the form check states are covered: refusing a literal load or `.tlsdesccall` as a whole
-(`unsupported`, beside the `specialIssues` that refuse the instruction), an operand constant
-the encoder takes in no field (`unsupportedExpr`, beside a `constIssues` of the instruction's
-one constant, but only where that issue judges the constant's place as well as its parts
-refused everywhere, `AArch64.placeJudged`; beside `:hi12:` and the current instruction's address
-only the outer operator's place is judged, so the encoder's error is kept unless that operator
-is out of place, `AArch64.operatorIssues`, which the encoder refuses whatever its operand), and
-the
-missing addressing mode of a pair with a register offset or an indexed `prfm`
-(`invalidOperands`, the encoder's first check of either, beside the `specialIssues`). -/
+reason the form check states are covered: refusing a literal load as a whole (`unsupported`,
+beside the `specialIssues` that refuse the instruction), an operand constant the encoder takes
+in no field (`unsupportedExpr`, beside a `constIssues` of the instruction's one constant, but
+only where that issue judges the constant's place as well as its parts refused everywhere,
+`AArch64.placeJudged`: a relocation operator, or no such part; beside a part refused everywhere,
+such as the current instruction's address, only the outer operator's place is judged, so the
+encoder's error is kept unless that operator is out of place, `AArch64.operatorIssues`, which
+the encoder refuses whatever its operand), and the missing addressing mode of a pair with a
+register offset or an indexed `prfm` (`invalidOperands`, the encoder's first check of either,
+beside the `specialIssues`). -/
 def covered (i : Instr) : InstrCheckError → Bool
   | .unsupported (.unsupported _) | .unencodable (.invalidOperands _) =>
     !(AArch64.specialIssues i).isEmpty
@@ -482,7 +482,7 @@ def branchErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layout)
   (placed p L).flatMap fun (s, (si, ii), it, off) => match it with
   | .kraken (.instr i) =>
     let pos := Pos.item si ii
-    let txt := Kraken.AArch64.Print.instr i
+    let txt := Print.instr i
     let sec := s.name.name
     match targetClass i with
     | some c@(.localOnly (.int64 _) ..) | some c@(.any (.int64 _)) =>
@@ -773,7 +773,7 @@ def tableErrors (t : Target) (p : Program) (N : Names) (L : Layout.Layout) (R : 
       match dest with
       | some (ls, o) =>
         if o ≥ 0 && interior.contains (ls, o.toNat) then
-          [.program ⟨.item si ii, .arch s!"{Kraken.AArch64.Print.instr i} goes inside a \
+          [.program ⟨.item si ii, .arch s!"{Print.instr i} goes inside a \
             declared jump-table dispatch, past its first instruction (it would skip the bounds \
             check, or enter mid-sequence): branch to its start"⟩]
         else []
@@ -846,7 +846,7 @@ def relaxationErrors (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos 
     let pos := Pos.item si ii
     match it with
     | .kraken (.instr i) =>
-      let txt := Kraken.AArch64.Print.instr i
+      let txt := Print.instr i
       let lit := match targetClass i with
         | some c => match c.target with
           | .int64 _ => if G.contains s.name.name then
@@ -872,10 +872,11 @@ def relaxationErrors (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos 
       | _ => []
     | _ => []
 
-/-- The text of an instruction or data word, as the errors quote it. -/
+/-- The text of an instruction, a data word or a `.tlsdesccall` marker, as the errors quote it. -/
 def itemText : Item → String
-  | .kraken (.instr i) => Kraken.AArch64.Print.instr i
+  | .kraken (.instr i) => Print.instr i
   | .kraken (.word n e) => AArch64.printWord n e
+  | .tlsdescCall l => s!".tlsdesccall {Names.quote l}"
   | _ => ""
 
 /-- Why a reference to `l` may not be folded: `l` is not a label of this program, or it is
@@ -1139,19 +1140,19 @@ def lo12AlignErrors (N : Names) (L : Layout.Layout) (plt : Kraken.Label → Bool
     | none => match N.syms[f.symbol]?.bind (·.definition) with
       | some (Definition.common _ al) =>
         if al % scale == 0 && f.addend % (scale : Int) == 0 then none else
-        some (.reference pos s!"{Kraken.AArch64.Print.instr i}: a {scale}-byte :lo12: access to \
+        some (.reference pos s!"{Print.instr i}: a {scale}-byte :lo12: access to \
           {repr f.symbol}{AArch64.addendText f.addend}, at offset {f.addend} of the common symbol \
           {repr f.symbol} (aligned to {al}), not a multiple of {scale}")
       | _ =>
         if !plt f.symbol || f.addend % (scale : Int) == 0 then none else
-        some (.reference pos s!"{Kraken.AArch64.Print.instr i}: a {scale}-byte :lo12: access to \
+        some (.reference pos s!"{Print.instr i}: a {scale}-byte :lo12: access to \
           {repr f.symbol}{AArch64.addendText f.addend}, at offset {f.addend} of its canonical PLT \
           entry (aligned to 8), not a multiple of {scale}")
     | some (ls, o) =>
       let al := N.align.getD ls 1
       let off := (o : Int) + f.addend
       if al % scale == 0 && off % scale == 0 then none else
-      some (.reference pos s!"{Kraken.AArch64.Print.instr i}: a {scale}-byte :lo12: access to \
+      some (.reference pos s!"{Print.instr i}: a {scale}-byte :lo12: access to \
         {repr f.symbol}{AArch64.addendText f.addend}, at offset {off} of section {ls} (aligned to \
         {al}), not a multiple of {scale}")
 
@@ -1278,33 +1279,36 @@ def tlsSeqText : TlsModel → String
       `add xD, xT, x0` (consecutive but for comments, xT not x0: the resolver's convention fixes \
       x0 and x1, and GNU ld rewrites the first four instructions)"
 
-/-- An instruction's text on one line: Kraken's, with `.tlsdesccall s` and its `blr` joined by
-`; `. -/
-def instrLine (i : Instr) : String := (Kraken.AArch64.Print.instr i).replace "\n" "; "
+/-- The symbol and addend of a local-exec operator, `:tprel_hi12:s+a` (`hi`) or
+`:tprel_lo12_nc:s+a`. -/
+def tprelOperand? (hi : Bool) : ConstExpr → Option (Kraken.Label × Int)
+  | .tprel_hi12 l a => if hi then some (l, a.toInt) else none
+  | .tprel_lo12_nc l a => if hi then none else some (l, a.toInt)
+  | _ => none
 
-/-- The symbol and addend of a local-exec operator `op` in the `add` at index `j` of `items`, if
-it is one: `add xD, xN, :tprel_hi12:s+a, lsl #12` or `add xD, xN, :tprel_lo12_nc:s+a`. -/
-def tprelAt (items : Array Item) (op : AArch64.TlsOp) (j : Option Nat) :
-    Option (Kraken.Label × Int) := do
+/-- The symbol and addend of a local-exec operator in the `add` at index `j` of `items`, if it is
+one: `add xD, xN, :tprel_hi12:s+a, lsl #12` (`hi`) or `add xD, xN, :tprel_lo12_nc:s+a`. -/
+def tprelAt (items : Array Item) (hi : Bool) (j : Option Nat) : Option (Kraken.Label × Int) := do
   let .kraken (.instr x) ← items[← j]? | none
-  let (_, _, e) ← AArch64.addImm? (if op == .tprelHi12 then .S12 else .S0) x
-  let (op', l, k) ← AArch64.tlsOperand e
-  guard (op' == op)
-  return (l, k)
+  let (_, _, e) ← AArch64.addImm? (if hi then .S12 else .S0) x
+  tprelOperand? hi e
 
-/-- Why a TLS instruction at index `ii` of `items` (an assembled section, `streams`) is in no
-TLS access sequence (`TlsSeq`): for
-a local-exec `add` next to the other one with another symbol or addend, that; otherwise the
-sequence it must be in (`tlsSeqText`). -/
-def tlsSeqIssue (items : Array Item) (ii : Nat) (i : Instr) (m : TlsModel) : String :=
-  let other := match (AArch64.instrConsts i).findSome? (AArch64.tlsOperand ·.2) with
-    | some (.tprelHi12, l, k) =>
-      (tprelAt items .tprelLo12 (AArch64.nextNonComment items (ii + 1))).bind fun (l', k') =>
+/-- Why a TLS item at index `ii` of `items` (an assembled section, `streams`) is in no TLS
+access sequence (`TlsSeq`): for a local-exec `add` next to the other one with another symbol or
+addend, that; otherwise the sequence it must be in (`tlsSeqText`). -/
+def tlsSeqIssue (items : Array Item) (ii : Nat) (it : Item) (m : TlsModel) : String :=
+  let consts := match it with
+    | .kraken (.instr i) => (AArch64.instrConsts i).map Prod.snd
+    | _ => []
+  let other := match consts.findSome? (tprelOperand? true), consts.findSome? (tprelOperand? false)
+    with
+    | some (l, k), _ =>
+      (tprelAt items false (AArch64.nextNonComment items (ii + 1))).bind fun (l', k') =>
         if (l', k') != (l, k) then some ((l, k), (l', k')) else none
-    | some (.tprelLo12, l, k) =>
-      (tprelAt items .tprelHi12 (AArch64.prevNonComment items ii)).bind fun (l', k') =>
+    | none, some (l, k) =>
+      (tprelAt items true (AArch64.prevNonComment items ii)).bind fun (l', k') =>
         if (l', k') != (l, k) then some ((l', k'), (l, k)) else none
-    | _ => none
+    | none, none => none
   match other with
   | some ((l, k), (l', k')) =>
     s!"the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \
@@ -1401,7 +1405,7 @@ def tlsEntryErrors (p : Program) (L : Layout.Layout) : List Error :=
       match dest with
       | some (ls, o) =>
         if o ≥ 0 && interior.contains (ls, o.toNat) then
-          [.reference (.item si ii) s!"{instrLine i}: goes inside a TLS access sequence, past \
+          [.reference (.item si ii) s!"{Print.instr i}: goes inside a TLS access sequence, past \
             its first instruction (GNU ld rewrites the sequence as a whole, and its first \
             instruction sets the registers the rest read): branch to its start"]
         else []
@@ -1430,7 +1434,7 @@ def tlsLocErrors (p : Program) : List Error := Id.run do
         if let some (ls, li) := pending then
           if interior.contains (si, ii) then
             errs := errs.push (.reference (.item ls li) s!"a .loc that GNU as attaches to the \
-              next instruction in program order, {instrLine i} at sections[{si}].items[{ii}], \
+              next instruction in program order, {Print.instr i} at sections[{si}].items[{ii}], \
               inside a TLS access sequence past its first instruction (the sequence continues \
               there from an earlier entry of {s.name.name}): its line row would annotate the \
               sequence's interior; give the .loc an instruction of its own section entry, or \
@@ -1663,13 +1667,14 @@ def linkerNameErrors (p : Program) : List Error :=
       .program ⟨.symbol k, .arch s!"a global or weak definition of {y.name}, which GNU ld defines \
         itself {why}: use another name"⟩
 
-/-- The TLS names some instruction of the program references (any TLS operator or
-`.tlsdesccall`). -/
+/-- The TLS names some item of the program references (any TLS operator, or a `.tlsdesccall`
+marker). -/
 def tlsRefNames (p : Program) : Std.HashSet Kraken.Label :=
   p.sections.foldl (init := {}) fun S s => s.items.foldl (init := S) fun S it => match it with
     | .kraken (.instr i) => match AArch64.instrTlsRef i with
       | some (_, l) => S.insert l
       | none => S
+    | .tlsdescCall l => S.insert l
     | _ => S
 
 /-- **The TLS storage** (see the module documentation and docs/ASM-aarch64.md, "Thread-local
@@ -1737,22 +1742,27 @@ def ieOverflowIssue (l : Kraken.Label) (b : Int) : String :=
     {b}, not below 2^32: GNU ld rewrites the sequence in an executable to movz/movk of the low \
     32 bits (even with --no-relax), silently truncating it"
 
-/-- The TLS errors at the instruction `i`, at index `ii` of section `s` (index `si`; `items`, its
-body): the code-model rule on its reference (`Check.tlsError?`), else, for initial-exec, that the
-offset the unit shows is below `2 ^ 32` (`tprelBound`, `ieOverflowIssue`), else, for a
-descriptor, that the unit does not also reach its name by initial-exec (`IE`, `ieNames`;
-`descWithIeIssue`), and that it is in a TLS access sequence (`C`, `tlsSeqItems`); `items` is
-its assembled section (`streams`) and `j` its index there, for `tlsSeqIssue`. `iePic` allows
-initial-exec under `pic`. The storage of the TLS objects this program defines is checked at their
-definitions, referenced or not (`tlsDefErrors`). -/
+/-- The TLS reference of an item: an instruction's TLS operator (`AArch64.instrTlsRef`), or a
+`.tlsdesccall` marker's, a descriptor's. -/
+def itemTlsRef : Item → Option (TlsModel × Kraken.Label)
+  | .kraken (.instr i) => AArch64.instrTlsRef i
+  | .tlsdescCall l => some (.generalDynamic, l)
+  | _ => none
+
+/-- The TLS errors at the item `it` (an instruction or a `.tlsdesccall` marker), at index `ii` of
+section `s` (index `si`; `items`, its body): the code-model rule on its reference
+(`Check.tlsError?`), else, for initial-exec, that the offset the unit shows is below `2 ^ 32`
+(`tprelBound`, `ieOverflowIssue`), else, for a descriptor, that the unit does not also reach its
+name by initial-exec (`IE`, `ieNames`; `descWithIeIssue`), and that it is in a TLS access sequence
+(`C`, `tlsSeqItems`); `items` is its assembled section (`streams`) and `j` its index there, for
+`tlsSeqIssue`. `iePic` allows initial-exec under `pic`. The storage of the TLS objects this program
+defines is checked at their definitions, referenced or not (`tlsDefErrors`). -/
 def tlsErrors (t : Target) (iePic : Bool) (N : Names) (L : Layout.Layout)
     (C : Std.HashSet (Nat × Nat)) (IE : Std.HashSet Kraken.Label) (s : Section)
-    (items : Array Item) (j si ii : Nat) (i : Instr) : List Error :=
-  if !AArch64.isTlsInstr i then [] else
+    (items : Array Item) (j si ii : Nat) (it : Item) : List Error :=
   let pos := Pos.item si ii
-  let txt := instrLine i
-  match AArch64.instrTlsRef i with
-  -- A TLS modifier outside the operators, which the structural checker refuses.
+  let txt := itemText it
+  match itemTlsRef it with
   | none => []
   | some (m, l) =>
     let cm := (linkerTlsIssue N l).map fun w => Error.reference pos s!"{txt}: {w}"
@@ -1772,7 +1782,7 @@ def tlsErrors (t : Target) (iePic : Bool) (N : Names) (L : Layout.Layout)
         some (Error.reference pos s!"{txt}: {descWithIeIssue l}")
       else none
     let sq := if C.contains (si, ii) then [] else
-      [Error.reference pos s!"{txt}: {tlsSeqIssue items j i m}"]
+      [Error.reference pos s!"{txt}: {tlsSeqIssue items j it m}"]
     cm.toList ++ sq
 
 /-- **The code-model checker** (see the module documentation and `AArch64Asm.Program.CodeModel`):
@@ -1813,9 +1823,10 @@ def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : 
       w.map fun w => Error.reference pos s!"{txt}: {w}"
     match it with
     | .kraken (.instr i) =>
-      let tls := tlsErrors t iePic N L C IE s items (kb.2 + ii) si ii i
+      let tls := tlsErrors t iePic N L C IE s items (kb.2 + ii) si ii it
       if !refs.isEmpty || !tls.isEmpty then refs ++ tls
       else lo12AlignErrors N L (fun l => (info l).cpltForced) pos i
+    | .tlsdescCall _ => tlsErrors t iePic N L C IE s items (kb.2 + ii) si ii it
     | .kraken (.word n e) =>
       match AArch64.wordShape n e with
       | some (.diff a b) =>
@@ -2446,6 +2457,8 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
         subst hf
         have := AArch64.wordFixup_ldstScaled hw
         rw [this] at hsc; cases hsc
+    · simp only [List.mem_singleton] at hf
+      subst hf; cases hsc
     · cases hf
   obtain ⟨i, frag, rfl, he, hff⟩ := hinstr
   have hal := Interface.lo12Align_of_checkLink hl hs hit he hff hsc

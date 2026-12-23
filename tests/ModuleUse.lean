@@ -55,6 +55,10 @@ the table's memory image. These examples fail to elaborate if a definition's bod
 
 open Kraken.X64 Kraken.X64.Parser X86Asm.Feasibility
 
+-- The AArch64 contracts are stated at a PAC algorithm (a `PACFunction` instance), which none of
+-- these uses depends on: Kraken's `PACFunction.unimplemented`.
+attribute [local instance] Kraken.AArch64.PACFunction.unimplemented
+
 -- A body's precondition yields the argument registers.
 example (t s : MachineData) (h : Frame.SameArgs t s) : s.regs.rdi = t.regs.rdi := by
   simp only [Frame.SameArgs] at h; exact h.1
@@ -283,15 +287,15 @@ example (cfg : AArch64Asm.Frame.FrameConfig) (h : AArch64Asm.Frame.CallRule cfg)
     (Mres : Kraken.AArch64.MachineData → Kraken.AArch64.MachineData → Prop) : True := by
   -- Twelve premises, then the run from every call-site state.
   have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ →
-      ∀ s, Pre s → VerifiedAsm.Always _ (VerifiedAsm.gstepUntil AArch64Asm.alignedMachine
-        AArch64Asm.SpAligned _ _) _ ⟨s, _⟩ :=
+      ∀ s, Pre s → VerifiedAsm.Always _ (VerifiedAsm.gstepUntil
+        (AArch64Asm.alignedMachine M.resolver) AArch64Asm.SpAligned _ _) _ ⟨s, _⟩ :=
     h cm nullable sym skip off before rest M null a slot T e args L L' R₀ R₀' ra t Stop Own Pre Mres
   trivial
 example (s : AArch64Asm.Varargs.Start) (o : AArch64Asm.Varargs.StartOps)
     (h : AArch64Asm.Frame.StartContract s o)
     [Kraken.WellFormedLayout (AArch64Asm.Varargs.start s o)] (E va : Int) (gs : List UInt8)
     (F : Mem 64 → Prop) (hg : gs.length = s.gpSize) : True := by
-  have _ : Kraken.FragmentSpec AArch64Asm.alignedStep (AArch64Asm.Varargs.start s o) _ _ :=
+  have _ : Kraken.FragmentSpec (AArch64Asm.alignedStep .empty) (AArch64Asm.Varargs.start s o) _ _ :=
     h E va gs F hg
   trivial
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (h : AArch64Asm.Frame.EnterContract c)
@@ -303,7 +307,8 @@ example (c : AArch64Asm.Frame.CheckedFrameConfig) (h : AArch64Asm.Frame.EnterCon
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (h : AArch64Asm.Frame.LeaveContract c)
     [Kraken.WellFormedLayout (AArch64Asm.Frame.leave c).prog] (e : Nat) (R : Mem 64 → Prop)
     (ra : Int64) (t : Kraken.AArch64.MachineData) : True := by
-  have _ : Kraken.FragmentSpec AArch64Asm.alignedStep (AArch64Asm.Frame.leave c).prog _ _ :=
+  have _ : Kraken.FragmentSpec (AArch64Asm.alignedStep .empty)
+      (AArch64Asm.Frame.leave c).prog _ _ :=
     h e R ra t
   trivial
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart)
@@ -321,7 +326,7 @@ example (cfg : AArch64Asm.Frame.FrameConfig) (v : AArch64Asm.Frame.VaStart (AArc
     (h : AArch64Asm.Frame.FrameStartContract cfg v) [Kraken.WellFormedLayout (AArch64Asm.Frame.vaStart v)]
     (e : Nat) (S R : Mem 64 → Prop) (ra : Int64) (t : Kraken.AArch64.MachineData) (va : Int)
     (inBody : Bool) : True := by
-  have _ : Kraken.FragmentSpec AArch64Asm.alignedStep (AArch64Asm.Frame.vaStart v) _ _ :=
+  have _ : Kraken.FragmentSpec (AArch64Asm.alignedStep .empty) (AArch64Asm.Frame.vaStart v) _ _ :=
     h e S R ra t va inBody
   trivial
 
@@ -445,13 +450,13 @@ example (h : a64set.ok = true) : (AArch64Asm.Block.setVerified a64set h).prog = 
 example (a : AArch64Asm.Block.CopyArgs) (h : a.ok = true) [Kraken.WellFormedLayout a.prog]
     (g : AArch64Asm.Block.CopyGhost) (s : Kraken.AArch64.MachineData) (hs : a.pre g s) :
     g.bs.length = a.n := by
-  have _ : Kraken.FragmentSpec Kraken.AArch64.step1 a.prog _ _ :=
+  have _ : Kraken.FragmentSpec AArch64Asm.machine.step a.prog _ _ :=
     AArch64Asm.Block.CopyArgs.spec a h g
   exact hs.1
 example (a : AArch64Asm.Block.SetArgs) (h : a.ok = true) [Kraken.WellFormedLayout a.prog]
     (g : AArch64Asm.Block.SetGhost) (s : Kraken.AArch64.MachineData) (hs : a.pre g s) :
     a.spPre s := by
-  have _ : Kraken.FragmentSpec Kraken.AArch64.step1 a.prog _ _ :=
+  have _ : Kraken.FragmentSpec AArch64Asm.machine.step a.prog _ _ :=
     AArch64Asm.Block.SetArgs.spec a h g
   exact hs.2.1
 
@@ -629,8 +634,8 @@ example (cfg : AArch64Asm.Frame.FrameConfig) (h : AArch64Asm.Frame.CallRuleP cfg
       Kraken.AArch64.MachineState → Kraken.AArch64.MachineState → Prop) : True := by
   -- Fifteen premises, then the guarantee and the call's trace from every call-site state.
   have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ →
-      ∀ s, Pre s → VerifiedAsm.Guarantee AArch64Asm.machine _ Stop _ _ ⟨s, _⟩ ∧
-        AArch64Asm.Frame.CallTrace _ Stop _ _ _ _ _ _ _ _ _ _ ⟨s, _⟩ :=
+      ∀ s, Pre s → VerifiedAsm.Guarantee AArch64Asm.machine _ _ Stop _ _ ⟨s, _⟩ ∧
+        AArch64Asm.Frame.CallTrace _ _ Stop _ _ _ _ _ _ _ _ _ _ ⟨s, _⟩ :=
     h cm nullable sym skip off before rest M null a slot T e args L L' R₀ R₀' ra t Stop Own K Pre
       Mres Jk Qk
   trivial
@@ -824,8 +829,8 @@ example (p : AArch64Asm.Atomic.Path) (hp : p.lse = false) (w : AArch64Asm.Atomic
     (R : VerifiedAsm.ResolverMachine.Resolver AArch64Asm.machine) (l)
     (g : AArch64Asm.Atomic.CellG w.mem) (s₀ : Kraken.AArch64.MachineData)
     (hs : (AArch64Asm.Atomic.exchangeP p hp w o a src res st r hv).pre l g s₀) :
-    ∀ x : VerifiedAsm.Run AArch64Asm.machine
-        ((AArch64Asm.Atomic.exchangeP p hp w o a src res st r hv).exe l R)
+    ∀ x : VerifiedAsm.Run AArch64Asm.machine R
+        ((AArch64Asm.Atomic.exchangeP p hp w o a src res st r hv).exe l)
         ((AArch64Asm.Atomic.exchangeP p hp w o a src res st r hv).stop l g)
         ⟨s₀, VerifiedAsm.addrIn (AArch64Asm.Atomic.exchangeP p hp w o a src res st r hv).prog l 0⟩,
       x.FinFail →
@@ -850,8 +855,9 @@ example : (AArch64Asm.Tls.address .pie [{ name := "x", type := .tlsObject }] "x"
 example : (match AArch64Asm.Tls.address .pic [] "x" .X10 .X11 with
     | .ok a => a.model == .generalDynamic && a.isCall && a.result == .X10
     | .error _ => false) = true := by decide
-example : (AArch64Asm.Tls.access .pic [] "x" .X10 .X11).code[3]? =
-    some (AArch64Asm.Emit.blrTlsdesc "x" .X1) := rfl
+example : (AArch64Asm.Tls.access .pic [] "x" .X10 .X11).seq.prog[3]? =
+    some (AArch64Asm.Emit.blr .X1) := rfl
+example : (AArch64Asm.Tls.access .pic [] "x" .X10 .X11).seq.tlsdescCalls = [(3, "x")] := rfl
 
 /-! ### AArch64: the blocks' write matrices (step 20.22)
 

@@ -510,7 +510,7 @@ end
 
 section
 
-variable {R : SymbolResolver} {W : Code} [WellFormedLayout W]
+variable [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W]
 
 /-- **The stores of `storesProg D L`** from `sp = E − D`, one pair (or odd last register) per
 step, through an invariant `P q` whose memory is `storedPart` with the first `2 q` stored (the
@@ -631,8 +631,9 @@ theorem storeOps_gps_ghost {α : Type} (l : List α) (g : ProGhost) :
 section
 
 variable {cfg : FrameConfig} {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W] {k : Nat}
 
+omit [PACFunction] in
 /-- **A step that writes memory only**, to a ghost with the same `sp`, `x29` and `x16`. -/
 private theorem ProInv.withMem {g g' : ProGhost} {s : MachineData} {m : Mem 64}
     (h : ProInv cfg e Rm ra t g s) (hsp : g'.sp = g.sp) (hfp : g'.fp = g.fp)
@@ -754,7 +755,7 @@ end
 section
 
 variable {cfg : FrameConfig} {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-  {R : SymbolResolver} {W : Code} [WellFormedLayout W]
+  [PACFunction] {R : SymbolResolver} {W : Code} [WellFormedLayout W]
 
 /-- **The realignment** (`realignProg a kk`) from `sp = E − d`: `x16 := sp − n` (its values, one
 per instruction), then `and sp, x16, #-2^kk`, where `E − d − n` rounds down to the body's `B`. -/
@@ -1967,7 +1968,7 @@ theorem enter_states (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [
     (hS : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length) →
       S st)
     {tr : List (MachineState × List Bool)} {u : MachineState}
-    (hr : VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs) S
+    (hr : VerifiedAsm.Reach machine Rs W.toExecutable S
       ⟨t, W.toExecutable.addrOf i⟩ tr u) :
     tr.length ≤ enterSteps c ∧ u.pc = W.toExecutable.addrOf (i + proPc c tr.length) ∧
       SpAligned u.data ∧ ProAt c e R ra t tr.length u.data := by

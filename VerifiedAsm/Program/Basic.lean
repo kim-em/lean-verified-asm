@@ -248,6 +248,9 @@ structure Arch where
   `none` the checker refuses the directive; with `some c` it refuses every other CFI rule for
   column `c`, so the toggle is the column's only rule. -/
   cfiRaStateReg : Option Nat := none
+  /-- Whether the architecture has the TLS-descriptor call marker (`Item.tlsdescCall`,
+  AArch64's `.tlsdesccall`). With `false` the checker refuses it. -/
+  hasTlsdescCall : Bool := false
 
 /-- Who chooses the bytes of an alignment item's padding. Either way the padding has the same
 size (from the offset to the next multiple of the alignment), so the layout does not depend on
@@ -287,6 +290,13 @@ inductive Item (A : Arch) where
   local common symbol, its turn among the local commons `as` allocates at the end of `.bss`
   (`Program.commOrder`). Each common symbol has at most one. -/
   | comm (sym : Kraken.Label)
+  /-- The TLS-descriptor call marker of the thread-local symbol `sym` (AArch64's
+  `.tlsdesccall sym`, on architectures with `Arch.hasTlsdescCall`), immediately before the
+  descriptor call's `blr`. It occupies no bytes and has no semantics: the assembler puts an
+  `R_AARCH64_TLSDESC_CALL` relocation against `sym` at the next instruction, so that the linker
+  can relax the descriptor sequence. Where it may appear is the architecture's code-model
+  checker's. -/
+  | tlsdescCall (sym : Kraken.Label)
 
 /-- The text of a comment item is one line of printable characters: no ASCII control character
 (below `0x20`, which includes the line feed and carriage return, nor `0x7f`). The printer writes

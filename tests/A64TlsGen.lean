@@ -112,10 +112,12 @@ def fnSym (n : String) : Symbol :=
 def modelName : TlsModel → String
   | .localExec => "LE" | .initialExec => "IE" | .generalDynamic => "GD" | .localDynamic => "LD"
 
-/-- The function `name` around `code`: a leaf, or with a frame record when the code is a call. -/
-def fnItems (name : String) (call : Bool) (code : Code) : Except String (List Item) := do
+/-- The function `name` around the fragment `f` (its code and call markers): a leaf, or with a
+frame record when the code is a call. -/
+def fnItems (name : String) (call : Bool) (f : VerifiedAsm.Fragment aarch64 Clobbers) :
+    Except String (List Item) := do
   let cfg : FrameConfig := if call then {} else { leaf := true }
-  let items ← Frame.function cfg name [.code { prog := code }]
+  let items ← Frame.function cfg name [.code f]
   return items ++ [Item.label s!".Lend_{name}"]
 
 /-- An accessor: function name, symbol, the access emitted (`model`, `result`, `clobbers`; the
@@ -141,15 +143,16 @@ def functions (cm : CodeModel) (ie addends : Bool) : Except String (List Fn) := 
     let a ← Tls.address cm tlsSymbols s dst tmp ie
     if a.result != dst then throw s!"{fname}: the address is in another register than dst"
     out := out.push { name := fname, sym := s, model := a.model, dst := a.result, tmp,
-                      clobbers := a.clobbers, items := ← fnItems fname a.isCall a.code,
-                      hi := if a.model == .localExec then (a.code[1]?).map .kraken else none }
+                      clobbers := a.clobbers, items := ← fnItems fname a.isCall a.fragment,
+                      hi := if a.model == .localExec then (a.seq.prog[1]?).map .kraken else none }
   if addends && cm != .pic then
     for ((fname, k), i) in addendRows.zipIdx do
       let (dst, tmp) := regPairs.getD (i % regPairs.length) (.X0, .X1)
       let code := Emit.localExecSeq "lx_big" dst k
       out := out.push { name := fname, sym := s!"lx_big+{k.toInt}", model := .localExec, dst,
                         tmp, clobbers := Tls.clobbersOf .localExec dst tmp,
-                        items := ← fnItems fname false code, hi := (code[1]?).map .kraken }
+                        items := ← fnItems fname false { prog := code },
+                        hi := (code[1]?).map .kraken }
   return out.toList
 
 def tdataItems : List Item :=

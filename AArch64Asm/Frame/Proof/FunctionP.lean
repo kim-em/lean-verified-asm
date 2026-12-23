@@ -48,8 +48,8 @@ open AArch64Asm.Link
 namespace AArch64Asm.Frame
 
 /-- A fragment lifted into a unit ends at its end's address in the unit. -/
-theorem atEnd_sub {p W : Code} {lv : WellFormedLayout p} [WellFormedLayout W] {i : Nat}
-    (hsub : @Sub _ _ p lv.toLayout W _ i) (st : MachineState) :
+theorem atEnd_sub [PACFunction] {p W : Code} {lv : WellFormedLayout p} [WellFormedLayout W]
+    {i : Nat} (hsub : @Sub _ _ p lv.toLayout W _ i) (st : MachineState) :
     atEnd (M := machine) p lv st ↔ st.pc = W.toExecutable.addrOf (i + p.length) := by
   letI := lv.toLayout
   exact Iff.of_eq (congrArg (st.pc = ·) (hsub.addr _ (Nat.le_refl _)))
@@ -63,7 +63,7 @@ theorem enterAt (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellF
     {ra : Int64} {t : MachineData}
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t) :
-    Guarantee machine (Executable.withResolver W.toExecutable Rs)
+    Guarantee machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c).prog.length))
       (fun st => SpAligned st.data)
       (fun st => FrameInv c.cfg e R ra t st.data ∧ SameArgs t st.data)
@@ -134,15 +134,15 @@ theorem exitAt_of (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [Wel
 including its `ret` is the return (`hno`, `ReturnsOnce`'s epilogue clause): every raw run is
 aligned, at one of the epilogue's addresses or its `ret`'s until the return, and stops first at
 the return, in `AfterLeave`, with memory unchanged and only the epilogue's clobbers changed. -/
-theorem exitAt (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
-    {i : Nat} {lv : WellFormedLayout (leave c).prog}
+theorem exitAt [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
     (hk : W[i + (leave c).prog.length]? = some retInstr) {e : Nat} {R' : Mem 64 → Prop}
     {ra : Int64} {t s : MachineData} (hs : FrameInv c.cfg e R' ra t s)
-    (hno : ∀ tr u, VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hno : ∀ tr u, VerifiedAsm.Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (leave c).prog.length))
       ⟨s, W.toExecutable.addrOf i⟩ tr u → ¬Returned ra t.regs.SP.toBitVec u) :
-    Guarantee machine (Executable.withResolver W.toExecutable Rs) (Returned ra t.regs.SP.toBitVec)
+    Guarantee machine Rs W.toExecutable (Returned ra t.regs.SP.toBitVec)
       (fun st => SpAligned st.data ∧
         ((∃ n ≤ (leave c).prog.length, st.pc = W.toExecutable.addrOf (i + n)) ∨
           Returned ra t.regs.SP.toBitVec st))
@@ -167,12 +167,13 @@ theorem FnSegInv.spAligned {c : CheckedFrameConfig} {parts : List FnPart} {W : C
 /-- **A raw run of fall-through code at its end has run all of it**: with code `p` at index `i`
 of `W`, whose every instruction falls through, a prefix from `i`'s address that ends at the
 address past `p` took `p.length` steps (each instruction's address differs from the end's). -/
-theorem Reach.falls_count {W : Code} [WellFormedLayout W] (R : SymbolResolver) {p : Code}
+theorem Reach.falls_count [PACFunction] {W : Code} [WellFormedLayout W] (R : SymbolResolver)
+    {p : Code}
     (hp : p.all fallsB = true) {i : Nat} (hW : ∀ k < p.length, W[i + k]? = p[k]?)
     {stop : MachineState → Prop}
     (hstop : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + p.length) → stop st)
     {x : MachineState} (hx : x.pc = W.toExecutable.addrOf i) {tr u}
-    (h : Reach machine (Executable.withResolver W.toExecutable R) stop x tr u)
+    (h : Reach machine R W.toExecutable stop x tr u)
     (hu : u.pc = W.toExecutable.addrOf (i + p.length)) : tr.length = p.length := by
   obtain ⟨hle, hpc⟩ := Reach.falls R hp hW hstop hx h
   refine Classical.byContradiction fun hne => ?_
@@ -234,7 +235,7 @@ every body. The prologue's states keep the entry's thread pointer and UNKNOWN by
 (`enter_states`), so the body premise is asked only from body starts in `EnterKeeps`. As in
 `function_correct`, `Frame.function` accepting `parts` and `ValidEntry` are separate premises,
 unused here, and the body premise's `BodyInvP` and `Jb` pass to the conclusion's invariant. -/
-theorem functionPK_correct (c : CheckedFrameConfig) (parts : List FnPart) :
+theorem functionPK_correct [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) :
     FunctionContractPK c parts := by
   intro before fl after _ Rs e R R' ra Q d t name ValidEntry Jb W X base E B atExit inBody own
     targets I bodyStop _hsp _hok hlink _hvalid hd hQ hroom hro hbody hcall
@@ -261,7 +262,7 @@ theorem functionPK_correct (c : CheckedFrameConfig) (parts : List FnPart) :
       exact ⟨h.2.2.1, h.2.2.2.2.1⟩).withPost
   -- The epilogue at each exit.
   have hX : ∀ j ∈ exits c parts, ∀ s, FrameInv c.cfg e R' ra t s → Q t s →
-      Guarantee machine X (Returned ra E) (EpiState c W before.length j ra E) Post
+      Guarantee machine Rs X (Returned ra E) (EpiState c W before.length j ra E) Post
         ⟨s, W.toExecutable.addrOf (base + j)⟩ := by
     intro j hj s hs hq
     obtain ⟨A, C, hW, hA⟩ := exit_split (before := before) (after := after)
@@ -279,7 +280,7 @@ theorem functionPK_correct (c : CheckedFrameConfig) (parts : List FnPart) :
     exact ⟨hr, hsa, ⟨hsp, hsaved, hm⟩, hQ _ _ (Clobbers.agreeOn_of_agree hd hag) hmem hq⟩
   -- The body, then the epilogue at its first exit.
   have hBE : ∀ s, FrameInv c.cfg e R ra t s → SameArgs t s → EnterKeeps t s →
-      Guarantee machine X (Returned ra E) Inv Post ⟨s, W.toExecutable.addrOf base⟩ := by
+      Guarantee machine Rs X (Returned ra E) Inv Post ⟨s, W.toExecutable.addrOf base⟩ := by
     intro s hs ha hk
     refine (Guarantee.seq (hbody s hs ha hk) (S₂ := Returned ra E) (J := fun _ u => Inv u)
       (Q₂ := fun _ u => Post u) ?_ fun _ _ h hr => h (.inr hr)).weaken ?_ ?_
@@ -318,13 +319,14 @@ theorem functionPK_correct (c : CheckedFrameConfig) (parts : List FnPart) :
       exact h
   · -- The trace decomposition, with each phase's invariant on its part.
     intro tr u hr
-    have hpro : ∀ tr' u', VerifiedAsm.Reach machine X (fun st => st.pc = W.toExecutable.addrOf base)
+    have hpro : ∀ tr' u',
+        VerifiedAsm.Reach machine Rs X (fun st => st.pc = W.toExecutable.addrOf base)
         ⟨t, W.toExecutable.addrOf before.length⟩ tr' u' →
         u'.pc ≠ W.toExecutable.addrOf base → ProState c W before.length u' :=
       fun tr' u' h hne => by
         obtain ⟨⟨hsa, -, hn, -⟩, -⟩ := hP.safe.inv _ _ h
         exact ⟨hsa, hn hne⟩
-    have hprosrc : ∀ tr' u', VerifiedAsm.Reach machine X
+    have hprosrc : ∀ tr' u', VerifiedAsm.Reach machine Rs X
         (fun st => st.pc = W.toExecutable.addrOf base)
         ⟨t, W.toExecutable.addrOf before.length⟩ tr' u' →
         ∀ p ∈ tr', ProState c W before.length p.1 := fun tr' u' h p hp => by
@@ -338,7 +340,8 @@ theorem functionPK_correct (c : CheckedFrameConfig) (parts : List FnPart) :
       obtain ⟨hs, ha⟩ := hP.safe.post _ _ h₁ rfl
       obtain ⟨⟨-, -, -, hk⟩, -⟩ := hP.safe.inv _ _ h₁
       have hB := hbody md hs ha hk
-      have hbsrc : ∀ tr' u', VerifiedAsm.Reach machine X bodyStop ⟨md, W.toExecutable.addrOf base⟩
+      have hbsrc : ∀ tr' u',
+          VerifiedAsm.Reach machine Rs X bodyStop ⟨md, W.toExecutable.addrOf base⟩
           tr' u' → ∀ p ∈ tr', SpAligned p.1.data ∧ I p.1 ∧ Jb md p.1 := fun tr' u' h p hp => by
         obtain ⟨_, hr', -⟩ := h.mem_src p hp
         exact hB.safe.inv _ _ hr'
@@ -359,7 +362,7 @@ theorem functionPK_correct (c : CheckedFrameConfig) (parts : List FnPart) :
 
 /-- **The function's trace-level contract** (`FunctionContractP`): `functionPK_correct` with a
 body premise that does not use what the prologue keeps. -/
-theorem functionP_correct (c : CheckedFrameConfig) (parts : List FnPart) :
+theorem functionP_correct [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) :
     FunctionContractP c parts := by
   intro before fl after _ Rs e R R' ra Q d t name ValidEntry Jb W X base E B atExit inBody own
     targets I bodyStop hsp hok hlink hvalid hd hQ hroom hro hbody hcall
@@ -401,8 +404,8 @@ theorem ReturnsOnce.of_frame (c : CheckedFrameConfig) (parts : List FnPart)
     (hepi : ∀ j ∈ exits c parts, ∀ n, 0 < n → n ≤ (leave c).prog.length →
       ra ≠ (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length + j + n)) :
-    ReturnsOnce c parts (before ++ (fl ++ after)) before.length
-      (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) e R' ra t := by
+    ReturnsOnce c parts (before ++ (fl ++ after)) before.length Rs
+      (before ++ (fl ++ after)).toExecutable e R' ra t := by
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
   have hW : CodeAt (before ++ (((enter c (probeLabel name)).prog ++
       (bfl ++ (epilogue c).prog)) ++ after)) before.length (enter c (probeLabel name)).prog := by
@@ -430,22 +433,24 @@ to the first `Returned ret B` state, under which no state before it is an enclos
 (`hStop`), is the callee's `CalleeContractP` for that `Stop` (`Guarantee.stopOr`). A function's
 `FunctionContractP` is such a guarantee, with `ra := ret`, `E := B`. Like `CalleeContractP`, it is
 total over `Called` entries: a function's guarantee holds from every entry in `AAPCS64.Call`. -/
-theorem CalleeContractP.of_guarantee {X : Executable} {a ret : Int64} {B : BitVec 64} {e : Nat}
+theorem CalleeContractP.of_guarantee [PACFunction] {Rs : SymbolResolver} {X : Executable}
+    {a ret : Int64} {B : BitVec 64} {e : Nat}
     {args : List UInt8} {Rc Rc' : Mem 64 → Prop} {Stop Keep Own : MachineState → Prop}
     {Reach : MachineData → MachineData → Prop} {Pre : MachineData → Prop}
     {Mres : MachineData → MachineData → Prop}
     (h : ∀ s, Pre s → ∀ t', Called a ret s ⟨t', a⟩ → Reach s t' →
-      AAPCS64.CallArgs e args Rc ret t' →
-      Guarantee machine X (Returned ret B)
+      AAPCS64.Call e (Eq (args.At t'.regs.SP.toBitVec) ⋆ Rc) ret t' →
+      Guarantee machine Rs X (Returned ret B)
         (fun u => Keep u ∧ StaysOut Own ret B u ∧ SpAligned u.data)
         (fun st => Returned ret B st ∧ SpAligned st.data ∧
-          AAPCS64.RetArgs e args Rc' ret t' st.data ∧ Mres t' st.data)
+          AAPCS64.Ret e (Owned args.length t'.regs.SP.toBitVec ⋆ Rc') ret t' st.data ∧
+          Mres t' st.data)
         ⟨t', a⟩)
     (hStop : ∀ s, Pre s → ∀ t', Called a ret s ⟨t', a⟩ → Reach s t' →
-      AAPCS64.CallArgs e args Rc ret t' →
-      ∀ tr u, VerifiedAsm.Reach machine X (Returned ret B) ⟨t', a⟩ tr u →
+      AAPCS64.Call e (Eq (args.At t'.regs.SP.toBitVec) ⋆ Rc) ret t' →
+      ∀ tr u, VerifiedAsm.Reach machine Rs X (Returned ret B) ⟨t', a⟩ tr u →
         ¬Returned ret B u → ¬Stop u) :
-    CalleeContractP X a ret B e args Rc Rc' Stop Keep Own Reach Pre Mres :=
+    CalleeContractP Rs X a ret B e args Rc Rc' Stop Keep Own Reach Pre Mres :=
   fun s hs t' hc hr ha => (h s hs t' hc hr ha).stopOr (hStop s hs t' hc hr ha)
 
 end AArch64Asm.Frame

@@ -40,7 +40,7 @@ theorem pro_stateAt (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [W
     {t : MachineData} (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t) {tr : List (MachineState × List Bool)}
     {u : MachineState}
-    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hr : Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c).prog.length))
       ⟨t, W.toExecutable.addrOf i⟩ tr u)
     (hne : ¬u.pc = W.toExecutable.addrOf (i + (enter c).prog.length)) :
@@ -59,17 +59,17 @@ theorem pro_stateAt (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [W
 `fl` at `before`, entered in `t` with `FunctionContractP`'s premises, `FnSegments` gives
 `FnStates`: each prologue state in `ProAt` at its index, and each epilogue state in `EpiAt` at
 its index or the return after the `ret`. -/
-theorem FnSegments.states (c : CheckedFrameConfig) (parts : List FnPart) {before fl after : Code}
-    [WellFormedLayout (before ++ (fl ++ after))] {Rs : SymbolResolver} {e : Nat}
-    {R R' : Mem 64 → Prop} {ra : Int64} {Q : MachineData → MachineData → Prop}
+theorem FnSegments.states [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart)
+    {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))] {Rs : SymbolResolver}
+    {e : Nat} {R R' : Mem 64 → Prop} {ra : Int64} {Q : MachineData → MachineData → Prop}
     {t : MachineData} {I : MachineState → Prop} {Jb : MachineData → MachineState → Prop}
     {name : String} (hlink : LinkedAs (fnProg c name parts) fl)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t)
-    (h : FnSegments c parts (before ++ (fl ++ after)) before.length
-      (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) e R R' ra Q t I Jb) :
-    FnStates c parts (before ++ (fl ++ after)) before.length
-      (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) e R R' ra Q t I Jb := by
+    (h : FnSegments c parts (before ++ (fl ++ after)) before.length Rs
+      (before ++ (fl ++ after)).toExecutable e R R' ra Q t I Jb) :
+    FnStates c parts (before ++ (fl ++ after)) before.length Rs
+      (before ++ (fl ++ after)).toExecutable e R R' ra Q t I Jb := by
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
   -- The unit, `W`, with the prologue `P`.
   generalize hP : (enter c (probeLabel name)).prog = P at *

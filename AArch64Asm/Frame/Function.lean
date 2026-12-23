@@ -60,7 +60,7 @@ there). Besides what `FnPart.ok` checks, the body must not overwrite the frame r
 saved registers' slots (`Geometry.recordFromE`, `saveSlots`), which the row says hold the
 caller's values and the epilogue reloads; and every call must enter a valid callee, at a
 function's entry: for a direct `bl` to a name defined outside the function, and for every `blr`
-and TLS descriptor call (`BLR_tlsdesc`), whose target is a register. These are semantic
+(a TLS descriptor call's included), whose target is a register. These are semantic
 obligations of the body, stated in milestone 17, step 17.5's contracts. (`FnPart.ok` refuses a
 `bl` to a label of this function other than its entry, and one whose target is not exactly a
 label.) -/
@@ -108,7 +108,7 @@ def brTargets : List FnPart → List Kraken.Label
 /-- Why a dynamic-area part `what` with label prefix `lbl` (`none` for a `mark`, which has no
 label) and fragment `f` breaks the body's obligations, given what its builder makes of the
 part's arguments for the frame (`built`): the builder refuses them, or its fragment's code or
-clobbers differ from `f`'s, or `f` has CFI; the prefix is not a `.L` local label or starts with
+clobbers differ from `f`'s, or `f` has CFI or a TLS-descriptor call marker; the prefix is not a `.L` local label or starts with
 one of the frame code's reserved prefixes; or one of `f`'s labels is the function's entry, or is
 defined more than once in the body's dynamic-area parts or at all in its code parts. -/
 def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except String Fragment)
@@ -121,6 +121,8 @@ def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except 
       some s!"{what}: the clobbers are not what the builder makes for the frame"
     else if let (_, d) :: _ := f.cfi then
       some s!"{what}: a CFI directive in a dynamic-area part: {VerifiedAsm.Print.cfi d}"
+    else if let (_, s) :: _ := f.tlsdescCalls then
+      some s!"{what}: a TLS-descriptor call marker of {s} in a dynamic-area part"
     else if let some l := lbl.filter fun l => !Names.isLocalLabel l then
       some s!"{what}: the label prefix {l} is not a .L local label"
     else if let some l := lbl.filter fun l => isProbeName l || isOkName l then
@@ -133,26 +135,32 @@ def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except 
       some s!"{what}: its label {l} is defined more than once in the body"
     else none
 
-/-- The first problem of a part, if any: a directive's (`directiveProblem`), or CFI. A code part
-carries no CFI directive: the frame code's rows are the whole function's, so the row at every
-`earlyReturn` and at the final epilogue is the body's row `Geometry` predicts, which the
-generated epilogue starts from. (Body CFI that changed the row, such as
-`.cfi_def_cfa_register 29` after copying `sp` to `x29` in a frame without a frame pointer, would
-leave the epilogue's rules wrong: its reload of `x29` would then move the CFA.) A dynamic-area
-part has the problems of `dynProblem`. -/
+/-- The first problem of a fragment's CFI and TLS-descriptor call markers, if any. A code part
+carries no CFI directive (see `problem?`). A marker must mark one of the part's directives
+(`k < prog.length`): `Fragment.items` drops one past the end, and one at the end marks no directive
+of the part, so either would be emitted wrongly or not at all. -/
+def markProblem (f : Fragment) : Option String :=
+  match f.cfi, f.tlsdescCalls.find? (·.1 ≥ f.prog.length) with
+  | (_, d) :: _, _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
+  | [], some (k, s) =>
+    some s!"a TLS-descriptor call marker of {s} at position {k}, which marks no directive of \
+      the part (it has {f.prog.length})"
+  | [], none => none
+
+/-- The first problem of a part, if any: a directive's (`directiveProblem`), then CFI or a
+TLS-descriptor call marker (`markProblem`). A code part carries no CFI directive: the frame
+code's rows are the whole function's, so the row at every `earlyReturn` and at the final
+epilogue is the body's row `Geometry` predicts, which the generated epilogue starts from. (Body
+CFI that changed the row, such as `.cfi_def_cfa_register 29` after copying `sp` to `x29` in a
+frame without a frame pointer, would leave the epilogue's rules wrong: its reload of `x29` would
+then move the CFA.) A dynamic-area part has the problems of `dynProblem`. -/
 def problem? (cx : Ctx) : FnPart → Option String
-  | .code f => match f.prog.findSome? (directiveProblem cx), f.cfi with
-    | some e, _ => some e
-    | none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
-    | none, [] => none
+  | .code f => (f.prog.findSome? (directiveProblem cx)).or (markProblem f)
   | .earlyReturn => none
   | .dispatch f ts =>
     if ts.isEmpty then some "a dispatch part with no targets"
-    else match ts.findSome? (targetProblem cx "a dispatch target"),
-        f.prog.findSome? (directiveProblem cx (br := true)), f.cfi with
-    | some e, _, _ | none, some e, _ => some e
-    | none, none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
-    | none, none, [] => none
+    else (ts.findSome? (targetProblem cx "a dispatch target")).or
+      ((f.prog.findSome? (directiveProblem cx (br := true))).or (markProblem f))
   | .dynAlloc size dst lbl la f =>
     dynProblem cx "a dynAlloc part" (some lbl) (Frame.dynAllocIn cx.dyn size dst lbl la) f
   | .alloca size dst lbl la f =>

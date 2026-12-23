@@ -46,10 +46,6 @@ def Switch.targets (sw : Switch) (k : Nat) : List Kraken.Label :=
 def Switch.regs (sw : Switch) : Regs :=
   (Regs.mk? sw.idx sw.tmp).getD ⟨.X1, .X2, by decide⟩
 
-/-- The dispatch of switch `k`. -/
-def Switch.block (sw : Switch) (bti : Bti) (k : Nat) : Linked (Mem 64 → Prop) :=
-  tableChecked bti (tableLabel k) (dfltLabel k) (sw.targets k) sw.regs
-
 /-- `mov xI, x0` (`add xI, x0, #0`), unless the index is `x0`. -/
 def movIdx (idx : XReg) : Code :=
   if idx = .X0 then [] else [Frame.addImm (Frame.xs idx) (Frame.xs .X0) 0]
@@ -57,6 +53,21 @@ def movIdx (idx : XReg) : Code :=
 /-- A case's code: its label, `bti j` under `Bti.on` (when `pads`), its value into `x0`. -/
 def caseCode (l : Kraken.Label) (bti : Bti) (pads : Bool) (v : Nat) : Frame.FnPart :=
   .code { prog := .label l :: (if pads then caseEntry bti else []) ++ Frame.movInto .X0 v }
+
+def fnSym (n : String) : Symbol :=
+  { name := n, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{n}")) }
+
+/-- The switches' tables, declared for the checker (`Target.jumpTables`, `Jump.checkedDecl`). -/
+def switchDecls (sws : List Switch) : List JumpTableDecl :=
+  sws.zipIdx.map fun (sw, k) => checkedDecl (tableLabel k) (dfltLabel k) (sw.targets k) sw.regs
+
+section
+
+variable [PACFunction]
+
+/-- The dispatch of switch `k`. -/
+def Switch.block (sw : Switch) (bti : Bti) (k : Nat) : Linked (Mem 64 → Prop) :=
+  tableChecked bti (tableLabel k) (dfltLabel k) (sw.targets k) sw.regs
 
 /-- The body of switch `k`'s function. -/
 def Switch.parts (sw : Switch) (bti : Bti) (k : Nat) (pads : Bool := true) :
@@ -67,9 +78,6 @@ def Switch.parts (sw : Switch) (bti : Bti) (k : Nat) (pads : Bool := true) :
     | some v => [caseCode (caseLabel k j) bti pads v, .earlyReturn]
     | none => []) ++
   [caseCode (dfltLabel k) bti pads sw.dflt]
-
-def fnSym (n : String) : Symbol :=
-  { name := n, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{n}")) }
 
 /-- `lx_far(long x)`, which returns `x`: a `tbz x0, #63` over `2 ^ 15` zero bytes, out of its
 range, so relaxation rewrites it to `tbnz x0, #63, #8; b .Lfar` and grows `.text` before the
@@ -92,13 +100,11 @@ def switchProgram (bti : Bti) (sws : List Switch) (pads : Bool := true) (far : B
            symbols := (if far then [fnSym "lx_far"] else []) ++
              sws.zipIdx.map fun (_, k) => fnSym (fnName k) }
 
-/-- The switches' tables, declared for the checker (`Target.jumpTables`, `Jump.checkedDecl`). -/
-def switchDecls (sws : List Switch) : List JumpTableDecl :=
-  sws.zipIdx.map fun (sw, k) => checkedDecl (tableLabel k) (dfltLabel k) (sw.targets k) sw.regs
-
 /-- The landing pads the dispatches require (`Linked.landingPads`): the case labels under
 `Bti.on`. -/
 def switchPads (bti : Bti) (sws : List Switch) : List Kraken.Label :=
   sws.zipIdx.flatMap fun (sw, k) => (sw.block bti k).landingPads
+
+end
 
 end A64JumpSample

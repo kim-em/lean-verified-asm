@@ -33,31 +33,25 @@ generic constructor fits):
   `lsl #12`, and as the unsigned offset (no writeback) of a single load or store (`ldr`, `str`
   and their byte, halfword and signed forms, `ldrsw`) and of `prfm` (`LDST64_ABS_LO12_NC`),
   not in pairs or `ldur`/`stur`;
-* the GOT forms (milestone 16) are exactly `adrp Xd, :got:s` (`pg_hi21 (sym got s)`) and the
-  unsigned offset, without writeback, of a 64-bit `ldr Xt, [Xn, :got_lo12:s]`
-  (`lo12 (sym got s)`), each of a bare symbol: Kraken prints only these two as `:got:` and
-  `:got_lo12:` (anything else under the modifier as `s@got`, which `as` rejects), and
-  `ADR_GOT_PAGE` and `LD64_GOT_LO12_NC` take no addend (AAELF64's `GDAT(S + A)` is a slot of
-  `S + A`). Not in `str`, narrower or signed loads, `prfm`, `add`, pairs or any other place;
+* the relocation operators (milestones 16 and 20; `relocOpIssues`) are each a whole operand, in
+  exactly the places GNU `as` gives their relocations: `adrp Xd, :got:s`, `adrp Xd, :gottprel:s`
+  and `adrp Xd, :tlsdesc:s` (`got_entry`); the unsigned offset, without writeback, of a 64-bit
+  `ldr Xt, [Xn, :got_lo12:s]`, `:gottprel_lo12:s` or `:tlsdesc_lo12:s` (`got_entry_lo12`); the
+  immediate of `add` without `lsl #12` as `:tlsdesc_lo12:s` or `:tprel_lo12_nc:s+a`, and with it
+  as `:tprel_hi12:s+a`. Not in `str`, narrower or signed loads, `prfm`, pairs, other immediates,
+  branches or inside an expression (`refusedParts`). Only the local-exec operators take an
+  addend (`TPREL(S + A)`); AAELF64's `G(GDAT(S))`, `G(GTPREL(S))` and `G(GTLSDESC(S))` are the
+  entries of `S` itself, and Kraken's operators have none. Which TLS accesses a program may
+  make, in which sequences, and where the TLS-descriptor call marker (`.tlsdesccall s`,
+  `Item.tlsdescCall`) may be, is the code-model checker's (`AArch64Asm.Program.CodeModel`,
+  `AArch64Asm.Interface.checkCodeModel`);
 * every other constant field (arithmetic and logical immediates, `movz`/`movk`/`movn`, load
   and store offsets) is a plain integer: `as` reads Kraken's `#l` as an immediate, and other
   expressions are outside the shapes above;
-* the TLS forms (milestone 20, step 20.9; `tlsIssues`) are exactly the operators Kraken prints
-  for GNU `as` (`Kraken.AArch64.Print.symOperator`), each around a symbol (`sym m s`):
-  `adrp Xd, :gottprel:s` and `adrp Xd, :tlsdesc:s` (`pg_hi21`); the unsigned offset, without
-  writeback, of a 64-bit `ldr Xt, [Xn, :gottprel_lo12:s]` or `ldr Xt, [Xn, :tlsdesc_lo12:s]`
-  (`lo12`); the immediate of `add` without `lsl #12` as `:tlsdesc_lo12:s` or `:tprel_lo12_nc:s`
-  (`lo12`), and with it as `:tprel_hi12:s` (`hi12`); and `.tlsdesccall s` before a `blr`
-  (`BLR_tlsdesc`). A TLS modifier anywhere else, or under another operator, is refused. The
-  local-exec operators take an addend (`:tprel_hi12:s+a`, `:tprel_lo12_nc:s-a`; `TPREL(S + A)`,
-  which the encoder takes and Kraken's printer prints since step 20.3b); the initial-exec and
-  descriptor ones take none (AAELF64's `G(GTPREL(S))` and `G(GTLSDESC(S))`, though `as` accepts
-  one). Which TLS accesses a program may make, in which sequences, is the code-model
-  checker's (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Interface.checkCodeModel`);
-* nowhere `hi12` other than `:tprel_hi12:`, nor the current instruction's address
-  (`before_current_instruction`, `after_current_instruction`, which Kraken prints as `.`);
-* no literal load (`ldr`/`ldrsw` from a label or `=` pool, `AddrOrLit.lit`; `as` makes a hidden
-  pool for `=`);
+* nowhere the current instruction's address (`before_current_instruction`,
+  `after_current_instruction`, which Kraken prints as `.`);
+* no literal load (`ldr`/`ldrsw` from a label, a GOT entry or `=` pool, `AddrOrLit.lit`; `as`
+  makes a hidden pool for `=`);
 * no addressing mode the instruction does not have: no register offset in a pair (`ldp`, `stp`,
   `ldpsw`) and no pre- or post-indexed `prfm`;
 * in each shape, an addend `k` is not `Int64.minValue` (whose magnitude is not a 64-bit
@@ -94,19 +88,28 @@ def labelAddend : ConstExpr → Option (Kraken.Label × Int)
 /-- A label plus an optional addend (`labelAddend`). -/
 def isLabelAddend (e : ConstExpr) : Bool := (labelAddend e).isSome
 
-/-- Every name in a constant, plain or under a modifier. -/
+/-- A relocation operator: `:got:l`, `:gottprel:l`, `:tlsdesc:l` (`got_entry`), their `_lo12`
+forms (`got_entry_lo12`), `:tprel_hi12:l+a` and `:tprel_lo12_nc:l+a`. Each is a whole operand
+(`relocOpIssues`), never part of an expression (`refusedParts`). -/
+def isRelocOp : ConstExpr → Bool
+  | .got_entry .. | .got_entry_lo12 .. | .tprel_hi12 .. | .tprel_lo12_nc .. => true
+  | _ => false
+
+/-- Every name in a constant, plain or under a relocation operator. -/
 def constRefs : ConstExpr → List Kraken.Label
-  | .label l | .sym _ l => [l]
+  | .label l | .got_entry _ l | .got_entry_lo12 _ l | .tprel_hi12 l _ | .tprel_lo12_nc l _ => [l]
   | .add a b | .sub a b => constRefs a ++ constRefs b
-  | .pg_hi21 e | .lo12 e | .hi12 e => constRefs e
+  | .pg_hi21 e | .lo12 e => constRefs e
   | .int64 _ | .before_current_instruction | .after_current_instruction => []
 
-/-- The names in a constant outside a modifier (`l`, `:lo12:l`, `:pg_hi21:l`; not `l@got`). -/
+/-- The names in a constant outside a relocation operator (`l`, `:lo12:l`, `:pg_hi21:l`; not
+`:got:l`). -/
 def constLabels : ConstExpr → List Kraken.Label
   | .label l => [l]
   | .add a b | .sub a b => constLabels a ++ constLabels b
-  | .pg_hi21 e | .lo12 e | .hi12 e => constLabels e
-  | .sym .. | .int64 _ | .before_current_instruction | .after_current_instruction => []
+  | .pg_hi21 e | .lo12 e => constLabels e
+  | .got_entry .. | .got_entry_lo12 .. | .tprel_hi12 .. | .tprel_lo12_nc .. | .int64 _
+  | .before_current_instruction | .after_current_instruction => []
 
 /-! ## Data words -/
 
@@ -194,11 +197,11 @@ def addr (c : Ctx) (a : AddrExpr) : List (Ctx × ConstExpr) :=
   | .imm { imm, index := some _ } => [(.imm, imm)]
   | .reg _ => []
 
-/-- A load's address or literal (literal loads are refused: `literalIssue`), its unsigned
+/-- A load's address or literal (literal loads are refused: `specialIssues`), its unsigned
 offset in the context `c`. -/
 def addrOrLit (c : Ctx) : AddrOrLit → List (Ctx × ConstExpr)
   | .addr a => addr c a
-  | .lit (.addr _) => []
+  | .lit (.addr _) | .lit (.got_entry ..) => []
   | .lit (.pool { expr }) => [(.imm, expr)]
 
 def unscaled (a : UnscaledAddrExpr) : List (Ctx × ConstExpr) := [(.imm, a.imm)]
@@ -227,7 +230,7 @@ def operation {w} : Operation w → List (Ctx × ConstExpr)
   | .BIC_s .. | .BICS_s .. | .BFM .. | .SBFM .. | .UBFM .. | .CLZ .. | .CLS .. | .RBIT .. | .REV ..
   | .REV16 .. | .REV32 .. | .EXTR .. | .LSLV .. | .LSRV .. | .ASRV .. | .RORV .. | .CSEL ..
   | .CSINC .. | .CSINV .. | .CSNEG .. | .CCMP_reg .. | .CCMP_imm .. | .CCMN_reg .. | .CCMN_imm ..
-  | .BLR _ | .BLR_tlsdesc .. | .BR _ | .RET _ | .RETA _ | .NOP | .BTI _ | .PACISP _ | .AUTISP _
+  | .BLR _ | .BR _ | .RET _ | .RETA _ | .NOP | .BTI _ | .PACISP _ | .AUTISP _
   | .MRS .. | .BRK _ | .UDF _
   -- Milestone 20's atomic forms: their address is a base register alone.
   | .DMB _ | .CLREX | .LDAR .. | .LDARB .. | .LDARH .. | .LDAPR .. | .LDAPRB .. | .LDAPRH ..
@@ -244,180 +247,87 @@ def litLabels : Instr → List Kraken.Label
   | ⟨_, .LDR _ (.lit (.addr { label }))⟩ | ⟨_, .LDRSW _ (.lit (.addr { label }))⟩ => [label]
   | _ => []
 
-/-- The symbol named by `.tlsdesccall`. -/
-def tlsdescLabels : Instr → List Kraken.Label
-  | ⟨_, .BLR_tlsdesc l _⟩ => [l]
+/-- The symbol of a literal load from a GOT entry (`ldr Rt, :got:s`), with whether the entry is
+a TLS one (`gottprel`, `tlsdesc`; not `got`). -/
+def litEntries : Instr → List (Kraken.Label × Bool)
+  | ⟨_, .LDR _ (.lit (.got_entry e l))⟩ | ⟨_, .LDRSW _ (.lit (.got_entry e l))⟩ =>
+    [(l, e != .got)]
   | _ => []
 
 /-- Every name an instruction refers to. -/
 def instrRefs (i : Instr) : List Kraken.Label :=
-  (instrConsts i).flatMap (constRefs ·.2) ++ litLabels i ++ tlsdescLabels i
+  (instrConsts i).flatMap (constRefs ·.2) ++ litLabels i ++ (litEntries i).map (·.1)
 
-/-- The names under a relocation modifier in a constant, each with whether the modifier is a
-TLS one (`gottprel`, `tlsdesc`, `tprel`; not `got`). -/
+/-- The names under a relocation operator in a constant, each with whether the operator is a
+TLS one (`:gottprel:`, `:tlsdesc:`, their `_lo12` forms, `:tprel_hi12:` and `:tprel_lo12_nc:`;
+not `:got:` and `:got_lo12:`). -/
 def constModRefs : ConstExpr → List (Kraken.Label × Bool)
-  | .sym m l => [(l, m != .got)]
+  | .got_entry e l | .got_entry_lo12 e l => [(l, e != .got)]
+  | .tprel_hi12 l _ | .tprel_lo12_nc l _ => [(l, true)]
   | .add a b | .sub a b => constModRefs a ++ constModRefs b
-  | .pg_hi21 e | .lo12 e | .hi12 e => constModRefs e
+  | .pg_hi21 e | .lo12 e => constModRefs e
   | .label _ | .int64 _ | .before_current_instruction | .after_current_instruction => []
 
-/-- The names an instruction refers to under a relocation modifier, with whether it is a TLS
-one: the GOT forms' symbols (`false`), and those of the TLS modifiers and of `.tlsdesccall`
-(`true`), which the core's structural checker then requires to be `tlsObject` symbols. -/
+/-- The names an instruction refers to under a relocation operator, with whether it is a TLS
+one, which the core's structural checker then requires to be `tlsObject` symbols exactly when
+it is. (The TLS-descriptor call marker names its symbol as an item, `Item.tlsdescCall`.) -/
 def instrModRefs (i : Instr) : List (Kraken.Label × Bool) :=
-  (instrConsts i).flatMap (constModRefs ·.2) ++ (tlsdescLabels i).map (·, true)
+  (instrConsts i).flatMap (constModRefs ·.2) ++ litEntries i
 
-/-- The names an instruction refers to plainly, one entry per occurrence (not under a modifier;
-an instruction has no label differences). -/
+/-- The names an instruction refers to plainly, one entry per occurrence (not under a relocation
+operator; an instruction has no label differences). -/
 def instrPlainRefs (i : Instr) : List Kraken.Label :=
   (instrConsts i).flatMap (constLabels ·.2) ++ litLabels i
 
 /-! ## Form issues -/
 
-/-- Whether a constant has a TLS relocation modifier (`sym` with `gottprel`, `tlsdesc` or
-`tprel`) anywhere. -/
-def hasTls : ConstExpr → Bool
-  | .sym m _ => m != .got
-  | .add a b | .sub a b => hasTls a || hasTls b
-  | .pg_hi21 e | .lo12 e | .hi12 e => hasTls e
-  | _ => false
+/-- Whether a constant has a TLS relocation operator anywhere (`constModRefs`). -/
+def hasTls (e : ConstExpr) : Bool := (constModRefs e).any (·.2)
 
-/-- The parts of a constant that are refused wherever they appear: `hi12` other than around a TLS
-modifier (`:tprel_hi12:`), and the current instruction's address. (The GOT modifier is refused
-outside its two forms, `gotIssues`, and the TLS modifiers outside theirs, `tlsIssues`.) -/
+/-- The parts of a constant that are refused wherever they appear inside it: a relocation
+operator (`isRelocOp`), which is one only as a whole operand (`relocOpIssues`), and the current
+instruction's address. -/
 def refusedParts : ConstExpr → List FormIssue
-  | .sym _ _ => []
-  | .hi12 e =>
-    if hasTls e then refusedParts e
-    else .arch ":hi12: other than `:tprel_hi12:`, not supported" :: refusedParts e
   | .before_current_instruction | .after_current_instruction =>
     [.arch "the current instruction's address, not supported (Kraken prints it as `.`)"]
   | .add a b | .sub a b => refusedParts a ++ refusedParts b
   | .pg_hi21 e | .lo12 e => refusedParts e
-  | .label _ | .int64 _ => []
+  | e =>
+    if isRelocOp e then [.arch "a relocation operator (`:got:`, `:tprel_hi12:`, …) inside an \
+      expression; it must be the whole operand"]
+    else []
 
-/-! ### The TLS operators -/
+/-! ### The relocation operators -/
 
-/-- The TLS operators Kraken's printer writes for GNU `as` (`Kraken.AArch64.Print.symOperator`),
-each around a symbol, and the relocation `as` makes of it where the encoder takes it. -/
-inductive TlsOp where
-  /-- `:gottprel:s`, an `adrp` target (`TLSIE_ADR_GOTTPREL_PAGE21`). -/
-  | gottprelPage
-  /-- `:gottprel_lo12:s`, the offset of a 64-bit `ldr` (`TLSIE_LD64_GOTTPREL_LO12_NC`). -/
-  | gottprelLo12
-  /-- `:tlsdesc:s`, an `adrp` target (`TLSDESC_ADR_PAGE21`). -/
-  | tlsdescPage
-  /-- `:tlsdesc_lo12:s`, the offset of a 64-bit `ldr` (`TLSDESC_LD64_LO12`) or the immediate of
-  `add` (`TLSDESC_ADD_LO12`). -/
-  | tlsdescLo12
-  /-- `:tprel_hi12:s`, the immediate of `add` with `lsl #12` (`TLSLE_ADD_TPREL_HI12`). -/
-  | tprelHi12
-  /-- `:tprel_lo12_nc:s`, the immediate of `add` without it (`TLSLE_ADD_TPREL_LO12_NC`). -/
-  | tprelLo12
-  deriving DecidableEq, Repr
+/-- A relocation operator as GNU `as` writes it, without its operand. -/
+def relocOpText : ConstExpr → String
+  | .got_entry e _ => s!":{Kraken.AArch64.Print.gotEntry e}:"
+  | .got_entry_lo12 e _ => s!":{Kraken.AArch64.Print.gotEntry e}_lo12:"
+  | .tprel_hi12 .. => ":tprel_hi12:"
+  | _ => ":tprel_lo12_nc:"
 
-/-- The operator as GNU `as` writes it. -/
-def TlsOp.text : TlsOp → String
-  | .gottprelPage => ":gottprel:" | .gottprelLo12 => ":gottprel_lo12:"
-  | .tlsdescPage => ":tlsdesc:" | .tlsdescLo12 => ":tlsdesc_lo12:"
-  | .tprelHi12 => ":tprel_hi12:" | .tprelLo12 => ":tprel_lo12_nc:"
-
-/-- The modifier under the operator. -/
-def TlsOp.modifier : TlsOp → SymModifier
-  | .gottprelPage | .gottprelLo12 => .gottprel
-  | .tlsdescPage | .tlsdescLo12 => .tlsdesc
-  | .tprelHi12 | .tprelLo12 => .tprel
-
-/-- Where the operator may appear (`Ctx`). -/
-def TlsOp.allowedIn : TlsOp → Ctx → Bool
-  | .gottprelPage, c | .tlsdescPage, c => c == .adrp
-  | .gottprelLo12, c => c == .ldr64
-  | .tlsdescLo12, c => c == .ldr64 || c == .addLo12
-  | .tprelHi12, c => c == .addHi12
-  | .tprelLo12, c => c == .addLo12
-
-/-- Where the operator may appear, in words. -/
-def TlsOp.places : TlsOp → String
-  | .gottprelPage => "`adrp Xd, :gottprel:s`"
-  | .tlsdescPage => "`adrp Xd, :tlsdesc:s`"
-  | .gottprelLo12 => "the unsigned offset of a 64-bit `ldr Xt, [Xn, :gottprel_lo12:s]`"
-  | .tlsdescLo12 =>
+/-- Where a relocation operator may appear, in words. -/
+def relocOpPlaces : ConstExpr → String
+  | .got_entry e _ => s!"`adrp Xd, :{Kraken.AArch64.Print.gotEntry e}:s`"
+  | .got_entry_lo12 .tlsdesc _ =>
     "the unsigned offset of a 64-bit `ldr Xt, [Xn, :tlsdesc_lo12:s]` and \
-      `add Rd, Rn, :tlsdesc_lo12:s`"
-  | .tprelHi12 => "`add Rd, Rn, :tprel_hi12:s, lsl #12`"
-  | .tprelLo12 => "`add Rd, Rn, :tprel_lo12_nc:s` (without `lsl #12`)"
+      `add Rd, Rn, :tlsdesc_lo12:s` (without `lsl #12`)"
+  | .got_entry_lo12 e _ =>
+    s!"the unsigned offset of a 64-bit `ldr Xt, [Xn, :{Kraken.AArch64.Print.gotEntry e}_lo12:s]`"
+  | .tprel_hi12 .. => "`add Rd, Rn, :tprel_hi12:s, lsl #12`"
+  | _ => "`add Rd, Rn, :tprel_lo12_nc:s` (without `lsl #12`)"
 
-/-- A local-exec operator (`TPREL(S + A)`, which takes an addend). -/
-def TlsOp.localExec : TlsOp → Bool
-  | .tprelHi12 | .tprelLo12 => true
-  | _ => false
-
-/-- `sym m l`, `sym m l + k` or `sym m l - k` (`k` not `Int64.minValue`): the modifier, the
-symbol and the addend. -/
-def symAddend : ConstExpr → Option (SymModifier × Kraken.Label × Int)
-  | .sym m l => some (m, l, 0)
-  | .add (.sym m l) (.int64 k) => if k == Int64.minValue then none else some (m, l, k.toInt)
-  | .sub (.sym m l) (.int64 k) => if k == Int64.minValue then none else some (m, l, -k.toInt)
-  | _ => none
-
-/-- The TLS operator of a constant, with its symbol and addend: `pg_hi21`, `lo12` or `hi12`
-around `sym m l` plus an addend (`symAddend`), `m` a TLS modifier, in the pairings Kraken's
-printer knows (`TlsOp`). Anything else is `none`. -/
-def tlsOperand : ConstExpr → Option (TlsOp × Kraken.Label × Int)
-  | .pg_hi21 x => match symAddend x with
-    | some (.gottprel, l, k) => some (.gottprelPage, l, k)
-    | some (.tlsdesc, l, k) => some (.tlsdescPage, l, k)
-    | _ => none
-  | .lo12 x => match symAddend x with
-    | some (.gottprel, l, k) => some (.gottprelLo12, l, k)
-    | some (.tlsdesc, l, k) => some (.tlsdescLo12, l, k)
-    | some (.tprel, l, k) => some (.tprelLo12, l, k)
-    | _ => none
-  | .hi12 x => match symAddend x with
-    | some (.tprel, l, k) => some (.tprelHi12, l, k)
-    | _ => none
-  | _ => none
-
-/-- Why a TLS modifier in context `c` would not print faithfully or mean what the AST says, if
-the constant `e` has one (`hasTls`): it is not under one of the operators (`tlsOperand`), or the
-operator is out of its place (`TlsOp.allowedIn`), or it is an initial-exec or descriptor operator
-around an addend, even `+ 0` (the encoder takes none). The local-exec operators take any addend
-but `Int64.minValue` (`symAddend`), which Kraken's printer writes as `s+a` or `s-a`. -/
-def tlsIssues : Ctx × ConstExpr → List FormIssue
-  | (c, e) =>
-    if !hasTls e then [] else
-    match tlsOperand e with
-    | none =>
-      [.arch "a TLS relocation modifier outside the operators `:gottprel:`, `:gottprel_lo12:`, \
-        `:tlsdesc:`, `:tlsdesc_lo12:`, `:tprel_hi12:` and `:tprel_lo12_nc:` of a symbol"]
-    | some (op, _, _) =>
-      if !op.allowedIn c then [.arch s!"{op.text} outside {op.places}"]
-      else if op.localExec || e matches .pg_hi21 (.sym _ _) | .lo12 (.sym _ _) then []
-      else [.arch s!"an addend under {op.text} (AAELF64's G(GTPREL(S)) and G(GTLSDESC(S)) take \
-        none, though GNU as accepts one)"]
-
-/-- Whether a constant has the GOT modifier (`sym got _`) anywhere. -/
-def hasGot : ConstExpr → Bool
-  | .sym .got _ => true
-  | .add a b | .sub a b => hasGot a || hasGot b
-  | .pg_hi21 e | .lo12 e | .hi12 e => hasGot e
-  | _ => false
-
-/-- The GOT form refused in context `c`, if the constant `e` has the GOT modifier: anything but
-`adrp Xd, :got:s` and a 64-bit `ldr Xt, [Xn, :got_lo12:s]` (unsigned offset). Under the right
-operator in the right place, the operand is not a bare symbol (an addend, say); otherwise the
-modifier is out of place. -/
-def gotIssues : Ctx × ConstExpr → List FormIssue
-  | (.adrp, .pg_hi21 (.sym .got _)) | (.ldr64, .lo12 (.sym .got _)) => []
-  | (c, e) =>
-    if !hasGot e then [] else
-    match c, e with
-    | .adrp, .pg_hi21 _ | .ldr64, .lo12 _ =>
-      [.arch "a GOT reference to something other than a bare symbol (`:got:s` and \
-        `:got_lo12:s` take no addend: AAELF64's GDAT(S + A) is the slot of S + A)"]
-    | _, _ =>
-      [.arch "the GOT modifier outside `adrp Xd, :got:s` and the unsigned offset of a 64-bit \
-        `ldr Xt, [Xn, :got_lo12:s]`"]
+/-- Why a relocation operator `e` (`isRelocOp`) in context `c` would not print faithfully or mean
+what the AST says: it is out of its place (each has exactly the places GNU `as` gives its
+relocation), or it is a local-exec one whose addend is `Int64.minValue` (whose magnitude is not a
+64-bit integer literal). The GOT entry operators take no addend: AAELF64's `G(GDAT(S))`,
+`G(GTPREL(S))` and `G(GTLSDESC(S))` are the entries of `S` itself. -/
+def relocOpIssues : Ctx × ConstExpr → List FormIssue
+  | (.adrp, .got_entry ..) | (.ldr64, .got_entry_lo12 ..)
+  | (.addLo12, .got_entry_lo12 .tlsdesc _) => []
+  | (.addLo12, .tprel_lo12_nc _ a) | (.addHi12, .tprel_hi12 _ a) =>
+    if a == Int64.minValue then [.arch "a local-exec addend of -2^63, not supported"] else []
+  | (_, e) => [.arch s!"{relocOpText e} outside {relocOpPlaces e}"]
 
 /-- Why a constant that must be a plain integer (or, where allowed, `:lo12:`) is not one. -/
 def immIssues : ConstExpr → List FormIssue
@@ -427,22 +337,10 @@ def immIssues : ConstExpr → List FormIssue
   | .pg_hi21 _ => [.arch ":pg_hi21: outside `adrp`"]
   | _ => [.operandShape]
 
-/-- `e` with each relocation modifier dropped (`:got:g` read as `g`): the constant the other
-rules see, so that an issue of its place (`:lo12:` with `lsl #12`, say) is reported beside the
-modifier, not only once the modifier is removed. -/
-def dropModifiers : ConstExpr → ConstExpr
-  | .sym _ l => .label l
-  | .add a b => .add (dropModifiers a) (dropModifiers b)
-  | .sub a b => .sub (dropModifiers a) (dropModifiers b)
-  | .pg_hi21 e => .pg_hi21 (dropModifiers e)
-  | .lo12 e => .lo12 (dropModifiers e)
-  | .hi12 e => .hi12 (dropModifiers e)
-  | e => e
-
-/-- Whether `constIssues` judges the place of the constant `e` (its shape without modifiers
-against its context): not when `e` holds `:hi12:` or the current instruction's address, beside
-which only the outer operator's place is judged (`operatorIssues`). -/
-def placeJudged (e : ConstExpr) : Bool := (refusedParts (dropModifiers e)).isEmpty
+/-- Whether `constIssues` judges the place of the constant `e`: when it is a relocation operator
+(`relocOpIssues`), or holds no part refused everywhere (`refusedParts`); beside those parts only
+the outer operator's place is judged (`operatorIssues`). -/
+def placeJudged (e : ConstExpr) : Bool := isRelocOp e || (refusedParts e).isEmpty
 
 /-- Where the outermost operator of a constant is out of place whatever its operand: `:lo12:`
 in an immediate that takes none (`add #imm` with `lsl #12`, say), and `:pg_hi21:` outside
@@ -453,18 +351,16 @@ def operatorIssues : Ctx × ConstExpr → List FormIssue
   | (.ldr64, e@(.pg_hi21 _)) => immIssues e
   | _ => []
 
-/-- Why one operand constant would not print faithfully: a GOT form out of place
-(`gotIssues`), a TLS form out of place or with an addend (`tlsIssues`), the parts refused
-everywhere (`refusedParts`), and then why its shape does not fit its place. A relocation
-modifier does not hide the last: the shape is that of the constant without its modifiers
-(`dropModifiers`). `:hi12:` and the current instruction's address leave no shape to judge, so
-beside them only the outer operator's place is (`operatorIssues`). The two GOT forms and the
-TLS forms in their places have none. -/
+/-- Why one operand constant would not print faithfully: a relocation operator out of place
+(`relocOpIssues`); otherwise the parts refused everywhere (`refusedParts`), and then why its
+shape does not fit its place. A relocation operator inside an expression and the current
+instruction's address leave no shape to judge, so beside them only the outer operator's place is
+(`operatorIssues`). -/
 def constIssues : Ctx × ConstExpr → List FormIssue
   | (c, e) =>
-    let refused := gotIssues (c, e) ++ tlsIssues (c, e) ++ refusedParts e
-    if !placeJudged e then refused ++ operatorIssues (c, e) else refused ++
-    let e := dropModifiers e
+    if isRelocOp e then relocOpIssues (c, e) else
+    let refused := refusedParts e
+    if !refused.isEmpty then refused ++ operatorIssues (c, e) else
     match c, e with
     | .branch, .int64 _ => []
     | .branch, e => if isLabelAddend e then [] else [.unanchoredBranch]
@@ -477,7 +373,7 @@ def constIssues : Ctx × ConstExpr → List FormIssue
       if isLabelAddend x then [] else [.arch ":lo12: of something other than a label plus addend"]
     | .addLo12, e | .addHi12, e | .lo12Imm, e | .ldr64, e | .imm, e => immIssues e
 
-/-- Literal loads (`ldr Rt, label`, `ldr Rt, =value`; decision D6), and the
+/-- Literal loads (`ldr Rt, label`, `ldr Rt, =value`, `ldr Rt, :got:s`; decision D6), and the
 addressing modes the instruction does not have, which `as` rejects whatever the registers and
 values: a register offset in a pair (`ldp`, `stp`, `ldpsw`), and a pre- or post-indexed
 `prfm`. Every other pairing of a load, store or `prfm` with an addressing mode of Kraken's
@@ -485,7 +381,7 @@ values: a register offset in a pair (`ldp`, `stp`, `ldpsw`), and a pre- or post-
 `prfm` the unsigned offset and the register offset). -/
 def specialIssues : Instr → List FormIssue
   | ⟨_, .LDR _ (.lit _)⟩ | ⟨_, .LDRSW _ (.lit _)⟩ =>
-    [.arch "a literal load (`ldr Rt, label` or `=value`), not supported"]
+    [.arch "a literal load (`ldr Rt, label`, `=value` or `:got:s`), not supported"]
   | ⟨_, .LDP _ _ { off := .reg _, .. }⟩ | ⟨_, .STP _ _ { off := .reg _, .. }⟩
   | ⟨_, .LDPSW _ _ { off := .reg _, .. }⟩ =>
     [.arch "a register offset in a load or store pair (no such addressing mode)"]
@@ -497,10 +393,10 @@ def specialIssues : Instr → List FormIssue
 def instrIssues (i : Instr) : List FormIssue :=
   match i with
   -- A literal load is refused as a whole, so its pool value's shape is not a further issue;
-  -- the parts refused everywhere (a relocation modifier, say) still are.
+  -- the parts refused everywhere (a relocation operator, say) still are.
   | ⟨_, .LDR _ (.lit _)⟩ | ⟨_, .LDRSW _ (.lit _)⟩ =>
-    specialIssues i ++
-      (instrConsts i).flatMap fun c => gotIssues c ++ tlsIssues c ++ refusedParts c.2
+    specialIssues i ++ (instrConsts i).flatMap fun c =>
+      if isRelocOp c.2 then relocOpIssues c else refusedParts c.2
   | _ => specialIssues i ++ (instrConsts i).flatMap constIssues
 
 /-! ## Code alignment -/
@@ -646,7 +542,7 @@ search and `simp`. -/
   Const := Kraken.AArch64.ConstExpr
   label := .label
   instrRefs := AArch64.instrRefs
-  -- The GOT forms' symbols, and those of the TLS modifiers (refused by `instrIssues`).
+  -- The symbols of the relocation operators.
   instrModRefs := AArch64.instrModRefs
   -- AArch64 has no `@PLT`.
   instrPltRefs _ := []
@@ -665,6 +561,8 @@ search and `simp`. -/
   featureAndNote := some ⟨AArch64.featureAndType, AArch64.propertyNote⟩
   -- `RA_SIGN_STATE` (AADWARF64), which `.cfi_negate_ra_state` toggles for PAC return signing.
   cfiRaStateReg := some 34
+  -- `.tlsdesccall s`, before a TLS descriptor call's `blr`.
+  hasTlsdescCall := true
 
 /-! The program layer's types over `aarch64`, so that field notation finds the AArch64
 functions on them as well as the core's (as for x86-64's `X86Asm.Program`). -/

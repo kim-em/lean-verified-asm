@@ -652,7 +652,7 @@ def itemSize? : Item → Option Nat
   | .kraken (.word n _) => some n
   | .zero n => some n
   | .align .. => none
-  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ => some 0
+  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ | .tlsdescCall _ => some 0
 
 /-- The items whose jump to a constant displacement (`jmp .+k`, `call .+k`: `.rel (.int64 k)`,
 from the end of the instruction) may land inside the block other than at the start of an item:

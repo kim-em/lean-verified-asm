@@ -45,7 +45,7 @@ namespace AArch64Asm
 
 /-- **An AArch64 landing pad for `br`**: `bti j` or `bti jc`. -/
 def AArch64.isBtiJ : Kraken.AArch64.Instr → Bool
-  | ⟨_, .BTI .J⟩ | ⟨_, .BTI .JC⟩ => true
+  | ⟨_, .BTI (some .J)⟩ | ⟨_, .BTI (some .JC)⟩ => true
   | _ => false
 
 /-! ## The assembled sections -/

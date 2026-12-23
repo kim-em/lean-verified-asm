@@ -593,6 +593,8 @@ theorem tls_imageMatch_checked (M : LinkModel) (L G : Kraken.Label → Option In
       have e : pcOf Q (q + j) = (wordAddr base off j).toInt := congrArg Int64.toInt (hq j hj).2
       rw [e]; exact hsite j hj d frag hcj he f hf)
 
+variable [PACFunction]
+
 /-- **A TLS address in a checked section entry, in the modelled link**:
 `address_linked_correct_decoded` on the code of entry `si` of a checked program (`packUnit`, the
 entry's directives that emit bytes), for the access sequence located by address at offset `off`
@@ -610,8 +612,8 @@ theorem address_linked_correct_checked (M : LinkModel) (cm : CodeModel) (syms : 
     (T : Kraken.Label → Int → Int → Option Int) (c : CheckedProgram) (si : Nat) (sec : Section)
     (hsec : c.program.sections[si]? = some sec) (base : Int64)
     (hbase : base.toBitVec.toNat % 4 = 0) (off : Nat)
-    (hc : AccessAt c si sec off (Tls.access cm syms sym dst tmp iePic).code)
-    (hsite : SitesOk M null T base off (Tls.access cm syms sym dst tmp iePic).code)
+    (hc : AccessAt c si sec off (Tls.access cm syms sym dst tmp iePic).seq.prog)
+    (hsite : SitesOk M null T base off (Tls.access cm syms sym dst tmp iePic).seq.prog)
     (R : SymbolResolver) (lv : WellFormedLayout (staticAccess M cm syms sym dst tmp iePic).prog)
     (A : Kraken.Label → Int64) (th : ThreadTls) (s : MachineData)
     (hs : (staticAccess M cm syms sym dst tmp iePic).pre lv A th s)
@@ -622,16 +624,16 @@ theorem address_linked_correct_checked (M : LinkModel) (cm : CodeModel) (syms : 
     letI := decodedWF (M.symMap L G) Q
     Step.Run R (decoded (M.symMap L G) Q) (fun st =>
         StaticPost M th sym a.result 0
-          (wordAddr base off 0 + Int64.ofNat (4 * a.code.length)) s st ∧
+          (wordAddr base off 0 + Int64.ofNat (4 * a.seq.prog.length)) s st ∧
           a.clobbers.Agree s st.data)
       ⟨s, wordAddr base off 0⟩ := by
   intro a Q
   letI := packWF c si sec hsec base
-  have hpos : 0 < a.code.length := by
+  have hpos : 0 < a.seq.prog.length := by
     simp only [a, Tls.access]
     cases Tls.model cm syms sym iePic <;>
       simp [Emit.tlsAddrSeq, Emit.localExecSeq, Emit.initialExecSeq, Emit.descriptorSeq]
-  obtain ⟨q, hq⟩ := pack_access c si sec hsec base off a.code
+  obtain ⟨q, hq⟩ := pack_access c si sec hsec base off a.seq.prog
     (tls_instrs (tlsAddrSeq_tlsWord _ sym dst tmp)) hc
   have h := address_linked_correct_decoded M cm syms sym dst tmp iePic hm L G null T Q
     (a64_pack c si sec hsec base hbase) q (fun j hj => (hq j hj).1)
@@ -655,8 +657,8 @@ theorem generalDynamic_linked_runs_checked (M : LinkModel) (L G : Kraken.Label �
     (sym : Kraken.Label) (dst : XReg) (c : CheckedProgram) (si : Nat) (sec : Section)
     (hsec : c.program.sections[si]? = some sec) (base : Int64)
     (hbase : base.toBitVec.toNat % 4 = 0) (off : Nat)
-    (hc : AccessAt c si sec off (Emit.descriptorSeq sym dst))
-    (hsite : SitesOk M null T base off (Emit.descriptorSeq sym dst))
+    (hc : AccessAt c si sec off (Emit.descriptorSeq sym dst).prog)
+    (hsite : SitesOk M null T base off (Emit.descriptorSeq sym dst).prog)
     (R : SymbolResolver) (th : ThreadTls) (fn arg : Int64) (n : Nat) (R' : DataMem → Prop)
     (Lp : BitVec 64 → Prop) (s : MachineData) (hd : (M.tlsdesc sym).isSome)
     (hs : M.TlsDescReady th sym fn arg n R' Lp s) :
@@ -675,7 +677,7 @@ theorem generalDynamic_linked_runs_checked (M : LinkModel) (L G : Kraken.Label �
       ⟨s, wordAddr base off 0⟩ := by
   intro Q
   letI := packWF c si sec hsec base
-  have hpos : 0 < (Emit.descriptorSeq sym dst).length := by simp [Emit.descriptorSeq]
+  have hpos : 0 < (Emit.descriptorSeq sym dst).prog.length := by simp [Emit.descriptorSeq]
   obtain ⟨q, hq⟩ := pack_access c si sec hsec base off _
     (tls_instrs (descriptorSeq_tlsWord sym dst)) hc
   have h := generalDynamic_linked_runs_decoded M L G null T sym dst Q
@@ -691,6 +693,7 @@ theorem generalDynamic_linked_runs_checked (M : LinkModel) (L G : Kraken.Label �
   rw [e] at h
   exact h
 
+omit [PACFunction] in
 /-- The image-byte match of a checked entry's modelled image, moved to a linked image `img`
 that agrees with it at the code's words (`ImageMatch.of_agree`), on a unit `W` that holds the
 code, from its own index `w`, at the access's addresses and holds the decode of `img`'s words
@@ -744,17 +747,17 @@ theorem address_linked_correct_agree (M : LinkModel) (cm : CodeModel) (syms : Li
     (L G : Kraken.Label → Option Int) (null : Kraken.Label → Bool)
     (T : Kraken.Label → Int → Int → Option Int) (c : CheckedProgram) (si : Nat) (sec : Section)
     (hsec : c.program.sections[si]? = some sec) (base : Int64) (off : Nat)
-    (hc : AccessAt c si sec off (Tls.access cm syms sym dst tmp iePic).code)
-    (hsite : SitesOk M null T base off (Tls.access cm syms sym dst tmp iePic).code)
+    (hc : AccessAt c si sec off (Tls.access cm syms sym dst tmp iePic).seq.prog)
+    (hsite : SitesOk M null T base off (Tls.access cm syms sym dst tmp iePic).seq.prog)
     (W : Code) [WellFormedLayout W] (h4W : A64Layout W) (w : Nat)
-    (hpc : ∀ j < (Tls.access cm syms sym dst tmp iePic).code.length,
+    (hpc : ∀ j < (Tls.access cm syms sym dst tmp iePic).seq.prog.length,
       W.toExecutable.addrOf (w + j) = wordAddr base off j)
     (img : Int → UInt8)
-    (hagree : ∀ j < (Tls.access cm syms sym dst tmp iePic).code.length,
+    (hagree : ∀ j < (Tls.access cm syms sym dst tmp iePic).seq.prog.length,
       imageWord img (wordAddr base off j).toInt =
         imageWord (@image (M.symMap L G) (packUnit c.program si sec)
           (packLayout c si sec base)) (wordAddr base off j).toInt)
-    (hW : ∀ j < (Tls.access cm syms sym dst tmp iePic).code.length, ∀ d',
+    (hW : ∀ j < (Tls.access cm syms sym dst tmp iePic).seq.prog.length, ∀ d',
       Decode.decodeBytes (imageWord img (wordAddr base off j).toInt) = some d' →
       W[w + j]? = some (.instr d'))
     (R : SymbolResolver) (lv : WellFormedLayout (staticAccess M cm syms sym dst tmp iePic).prog)
@@ -764,11 +767,11 @@ theorem address_linked_correct_agree (M : LinkModel) (cm : CodeModel) (syms : Li
     let a := Tls.access cm syms sym dst tmp iePic
     Step.Run R W (fun st =>
         StaticPost M th sym a.result 0
-          (wordAddr base off 0 + Int64.ofNat (4 * a.code.length)) s st ∧
+          (wordAddr base off 0 + Int64.ofNat (4 * a.seq.prog.length)) s st ∧
           a.clobbers.Agree s st.data)
       ⟨s, wordAddr base off 0⟩ := by
   intro a
-  have hpos : 0 < a.code.length := by
+  have hpos : 0 < a.seq.prog.length := by
     simp only [a, Tls.access]
     cases Tls.model cm syms sym iePic <;>
       simp [Emit.tlsAddrSeq, Emit.localExecSeq, Emit.initialExecSeq, Emit.descriptorSeq]
@@ -789,17 +792,17 @@ theorem generalDynamic_linked_runs_agree (M : LinkModel) (L G : Kraken.Label →
     (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int)
     (sym : Kraken.Label) (dst : XReg) (c : CheckedProgram) (si : Nat) (sec : Section)
     (hsec : c.program.sections[si]? = some sec) (base : Int64) (off : Nat)
-    (hc : AccessAt c si sec off (Emit.descriptorSeq sym dst))
-    (hsite : SitesOk M null T base off (Emit.descriptorSeq sym dst))
+    (hc : AccessAt c si sec off (Emit.descriptorSeq sym dst).prog)
+    (hsite : SitesOk M null T base off (Emit.descriptorSeq sym dst).prog)
     (W : Code) [WellFormedLayout W] (h4W : A64Layout W) (w : Nat)
-    (hpc : ∀ j < (Emit.descriptorSeq sym dst).length,
+    (hpc : ∀ j < (Emit.descriptorSeq sym dst).prog.length,
       W.toExecutable.addrOf (w + j) = wordAddr base off j)
     (img : Int → UInt8)
-    (hagree : ∀ j < (Emit.descriptorSeq sym dst).length,
+    (hagree : ∀ j < (Emit.descriptorSeq sym dst).prog.length,
       imageWord img (wordAddr base off j).toInt =
         imageWord (@image (M.symMap L G) (packUnit c.program si sec)
           (packLayout c si sec base)) (wordAddr base off j).toInt)
-    (hW : ∀ j < (Emit.descriptorSeq sym dst).length, ∀ d',
+    (hW : ∀ j < (Emit.descriptorSeq sym dst).prog.length, ∀ d',
       Decode.decodeBytes (imageWord img (wordAddr base off j).toInt) = some d' →
       W[w + j]? = some (.instr d'))
     (R : SymbolResolver) (th : ThreadTls) (fn arg : Int64) (n : Nat) (R' : DataMem → Prop)
@@ -816,7 +819,7 @@ theorem generalDynamic_linked_runs_agree (M : LinkModel) (L G : Kraken.Label →
               (descClobbers dst).Agree s st'.data ∧ memory st'.data = memory t'.data) t')
       ⟨s, wordAddr base off 0⟩ := by
   intro ret
-  have hpos : 0 < (Emit.descriptorSeq sym dst).length := by simp [Emit.descriptorSeq]
+  have hpos : 0 < (Emit.descriptorSeq sym dst).prog.length := by simp [Emit.descriptorSeq]
   have h := generalDynamic_linked_runs_of_image M L G sym dst W h4W w img
     (imageMatch_agree M L G null T c si sec hsec base off _ (descriptorSeq_tlsWord sym dst) hc
       hsite W w hpc img hagree hW) R th fn arg n R' Lp s hd hs

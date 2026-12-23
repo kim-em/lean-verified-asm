@@ -203,6 +203,13 @@ def inWin (a : UInt64) (w : Window) : Bool := (a - w.1).toNat < w.2
 
 /-! ## Running -/
 
+/-- The PAC algorithm of the runs: a hash of its arguments, so that a signature depends on the
+pointer, the modifier and the key, as with QARMA. -/
+local instance : PACFunction :=
+  ⟨fun d m k => BitVec.ofNat 64 (hash (d.toNat, m.toNat, k.toNat)).toNat⟩
+
+attribute [local instance] SymbolResolver.empty
+
 /-- A byte span `[lo, hi)` a store asked write access to. -/
 abbrev Span := Nat × Nat
 
@@ -360,8 +367,15 @@ def endRow (init : Row) (f : AArch64Asm.Fragment) : Row :=
 
 /-! ## Scenarios -/
 
-/-- The PAC field of the pointer-authentication entries: bits 54 to 48. -/
-def pacField : UInt64 := 0x007f000000000000
+/-- The pointer-authentication state of the entries that enable it: FEAT_FPAC (signing XORs the
+PAC into the field, and a failed authentication faults), both keys enabled, and in both address
+ranges top-byte-ignore with the bottom PAC bit 48, so that the PAC field is bits 54 to 48. Without
+FEAT_FPAC a failed `autiasp` only writes an error code into `x30`, which an epilogue that then
+reloads `x30` from its frame record overwrites: that accident would be harmless, and invisible. -/
+def pauthWith (keyA keyB : BitVec 128) : PAuth :=
+  let r : PAuthRange := { tbi := true, bottomPACBit := 48 }
+  { level := .FPAC, constPACField := false, keyA, keyB, enableA := true, enableB := true,
+    lower := r, upper := r }
 
 /-- A function entry: random registers and flags, `sp = E` 16-aligned, `x30 = ra`, and the 1 KiB
 below `E` (and 64 bytes above it) filled. With `pauth` (half the entries, at random, unless
@@ -383,7 +397,7 @@ def entry (pauth : Option Bool := none) : G (Ctx × MachineData × List Window) 
   regs := { regs.setXReg .X30 ra with SP := E }
   let key : G (BitVec 128) := return ((← rand).toNat * 2 ^ 64 + (← rand).toNat : Nat)
   let pauthState : Option PAuth ←
-    if pa then pure (some { keyA := ← key, keyB := ← key, fieldMask := pacField.toBitVec })
+    if pa then pure (some (pauthWith (← key) (← key)))
     else pure none
   let s : MachineData :=
     { regs, status := ← randFlags, tpidrEL0 := ← rand, pauth := pauthState, excl := ← randMonitor,
@@ -992,7 +1006,7 @@ def stateWith (regs : Reg64s) (m : DataMem) : G MachineData := do
   let pa ← coin
   let key : G (BitVec 128) := return ((← rand).toNat * 2 ^ 64 + (← rand).toNat : Nat)
   let pauthState : Option PAuth ←
-    if pa then pure (some { keyA := ← key, keyB := ← key, fieldMask := pacField.toBitVec })
+    if pa then pure (some (pauthWith (← key) (← key)))
     else pure none
   let excl ← randMonitor
   let unknownMem ← randUnknown m

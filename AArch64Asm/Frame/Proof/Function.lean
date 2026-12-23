@@ -28,8 +28,8 @@ The run, from the entry state `t` at the function's first instruction:
   `AAPCS64.Ret` with `x30 = ra`; `Q` survives because the epilogue changes only `leaveClobbers`,
   disjoint from `d`, and no memory.
 
-**Resolver independence.** The unit runs linked against `Rs`, the frame contracts against the
-frame code's own resolver. The frame code has no relocation modifier (`enter_resolverFree`,
+**Resolver independence.** The unit runs linked against `Rs`, the frame contracts unlinked
+(`SymbolResolver.empty`). The frame code has no relocation modifier (`enter_resolverFree`,
 `leave_resolverFree`), so a step at one of its addresses is the same under every resolver, and a
 run of a part is one of the linked unit (`alignedRun_of_sub`).
 
@@ -160,37 +160,28 @@ theorem sub_of_eq {W A p C : Code} [l : WellFormedLayout W] (h : W = A ++ (p ++ 
 
 section Lift
 
-variable {p W : Code} {lp : Layout p} {lW : Layout W} {i : Nat}
+variable [PACFunction] {p W : Code} {lp : Layout p} {lW : Layout W} {i : Nat}
 
-/-- **A step of a resolver-free part, linked**: an aligned step at an address of a label-closed,
-resolver-free part `p` of `W` is an aligned step of `W` linked against any resolver. -/
-theorem alignedStep_of_sub (hsub : Sub p W i) (hcl : alignedMachine.Closed p)
-    (hfree : resolverFreeB p = true) (R : SymbolResolver) {st : MachineState}
-    {P : MachineState → Prop} (hpc : Kraken.Program.ContainsAddr p st.pc)
-    (h : alignedStep p.toExecutable st P) :
-    alignedStep (Executable.withResolver W.toExecutable R) st P := by
-  refine ⟨h.1, ?_⟩
-  have hW : step1 W.toExecutable st P :=
-    GuardedMachine.step_mono (M := machine) hsub.labels hcl st P (hsub.dirs st.pc hpc) h.2
-  unfold step1 Executable.step at hW ⊢
-  dsimp only at hW ⊢
-  rw [Executable.labels_withResolver, Executable.directivesAtAddress_withResolver,
-    Executable.resolver_withResolver]
-  rw [@Directives.interp_directivesAtAddress_of_zeroSizePrefix _ (Executable.resolver W.toExecutable)
-    W _ _ _ (hsub.dirs st.pc hpc)] at hW
-  rw [@Directives.interp_directivesAtAddress_of_zeroSizePrefix _ R W _ _ _ (hsub.dirs st.pc hpc)]
-  rw [Directives.interp_resolver R (Executable.resolver W.toExecutable) _ ?_]
-  · exact hW
-  · intro c hc
-    obtain ⟨k, rfl, -⟩ := Kraken.Program.mem_directivesAtAddress p hc
-    exact resolverFree_of_resolverFreeB hfree _ (List.getElem_mem _)
+/-- **A step of a resolver-free part, linked**: an unlinked aligned step at an address of a
+label-closed, resolver-free part `p` of `W` is an aligned step of `W` linked against any
+resolver. -/
+theorem alignedStep_of_sub (hsub : Sub p W i)
+    (hcl : (alignedMachine SymbolResolver.empty).Closed p) (hfree : resolverFreeB p = true)
+    (R : SymbolResolver) {st : MachineState} {P : MachineState → Prop}
+    (hpc : Kraken.Program.ContainsAddr p st.pc)
+    (h : alignedStep SymbolResolver.empty p.toExecutable st P) :
+    alignedStep R W.toExecutable st P := by
+  refine ⟨h.1, step1_mono R hsub.labels hcl st P (hsub.dirs st.pc hpc) ?_⟩
+  rw [step1_of_free R (resolverFree_of_resolverFreeB hfree)]
+  exact h.2
 
-/-- **A run of a resolver-free part, linked**: an aligned run of a label-closed, resolver-free
-part `p` of `W` is an aligned run of `W` linked against any resolver. -/
-theorem alignedRun_of_sub (hsub : Sub p W i) (hcl : alignedMachine.Closed p)
-    (hfree : resolverFreeB p = true) (R : SymbolResolver) {post : MachineState → Prop}
-    {init : MachineState} (h : Eventually (alignedStep p.toExecutable) post init) :
-    Eventually (alignedStep (Executable.withResolver W.toExecutable R)) post init := by
+/-- **A run of a resolver-free part, linked**: an unlinked aligned run of a label-closed,
+resolver-free part `p` of `W` is an aligned run of `W` linked against any resolver. -/
+theorem alignedRun_of_sub (hsub : Sub p W i)
+    (hcl : (alignedMachine SymbolResolver.empty).Closed p) (hfree : resolverFreeB p = true)
+    (R : SymbolResolver) {post : MachineState → Prop} {init : MachineState}
+    (h : Eventually (alignedStep SymbolResolver.empty p.toExecutable) post init) :
+    Eventually (alignedStep R W.toExecutable) post init := by
   induction h with
   | done s hp => exact .done s hp
   | step s mid hstep _ ih =>
@@ -201,14 +192,16 @@ theorem alignedRun_of_sub (hsub : Sub p W i) (hcl : alignedMachine.Closed p)
 
 end Lift
 
-/-- **A fragment's contract, at its place in the unit, linked**: a `FragmentSpec` of a
+/-- **A fragment's contract, at its place in the unit, linked**: an unlinked `FragmentSpec` of a
 label-closed, resolver-free part `p` of `W` at index `i` is a run of `W` linked against any
 resolver, from `p`'s first address to its end. -/
-theorem run_of_fragmentSpec {p W : Code} {lp : WellFormedLayout p} {lW : Layout W} {i : Nat}
-    (hsub : Sub p W i) (hcl : alignedMachine.Closed p) (hfree : resolverFreeB p = true)
-    (R : SymbolResolver) {pre : MachineData → Prop} {post : MachineData → MachineData → Prop}
-    (h : Kraken.FragmentSpec alignedStep p pre post) {s : MachineData} (hs : pre s) :
-    Eventually (alignedStep (Executable.withResolver W.toExecutable R))
+theorem run_of_fragmentSpec [PACFunction] {p W : Code} {lp : WellFormedLayout p} {lW : Layout W}
+    {i : Nat} (hsub : Sub p W i) (hcl : (alignedMachine SymbolResolver.empty).Closed p)
+    (hfree : resolverFreeB p = true) (R : SymbolResolver) {pre : MachineData → Prop}
+    {post : MachineData → MachineData → Prop}
+    (h : Kraken.FragmentSpec (alignedStep SymbolResolver.empty) p pre post) {s : MachineData}
+    (hs : pre s) :
+    Eventually (alignedStep R W.toExecutable)
       (fun st => st.pc = W.toExecutable.addrOf (i + p.length) ∧ post s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ := by
   have h0 := hsub.addr 0 (Nat.zero_le _)
@@ -221,20 +214,19 @@ theorem run_of_fragmentSpec {p W : Code} {lp : WellFormedLayout p} {lW : Layout 
 /-! ## `ret` -/
 
 /-- `ret` branches to `x30`. -/
-theorem interp_ret {L : Kraken.Labels} {R : SymbolResolver} {s : MachineData} {q : Std.Rco Int64}
-    {next : MachineData → Effects} {jmp : Int64 → MachineData → Effects}
+theorem interp_ret [PACFunction] {L : Kraken.Labels} {R : SymbolResolver} {s : MachineData}
+    {q : Std.Rco Int64} {next : MachineData → Effects} {jmp : Int64 → MachineData → Effects}
     {P : MachineState → Prop} :
-    (@Directive.interp L R (.instr ⟨.W64, .RET (xz .X30)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W64, .RET (xz .X30)⟩) s q next jmp).All P =
       (jmp (Int64.ofBitVec (s.regs.getRegOrZr (xz .X30))) s).All P := by
   simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All, ofInt_signed]
 
 /-- **The `ret` at index `k`** of a unit linked against any resolver: an aligned step to
 `x30`, changing nothing else. -/
-theorem ret_step (R : SymbolResolver) {W : Code} [WellFormedLayout W] {k : Nat}
+theorem ret_step [PACFunction] (R : SymbolResolver) {W : Code} [WellFormedLayout W] {k : Nat}
     (hk : W[k]? = some retInstr) {s : MachineData} (ha : SpAligned s) {post : MachineState → Prop}
     (h : post ⟨s, Int64.ofBitVec (s.regs.getRegOrZr (xz .X30))⟩) :
-    Eventually (alignedStep (Executable.withResolver W.toExecutable R)) post
-      ⟨s, W.toExecutable.addrOf k⟩ :=
+    Eventually (alignedStep R W.toExecutable) post ⟨s, W.toExecutable.addrOf k⟩ :=
   .step _ (· = ⟨s, Int64.ofBitVec (s.regs.getRegOrZr (xz .X30))⟩)
     ⟨ha, by rw [Step.step1_at R hk]; exact (interp_ret (P := (· = _))).symm ▸ rfl⟩
     (fun _ h' => h' ▸ .done _ h)
@@ -242,10 +234,10 @@ theorem ret_step (R : SymbolResolver) {W : Code} [WellFormedLayout W] {k : Nat}
 /-! ## The body -/
 
 /-- An `Always` run under `gstepUntil` over the aligned machine is an aligned run. -/
-theorem Always.toAligned {I : MachineState → Prop} {A : MachineData → Prop} {X : Executable}
-    {stop post : MachineState → Prop} {init : MachineState}
-    (h : Always I (gstepUntil alignedMachine A X stop) post init) :
-    Eventually (alignedStep X) post init :=
+theorem Always.toAligned [PACFunction] {R : SymbolResolver} {I : MachineState → Prop}
+    {A : MachineData → Prop} {X : Executable} {stop post : MachineState → Prop}
+    {init : MachineState} (h : Always I (gstepUntil (alignedMachine R) A X stop) post init) :
+    Eventually (alignedStep R X) post init :=
   eventually_weaken _ _ _ _ (fun _ h => h.2)
     (Eventually.mono_trans (fun _ _ h => h.2.2.2) h)
 
@@ -253,7 +245,7 @@ theorem Always.toAligned {I : MachineState → Prop} {A : MachineData → Prop} 
 
 /-- **The function meets its contract** (`FunctionContract`, stated in `AArch64Asm.Frame.Spec`),
 for every checked configuration and every body. -/
-theorem function_correct (c : CheckedFrameConfig) (parts : List FnPart) :
+theorem function_correct [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) :
     FunctionContract c parts := by
   intro before fl after _ Rs e R R' ra Q d t name ValidEntry W X base B atExit inBody own targets I
     _hsp _hok hlink _hvalid hd hQ hroom hbody hcall

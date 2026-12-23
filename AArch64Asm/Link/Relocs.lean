@@ -17,8 +17,9 @@ program spells them (`Ref`). Representability is a property of the relocations a
 emitted, so this file connects the two, as `X86Asm.Link.Relocs` does on x86-64:
 
 * `itemFixups`: the relocations an item leaves for the linker: an instruction's fixups as the
-  encoder emits them (`Encode.encode`), and a data word's (`AArch64.wordFixup`: `ABS32`,
-  `ABS64`, `PREL32`, `PREL64`, by `wordShape`);
+  encoder emits them (`Encode.encode`), a data word's (`AArch64.wordFixup`: `ABS32`,
+  `ABS64`, `PREL32`, `PREL64`, by `wordShape`), and a TLS-descriptor call marker's
+  (`Encode.tlsdescCallFixup`: `TLSDESC_CALL`);
 * `fixupResolvedByAs`: the fixups `as` resolves itself (a branch, `adr` or word relative to
   itself to a label of its own section name, not indirect, not weak and, in an instruction, not a
   global symbol), which leave no relocation;
@@ -112,7 +113,8 @@ inspects selected ELF fields. Neither builds a `LinkModel` or compares one with 
 The addend of a kind that takes none (`RelocKind.addendZero`: the GOT kinds, and the TLS kinds
 but the local-exec ones) is 0 (`Encode.encode_addendZero`, `itemFixups_addendZero`: the encoder
 emits them only for a bare `:got:s`, `:got_lo12:s`, `:gottprel:s`, `:gottprel_lo12:s`,
-`:tlsdesc:s`, `:tlsdesc_lo12:s` and `.tlsdesccall s`), so a GOT kind's target is the slot itself,
+`:tlsdesc:s` and `:tlsdesc_lo12:s`, and the marker `.tlsdesccall s` leaves `TLSDESC_CALL` with
+addend 0), so a GOT kind's target is the slot itself,
 `G(GDAT(S))`, and `LD64_GOT_LO12_NC`'s alignment follows from `SmallModel.gotAlign`.
 -/
 
@@ -149,6 +151,7 @@ def itemFixups : Item → List (Fixup RelocKind)
     | .ok frag => frag.fixups
     | .error _ => []
   | .kraken (.word n e) => (AArch64.wordFixup n e).toList
+  | .tlsdescCall l => [Encode.tlsdescCallFixup l]
   | _ => []
 
 /-- The fields `as` can resolve within a section (`RefField.foldable`): not `adrp`. -/
@@ -330,15 +333,6 @@ def AddendZero (f : Fragment RelocKind) : Prop :=
 theorem ldstLo12_addendZero (n : Nat) : (RelocKind.ldstLo12 n).addendZero = false := by
   unfold RelocKind.ldstLo12; split <;> rfl
 
-/-- A modifier's page and 64-bit load kinds (`RelocKind.modPage`, `modLd64`) take no addend. -/
-theorem modPage_addendZero {m : SymModifier} {k : RelocKind} (h : RelocKind.modPage m = some k) :
-    k.addendZero = true := by
-  cases m <;> simp [RelocKind.modPage] at h <;> subst h <;> rfl
-
-theorem modLd64_addendZero {m : SymModifier} {k : RelocKind} (h : RelocKind.modLd64 m = some k) :
-    k.addendZero = true := by
-  cases m <;> simp [RelocKind.modLd64] at h <;> subst h <;> rfl
-
 /-- Close `AddendZero f` from `h : e = .ok f`, `e` an unfolded encoder `do` block whose
 fragments are `word`s and `wordFix`es. -/
 syntax "addend_tac " ident : tactic
@@ -355,19 +349,6 @@ macro_rules
                | (simp [ldstLo12_addendZero] at hg; done)
                | (simp [RelocKind.addendZero] at hg; done))
         | simp_all [AddendZero, wordFix, word, RelocKind.addendZero, ldstLo12_addendZero]))
-
-/-- `addLo12`'s kinds: `TLSDESC_ADD_LO12` with addend 0, or a kind that takes an addend. -/
-theorem addLo12_addendZero {o e : ConstExpr} {k : RelocKind} {l : Kraken.Label} {a : Int}
-    (h : addLo12 o e = .ok (k, l, a)) : k.addendZero = true → a = 0 := by
-  unfold addLo12 at h
-  split at h
-  · cases h; intro; rfl
-  · split at h
-    · cases h; intro hk; cases hk
-    · simp only [bind, Except.bind] at h
-      split at h
-      · cases h
-      · cases h; intro hk; cases hk
 
 theorem single_addendZero {s a wb f} (h : single s a wb = .ok f) :
     AddendZero f := by
@@ -410,8 +391,7 @@ theorem addSubImm_addendZero {mn w op s rd rn i lo f} (h : addSubImm mn w op s r
        simp only [wordFix, word, List.mem_cons, List.not_mem_nil, or_false] at hx <;>
          subst hx <;> first
            | rfl
-           | (simp [RelocKind.addendZero] at hg; done)
-           | exact addLo12_addendZero ‹_› hg)
+           | (simp [RelocKind.addendZero] at hg; done))
     | simp_all [AddendZero, wordFix, word, RelocKind.addendZero]
 
 theorem addSubExt_addendZero {mn w op s rd rn e f} (h : addSubExt mn w op s rd rn e = .ok f) :
@@ -485,8 +465,8 @@ theorem casp_addendZero {mn sz o rs rs2 rt rt2 a f}
 set_option maxHeartbeats 20000000 in
 /-- **The encoder's fixups that take no addend have addend 0**: it emits `ADR_GOT_PAGE`,
 `LD64_GOT_LO12_NC` and the initial-exec and descriptor kinds only for a bare symbol (`:got:s`,
-`:got_lo12:s`, `:gottprel:s`, `:gottprel_lo12:s`, `:tlsdesc:s`, `:tlsdesc_lo12:s`,
-`.tlsdesccall s`: `adrp`, `single`, `addSubImm`, `BLR_tlsdesc`), as AAELF64 defines them. (The
+`:got_lo12:s`, `:gottprel:s`, `:gottprel_lo12:s`, `:tlsdesc:s`, `:tlsdesc_lo12:s`: `adrp`,
+`single`, `addSubImm`), as AAELF64 defines them. (The
 `split` over every operation is slow, hence the heartbeats.) -/
 theorem encode_addendZero {i : Instr} {frag : Fragment RelocKind} (h : encode i = .ok frag) :
     ∀ x ∈ frag.fixups, x.kind.addendZero = true → x.addend = 0 := by
@@ -513,7 +493,7 @@ theorem encode_addendZero {i : Instr} {frag : Fragment RelocKind} (h : encode i 
     | exact branchRel_addendZero rfl h
     | exact testBranch_addendZero h
     | (injection h with hh; subst hh
-       simp [AddendZero, word, wordFix, addSubCarry, dp1, dp2, dp3, condSelect, ordered, ldapr,
+       simp [AddendZero, word, addSubCarry, dp1, dp2, dp3, condSelect, ordered, ldapr,
          loadExcl, cas, lse]; done)
     | exact storeExcl_addendZero h
     | exact loadExclPair_addendZero h
@@ -550,7 +530,8 @@ theorem AArch64.wordFixup_ldstScaled {n : Nat} {e : ConstExpr} {f : Fixup RelocK
     split at hk <;> (try simp at hk) <;> (try subst hk) <;> simp_all [RelocKind.ldstScaled]
 
 /-- The fixups of an item of a kind that takes no addend have addend 0: the encoder emits those
-kinds only for a bare symbol (`Encode.encode_addendZero`), and a data word has none. -/
+kinds only for a bare symbol (`Encode.encode_addendZero`), a data word has none, and a
+TLS-descriptor call marker's `TLSDESC_CALL` has addend 0. -/
 theorem itemFixups_addendZero {it : Item} {f : Fixup RelocKind} (hf : f ∈ itemFixups it)
     (hg : f.kind.addendZero = true) : f.addend = 0 := by
   unfold itemFixups at hf
@@ -565,6 +546,9 @@ theorem itemFixups_addendZero {it : Item} {f : Fixup RelocKind} (hf : f ∈ item
       simp only [hw, Option.toList, List.mem_cons, List.not_mem_nil, or_false] at hf
       subst hf
       rw [AArch64.wordFixup_addendZero hw] at hg; cases hg
+  · simp only [List.mem_cons, List.not_mem_nil, or_false] at hf
+    subst hf
+    rfl
   · cases hf
 
 /-- The link checker's view of whether a name is indirect agrees with the symbol table's

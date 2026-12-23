@@ -414,6 +414,12 @@ def written (c : Code) : List XReg :=
     | .instr i => (Frame.Writes.ofInstr i).xregs
     | _ => []).eraseDups
 
+section
+
+/- The setup's code and clobbers do not depend on the PAC algorithm; the guard evaluates them
+at one. -/
+attribute [local instance] PACFunction.unimplemented
+
 -- The setup writes exactly its declared clobbers, the first `k` argument registers, and never
 -- `sp`; the whole call passes `check` under every code model, with the entry point declared.
 #guard cases.all fun sp => match libCall (.call sp) with
@@ -426,6 +432,9 @@ def written (c : Code) : List XReg :=
       | _ => none).all (!·) &&
     cms.all fun cm => ok (tgt cm) (prog c.items (more := [c.symbol]))
   | .error _ => false
+
+end
+
 -- The call is `CodeModel.call` for a name that is not nullable, under every code model.
 #guard cases.all fun sp => match libCall (.call sp) with
   | .ok c => cms.all fun cm => text c.call == text (CodeModel.call cm false c.op.symbol ".Lskip")
@@ -551,7 +560,7 @@ theorem own_zeros {n : Nat} {a : BitVec 64} (m : Mem 64)
 holds in `nvState`: from a state with that `sp`, memory the reservation, the three buffers, the
 padding `pd`, the runtime's private memory and `F`, and no byte both known and UNKNOWN, for any
 place of the call in a unit (`pre`, `off`, `rest`) whose `bl` resolves to `0x2000`. -/
-theorem cf_cas (c : LibCall) {n : Nat} {d0 d1 d2 : Int}
+theorem cf_cas [PACFunction] (c : LibCall) {n : Nat} {d0 d1 d2 : Int}
     (hc : c.spec = .compareExchange n ⟨.SP, d0⟩ ⟨.SP, d1⟩ ⟨.SP, d2⟩ .seqCst .acquire)
     {O E D : BitVec 64} (hO : (⟨.SP, d0⟩ : Addr).val nvState = O)
     (hE : (⟨.SP, d1⟩ : Addr).val nvState = E) (hD : (⟨.SP, d2⟩ : Addr).val nvState = D)
@@ -573,7 +582,7 @@ theorem cf_cas (c : LibCall) {n : Nat} {d0 d1 d2 : Int}
     (hap : MemApart s) :
     let U := c.unit pre off rest
     let ra := U.toExecutable.addrOf (pre ++ setupProg c.args).length + 4
-    Eventually (step1 (Executable.withResolver U.toExecutable cfModel.resolver))
+    Eventually (@step1 _ cfModel.resolver U.toExecutable)
       (fun st => (∃ t', CasRet rt pd 4096 cur ex de F ra st t') ∧
         ∀ t', CasRet rt pd 4096 cur ex de F ra st t' →
           ∃ ok, RetFlag t'.data ok ∧
@@ -591,7 +600,7 @@ theorem cf_cas (c : LibCall) {n : Nat} {d0 d1 d2 : Int}
     .acquire hc cur ex de h1 h2 h3 F s
     (by rw [hv, hv, hv, hO, hE, hD]; exact hb)
     (by rw [hv, hv, hv, hO, hE, hD]; exact hrd.of_tpidr htp) hap
-    (by rw [hP]; exact Veneer.refl _ _ _)
+    (by rw [hP]; exact Veneer.refl _ _ _ _)
   dsimp only at h
   refine eventually_weaken _ _ _ _ (fun st hst => ?_) h
   obtain ⟨he, _, hrd', hback⟩ := hst
@@ -686,8 +695,8 @@ theorem nvMem_sep : nvMem cur ex de =⋆ Reserve 4096 nvSp ⋆
 the call reaches an entry at `0x2000` from which some return meets `CasRet`, with no padding,
 and every such return is back at `0x101c` with the flag `ex = cur` and the outcome
 `CasBytes`. -/
-theorem cas_end_to_end :
-    Eventually (step1 (Executable.withResolver nvUnit.toExecutable cfModel.resolver))
+theorem cas_end_to_end [PACFunction] :
+    Eventually (@step1 _ cfModel.resolver nvUnit.toExecutable)
       (fun st => (∃ t', CasRet (nvRt ws) ∅ 4096 cur ex de emp 0x101c st t') ∧
         ∀ t', CasRet (nvRt ws) ∅ 4096 cur ex de emp 0x101c st t' →
           RetFlag t'.data (decide (ex = cur)) ∧
@@ -716,10 +725,10 @@ end
 (`LibSpec.Before`), readiness and lengths of the 24-byte compare-exchange hold of `nvSt`, so the
 route reaches an entry at `0x2000` where the named callee contract (`LibSpec.Callee`, here
 `CasRet`) can be met, and every return meeting it has the named outcome (`LibSpec.After`). -/
-theorem route_nv {cur ex de : List UInt8} (h1 : cur.length = 24) (h2 : ex.length = 24)
+theorem route_nv [PACFunction] {cur ex de : List UInt8} (h1 : cur.length = 24) (h2 : ex.length = 24)
     (h3 : de.length = 24) :
     let g : nvCall.spec.Ghost := (cur, ex, de, emp)
-    Eventually (step1 (Executable.withResolver nvUnit.toExecutable cfModel.resolver))
+    Eventually (@step1 _ cfModel.resolver nvUnit.toExecutable)
       (fun st => st.pc = 0x2000 ∧ (∃ t', nvCall.spec.Callee (nvRt ws) ∅ 4096 g 0x101c st t') ∧
         ∀ t', nvCall.spec.Callee (nvRt ws) ∅ 4096 g 0x101c st t' →
           nvCall.spec.After (nvRt ws) ∅ 4096 g (nvSt cur ex de) 0x101c t')
@@ -734,12 +743,12 @@ theorem route_nv {cur ex de : List UInt8} (h1 : cur.length = 24) (h2 : ex.length
     (by
       have hP : (nvCall.unit [] 0xFE8 []).toExecutable.addrOf
           ([] ++ setupProg nvCall.args).length + 0xFE8 = (0x2000 : Int64) := by decide
-      exact Eq.subst (motive := fun x => Veneer _ x _ _) hP.symm (Veneer.refl _ _ _))
+      exact Eq.subst (motive := fun x => Veneer _ _ x _ _) hP.symm (Veneer.refl _ _ _ _))
   exact eventually_weaken _ _ _ _ (fun _ hst => ⟨hst.1.1, hst.2⟩) h
 
 /-- From `nvState` itself, the state `nv_buffersOk` is about (all buffers zero, so equal). -/
-theorem cas_nvState :
-    Eventually (step1 (Executable.withResolver nvUnit.toExecutable cfModel.resolver))
+theorem cas_nvState [PACFunction] :
+    Eventually (@step1 _ cfModel.resolver nvUnit.toExecutable)
       (fun st => ∃ t', CasRet (nvRt ws) ∅ 4096 (List.replicate 24 0) (List.replicate 24 0)
         (List.replicate 24 0) emp 0x101c st t')
       ⟨nvState, 0x1000⟩ := by
@@ -749,10 +758,10 @@ theorem cas_nvState :
   exact eventually_weaken _ _ _ _ (fun _ hst => hst.1) h
 
 /-- Equal inputs: the flag is `true`, and the object gets the desired value. -/
-theorem cas_end_to_end_equal :
+theorem cas_end_to_end_equal [PACFunction] :
     let cur := List.replicate 24 (7 : UInt8)
     let de := List.replicate 24 9
-    Eventually (step1 (Executable.withResolver nvUnit.toExecutable cfModel.resolver))
+    Eventually (@step1 _ cfModel.resolver nvUnit.toExecutable)
       (fun st => (∃ t', CasRet (nvRt ws) ∅ 4096 cur cur de emp 0x101c st t') ∧
         ∀ t', CasRet (nvRt ws) ∅ 4096 cur cur de emp 0x101c st t' → RetFlag t'.data true ∧
           (t'.data.dmem =⋆ Reserve 4096 nvSp ⋆ (Eq (de.At nvSp) ⋆ Eq (cur.At (nvSp + 24)) ⋆
@@ -770,11 +779,11 @@ theorem cas_end_to_end_equal :
   exact ⟨x, y, hu, hd, hx', hy.2⟩
 
 /-- Unequal inputs: the flag is `false`, and the expected buffer gets the object's value. -/
-theorem cas_end_to_end_unequal :
+theorem cas_end_to_end_unequal [PACFunction] :
     let cur := List.replicate 24 (7 : UInt8)
     let ex := List.replicate 24 8
     let de := List.replicate 24 9
-    Eventually (step1 (Executable.withResolver nvUnit.toExecutable cfModel.resolver))
+    Eventually (@step1 _ cfModel.resolver nvUnit.toExecutable)
       (fun st => (∃ t', CasRet (nvRt ws) ∅ 4096 cur ex de emp 0x101c st t') ∧
         ∀ t', CasRet (nvRt ws) ∅ 4096 cur ex de emp 0x101c st t' → RetFlag t'.data false ∧
           (t'.data.dmem =⋆ Reserve 4096 nvSp ⋆ (Eq (cur.At nvSp) ⋆ Eq (cur.At (nvSp + 24)) ⋆
@@ -975,13 +984,13 @@ unchanged, the runtime's footprint holding again, with whatever bytes the runtim
 `sp` and `TPIDR_EL0` unchanged; `MemApart`), the second call
 reaches its entry, a return meeting its contract exists, and every such return is back at
 `0x1038`, after the second `bl`. -/
-theorem cas_twice (hw : CasWidths ws) {cur ex de : List UInt8} (h1 : cur.length = 12)
+theorem cas_twice [PACFunction] (hw : CasWidths ws) {cur ex de : List UInt8} (h1 : cur.length = 12)
     (h2 : ex.length = 12)
     (h3 : de.length = 12) :
-    Eventually (step1 (Executable.withResolver twUnit.toExecutable cfModel.resolver))
+    Eventually (@step1 _ cfModel.resolver twUnit.toExecutable)
       (fun st => ∀ t', CasRet (twRt ws) twPd 4096 cur ex de emp 0x101c st t' →
         ∃ cur2 ex2 : List UInt8,
-          Eventually (step1 (Executable.withResolver twUnit.toExecutable cfModel.resolver))
+          Eventually (@step1 _ cfModel.resolver twUnit.toExecutable)
             (fun st2 => (∃ t'', CasRet (twRt ws) twPd 4096 cur2 ex2 de emp 0x1038 st2 t'') ∧
               ∀ t'', CasRet (twRt ws) twPd 4096 cur2 ex2 de emp 0x1038 st2 t'' →
                 ∃ ok, RetFlag t''.data ok ∧
@@ -1212,8 +1221,8 @@ reaches an entry at `0x2000` from which some return meets `LoadRet`, and every s
 at `0x1014` with the result buffer holding the object's bytes, the padding and the caller's frame
 as they were, the runtime's byte owned again with whatever value the runtime left, and the
 UNKNOWN bytes unchanged. -/
-theorem load_end_to_end (hw : LoadWidths ws) {bs : List UInt8} (h1 : bs.length = 3) :
-    Eventually (step1 (Executable.withResolver ldUnit.toExecutable cfModel.resolver))
+theorem load_end_to_end [PACFunction] (hw : LoadWidths ws) {bs : List UInt8} (h1 : bs.length = 3) :
+    Eventually (@step1 _ cfModel.resolver ldUnit.toExecutable)
       (fun st => (∃ t', LoadRet (ldRt ws) ldPd 4096 bs ldF 0x1014 st t') ∧
         ∀ t', LoadRet (ldRt ws) ldPd 4096 bs ldF 0x1014 st t' →
           LibBack 4096 (Eq (bs.At nvSp) ⋆ Eq (bs.At (nvSp + 8)) ⋆ (Eq ldPd ⋆ (ldSt ⋆ ldF)))
@@ -1232,7 +1241,7 @@ theorem load_end_to_end (hw : LoadWidths ws) {bs : List UInt8} (h1 : bs.length =
     (by rw [hv, hv, hO, hR]; exact hb)
     (by rw [hv, hv, hO, hR]; exact (ld_ready hw).of_tpidr rfl) (ld_apart h1)
     (by rw [show (0x2000 : Int64) = (ldCall.unit [] 0xFF0 []).toExecutable.addrOf
-      ([] ++ setupProg ldCall.args).length + 0xFF0 by decide]; exact Veneer.refl _ _ _)
+      ([] ++ setupProg ldCall.args).length + 0xFF0 by decide]; exact Veneer.refl _ _ _ _)
   dsimp only at h
   refine eventually_weaken _ _ _ _ (fun st hst => ?_) h
   obtain ⟨he, _, hrd', hback⟩ := hst

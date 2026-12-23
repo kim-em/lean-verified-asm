@@ -104,7 +104,7 @@ def genInstr : Gen Instr := do
   | 1 => return ins (.MOVZ (w := .W64) .X2 (.int64 (Int64.ofNat (← below 65536))) .LSL16)
   | 2 => return ins (.STP (w := .W64) .X29 .X30 (pre .SP (-16)))
   | 3 => return ins (.LDR (w := .W64) .X0 (.addr (off .SP (Int64.ofNat (8 * (← below 512))))))
-  | _ => return ins (.BTI .C)
+  | _ => return ins (.BTI (some .C))
 
 /-- A generated function's body before its `.loc` and `ret`: up to three `nop`s and maybe one
 other instruction. -/
@@ -331,8 +331,9 @@ def ldrh (e : ConstExpr) : Instr := ins (.LDRH .W1 (offE .X0 e))
 def strX (e : ConstExpr) : Instr := ins (.STR (w := .W64) .X1 (offE .X0 e))
 def addLo (e : ConstExpr) : Instr := ins (.ADD_e (w := .W64) .X0 .X0 (immE e))
 def adrp (e : ConstExpr) : Instr := ins (.ADRP .X0 e)
-def gotPage (s : String) : Instr := ins (.ADRP .X2 (.pg_hi21 (.sym .got s)))
-def gotLo (s : String) : Instr := ins (.LDR (w := .W64) .X2 (.addr (offE .X2 (.lo12 (.sym .got s)))))
+def gotPage (s : String) : Instr := ins (.ADRP .X2 (.got_entry .got s))
+def gotLo (s : String) : Instr :=
+  ins (.LDR (w := .W64) .X2 (.addr (offE .X2 (.got_entry_lo12 .got s))))
 
 def r (ty : String) (sym : String) (a : Int := 0) : Nat × String × String × Int :=
   (0, s!"R_AARCH64_{ty}", sym, a)
@@ -763,8 +764,9 @@ def refusals : List Refusal := [
   -- Kraken prints a name that is not an identifier quoted (`Print.symbol`), which `as` reads.
   { tag := "quoted-instr", draft := refProg #[pIns (ins (.BL (L "a b")))] #[] [{ name := "a b" }],
     reason := "quot", asAccepts := true },
-  { tag := "got-addend", draft := refProg #[pIns (ins (.ADRP .X0 (.pg_hi21 (.add (.sym .got "d") (.int64 8)))))],
-    reason := "bare symbol", asAccepts := false },
+  { tag := "got-addend",
+    draft := refProg #[pIns (ins (.ADRP .X0 (.add (.got_entry .got "d") (.int64 8))))],
+    reason := "whole operand", asAccepts := false },
   { tag := "lo12-misaligned", draft := refProg #[pIns (adrp (L "d")), pIns (ldrX (.lo12 (plus "d" 4)))],
     reason := "multiple of", asAccepts := true }]
 

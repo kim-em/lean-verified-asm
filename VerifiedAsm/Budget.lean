@@ -16,7 +16,7 @@ a store-exclusive's labelled outcome (`exclusive_pass`), `true` keeps the budget
 allowed only at `n + 1`, and leaves `n` (`AllB`). The budget is a fresh, non-resetting `Nat` for
 the invocation. It appears only in this proof technique, never in a contract.
 
-* `AllB t n P`: `Effects.All` under the budget `n`; `budget M e` is the budgeted step of `e` on
+* `AllB t n P`: `Effects.All` under the budget `n`; `budget M R e` is the budgeted step of `e` on
   (state, remaining budget). `AllB_of_resolvesTo` and `AllB_not_reject` read it as resolutions
   that pass at most `n` failures.
 * `AllB_of_All`, `Eventually.toBudget`: total steps and runs embed, with a budget that does not
@@ -218,20 +218,21 @@ end AllB
 variable {M : Machine} [ResolverMachine M] [EffectMachine M]
 
 variable (M) in
-/-- The budgeted step of `e`, on (state, remaining budget). -/
-def budget (e : Kraken.Executable M.A.Instr M.A.Const) (y : Kraken.MachineState M.Data × Nat)
+/-- The budgeted step of `e` linked against `R`, on (state, remaining budget). -/
+def budget (R : Resolver M) (e : Kraken.Executable M.A.Instr M.A.Const)
+    (y : Kraken.MachineState M.Data × Nat)
     (P : Kraken.MachineState M.Data × Nat → Prop) : Prop :=
-  AllB (eff e y.1) y.2 P
+  AllB (eff R e y.1) y.2 P
 
 /-- **Total runs embed** in budgeted ones, with a budget that does not grow. -/
-theorem Eventually.toBudget {e : Kraken.Executable M.A.Instr M.A.Const}
+theorem Eventually.toBudget {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
     {Q : Kraken.MachineState M.Data → Prop} {x : Kraken.MachineState M.Data}
-    (h : Eventually (M.step e) Q x) (n : Nat) :
-    Eventually (budget M e) (fun y => Q y.1 ∧ y.2 ≤ n) (x, n) := by
+    (h : Eventually (stepWith R e) Q x) (n : Nat) :
+    Eventually (budget M R e) (fun y => Q y.1 ∧ y.2 ≤ n) (x, n) := by
   induction h generalizing n with
   | done s hq => exact .done _ ⟨hq, Nat.le_refl _⟩
   | step s mid hs _ ih =>
-    refine .step _ _ (AllB_of_All ((EffectMachine.step_eq e s mid).mp hs) n) fun y ⟨hm, hy⟩ => ?_
+    refine .step _ _ (AllB_of_All ((EffectMachine.step_eq R e s mid).mp hs) n) fun y ⟨hm, hy⟩ => ?_
     exact eventually_weaken _ _ _ _ (fun z ⟨hq, hz⟩ => ⟨hq, Nat.le_trans hz hy⟩) (ih y.1 hm y.2)
 
 /-- **L3 under a budget**: one positive-size directive. -/
@@ -241,32 +242,34 @@ theorem budget_at (R : Resolver M) {p : M.Prog} [l : WellFormedLayout p] {k : Na
     (h : AllB (interp p.toExecutable.labels R d s
         ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩
         (fun s' => .done ⟨s', p.toExecutable.addrOf (k + 1)⟩) (fun a s' => .done ⟨s', a⟩)) n
-      (Eventually (budget M (withResolver p.toExecutable R)) Q)) :
-    Eventually (budget M (withResolver p.toExecutable R)) Q (⟨s, p.toExecutable.addrOf k⟩, n) :=
+      (Eventually (budget M R p.toExecutable) Q)) :
+    Eventually (budget M R p.toExecutable) Q (⟨s, p.toExecutable.addrOf k⟩, n) :=
   .step _ _ (by
-    show AllB (eff _ _) n _
-    rw [EffectMachine.eff_at_withResolver R hd hpos s]
+    show AllB (eff _ _ _) n _
+    rw [EffectMachine.eff_at R hd hpos s]
     exact h) fun _ h => h
 
 /-! ## Adequacy -/
 
 section Adequacy
 
-variable {e : Kraken.Executable M.A.Instr M.A.Const} {stop I Q : Kraken.MachineState M.Data → Prop}
+variable {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
+    {stop I Q : Kraken.MachineState M.Data → Prop}
   {x : Kraken.MachineState M.Data}
 
 /-- The guarded budgeted step of an `Always` derivation. -/
 abbrev BStep (M : Machine) [ResolverMachine M] [EffectMachine M]
-    (e : Kraken.Executable M.A.Instr M.A.Const) (stop I : Kraken.MachineState M.Data → Prop)
-    (y : Kraken.MachineState M.Data × Nat) (P : Kraken.MachineState M.Data × Nat → Prop) : Prop :=
-  I y.1 ∧ (¬ stop y.1 ∧ budget M e y P)
+    (R : Resolver M) (e : Kraken.Executable M.A.Instr M.A.Const)
+    (stop I : Kraken.MachineState M.Data → Prop) (y : Kraken.MachineState M.Data × Nat)
+    (P : Kraken.MachineState M.Data × Nat → Prop) : Prop :=
+  I y.1 ∧ (¬ stop y.1 ∧ budget M R e y P)
 
 /-- A raw prefix with `fails tr` failures is followed by the budgeted derivation. -/
 theorem Reach.budget {tr : List (Kraken.MachineState M.Data × List Bool)}
-    {st : Kraken.MachineState M.Data} (hr : Reach M e stop x tr st) {n : Nat}
+    {st : Kraken.MachineState M.Data} (hr : Reach M R e stop x tr st) {n : Nat}
     (hn : fails tr ≤ n)
-    (h : Eventually (BStep M e stop I) (fun y => I y.1 ∧ (stop y.1 ∧ Q y.1)) (x, n)) :
-    Eventually (BStep M e stop I) (fun y => I y.1 ∧ (stop y.1 ∧ Q y.1)) (st, n - fails tr) := by
+    (h : Eventually (BStep M R e stop I) (fun y => I y.1 ∧ (stop y.1 ∧ Q y.1)) (x, n)) :
+    Eventually (BStep M R e stop I) (fun y => I y.1 ∧ (stop y.1 ∧ Q y.1)) (st, n - fails tr) := by
   induction hr generalizing n with
   | refl => simpa using h
   | @step tr st st' ls _ hns hres ih =>
@@ -283,8 +286,8 @@ theorem Reach.budget {tr : List (Kraken.MachineState M.Data × List Bool)}
 guarantees. -/
 theorem Guarantee.ofBudget
     (h : ∀ n, Always (fun y : Kraken.MachineState M.Data × Nat => I y.1)
-      (fun y P => ¬ stop y.1 ∧ budget M e y P) (fun y => stop y.1 ∧ Q y.1) (x, n)) :
-    Guarantee M e stop I Q x := by
+      (fun y P => ¬ stop y.1 ∧ budget M R e y P) (fun y => stop y.1 ∧ Q y.1) (x, n)) :
+    Guarantee M R e stop I Q x := by
   refine ⟨⟨fun tr st ls hr hns hrej => ?_, fun tr st hr => ?_, fun tr st hr hs => ?_⟩,
     fun r hf => ?_⟩
   · have hd := hr.budget (n := fails tr + ls.count false) (by omega) (h _)
@@ -303,7 +306,7 @@ theorem Guarantee.ofBudget
     · have hs' : ∀ n, ¬ stop (r.st n) := fun n h => hs ⟨n, h⟩
       obtain ⟨K, hK⟩ := hf
       have hK' : ∀ n, r.fails n ≤ K := fun n => hK n fun m _ => hs' m
-      suffices hc : ∀ y, Eventually (BStep M e stop I) (fun y => I y.1 ∧ (stop y.1 ∧ Q y.1)) y →
+      suffices hc : ∀ y, Eventually (BStep M R e stop I) (fun y => I y.1 ∧ (stop y.1 ∧ Q y.1)) y →
           ∀ j, y = (r.st j, K - r.fails j) → False from
         (hc _ (h K) 0 (by rw [r.zero]; rfl)).elim
       intro y hy
@@ -329,7 +332,8 @@ loop head with less budget, so the final predicate is not the guard. -/
 
 section Transport
 
-variable {e : Kraken.Executable M.A.Instr M.A.Const} {stop I : Kraken.MachineState M.Data → Prop}
+variable {R : Resolver M} {e : Kraken.Executable M.A.Instr M.A.Const}
+    {stop I : Kraken.MachineState M.Data → Prop}
 
 /-- A predicate over (state, budget) closed under lowering the budget. -/
 def DownClosed {S : Type} (Φ : S × Nat → Prop) : Prop :=
@@ -354,14 +358,14 @@ predicate. -/
 theorem Always.budget_anti {Φ : Kraken.MachineState M.Data × Nat → Prop} (hΦ : DownClosed Φ)
     {x : Kraken.MachineState M.Data} {n m : Nat} (hmn : m ≤ n)
     (h : Always (fun y : Kraken.MachineState M.Data × Nat => I y.1)
-      (fun y P => ¬ stop y.1 ∧ budget M e y P) Φ (x, n)) :
+      (fun y P => ¬ stop y.1 ∧ budget M R e y P) Φ (x, n)) :
     Always (fun y : Kraken.MachineState M.Data × Nat => I y.1)
-      (fun y P => ¬ stop y.1 ∧ budget M e y P) Φ (x, m) := by
+      (fun y P => ¬ stop y.1 ∧ budget M R e y P) Φ (x, m) := by
   unfold Always at h ⊢
   suffices H : ∀ y, Eventually (fun (y : Kraken.MachineState M.Data × Nat) P =>
-      I y.1 ∧ (¬ stop y.1 ∧ budget M e y P)) (fun y => I y.1 ∧ Φ y) y →
+      I y.1 ∧ (¬ stop y.1 ∧ budget M R e y P)) (fun y => I y.1 ∧ Φ y) y →
       ∀ m, m ≤ y.2 → Eventually (fun (y : Kraken.MachineState M.Data × Nat) P =>
-        I y.1 ∧ (¬ stop y.1 ∧ budget M e y P)) (fun y => I y.1 ∧ Φ y) (y.1, m) from
+        I y.1 ∧ (¬ stop y.1 ∧ budget M R e y P)) (fun y => I y.1 ∧ Φ y) (y.1, m) from
     H _ h m hmn
   intro y hy
   induction hy with
@@ -382,13 +386,13 @@ theorem Always.budget_at (R : Resolver M) {p : M.Prog} [l : WellFormedLayout p] 
         ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩
         (fun s' => .done ⟨s', p.toExecutable.addrOf (k + 1)⟩) (fun a s' => .done ⟨s', a⟩)) n
       (Always (fun y : Kraken.MachineState M.Data × Nat => I y.1)
-        (fun y P => ¬ stop y.1 ∧ budget M (withResolver p.toExecutable R) y P) Φ)) :
+        (fun y P => ¬ stop y.1 ∧ budget M R p.toExecutable y P) Φ)) :
     Always (fun y : Kraken.MachineState M.Data × Nat => I y.1)
-      (fun y P => ¬ stop y.1 ∧ budget M (withResolver p.toExecutable R) y P) Φ
+      (fun y P => ¬ stop y.1 ∧ budget M R p.toExecutable y P) Φ
       (⟨s, p.toExecutable.addrOf k⟩, n) :=
   .step _ _ ⟨hI, hns, by
-    show AllB (eff _ _) n _
-    rw [EffectMachine.eff_at_withResolver R hd hpos s]
+    show AllB (eff _ _ _) n _
+    rw [EffectMachine.eff_at R hd hpos s]
     exact h⟩ fun _ h => h
 
 /-- **One guarded step from its `Effects.All`**: every outcome satisfies `Q`, and the segment
@@ -403,9 +407,9 @@ theorem Always.budget_at_all (R : Resolver M) {p : M.Prog} [l : WellFormedLayout
         ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩
         (fun s' => .done ⟨s', p.toExecutable.addrOf (k + 1)⟩) (fun a s' => .done ⟨s', a⟩)).All Q)
     (h : ∀ st, Q st → Always (fun y : Kraken.MachineState M.Data × Nat => I y.1)
-        (fun y P => ¬ stop y.1 ∧ budget M (withResolver p.toExecutable R) y P) Φ (st, n)) :
+        (fun y P => ¬ stop y.1 ∧ budget M R p.toExecutable y P) Φ (st, n)) :
     Always (fun y : Kraken.MachineState M.Data × Nat => I y.1)
-      (fun y P => ¬ stop y.1 ∧ budget M (withResolver p.toExecutable R) y P) Φ
+      (fun y P => ¬ stop y.1 ∧ budget M R p.toExecutable y P) Φ
       (⟨s, p.toExecutable.addrOf k⟩, n) :=
   Always.budget_at R hd hpos hI hns
     (AllB_mono (fun y hy => Always.budget_anti hΦ hy.2 (h y.1 hy.1)) (AllB_of_All hall n))

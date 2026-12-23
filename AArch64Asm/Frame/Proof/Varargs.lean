@@ -265,8 +265,8 @@ theorem owned_replace {n : Nat} {a : BitVec 64} {x x' y : Mem 64} (hn : n ≤ 2 
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
-  {post : MachineState → Prop} {s : MachineData}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat} {post : MachineState → Prop} {s : MachineData}
 
 /-- `add`/`sub r, b, #n` (`lsl #12` when `hi`), `Varargs.addSubImm`. -/
 theorem addSubImm_run {sub hi : Bool} {r : XReg} {b : XRegOrSp} {n : Nat} (hn : n < 2 ^ 12)
@@ -512,8 +512,8 @@ theorem _root_.AArch64Asm.Varargs.StartOps.ok_facts (o : StartOps) :
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
-  {post : MachineState → Prop} {s : MachineData}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat} {post : MachineState → Prop} {s : MachineData}
 
 theorem idx_congr {j j' : Nat} {s' : MachineData} (h : j = j')
     (r : ARun R p post ⟨s', p.toExecutable.addrOf j⟩) :
@@ -602,7 +602,7 @@ end
 every operand set `o`: the stores of `Varargs.start s o` leave the `va_list`
 `(E + stackOffset, E, E − alignUp G 16, −G, 0)` at `va`, with the save area and the rest of
 memory unchanged, changing only `StartOps.clobbers o`. -/
-theorem start_correct (s : Start) (o : StartOps) : StartContract s o := by
+theorem start_correct [PACFunction] (s : Start) (o : StartOps) : StartContract s o := by
   intro _ E va gs F _
   refine fragmentSpec_of_run fun st hpre => ?_
   obtain ⟨hva, -, hsave, hcfa, hsp, hm⟩ := hpre
@@ -694,7 +694,7 @@ every `VaStart` of it: from `StartContract` (`start_correct`), with the operands
 `FrameInvS.vaStart_operands` gives and the general-purpose save area as one block
 (`gpArea_eq`). A `va_list` in the body area is written in place: the body area's footprint is
 unchanged (`owned_replace`). -/
-theorem frameStart_correct (cfg : FrameConfig) (v : VaStart (geometry cfg)) :
+theorem frameStart_correct [PACFunction] (cfg : FrameConfig) (v : VaStart (geometry cfg)) :
     FrameStartContract cfg v := by
   intro inst e S R ra t va inBody
   simp only

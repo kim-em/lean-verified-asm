@@ -79,27 +79,31 @@ macro "sep_ac" h:term : tactic => `(tactic| (refine cast (congrFun ?_ _) $h; ac_
 
 /-! ## Runs and fragment specifications -/
 
-/-- A fragment specification from runs of the program linked against its own resolver, from
+section
+
+variable [PACFunction]
+
+/-- A fragment specification from runs of the unlinked program (`SymbolResolver.empty`), from
 directive 0 to the end. -/
 theorem spec_of_run {p : Kraken.AArch64.Program} [lp : WellFormedLayout p]
     {P : MachineData → Prop} {Q : MachineData → MachineData → Prop}
-    (h : ∀ s, P s → Step.Run (Executable.resolver p.toExecutable) p
+    (h : ∀ s, P s → Step.Run SymbolResolver.empty p
       (fun st => st.pc = p.toExecutable.addrOf p.length ∧ Q s st.data)
       ⟨s, p.toExecutable.addrOf 0⟩) :
-    Kraken.FragmentSpec step1 p P Q := by
+    Kraken.FragmentSpec machine.step p P Q := by
   intro s hs
   have := h s hs
-  rw [Step.Run, step1_withResolver_resolver, Kraken.Executable.addrOf_zero] at this
+  rw [Step.Run, Kraken.Executable.addrOf_zero] at this
   exact this
 
 /-- **Sequencing** (`FragmentSpec.seq`), with the first part's precondition weakened. -/
 theorem seq' {p₁ p₂ : Kraken.AArch64.Program} [l : WellFormedLayout (p₁ ++ p₂)]
     (hc₁ : machine.Closed p₁) (hc₂ : machine.Closed p₂)
     {P P₁ : MachineData → Prop} {Q R : MachineData → MachineData → Prop}
-    (h₁ : @Kraken.FragmentSpec _ _ _ step1 p₁ (layoutLeft l) P₁ Q) (hP : ∀ s, P s → P₁ s)
-    (h₂ : ∀ s, P s → @Kraken.FragmentSpec _ _ _ step1 p₂ (layoutRight l) (Q s)
+    (h₁ : @Kraken.FragmentSpec _ _ _ machine.step p₁ (layoutLeft l) P₁ Q) (hP : ∀ s, P s → P₁ s)
+    (h₂ : ∀ s, P s → @Kraken.FragmentSpec _ _ _ machine.step p₂ (layoutRight l) (Q s)
       (fun _ s'' => R s s'')) :
-    Kraken.FragmentSpec step1 (p₁ ++ p₂) P R :=
+    Kraken.FragmentSpec machine.step (p₁ ++ p₂) P R :=
   FragmentSpec.seq machine hc₁ hc₂ (FragmentSpec.weaken machine h₁ hP (fun _ _ _ h => h))
     (fun s hs => h₂ s hs)
 
@@ -107,6 +111,8 @@ theorem seq' {p₁ p₂ : Kraken.AArch64.Program} [l : WellFormedLayout (p₁ ++
 
 /-- The 64-bit value of a register or `xzr`. -/
 abbrev rz (s : MachineData) (r : XRegOrXzr) : BitVec 64 := s.regs.getRegOrZr64 r
+
+end
 
 theorem getRegOrZr_low (regs : Reg64s) (r : XRegOrXzr) (w : RegWidth) :
     regs.getRegOrZr (.low r w) = (regs.getRegOrZr64 r).setWidth w.bits := by
@@ -279,6 +285,10 @@ section Run
 variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
   {post : MachineState → Prop} {s : MachineData}
 
+section
+
+variable [PACFunction]
+
 /-- **A store with an immediate offset** of the bytes `cs` its data registers hold, over owned
 bytes. -/
 theorem run_storeImm {sz : Size} {b : XRegOrSp} {c : Int64} {i : Option Index}
@@ -394,6 +404,8 @@ structure Loaded (sz : Size) (d1 d2 : XReg) (cs : List UInt8) (s : MachineData) 
   others : ∀ r, r ∉ dataRegs sz d1 d2 → regs.getXReg r = regs₀.getXReg r
   sp : regs.SP = regs₀.SP
 
+end
+
 theorem loaded_one {sz : Size} {d1 d2 : XReg} {cs : List UInt8} {regs₀ : Reg64s} {m : Nat}
     (hsz : sz ≠ .b16) (hl : cs.length = sz.bytes) (hm : 8 * sz.bytes ≤ m) (hm64 : m ≤ 64) :
     Loaded sz d1 d2 cs s regs₀
@@ -403,6 +415,10 @@ theorem loaded_one {sz : Size} {d1 d2 : XReg} {cs : List UInt8} {regs₀ : Reg64
     cases sz <;> first | exact absurd rfl hsz |
       simpa [DataHolds, rz, getXReg_setXReg_self] using this
   · intro h; subst h; simp [dataRegs, hsz] at hr
+
+section
+
+variable [PACFunction]
 
 /-- **A load with an immediate offset** (scaled, or with an index) of framed-off bytes. -/
 theorem run_loadImm {sz : Size} {b : XRegOrSp} {c : Int64} {i : Option Index} {d1 d2 : XReg}
@@ -499,12 +515,18 @@ theorem run_loadU {sz : Size} {b : XRegOrSp} {c : Int64} {d1 d2 : XReg}
     exact loaded_one (sz := .b1) (m := 8) (s := s) (d2 := d2) (by decide) hl
       (by decide) (by decide)
 
+end
+
 /-- The address of a move at offset `o` from `a`: `a`'s value plus `o`. -/
 theorem immAddr_at (regs : Reg64s) (a : Addr) (o : Nat) :
     immAddr regs a.base (.ofInt (a.disp + o)) none =
       regs.getRegOrSp64 a.base + BitVec.ofInt 64 a.disp + BitVec.ofNat 64 o := by
   simp only [immAddr_none, Int64.toBitVec_ofInt, BitVec.ofInt_add, BitVec.ofInt_natCast,
     BitVec.add_assoc]
+
+section
+
+variable [PACFunction]
 
 /-- **The load of a move** of the unrolled form, whichever addressing form it takes. -/
 theorem run_load {sz : Size} {a : Addr} {o : Nat} {d1 d2 : XReg} {cs : List UInt8}
@@ -535,6 +557,8 @@ theorem run_store {sz : Size} {a : Addr} {o : Nat} {r1 r2 : XRegOrXzr} {cs : Lis
   · exact run_storeImm hk hsp hd hm (by simpa using h)
   · rename_i hf
     exact run_storeU (fun h => by subst h; simp [immForm] at hf) hk hsp hd hm h
+
+end
 
 /-- A base that is not one of the data registers keeps its value across a load. -/
 theorem Loaded.base {sz : Size} {d1 d2 : XReg} {cs : List UInt8} {regs₀ regs : Reg64s}
@@ -577,6 +601,10 @@ instance (a : Addr) (s : MachineData) : Decidable (a.SpOk s) :=
 
 /-! ## The unrolled copy -/
 
+section
+
+variable [PACFunction]
+
 theorem usedLabels_nil {p : Kraken.AArch64.Program} (h : p.flatMap Directive.usedLabels = []) :
     machine.Closed p := by
   intro x hx
@@ -588,7 +616,7 @@ theorem copyMove_spec (sz : Size) (src dst : Addr) (o : Nat) (d1 d2 : XReg)
     [l : WellFormedLayout [load sz src o d1 d2, store sz dst o (.reg d1) (.reg d2)]]
     (A B : BitVec 64) (cs : List UInt8) (hcs : cs.length = sz.bytes) (F : DataMem → Prop)
     (hne : sz = .b16 → d1 ≠ d2) (hdst : ∀ r ∈ dataRegs sz d1 d2, dst.base ≠ .reg r) :
-    Kraken.FragmentSpec step1 [load sz src o d1 d2, store sz dst o (.reg d1) (.reg d2)]
+    Kraken.FragmentSpec machine.step [load sz src o d1 d2, store sz dst o (.reg d1) (.reg d2)]
       (fun s => src.val s = A ∧ dst.val s = B ∧ src.SpOk s ∧ dst.SpOk s ∧
         (s.dmem =⋆ Eq (cs.At (A + .ofNat 64 o)) ⋆ Owned sz.bytes (B + .ofNat 64 o) ⋆ F))
       (fun s s' => (s'.dmem =⋆ Eq (cs.At (A + .ofNat 64 o)) ⋆ Eq (cs.At (B + .ofNat 64 o)) ⋆ F) ∧
@@ -607,6 +635,8 @@ theorem copyMove_spec (sz : Size) (src dst : Addr) (o : Nat) (d1 d2 : XReg)
     hL.holds hm1 fun D hD => .done _ ⟨rfl, ?_, ?_⟩
   · rw [hB'] at hD; sep_ac hD
   · exact agree_xregs (fun r hr => hL.others r hr) hL.sp rfl rfl rfl rfl rfl
+
+end
 
 theorem usedLabels_load (sz : Size) (a : Addr) (o : Nat) (d1 d2 : XReg) :
     Directive.usedLabels (load sz a o d1 d2) = [] := by
@@ -634,6 +664,10 @@ theorem Tiles.le : ∀ {o e : Nat} {ms : List (Nat × Size)}, Tiles o ms e → o
   | _, _, [], h => Nat.le_of_eq h
   | _, _, (_, sz) :: _, ⟨_, h⟩ => Nat.le_trans (Nat.le_add_right _ sz.bytes) (Tiles.le h)
 
+section
+
+variable [PACFunction]
+
 /-- **The unrolled copy**, for any tiling `ms` of `[o, e)`: the bytes `cs` at `A + o` are
 copied to the owned `[B + o, B + e)`, by induction over the moves. The data registers the moves
 write are among `ds`, which the bases avoid. -/
@@ -643,7 +677,7 @@ theorem copyMoves_spec (src dst : Addr) (d1 d2 : XReg) (ds : List XReg)
     (∀ m ∈ ms, m.2 = .b16 → d1 ≠ d2) → (∀ m ∈ ms, ∀ r ∈ dataRegs m.2 d1 d2, r ∈ ds) →
     ∀ (A B : BitVec 64) (cs : List UInt8), cs.length = e - o → ∀ (F : DataMem → Prop)
       [WellFormedLayout (copyMoves src dst d1 d2 ms)],
-    Kraken.FragmentSpec step1 (copyMoves src dst d1 d2 ms)
+    Kraken.FragmentSpec machine.step (copyMoves src dst d1 d2 ms)
       (fun s => src.val s = A ∧ dst.val s = B ∧ src.SpOk s ∧ dst.SpOk s ∧
         (s.dmem =⋆ Eq (cs.At (A + .ofNat 64 o)) ⋆ Owned (e - o) (B + .ofNat 64 o) ⋆ F))
       (fun s s' => (s'.dmem =⋆ Eq (cs.At (A + .ofNat 64 o)) ⋆ Eq (cs.At (B + .ofNat 64 o)) ⋆ F) ∧
@@ -665,7 +699,7 @@ theorem copyMoves_spec (src dst : Addr) (d1 d2 : XReg) (ds : List XReg)
     have hw : sz.bytes ≤ cs.length := by omega
     let l' : WellFormedLayout ([load sz src p d1 d2, store sz dst p (.reg d1) (.reg d2)] ++
       copyMoves src dst d1 d2 ms) := l
-    change @Kraken.FragmentSpec _ _ _ step1
+    change @Kraken.FragmentSpec _ _ _ machine.step
       ([load sz src p d1 d2, store sz dst p (.reg d1) (.reg d2)] ++ copyMoves src dst d1 d2 ms)
       l' _ _
     have hsplitA := At_split cs sz.bytes (A + .ofNat 64 p) hw (by omega)
@@ -729,6 +763,8 @@ theorem copyMoves_spec (src dst : Addr) (d1 d2 : XReg) (ds : List XReg)
 
 /-! ## The unrolled set -/
 
+end
+
 /-- A register or `xzr` outside the clobbers keeps its value. -/
 theorem rz_agree {rs : List XReg} {s s' : MachineData}
     (hag : ({ xregs := rs } : Clobbers).Agree s s') {f : XRegOrXzr}
@@ -758,10 +794,14 @@ theorem dataHolds_rep8 (sz : Size) (s : MachineData) (f : XRegOrXzr) (b : UInt8)
     · rw [List.drop_replicate]; exact holds_rep8 b (by decide)
   all_goals exact holds_rep8 b (by decide)
 
+section
+
+variable [PACFunction]
+
 /-- **One store** `(o, sz)` of the unrolled set, from `f`, which holds `rep8 b`. -/
 theorem setMove_spec (sz : Size) (dst : Addr) (o : Nat) (f : XRegOrXzr)
     [l : WellFormedLayout [store sz dst o f f]] (B : BitVec 64) (b : UInt8) (F : DataMem → Prop) :
-    Kraken.FragmentSpec step1 [store sz dst o f f]
+    Kraken.FragmentSpec machine.step [store sz dst o f f]
       (fun s => dst.val s = B ∧ dst.SpOk s ∧ rz s f = rep8 b ∧
         (s.dmem =⋆ Owned sz.bytes (B + .ofNat 64 o) ⋆ F))
       (fun s s' => (s'.dmem =⋆ Eq ((List.replicate sz.bytes b).At (B + .ofNat 64 o)) ⋆ F) ∧
@@ -778,7 +818,7 @@ induction over the moves. -/
 theorem setMoves_spec (dst : Addr) (f : XRegOrXzr) :
     ∀ (ms : List (Nat × Size)) (o e : Nat), Tiles o ms e → e ≤ 2 ^ 64 →
     ∀ (B : BitVec 64) (b : UInt8) (F : DataMem → Prop) [WellFormedLayout (setMoves dst f ms)],
-    Kraken.FragmentSpec step1 (setMoves dst f ms)
+    Kraken.FragmentSpec machine.step (setMoves dst f ms)
       (fun s => dst.val s = B ∧ dst.SpOk s ∧ rz s f = rep8 b ∧
         (s.dmem =⋆ Owned (e - o) (B + .ofNat 64 o) ⋆ F))
       (fun s s' => (s'.dmem =⋆ Eq ((List.replicate (e - o) b).At (B + .ofNat 64 o)) ⋆ F) ∧
@@ -796,7 +836,8 @@ theorem setMoves_spec (dst : Addr) (f : XRegOrXzr) :
     subst hp
     have hle := Tiles.le ht
     let l' : WellFormedLayout ([store sz dst p f f] ++ setMoves dst f ms) := l
-    change @Kraken.FragmentSpec _ _ _ step1 ([store sz dst p f f] ++ setMoves dst f ms) l' _ _
+    change @Kraken.FragmentSpec _ _ _ machine.step ([store sz dst p f f] ++ setMoves dst f ms) l'
+      _ _
     have hsplitB : Owned (e - p) (B + .ofNat 64 p) =
         Owned sz.bytes (B + .ofNat 64 p) ⋆
           Owned (e - (p + sz.bytes)) (B + .ofNat 64 (p + sz.bytes)) := by
@@ -833,6 +874,8 @@ theorem setMoves_spec (dst : Addr) (f : XRegOrXzr) :
 /-- The `movk` of the halfword of `n` at shift `j`, unless it is zero. -/
 def movkPart (r : XReg) (n j : Nat) : Code :=
   (Frame.Adjust.movPart n j).map fun (v, s) => ins (.MOVK (xz r) (.int64 (.ofNat v)) (Frame.movShift s))
+
+end
 
 theorem testBit_of_lt {x i j : Nat} (hx : x < 2 ^ j) (h : j ≤ i) : x.testBit i = false :=
   Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hx (Nat.pow_le_pow_right (by decide) h))
@@ -883,11 +926,15 @@ theorem movInto_eq (r : XReg) (n : Nat) :
 theorem mod_pow_add16 (n j : Nat) : n % 2 ^ (j + 16) = n % 2 ^ j + 2 ^ j * (n / 2 ^ j % 2 ^ 16) := by
   rw [Nat.pow_add, Nat.mod_mul]
 
+section
+
+variable [PACFunction]
+
 /-- The `movk` of halfword `j / 16` (if nonzero) extends `n`'s low `j` bits to its low `j + 16`
 bits. -/
 theorem movkPart_spec (r : XReg) (n j : Nat) (hj : (Frame.movShift j).toNat = j)
     (hj64 : j + 16 ≤ 64) [l : WellFormedLayout (movkPart r n j)] :
-    Kraken.FragmentSpec step1 (movkPart r n j)
+    Kraken.FragmentSpec machine.step (movkPart r n j)
       (fun s => (s.regs.getXReg r).toBitVec = BitVec.ofNat 64 (n % 2 ^ j))
       (fun s s' => (s'.regs.getXReg r).toBitVec = BitVec.ofNat 64 (n % 2 ^ (j + 16)) ∧
         memory s' = memory s ∧ ({ xregs := [r] } : Clobbers).Agree s s') := by
@@ -922,6 +969,8 @@ theorem movkPart_spec (r : XReg) (n j : Nat) (hj : (Frame.movShift j).toNat = j)
         exact getXReg_setXReg_ne _ _ (fun h => hr' (h ▸ List.mem_singleton_self _)))
         (by simp [xz, SP_setXReg]) rfl rfl rfl rfl rfl
 
+end
+
 theorem usedLabels_movkPart (r : XReg) (n j : Nat) :
     (movkPart r n j).flatMap Directive.usedLabels = [] := by
   unfold movkPart Frame.Adjust.movPart; split <;> rfl
@@ -932,15 +981,20 @@ theorem usedLabels_movInto (r : XReg) (n : Nat) :
   simp only [List.flatMap_append, usedLabels_movkPart, List.append_nil]
   rfl
 
+section
+
+variable [PACFunction]
+
 /-- The `movk`s of `movInto`. -/
 theorem movks_spec (r : XReg) (n : Nat)
     [l : WellFormedLayout (movkPart r n 16 ++ movkPart r n 32 ++ movkPart r n 48)] :
-    Kraken.FragmentSpec step1 (movkPart r n 16 ++ movkPart r n 32 ++ movkPart r n 48)
+    Kraken.FragmentSpec machine.step (movkPart r n 16 ++ movkPart r n 32 ++ movkPart r n 48)
       (fun s => (s.regs.getXReg r).toBitVec = BitVec.ofNat 64 (n % 2 ^ 16))
       (fun s s' => (s'.regs.getXReg r).toBitVec = BitVec.ofNat 64 (n % 2 ^ 64) ∧
         memory s' = memory s ∧ ({ xregs := [r] } : Clobbers).Agree s s') := by
   have hc := fun j => usedLabels_nil (usedLabels_movkPart r n j)
-  have h12 : @Kraken.FragmentSpec _ _ _ step1 (movkPart r n 16 ++ movkPart r n 32) (layoutLeft l)
+  have h12 : @Kraken.FragmentSpec _ _ _ machine.step (movkPart r n 16 ++ movkPart r n 32)
+      (layoutLeft l)
       (fun s => (s.regs.getXReg r).toBitVec = BitVec.ofNat 64 (n % 2 ^ 16))
       (fun s s' => (s'.regs.getXReg r).toBitVec = BitVec.ofNat 64 (n % 2 ^ 48) ∧
         memory s' = memory s ∧ ({ xregs := [r] } : Clobbers).Agree s s') := by
@@ -961,13 +1015,13 @@ theorem movks_spec (r : XReg) (n : Nat)
 
 /-- **`movz`/`movk r` of `n`**: `r` holds `n` modulo `2 ^ 64`, and nothing else changes. -/
 theorem movInto_spec (r : XReg) (n : Nat) [lm : WellFormedLayout (movInto r n)] :
-    Kraken.FragmentSpec step1 (movInto r n) (fun _ => True)
+    Kraken.FragmentSpec machine.step (movInto r n) (fun _ => True)
       (fun s s' => (s'.regs.getXReg r).toBitVec = BitVec.ofNat 64 n ∧ memory s' = memory s ∧
         ({ xregs := [r] } : Clobbers).Agree s s') := by
   refine FragmentSpec.of_eq machine (movInto_eq r n) ?_
   intro l
   have hz : ∀ [lz : WellFormedLayout [ins (.MOVZ (xz r) (.int64 (.ofNat (n % 2 ^ 16)))
-      (Frame.movShift 0))]], Kraken.FragmentSpec step1
+      (Frame.movShift 0))]], Kraken.FragmentSpec machine.step
       [ins (.MOVZ (xz r) (.int64 (.ofNat (n % 2 ^ 16))) (Frame.movShift 0))] (fun _ => True)
       (fun s s' => (s'.regs.getXReg r).toBitVec = BitVec.ofNat 64 (n % 2 ^ 16) ∧
         memory s' = memory s ∧ ({ xregs := [r] } : Clobbers).Agree s s') := by
@@ -993,6 +1047,8 @@ theorem movInto_spec (r : XReg) (n : Nat) [lm : WellFormedLayout (movInto r n)] 
 
 /-! ## The address set-up (`setup`) -/
 
+end
+
 theorem ofInt_int64_ofNat (n : Nat) :
     BitVec.ofInt 64 (Int64.ofNat n).toInt = BitVec.ofNat 64 n := by
   rw [show (Int64.ofNat n).toInt = (Int64.ofNat n).toBitVec.toInt from rfl, BitVec.ofInt_toInt]
@@ -1015,10 +1071,14 @@ theorem usedLabels_setup (a : Addr) (t : XReg) :
   · rfl
   · simp only [List.flatMap_append, usedLabels_movInto]; rfl
 
+section
+
+variable [PACFunction]
+
 /-- **`t := base + disp`** (`setup`): `t` holds the operand's address, and nothing else changes. -/
 theorem setup_spec (a : Addr) (t : XReg) (hb : a.base ≠ .reg t)
     [l : WellFormedLayout (setup a t)] :
-    Kraken.FragmentSpec step1 (setup a t) (fun _ => True)
+    Kraken.FragmentSpec machine.step (setup a t) (fun _ => True)
       (fun s s' => (s'.regs.getXReg t).toBitVec = a.val s ∧ memory s' = memory s ∧
         ({ xregs := [t] } : Clobbers).Agree s s') := by
   have hag : ∀ (s : MachineData) (v : BitVec 64),
@@ -1086,6 +1146,8 @@ theorem setup_spec (a : Addr) (t : XReg) (hb : a.base ≠ .reg t)
 
 /-! ## The counted loop -/
 
+end
+
 /-- The loop's label is at its first directive. -/
 theorem loop_target {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
     {l : Kraken.Label} {rest : List Directive} (hp : p = .label l :: rest) (k : Nat) :
@@ -1119,6 +1181,10 @@ theorem int64_ofNat_toBitVec (n : Nat) :
 
 section Loop
 variable {R : SymbolResolver}
+
+section
+
+variable [PACFunction]
 
 /-- **The copy loop, run from its label** with `j ≥ 1` iterations left: by induction on `j`,
 from `x_s = A`, `x_d = B`, `x_c = j` and the `j·w` source bytes `cs` at `A` beside the owned
@@ -1338,7 +1404,13 @@ theorem setLoop_run (sz : Size) (td c : XReg) (f : XRegOrXzr) (lbl : Kraken.Labe
         rw [getXReg_setXReg_ne _ _ (Ne.symm hcd), getXReg_setXReg_self]
         simp
 
+end
+
 end Loop
+
+section
+
+variable [PACFunction]
 
 theorem copyLoop_closed (sz : Size) (ts td c d1 d2 : XReg) (lbl : Kraken.Label) :
     machine.Closed (copyLoop sz ts td c d1 d2 lbl) := by
@@ -1366,7 +1438,7 @@ theorem copyLoop_spec (sz : Size) (ts td c d1 d2 : XReg) (lbl : Kraken.Label)
       r ≠ td ∧ r ≠ c) (hne : sz = .b16 → d1 ≠ d2) (j : Nat) (hj : 0 < j)
     (hjw : j * sz.bytes < 2 ^ 63) (A B : BitVec 64) (cs : List UInt8) (F : DataMem → Prop)
     (hl : cs.length = j * sz.bytes) [l : WellFormedLayout (copyLoop sz ts td c d1 d2 lbl)] :
-    Kraken.FragmentSpec step1 (copyLoop sz ts td c d1 d2 lbl)
+    Kraken.FragmentSpec machine.step (copyLoop sz ts td c d1 d2 lbl)
       (fun s => (s.regs.getXReg ts).toBitVec = A ∧ (s.regs.getXReg td).toBitVec = B ∧
         (s.regs.getXReg c).toBitVec = BitVec.ofNat 64 j ∧
         (s.dmem =⋆ Eq (cs.At A) ⋆ Owned (j * sz.bytes) B ⋆ F))
@@ -1384,7 +1456,7 @@ theorem setLoop_spec (sz : Size) (td c : XReg) (f : XRegOrXzr) (lbl : Kraken.Lab
     (hcd : c ≠ td) (hf : ∀ r, f = .reg r → r ≠ td ∧ r ≠ c) (b : UInt8) (j : Nat) (hj : 0 < j)
     (hjw : j * sz.bytes < 2 ^ 63) (B : BitVec 64) (F : DataMem → Prop)
     [l : WellFormedLayout (setLoop sz td c f lbl)] :
-    Kraken.FragmentSpec step1 (setLoop sz td c f lbl)
+    Kraken.FragmentSpec machine.step (setLoop sz td c f lbl)
       (fun s => (s.regs.getXReg td).toBitVec = B ∧
         (s.regs.getXReg c).toBitVec = BitVec.ofNat 64 j ∧ rz s f = rep8 b ∧
         (s.dmem =⋆ Owned (j * sz.bytes) B ⋆ F))
@@ -1416,7 +1488,7 @@ theorem closed_setMoves (dst : Addr) (f : XRegOrXzr) (ms : List (Nat × Size)) :
 theorem setup2_spec (src dst : Addr) (t1 t2 : XReg) (h1 : src.base ≠ .reg t1)
     (h2 : dst.base ≠ .reg t1) (h3 : dst.base ≠ .reg t2) (h12 : t1 ≠ t2)
     [l : WellFormedLayout (setup src t1 ++ setup dst t2)] :
-    Kraken.FragmentSpec step1 (setup src t1 ++ setup dst t2) (fun _ => True)
+    Kraken.FragmentSpec machine.step (setup src t1 ++ setup dst t2) (fun _ => True)
       (fun s s' => (s'.regs.getXReg t1).toBitVec = src.val s ∧
         (s'.regs.getXReg t2).toBitVec = dst.val s ∧ memory s' = memory s ∧
         ({ xregs := [t1, t2] } : Clobbers).Agree s s') := by
@@ -1433,7 +1505,7 @@ theorem setup2_spec (src dst : Addr) (t1 t2 : XReg) (h1 : src.base ≠ .reg t1)
 theorem prepCopy_spec (src dst : Addr) (t1 t2 c : XReg) (j : Nat) (h1 : src.base ≠ .reg t1)
     (h2 : dst.base ≠ .reg t1) (h3 : dst.base ≠ .reg t2) (h12 : t1 ≠ t2) (hc1 : c ≠ t1)
     (hc2 : c ≠ t2) [l : WellFormedLayout (setup src t1 ++ setup dst t2 ++ movInto c j)] :
-    Kraken.FragmentSpec step1 (setup src t1 ++ setup dst t2 ++ movInto c j) (fun _ => True)
+    Kraken.FragmentSpec machine.step (setup src t1 ++ setup dst t2 ++ movInto c j) (fun _ => True)
       (fun s s' => (s'.regs.getXReg t1).toBitVec = src.val s ∧
         (s'.regs.getXReg t2).toBitVec = dst.val s ∧
         (s'.regs.getXReg c).toBitVec = BitVec.ofNat 64 j ∧ memory s' = memory s ∧
@@ -1447,6 +1519,8 @@ theorem prepCopy_spec (src dst : Addr) (t1 t2 c : XReg) (j : Nat) (h1 : src.base
   · rw [ag2.1 t1 (by simpa using Ne.symm hc1), ht1]
   · rw [ag2.1 t2 (by simpa using Ne.symm hc2), ht2]
 
+end
+
 theorem tail_not_pair {n : Nat} {sz : Size} {tl : List (Nat × Size)}
     (ht : Tiles 0 tl (n % sz.bytes)) (hs : sz.bytes ≤ 16) : ∀ m ∈ tl, m.2 ≠ .b16 := by
   intro m hm h
@@ -1454,6 +1528,10 @@ theorem tail_not_pair {n : Nat} {sz : Size} {tl : List (Nat × Size)}
   have := Nat.mod_lt n sz.bytes_pos
   rw [h, show Size.b16.bytes = 16 from rfl] at hb
   omega
+
+section
+
+variable [PACFunction]
 
 /-- **The loop copy**: the preparation, `n / w` iterations, then the tail's moves from the
 advanced pointers. -/
@@ -1465,7 +1543,7 @@ theorem loopCopy_spec (src dst : Addr) (sz : Size) (t1 t2 c d1 d2 : XReg) (lbl :
     (bs : List UInt8) (hbs : bs.length = n) (R : DataMem → Prop)
     [l : WellFormedLayout (setup src t1 ++ setup dst t2 ++ movInto c (n / sz.bytes) ++
       copyLoop sz t1 t2 c d1 d2 lbl ++ copyMoves ⟨.reg t1, 0⟩ ⟨.reg t2, 0⟩ d1 d2 tl)] :
-    Kraken.FragmentSpec step1 (setup src t1 ++ setup dst t2 ++ movInto c (n / sz.bytes) ++
+    Kraken.FragmentSpec machine.step (setup src t1 ++ setup dst t2 ++ movInto c (n / sz.bytes) ++
       copyLoop sz t1 t2 c d1 d2 lbl ++ copyMoves ⟨.reg t1, 0⟩ ⟨.reg t2, 0⟩ d1 d2 tl)
       (fun s => s.dmem =⋆ Eq (bs.At (src.val s)) ⋆ Owned n (dst.val s) ⋆ R)
       (fun s s' => (s'.dmem =⋆ Eq (bs.At (src.val s)) ⋆ Eq (bs.At (dst.val s)) ⋆ R) ∧
@@ -1565,12 +1643,18 @@ theorem loopCopy_spec (src dst : Addr) (sz : Size) (t1 t2 c d1 d2 : XReg) (lbl :
 /-- The operand an unrolled access goes through: `[t, #0]` when `a` was set up into `t`. -/
 def viaAddr (a : Addr) (t : XReg) (v : Bool) : Addr := if v then ⟨.reg t, 0⟩ else a
 
+end
+
 theorem via_eq (a : Addr) (ms : List (Nat × Size)) (t : XReg) :
     a.via ms t = viaAddr a t (!a.fitsAll ms) := by
   unfold Addr.via viaAddr; cases a.fitsAll ms <;> rfl
 
 /-- The scratch register of an optional setup. -/
 def optReg (v : Bool) (t : XReg) : List XReg := if v then [t] else []
+
+section
+
+variable [PACFunction]
 
 theorem closed_optSetup (v : Bool) (a : Addr) (t : XReg) :
     machine.Closed (if v then setup a t else []) := by
@@ -1581,7 +1665,7 @@ theorem closed_optSetup (v : Bool) (a : Addr) (t : XReg) :
 /-- **An optional setup**: afterwards `viaAddr a t v` addresses what `a` did. -/
 theorem optSetup_spec (a : Addr) (t : XReg) (v : Bool) (hb : v = true → a.base ≠ .reg t)
     [l : WellFormedLayout (if v then setup a t else [])] :
-    Kraken.FragmentSpec step1 (if v then setup a t else []) (fun _ => True)
+    Kraken.FragmentSpec machine.step (if v then setup a t else []) (fun _ => True)
       (fun s s' => (viaAddr a t v).val s' = a.val s ∧ memory s' = memory s ∧
         ({ xregs := optReg v t } : Clobbers).Agree s s') := by
   cases v
@@ -1593,12 +1677,18 @@ theorem optSetup_spec (a : Addr) (t : XReg) (v : Bool) (hb : v = true → a.base
     refine ⟨?_, hm, ag⟩
     simp [viaAddr, Addr.val, ht]
 
+end
+
 theorem viaAddr_spOk {a : Addr} {t : XReg} {v : Bool} {rs : List XReg} {s s' : MachineData}
     (h : v = false → a.SpOk s) (ag : ({ xregs := rs } : Clobbers).Agree s s') :
     (viaAddr a t v).SpOk s' := by
   cases v
   · exact spOk_agree ag rfl (h rfl)
   · intro h'; simp [viaAddr] at h'
+
+section
+
+variable [PACFunction]
 
 /-- `copyMoves_spec`, needing `sp` aligned only when a move runs (`ms ≠ []`). -/
 theorem copyMoves_spec' (src dst : Addr) (d1 d2 : XReg) (ds : List XReg)
@@ -1607,7 +1697,7 @@ theorem copyMoves_spec' (src dst : Addr) (d1 d2 : XReg) (ds : List XReg)
     (hne : ∀ m ∈ ms, m.2 = .b16 → d1 ≠ d2) (hds : ∀ m ∈ ms, ∀ r ∈ dataRegs m.2 d1 d2, r ∈ ds)
     (A B : BitVec 64) (cs : List UInt8) (hcs : cs.length = e - o) (F : DataMem → Prop)
     [l : WellFormedLayout (copyMoves src dst d1 d2 ms)] :
-    Kraken.FragmentSpec step1 (copyMoves src dst d1 d2 ms)
+    Kraken.FragmentSpec machine.step (copyMoves src dst d1 d2 ms)
       (fun s => src.val s = A ∧ dst.val s = B ∧ (ms ≠ [] → src.SpOk s) ∧
         (ms ≠ [] → dst.SpOk s) ∧
         (s.dmem =⋆ Eq (cs.At (A + .ofNat 64 o)) ⋆ Owned (e - o) (B + .ofNat 64 o) ⋆ F))
@@ -1635,7 +1725,7 @@ theorem copyMoves_spec' (src dst : Addr) (d1 d2 : XReg) (ds : List XReg)
 theorem setMoves_spec' (dst : Addr) (f : XRegOrXzr) (ms : List (Nat × Size)) (o e : Nat)
     (ht : Tiles o ms e) (he : e ≤ 2 ^ 64) (B : BitVec 64) (b : UInt8) (F : DataMem → Prop)
     [l : WellFormedLayout (setMoves dst f ms)] :
-    Kraken.FragmentSpec step1 (setMoves dst f ms)
+    Kraken.FragmentSpec machine.step (setMoves dst f ms)
       (fun s => dst.val s = B ∧ (ms ≠ [] → dst.SpOk s) ∧ (ms ≠ [] → rz s f = rep8 b) ∧
         (s.dmem =⋆ Owned (e - o) (B + .ofNat 64 o) ⋆ F))
       (fun s s' => (s'.dmem =⋆ Eq ((List.replicate (e - o) b).At (B + .ofNat 64 o)) ⋆ F) ∧
@@ -1664,7 +1754,7 @@ theorem unrolledCopy_spec (src dst : Addr) (t1 t2 d1 d2 : XReg) (sv dv : Bool)
     (bs : List UInt8) (hbs : bs.length = n) (R : DataMem → Prop)
     [l : WellFormedLayout ((if sv then setup src t1 else []) ++ (if dv then setup dst t2 else []) ++
       copyMoves (viaAddr src t1 sv) (viaAddr dst t2 dv) d1 d2 ms)] :
-    Kraken.FragmentSpec step1 ((if sv then setup src t1 else []) ++
+    Kraken.FragmentSpec machine.step ((if sv then setup src t1 else []) ++
       (if dv then setup dst t2 else []) ++ copyMoves (viaAddr src t1 sv) (viaAddr dst t2 dv) d1 d2 ms)
       (fun s => (ms ≠ [] → sv = false → src.SpOk s) ∧ (ms ≠ [] → dv = false → dst.SpOk s) ∧
         (s.dmem =⋆ Eq (bs.At (src.val s)) ⋆ Owned n (dst.val s) ⋆ R))
@@ -1750,7 +1840,13 @@ instance (f : Fill) (b : UInt8) (s : MachineData) : Decidable (f.Holds b s) := b
 /-- The scratch register the fill code writes. -/
 def fillRegs (f : Fill) (t : XReg) : List XReg := if f.needsData then [t] else []
 
+end
+
 theorem rep8_zero : rep8 0 = 0 := by decide
+
+section
+
+variable [PACFunction]
 
 theorem closed_fillCode (f : Fill) (t : XReg) : machine.Closed (fillCode f t) := by
   unfold fillCode
@@ -1765,12 +1861,12 @@ theorem closed_fillCode (f : Fill) (t : XReg) : machine.Closed (fillCode f t) :=
 /-- **The fill code**: it always runs, and when the fill pattern for `b` is available the stores'
 source `f.src t` holds `rep8 b` afterwards. -/
 theorem fillCode_spec (f : Fill) (t : XReg) (b : UInt8) [l : WellFormedLayout (fillCode f t)] :
-    Kraken.FragmentSpec step1 (fillCode f t) (fun _ => True)
+    Kraken.FragmentSpec machine.step (fillCode f t) (fun _ => True)
       (fun s s' => (f.Holds b s → rz s' (f.src t) = rep8 b) ∧ memory s' = memory s ∧
         ({ xregs := fillRegs f t } : Clobbers).Agree s s') := by
   have hnil : ∀ [l : WellFormedLayout ([] : Kraken.AArch64.Program)] (P : MachineData → Prop)
       (Q : MachineData → MachineData → Prop), (∀ s, P s → Q s s) →
-      Kraken.FragmentSpec step1 ([] : Kraken.AArch64.Program) P Q := fun P Q h =>
+      Kraken.FragmentSpec machine.step ([] : Kraken.AArch64.Program) P Q := fun P Q h =>
     FragmentSpec.weaken machine (FragmentSpec.nil machine _) (fun _ h => h)
       (fun s _ hs he => he ▸ h s hs)
   cases f with
@@ -1827,7 +1923,8 @@ theorem fillSetup_spec (dst : Addr) (f : Fill) (t ta : XReg) (dv : Bool) (b : UI
     (hb : ∀ r ∈ fillRegs f t ++ optReg dv ta, dst.base ≠ .reg r)
     (hf : ∀ r, f.src t = .reg r → r ∉ optReg dv ta)
     [l : WellFormedLayout (fillCode f t ++ (if dv then setup dst ta else []))] :
-    Kraken.FragmentSpec step1 (fillCode f t ++ (if dv then setup dst ta else [])) (fun _ => True)
+    Kraken.FragmentSpec machine.step (fillCode f t ++ (if dv then setup dst ta else []))
+      (fun _ => True)
       (fun s s' => (f.Holds b s → rz s' (f.src t) = rep8 b) ∧
         (viaAddr dst ta dv).val s' = dst.val s ∧ memory s' = memory s ∧
         ({ xregs := fillRegs f t ++ optReg dv ta } : Clobbers).Agree s s') := by
@@ -1848,7 +1945,7 @@ theorem unrolledSet_spec (dst : Addr) (f : Fill) (t ta : XReg) (dv : Bool)
     (hf : ∀ r, f.src t = .reg r → r ∉ optReg dv ta) (b : UInt8) (R : DataMem → Prop)
     [l : WellFormedLayout (fillCode f t ++ (if dv then setup dst ta else []) ++
       setMoves (viaAddr dst ta dv) (f.src t) ms)] :
-    Kraken.FragmentSpec step1 (fillCode f t ++ (if dv then setup dst ta else []) ++
+    Kraken.FragmentSpec machine.step (fillCode f t ++ (if dv then setup dst ta else []) ++
       setMoves (viaAddr dst ta dv) (f.src t) ms)
       (fun s => (ms ≠ [] → f.Holds b s) ∧ (ms ≠ [] → dv = false → dst.SpOk s) ∧
         (s.dmem =⋆ Owned n (dst.val s) ⋆ R))
@@ -1872,7 +1969,7 @@ theorem prepSet_spec (dst : Addr) (f : Fill) (t ta c : XReg) (j : Nat) (b : UInt
     (hb : ∀ r ∈ fillRegs f t ++ [ta, c], dst.base ≠ .reg r)
     (hf : ∀ r, f.src t = .reg r → r ≠ ta ∧ r ≠ c) (hc : c ≠ ta)
     [l : WellFormedLayout (fillCode f t ++ setup dst ta ++ movInto c j)] :
-    Kraken.FragmentSpec step1 (fillCode f t ++ setup dst ta ++ movInto c j) (f.Holds b)
+    Kraken.FragmentSpec machine.step (fillCode f t ++ setup dst ta ++ movInto c j) (f.Holds b)
       (fun s s' => rz s' (f.src t) = rep8 b ∧ (s'.regs.getXReg ta).toBitVec = dst.val s ∧
         (s'.regs.getXReg c).toBitVec = BitVec.ofNat 64 j ∧ memory s' = memory s ∧
         ({ xregs := fillRegs f t ++ [ta, c] } : Clobbers).Agree s s') := by
@@ -1900,7 +1997,7 @@ theorem loopSet_spec (dst : Addr) (f : Fill) (sz : Size) (t ta c : XReg) (lbl : 
     (b : UInt8) (R : DataMem → Prop)
     [l : WellFormedLayout (fillCode f t ++ setup dst ta ++ movInto c (n / sz.bytes) ++
       setLoop sz ta c (f.src t) lbl ++ setMoves ⟨.reg ta, 0⟩ (f.src t) tl)] :
-    Kraken.FragmentSpec step1 (fillCode f t ++ setup dst ta ++ movInto c (n / sz.bytes) ++
+    Kraken.FragmentSpec machine.step (fillCode f t ++ setup dst ta ++ movInto c (n / sz.bytes) ++
       setLoop sz ta c (f.src t) lbl ++ setMoves ⟨.reg ta, 0⟩ (f.src t) tl)
       (fun s => f.Holds b s ∧ (s.dmem =⋆ Owned n (dst.val s) ⋆ R))
       (fun s s' => (s'.dmem =⋆ Eq ((List.replicate n b).At (dst.val s)) ⋆ R) ∧
@@ -1977,6 +2074,8 @@ structure SetGhost where
   b : UInt8
   R : DataMem → Prop
 
+end
+
 namespace CopyArgs
 variable (a : CopyArgs)
 
@@ -2026,6 +2125,10 @@ theorem loopProg_eq : a.loopProg =
   rcases h : a.addrRegs with ⟨t1, t2⟩
   simp only [loopProg, h]
 
+section
+
+variable [PACFunction]
+
 theorem closed_prog : machine.Closed a.prog := by
   unfold prog
   split
@@ -2041,7 +2144,8 @@ theorem closed_prog : machine.Closed a.prog := by
 
 /-- **`Block.copy` meets its contract**, for every accepted request (`ok`) and every layout. -/
 theorem spec (h : a.ok = true) [l : WellFormedLayout a.prog] (g : CopyGhost) :
-    Kraken.FragmentSpec step1 a.prog (a.pre g) (fun s s' => a.post g s s' ∧ a.clobbers.Agree s s') := by
+    Kraken.FragmentSpec machine.step a.prog (a.pre g)
+      (fun s s' => a.post g s s' ∧ a.clobbers.Agree s s') := by
   obtain ⟨-, hn, hloop, hunr, -, -, hnd, hb⟩ := ok_spec h
   by_cases h0 : a.n = 0
   · refine FragmentSpec.of_eq machine (show a.prog = [] by simp [prog, h0]) ?_
@@ -2110,6 +2214,8 @@ theorem spec (h : a.ok = true) [l : WellFormedLayout a.prog] (g : CopyGhost) :
     rintro s s' - ⟨hm, ag⟩
     exact ⟨hm, by rw [clobbers, hus]; exact ag⟩
 
+end
+
 end CopyArgs
 
 namespace SetArgs
@@ -2142,6 +2248,10 @@ theorem unrolledProg_eq : a.unrolledProg =
       setMoves (viaAddr a.dst a.addrReg a.dstVia) (a.fill.src a.data) a.moveList := by
   simp only [unrolledProg, via_eq, dstVia, fillSrc]
 
+section
+
+variable [PACFunction]
+
 theorem closed_prog : machine.Closed a.prog := by
   unfold prog
   split
@@ -2153,6 +2263,8 @@ theorem closed_prog : machine.Closed a.prog := by
   · rw [unrolledProg_eq]
     exact Machine.closed_append (Machine.closed_append (closed_fillCode _ _)
       (closed_optSetup _ _ _)) (closed_setMoves ..)
+
+end
 
 /-- The fill's source register is none of the other scratch registers. -/
 theorem src_not_mem (h : a.ok = true) (rest : List XReg)
@@ -2176,9 +2288,14 @@ theorem src_not_mem (h : a.ok = true) (rest : List XReg)
         ↓reduceIte, List.cons_append, List.nil_append, List.nodup_cons] at hnd
       exact hnd.1 hm
 
+section
+
+variable [PACFunction]
+
 /-- **`Block.set` meets its contract**, for every accepted request (`ok`) and every layout. -/
 theorem spec (h : a.ok = true) [l : WellFormedLayout a.prog] (g : SetGhost) :
-    Kraken.FragmentSpec step1 a.prog (a.pre g) (fun s s' => a.post g s s' ∧ a.clobbers.Agree s s') := by
+    Kraken.FragmentSpec machine.step a.prog (a.pre g)
+      (fun s s' => a.post g s s' ∧ a.clobbers.Agree s s') := by
   obtain ⟨-, hn, hloop, hunr, -, hnd, hb, -⟩ := ok_spec h
   by_cases h0 : a.n = 0
   · refine FragmentSpec.of_eq machine (show a.prog = [] by simp [prog, h0]) ?_
@@ -2227,9 +2344,15 @@ theorem spec (h : a.ok = true) [l : WellFormedLayout a.prog] (g : SetGhost) :
     rintro s s' - ⟨hm, ag⟩
     exact ⟨hm, by rw [clobbers, hus]; exact ag⟩
 
+end
+
 end SetArgs
 
 /-! ## `Verified` fragments -/
+
+section
+
+variable [PACFunction]
 
 /-- `Block.copy` as a `Verified` fragment: `CopyArgs.spec` for an accepted request. -/
 def copyVerified (a : CopyArgs) (h : a.ok = true) : Verified CopyGhost where
@@ -2238,7 +2361,7 @@ def copyVerified (a : CopyArgs) (h : a.ok = true) : Verified CopyGhost where
   pre _ := a.pre
   post _ := a.post
   closed := a.closed_prog
-  spec l g := @CopyArgs.spec a h l g
+  spec l g := @CopyArgs.spec a _ h l g
 
 /-- `Block.set` as a `Verified` fragment: `SetArgs.spec` for an accepted request. -/
 def setVerified (a : SetArgs) (h : a.ok = true) : Verified SetGhost where
@@ -2247,7 +2370,7 @@ def setVerified (a : SetArgs) (h : a.ok = true) : Verified SetGhost where
   pre _ := a.pre
   post _ := a.post
   closed := a.closed_prog
-  spec l g := @SetArgs.spec a h l g
+  spec l g := @SetArgs.spec a _ h l g
 
 /-- What `Block.copy` returns is the verified fragment. -/
 theorem copy_eq_ok {a : CopyArgs} {f : Fragment} (h : copy a = .ok f) :
@@ -2268,5 +2391,7 @@ theorem set_eq_ok {a : SetArgs} {f : Fragment} (h : set a = .ok f) :
     cases h
     exact ⟨h', rfl⟩
   · cases h
+
+end
 
 end AArch64Asm.Block

@@ -818,13 +818,14 @@ target). `Machine.run_left`/`run_right` add the addresses of the induced layouts
   data blocks (`DataBlock M.A`), externs and landing pads, whose contract holds at every
   position `i` of every link unit `W` it is part of (`Sub`), linked against every symbol
   resolver that meets its requirement `req` (`LRuns M R W i`; `req` is `True` unless the
-  fragment says otherwise). `ResolverMachine M` gives the machine's resolvers
-  (`Resolver`, `resolver`, `withResolver`), a lookup interface (`Key`, on both instances Kraken's
+  fragment says otherwise). `ResolverMachine M` gives the machine's resolvers (`Resolver`;
+  `resolver`, the one an unlinked executable runs with; `stepWith R e`, the step of `e` linked
+  against `R`), a lookup interface (`Key`, on both instances Kraken's
   `(SymModifier, Label)`; `lookup`; and `refs`, the keys a directive refers to), the
   directives' semantics under one (`interp`), and
-  Kraken's lemmas as laws (`step_withResolver_resolver`, `step_at_withResolver`,
-  `mono_withResolver`, with `append_left_withResolver`/`append_right_withResolver` derived),
-  including the **resolver-independence law** `step_withResolver_of_free`: a program that is
+  Kraken's lemmas as laws (`stepWith_resolver`, `stepWith_at`, `stepWith_mono`, with
+  `stepWith_append_left`/`stepWith_append_right` derived), including the
+  **resolver-independence law** `stepWith_of_free`: a program that is
   `ResolverFree M` (every directive's `interp` is the same under every two resolvers) steps the
   same linked against every resolver. `Verified.toLinked` turns a closed, resolver-free
   `Verified` fragment into a linked one, with no requirement; `Linked.seqWith`/`seq` (which
@@ -846,9 +847,10 @@ target). `Machine.run_left`/`run_right` add the addresses of the induced layouts
   larger one, with `Sub.left`/`right`/`trans`/`middle`) are proved once for every machine.
   `Always I T post init` (every state of every run satisfies `I`, the last included) is there too.
 * **Raw runs and `Progressing` fragments** (`VerifiedAsm/Effect.lean`, `Budget.lean`,
-  `Progressing.lean`), over a machine with `[EffectMachine M]`: the step as `Effects.All` of an
-  effect tree `eff e st`, with four layout laws (L1 `eff_mono`, L2 `eff_inert`, L3
-  `eff_at_withResolver`, L4 `eff_withResolver_of_free`). The rest is generic:
+  `Progressing.lean`), over a machine with `[EffectMachine M]`: the linked step as
+  `Effects.All` of an effect tree `eff R e st`, with four layout laws (L1 `eff_mono`, L2
+  `eff_inert`, L3 `eff_at`, L4 `eff_of_free`). The rest is generic, and takes the resolver
+  next to the executable (`Reach M R e`, `Run M R e`, `Guarantee M R e`, `budget M R e`):
   - `ResolvesTo t ls o` is one resolution of a tree, with the store-exclusive labels `ls` it
     passes and rejections kept. `Reach` is a finite raw prefix cut at the first stop, `Run` an
     infinite one, and `Run.FinFail` says that it passes finitely many `false` labels.
@@ -883,16 +885,21 @@ segment bases), with `X86Asm.Verified G := VerifiedAsm.Verified machine G`; and
 which is not one of Kraken's `XReg`s, and NZCV, and `Agree` also keeps the pointer-authentication
 state and `TPIDR_EL0`), with `AArch64Asm.Verified G` likewise. Each machine has a `GuardedMachine` and a `ResolverMachine` instance:
 `X86Asm.guardedMachine` (calls are `call`) and `X86Asm.resolverMachine`
-(`X86Asm/Guarded.lean`, `X86Asm/Linked.lean`), and `AArch64Asm.guardedMachine` (calls are `BL`,
-`BLR` and `BLR_tlsdesc`) and `AArch64Asm.resolverMachine` (`AArch64Asm/Guarded.lean`,
-`AArch64Asm/Linked.lean`). Each proves its resolver-independence law
-(`step1_withResolver_of_free`, by induction over the sized directives a step runs, through
-Kraken's `withResolver` simp lemmas); AArch64 also has a decidable syntactic check,
-`resolverFreeB` (no relocation modifier in any operand), with `resolverFree_of_resolverFreeB`. Each machine also has an `EffectMachine` instance, `effectMachine` (`X86Asm/Effect.lean`,
-`AArch64Asm/Effect.lean`), with Kraken's `Executable.step e st .done` as its tree. AArch64's
-frame contracts are stated over a second machine, `AArch64Asm.alignedMachine`
-(`AArch64Asm/Frame/Spec.lean`): Kraken's step restricted to states with `sp` 16-byte aligned,
-with `AArch64Asm.machine`'s clobbers and its own lift laws and `GuardedMachine` instance
+(`X86Asm/Guarded.lean`, `X86Asm/Linked.lean`), and `AArch64Asm.guardedMachine` (calls are `BL`
+and `BLR`) and `AArch64Asm.resolverMachine` (`AArch64Asm/Guarded.lean`,
+`AArch64Asm/Linked.lean`). `AArch64Asm.machine` is parametric in the PAC algorithm (Kraken's
+`PACFunction` instance) and runs with the empty resolver; Kraken's AArch64 semantics take the
+resolver as an instance argument, so a run linked against `R` is `Eventually (@step1 _ R e)`.
+Each proves its resolver-independence law, by induction over the sized directives a step runs
+(x86-64's `step1_withResolver_of_free`, through Kraken's `withResolver` simp lemmas; AArch64's
+`step1_of_free`); AArch64 also has a decidable syntactic check, `resolverFreeB` (no relocation
+operator in any operand: Kraken's `Directive.usedSymbols` is empty), with
+`resolverFree_of_resolverFreeB`. Each machine also has an `EffectMachine` instance,
+`effectMachine` (`X86Asm/Effect.lean`, `AArch64Asm/Effect.lean`), with Kraken's
+`Executable.step e st .done` as its tree. AArch64's frame contracts are stated over a second
+machine, `AArch64Asm.alignedMachine R` (`AArch64Asm/Frame/Spec.lean`): Kraken's step, linked
+against `R`, restricted to states with `sp` 16-byte aligned, with `AArch64Asm.machine`'s
+clobbers and its own lift laws and `GuardedMachine` instance
 ([`ASM-aarch64.md`](ASM-aarch64.md), "The contracts").
 
 Two more pieces of vocabulary are each architecture's, with the same shape, for the
@@ -909,7 +916,7 @@ register-result and trapping blocks:
   `brk` (`AtBrk`), where Kraken's semantics has no next state. `Verified.seqTerminal` puts one
   after a `Verified` fragment, and `Terminal.run_in` runs one inside a larger program (the
   failing arm of a bounds check); AArch64's also says which `brk` of the fragment is reached,
-  and `Terminal.run_in_withResolver` runs it in a program linked against any resolver, under
+  and `Terminal.run_in_linked` runs it in a program linked against any resolver, under
   the premises in its statement, among them that the terminal fragment itself is
   resolver-free (`ResolverFree machine t.prog`): the rest of the program may hold
   resolver-dependent references, the terminal arm may not.
@@ -1239,8 +1246,10 @@ The top-level object is
 `format`, `version` and `target` are required; `files`, `symbols` and `sections` default to
 empty. The decoder checks `format` and then `version` before anything else, and refuses every
 version other than 1 (`unsupported format version 3: this decoder reads version 1 only`), so a
-file of another version is never half-read; the schema has `"version": {"const": 1}`. Any change
-that a version-1 decoder would misread gets a new version number. `target` must be `"x86_64"`
+file of another version is never half-read; the schema has `"version": {"const": 1}`. The format
+is unreleased: until its first release, version 1 is revised in place, with no compatibility
+path for earlier drafts. After the first release, a change that a decoder of the released
+version would misread gets a new version number. `target` must be `"x86_64"`
 (over another architecture, its codec's `Codec.target A`); the CLI also requires it to be its
 `--target=` (see "The CLI").
 
@@ -1282,6 +1291,7 @@ Each item is an object with exactly one field, naming its kind:
 | `{"cfi": {"op": "startproc" \| "endproc" \| "defCfa" \| "defCfaRegister" \| "defCfaOffset" \| "offset" \| "restore" \| "rememberState" \| "restoreState" \| "negateRaState" \| "adjustCfaOffset" \| "relOffset", "reg": n, "offset": i}}` | `cfi c` (with the fields the directive has; `adjustCfaOffset`'s `offset` is its `delta`) |
 | `{"comment": "text"}` | `comment t` (any string; the checker refuses one that is not a printable line) |
 | `{"comm": "l"}` | `comm l` (the checker refuses a name that is not a common symbol, and a second item for one) |
+| `{"tlsdesccall": "l"}` | `tlsdescCall l`, the `.tlsdesccall l` marker of a TLS descriptor call (AArch64 only: `Arch.hasTlsdescCall`; in a code section, where the architecture's code-model checker places it) |
 | `{"int": {"size": n, "value": v}}` | `Item.int n v` (`v` must fit; 1, 2, 4 or 8 bytes) |
 | `{"float32": bits}`, `{"float64": bits}` | `Item.float32Bits`, `Item.float64Bits` (the IEEE bit pattern as an unsigned integer) |
 | `{"string": "s"}`, `{"cstring": "s"}` | `Item.bytes` of the UTF-8 bytes, `Item.cstring` (with a NUL) |

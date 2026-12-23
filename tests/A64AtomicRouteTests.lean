@@ -188,6 +188,10 @@ def exchange16B := nb { lse := true } (.exchange16 .seqCst .X1 ⟨.X2, .X3⟩ �
 def cas16B := nb {} (.compareExchange16 true .seqCst .acquire .X0 .X1 ⟨.X2, .X3⟩ ⟨.X4, .X5⟩
   ⟨.X6, .X7⟩ ⟨.X8, .X9⟩ .X10 .X11 ".Lr" ".Ld") (by decide +kernel)
 
+section
+
+variable [PACFunction]
+
 -- The proof kinds.
 example : casWeakB.contract.isProgressing = false := rfl
 example : casStrongB.contract.isProgressing = true := rfl
@@ -237,5 +241,7 @@ theorem cas16_pre :
     | .progressing P .. =>
       ∀ l, P.pre l ⟨0, 0, Std.ExtHashMap.emp⟩ (casState .W128 .X0 .X1 0 0) :=
   fun _ => casHolds_sat .W128 (by decide) 0 0
+
+end
 
 end A64AtomicRouteTests

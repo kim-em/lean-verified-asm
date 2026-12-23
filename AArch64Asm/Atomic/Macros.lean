@@ -284,7 +284,7 @@ end Ctx
 
 section CasHead
 
-variable {X : Ctx} {L : Kraken.Labels} {R : SymbolResolver} {L' : Mapping.Labels}
+variable [PACFunction] {X : Ctx} {L : Kraken.Labels} {R : SymbolResolver} {L' : Mapping.Labels}
   {addr : Nat → Int64} {q : Std.Rco Int64} {a : AState} {log : List Span} {d : MachineData}
   {ns : List Node} {o : Outcome MachineData} {w : Width}
 
@@ -453,6 +453,8 @@ theorem render_cmpLo {ρ : RoleRegs} {L' : Labels} {x y : Role} :
 
 theorem render_ccmp {ρ : RoleRegs} {L' : Labels} {x y : Role} :
     renderLine ρ L' (.ccmp (.hi x) (.hi y)) = Interp.ccmpHi (ρ.pair x) (ρ.pair y) := rfl
+
+variable [PACFunction]
 
 theorem caspHead_ldp (H : X.Hyp) (hγ : X.Gamma addr a log ⟨d, addr a.pc⟩)
     (hz : X.cfg.sz = .wide) (hsl : X.cfg.slot = true)
@@ -670,6 +672,8 @@ theorem loop_clob {l : Line} (h : updLine l = true ∨ l.writes = [.lo .Cpy] ∨
     · exact .inr (.inr h)
   simp only [AState.clob, Nat.add_assoc]
   rcases hw with h | h | h | h | h | h <;> simp [h]
+
+variable [PACFunction]
 
 theorem loop_ldp (H : X.Hyp) (hγ : X.Gamma addr a log ⟨d, addr a.pc⟩)
     (hz : X.cfg.sz = .wide) (hobj : X.cfg.obj = true) (hPP : (X.ρ.pair P).lo ≠ (X.ρ.pair P).hi)
@@ -976,6 +980,8 @@ theorem InMacro.line (hm : macroAt X.cfg X.sh a.pc = some m) (h : X.InMacro addr
       exact ⟨_, by rw [show a.pc + (4 + u + 2) = a.pc + 4 + u + 2 by omega]; exact h6, rfl⟩
     · subst h'
       exact ⟨_, by rw [show a.pc + (4 + u + 3) = a.pc + 4 + u + 3 by omega]; exact h7, rfl⟩
+
+variable [PACFunction]
 
 /-- **A macro's first step.** -/
 theorem macro_enter {l : Line} (H : X.Hyp)

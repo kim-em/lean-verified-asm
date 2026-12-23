@@ -10,17 +10,18 @@ public import VerifiedAsm.Effect
 /-!
 # The x86-64 effect machine
 
-`VerifiedAsm.EffectMachine` for `X86Asm.machine`: a step's effect tree is Kraken's
-`Executable.step e st .done`, so `step1 e st P` is its `All P` by definition. The laws are the
+`VerifiedAsm.EffectMachine` for `X86Asm.machine`: the effect tree of a step linked against `R`
+is Kraken's `Executable.step (e.withResolver R) st .done`, so the linked step
+`step1 (e.withResolver R) st P` is its `All P` by definition. The laws are the
 effect-level forms of the resolver machine's:
 
 * **L1** (`eff_mono`): Kraken's `Directives.interp_directivesAtAddress_of_zeroSizePrefix` and
   `Directives.interp_mono`, as in `Eventually.mono_of_zeroSizePrefix`;
 * **L2** (`eff_inert`): the same zero-size-prefix lemma, down to `[]`, whose interpretation is
   `.done`;
-* **L3** (`eff_at_withResolver`): `Program.directivesAtAddress_addrOf` and `addrOf_succ`, as in
+* **L3** (`eff_at`): `Program.directivesAtAddress_addrOf` and `addrOf_succ`, as in
   `eventually_of_interp`;
-* **L4** (`eff_withResolver_of_free`): `Directives.interp_resolver`, as in
+* **L4** (`eff_of_free`): `Directives.interp_resolver`, as in
   `step1_withResolver_of_free`.
 -/
 
@@ -94,11 +95,12 @@ theorem effOf_withResolver_of_free (R : SymbolResolver) (p : _root_.Program) [La
 
 /-- The x86-64 effect machine: Kraken's `Executable.step` with `.done` as the continuation. -/
 instance effectMachine : EffectMachine machine where
-  eff := effOf
-  step_eq _ _ _ := Iff.rfl
+  eff R e := effOf (e.withResolver R)
+  step_eq _ _ _ _ := Iff.rfl
   eff_mono R _ _ _ _ hl hc st hd := effOf_mono R hl hc st hd
   eff_inert R _ _ st h := effOf_inert R st h
-  eff_at_withResolver R _ _ _ _ hd hpos s := effOf_at_withResolver R hd hpos s
-  eff_withResolver_of_free R p _ h := effOf_withResolver_of_free R p h
+  eff_at R _ _ _ _ hd hpos s := effOf_at_withResolver R hd hpos s
+  eff_of_free R p _ h :=
+    (effOf_withResolver_of_free R p h).trans (effOf_withResolver_of_free _ p h).symm
 
 end X86Asm

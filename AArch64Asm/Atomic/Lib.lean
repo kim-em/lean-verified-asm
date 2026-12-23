@@ -169,12 +169,16 @@ theorem resolverFreeB_ins (r : XReg) (x : Arg) : resolverFreeB (x.ins r) = true 
     simp only [resolverFreeB, List.all_append, Bool.and_eq_true]
     exact ⟨resolverFreeB_movInto r _, rfl⟩
 
+section
+
+variable [PACFunction]
+
 /-- **`t := base + disp`** (`Block.setup`) when the base may be `t` itself: then the
 displacement is within 12 bits, and the single `add` or `sub` reads the base before it writes
 `t`. Otherwise `Block.setup_spec`. -/
 theorem setup_spec_self (a : Addr) (t : XReg)
     (hb : a.base = .reg t → -4096 < a.disp ∧ a.disp < 4096) [l : WellFormedLayout (Block.setup a t)] :
-    Kraken.FragmentSpec step1 (Block.setup a t) (fun _ => True)
+    Kraken.FragmentSpec machine.step (Block.setup a t) (fun _ => True)
       (fun s s' => (s'.regs.getXReg t).toBitVec = a.val s ∧ memory s' = memory s ∧
         ({ xregs := [t] } : Clobbers).Agree s s') := by
   by_cases hbt : a.base = .reg t
@@ -225,12 +229,14 @@ theorem setup_spec_self (a : Addr) (t : XReg)
 the base of an address only for a short argument (`short`: one `add` or `sub`). -/
 theorem ins_spec (r : XReg) (x : Arg) (hx : r ∈ x.reads → x.short = true)
     [l : WellFormedLayout (x.ins r)] :
-    Kraken.FragmentSpec step1 (x.ins r) (fun _ => True)
+    Kraken.FragmentSpec machine.step (x.ins r) (fun _ => True)
       (fun s s' => (s'.regs.getXReg r).toBitVec = x.val s ∧ memory s' = memory s ∧
         ({ xregs := [r] } : Clobbers).Agree s s') := by
   cases x with
-  | imm v => exact @Block.movInto_spec r v l
-  | addr a => exact @setup_spec_self a r (base_short hx) l
+  | imm v => exact @Block.movInto_spec _ r v l
+  | addr a => exact @setup_spec_self _ a r (base_short hx) l
+
+end
 
 end Arg
 
@@ -293,8 +299,14 @@ theorem usedLabels_setupProg (args : List (XReg × Arg)) :
     obtain ⟨r, x⟩ := p
     rw [setupProg_cons, List.flatMap_append, Arg.usedLabels_ins, ih]; rfl
 
+section
+
+variable [PACFunction]
+
 theorem closed_setupProg (args : List (XReg × Arg)) : machine.Closed (setupProg args) :=
   Block.usedLabels_nil (usedLabels_setupProg args)
+
+end
 
 /-- The setup reads no relocation (`resolverFreeB`), so it runs alike under every resolver
 (`resolverFree_of_resolverFreeB`). -/
@@ -308,13 +320,17 @@ theorem resolverFreeB_setupProg (args : List (XReg × Arg)) :
     simp only [resolverFreeB, List.all_append, Bool.and_eq_true] at ih ⊢
     exact ⟨Arg.resolverFreeB_ins r x, ih⟩
 
+section
+
+variable [PACFunction]
+
 /-- **The argument setup**: afterwards every destination register holds its argument's value
 (in the initial state), memory is unchanged (`memory`: the known and the UNKNOWN bytes), and
 only the destination registers changed (so `sp`, NZCV, the exclusive monitor, the
 pointer-authentication state and `TPIDR_EL0` are as they were). -/
 theorem setup_spec : ∀ (args : List (XReg × Arg)) (_ : SetupOk args)
     [WellFormedLayout (setupProg args)],
-    Kraken.FragmentSpec step1 (setupProg args) (fun _ => True)
+    Kraken.FragmentSpec machine.step (setupProg args) (fun _ => True)
       (fun s s' => (∀ p ∈ args, (s'.regs.getXReg p.1).toBitVec = p.2.val s) ∧
         memory s' = memory s ∧ ({ xregs := args.map Prod.fst } : Clobbers).Agree s s') := by
   intro args
@@ -337,7 +353,7 @@ theorem setup_spec : ∀ (args : List (XReg × Arg)) (_ : SetupOk args)
     refine FragmentSpec.of_eq machine (setupProg_cons r x rest) ?_
     intro l
     refine Block.seq' (l := l) (Block.usedLabels_nil (Arg.usedLabels_ins r x))
-      (closed_setupProg rest) (@Arg.ins_spec r x hx (layoutLeft l)) (fun _ _ => trivial) ?_
+      (closed_setupProg rest) (@Arg.ins_spec _ r x hx (layoutLeft l)) (fun _ _ => trivial) ?_
     intro s _
     refine FragmentSpec.weaken machine (@ih hok (layoutRight l)) (fun _ _ => trivial) ?_
     intro s₁ s₃ ⟨h₁, hm₁, ha₁⟩ ⟨h₃, hm₃, ha₃⟩
@@ -364,6 +380,8 @@ def setupV (args : List (XReg × Arg)) (h : SetupOk args) : Verified Unit where
       ((∀ p ∈ args, (s'.regs.getXReg p.1).toBitVec = p.2.val s) ∧ memory s' = memory s) ∧
         ({ xregs := args.map Prod.fst } : Clobbers).Agree s s')
     (setup_spec args h) (fun _ h => h) (fun _ _ _ ⟨h₁, h₂, h₃⟩ => ⟨⟨h₁, h₂⟩, h₃⟩) s hs
+
+end
 
 /-! ## The calls -/
 
@@ -620,8 +638,14 @@ abbrev op : LibOp := c.spec.op
 
 abbrev args : List (XReg × Arg) := c.spec.args
 
+section
+
+variable [PACFunction]
+
 /-- The argument setup, as a `Verified` fragment. -/
 def setup : Verified Unit := setupV c.args c.ok
+
+end
 
 /-- The call: `bl sym` (`Emit.callSeq` of a name that is not nullable). -/
 def call : Code := Emit.callSeq .branch c.op.symbol c.op.symbol
@@ -635,7 +659,13 @@ theorem call_eq (cm : CodeModel) (skip : Kraken.Label) :
 /-- The whole call's code. -/
 def prog : Code := setupProg c.args ++ c.call
 
+section
+
+variable [PACFunction]
+
 theorem prog_eq : c.prog = c.setup.prog ++ c.call := rfl
+
+end
 
 /-- The symbol to declare: an undefined global function. -/
 def symbol : Symbol := { name := c.op.symbol, binding := .global, type := .function }

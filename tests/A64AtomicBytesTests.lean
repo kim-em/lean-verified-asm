@@ -122,6 +122,10 @@ example : letI := wf4; pcOf U 1 = 4 ∧ pcOf U 4 = 12 := by
 /-- `dmb ish`. -/
 def fence : InlineBlock := ⟨.baseline, .fence .seqCst, by decide⟩
 
+section
+
+variable [PACFunction]
+
 /-- A contract for the fence: it changes nothing. -/
 def fenceV : Verified Unit where
   toFragment := fence.toFragment
@@ -131,15 +135,16 @@ def fenceV : Verified Unit where
   spec := by
     intro l g s _hs
     letI : WellFormedLayout fence.prog := l
-    have h := Step.dmb (R := Executable.resolver fence.prog.toExecutable) (s := s) (k := 0)
+    have h := Step.dmb (R := SymbolResolver.empty) (s := s) (k := 0)
       (p := fence.prog)
       (post := fun st => st.pc = fence.prog.toExecutable.addrOf fence.prog.length ∧
         st.data = s ∧ fence.clobbers.Agree s st.data)
       rfl (.done _ ⟨rfl, rfl, Clobbers.Agree.refl _ _⟩)
     rw [Kraken.Executable.addrOf_zero] at h
     unfold Step.Run at h
-    rw [step1_withResolver_resolver] at h
     exact h
+
+end
 
 abbrev empty : Kraken.AArch64.Program := []
 abbrev F : Kraken.AArch64.Program := empty ++ (fence.prog ++ empty)
@@ -159,7 +164,7 @@ def noSyms : Decode.SymMap := fun _ _ => none
 def dmbImg : Int → UInt8 := fun k => ([0xbf, 0x3b, 0x03, 0xd5] : List UInt8)[k.toNat]!
 
 theorem fenceImage (sz : Nat) (hsz : 0 < sz) (hno : sz < 2 ^ 64) :
-    @ImageMatchL noSyms dmbImg F (wfF sz hsz hno).toLayout empty.length fenceV.prog := by
+    @ImageMatchL noSyms dmbImg F (wfF sz hsz hno).toLayout empty.length fence.prog := by
   intro j hj
   have : j = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hj)
   subst j
@@ -168,13 +173,13 @@ theorem fenceImage (sz : Nat) (hsz : 0 < sz) (hno : sz < 2 ^ 64) :
     (i := ⟨.W64, .DMB .ISH⟩) rfl rfl
 
 theorem fenceLabels (sz : Nat) (hsz : 0 < sz) (hno : sz < 2 ^ 64) :
-    @LabelsAt noSyms F (wfF sz hsz hno).toLayout empty.length fenceV.prog := by
+    @LabelsAt noSyms F (wfF sz hsz hno).toLayout empty.length fence.prog := by
   intro j l hj
   rcases j with _ | j <;> cases hj
 
 /-- **The contract runs on the bytes** at the 4-byte layout: from PC 0 to PC 4, with nothing
 changed. -/
-theorem fence_runs (R : SymbolResolver) :
+theorem fence_runs [PACFunction] (R : SymbolResolver) :
     letI := wfF 4 (by decide) (by decide)
     Link.RunsAt R empty fence.prog empty (fun _ => True)
       (fun s s' => s' = s ∧ Clobbers.Agree fence.clobbers s s') := by
@@ -213,7 +218,7 @@ def wfF2 : WellFormedLayout F where
 /-- `dmb ish`'s bytes from PC 2. -/
 def dmbImg2 : Int → UInt8 := fun k => ([0xbf, 0x3b, 0x03, 0xd5] : List UInt8)[(k - 2).toNat]!
 
-theorem fenceImage2 : @ImageMatchL noSyms dmbImg2 F wfF2.toLayout empty.length fenceV.prog := by
+theorem fenceImage2 : @ImageMatchL noSyms dmbImg2 F wfF2.toLayout empty.length fence.prog := by
   intro j hj
   have : j = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hj)
   subst j
@@ -221,7 +226,7 @@ theorem fenceImage2 : @ImageMatchL noSyms dmbImg2 F wfF2.toLayout empty.length f
   exact Decode.Inverse.encode_resolveWith_decode (S := noSyms) (pc := 2)
     (i := ⟨.W64, .DMB .ISH⟩) rfl rfl
 
-theorem fenceLabels2 : @LabelsAt noSyms F wfF2.toLayout empty.length fenceV.prog := by
+theorem fenceLabels2 : @LabelsAt noSyms F wfF2.toLayout empty.length fence.prog := by
   intro j l hj
   rcases j with _ | j <;> cases hj
 

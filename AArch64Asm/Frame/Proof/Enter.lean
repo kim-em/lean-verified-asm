@@ -105,7 +105,7 @@ theorem Moved.aligned {s s' : MachineData} {sp' : BitVec 64} (h : Moved s sp' s'
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
   {post : MachineState → Prop}
 
 /-- **`Step.down`s** (each `allocProg d`, a multiple of 16): `sp` down by their sum, `x16`
@@ -387,7 +387,7 @@ theorem gpArea_cells (cfg : FrameConfig) (t : MachineData) :
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
   {post : MachineState → Prop}
 
 /-- **The saves** (`saveProg`, then `gpSaveProg`) from `sp = E − storeDepth`, with the saved
@@ -442,7 +442,7 @@ end
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
   {post : MachineState → Prop}
 
 /-- **The prologue after its first step** (the record's push, or `sub sp, sp, #P`), from
@@ -1280,11 +1280,6 @@ theorem Geometry.leaveProg_noSave (g : Geometry) (h : g.reloadProg.prog = []) :
 theorem below_add_self (E : BitVec 64) (n : Nat) : below E n + .ofNat 64 n = E :=
   BitVec.sub_add_cancel _ _
 
-section
-
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
-  {post : MachineState → Prop}
-
 /-- Without realignment, `add sp`s by `d` from the body's `B = E − N` reach `E − D`, for
 `D + d = N`. -/
 theorem bodySp_add {cfg : FrameConfig} (hre : cfg.realign = false) {E : BitVec 64}
@@ -1297,6 +1292,11 @@ theorem FrameConfig.storeDepth_le_N (cfg : FrameConfig) : cfg.storeDepth ≤ cfg
   unfold FrameConfig.storeDepth
   have : cfg.N = cfg.P + cfg.A_b := rfl
   split <;> omega
+
+section
+
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {post : MachineState → Prop}
 
 /-- **The reloads** from a state `s₁` the body's state `s` reaches by moving `sp` to
 `E − storeDepth` (the `add sp`s, or `add sp, x29, #0` in `realigned`): the saved registers get
@@ -1460,7 +1460,7 @@ end
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
   {post : MachineState → Prop}
 
 /-- **An epilogue that pops the record** (`onePush`, `twoStep`): `add sp`s by `L`, the reloads at
@@ -1692,6 +1692,10 @@ theorem leave_run {c : CheckedFrameConfig} {e : Nat}
 
 end
 
+section
+
+variable [PACFunction]
+
 /-! ## `LeaveContract` -/
 
 /-- **The epilogue meets its contract** for every configuration. -/
@@ -1735,7 +1739,7 @@ def enterVerified (c : CheckedFrameConfig) (lbl : Kraken.Label := defaultProbeLa
 /-- `Frame.leave` (without the `ret`) with its contract (`leave_correct`), over the aligned
 machine: from the frame invariant to `AfterLeave`, `sp` aligned and memory unchanged. -/
 def leaveVerified (c : CheckedFrameConfig) :
-    VerifiedAsm.Verified alignedMachine FrameGhost where
+    VerifiedAsm.Verified (alignedMachine SymbolResolver.empty) FrameGhost where
   toFragment := leave c
   pre _ g s := FrameInv c.cfg g.e g.R g.ra g.entry s
   post _ g s s' := AfterLeave c.cfg g.e g.R g.ra g.entry s' ∧ SpAligned s' ∧ memory s' = memory s
@@ -1744,5 +1748,7 @@ def leaveVerified (c : CheckedFrameConfig) :
     letI := l
     exact eventually_weaken _ _ _ _ (fun _ ⟨hpc, ha, hsp, hag, hm⟩ => ⟨hpc, ⟨ha, hsp, hm⟩, hag⟩)
       (leave_correct c g.e g.R g.ra g.entry s hs)
+
+end
 
 end AArch64Asm.Frame
