@@ -113,7 +113,7 @@ floating-point builtins and the constant pool; and the direct object writer and 
 | `AArch64Asm.Frame.Trace`, `Frame.States` | the frame contracts over raw runs, and the frame code's states (see "Trace-level frame contracts") |
 | `AArch64Asm.Frame.Proof.*` (the frame, call and state proofs: `Step`, `Mem`, `Enter`, `Varargs`, `Call`, `Function`, `CallExample`, `Falls`, `CallP`, `FunctionP`, `Progressing`, `StateSteps`, `States`, `EnterStates`, `LeaveStates`, `FnStates`), `AArch64Asm.Link.Aligned` | the proofs of the frame, call and `va_start` contracts, total and over raw runs (see "Frame and call proofs" and "Trace-level frame contracts") |
 | `AArch64Asm.Frame.Dynamic`, `Frame.DynSpec`, `Frame.DynFunction`; `Frame.Proof.Dynamic`, `Proof.DynFrame`, `Proof.DynCall`, `Proof.DynFunction`, `Proof.DynExample`, `Proof.DynStates`, `Proof.DynSteps`, `Proof.DynBody`, `Proof.DynBodyCall`, `Proof.DynScopeExample` | the dynamic area's blocks, a dynamic frame's body invariant and call rules, the function's contracts of a dynamic frame, and their proofs (see "Dynamic frames") |
-| `AArch64Asm.Frame.Proof.Touch`, `Proof.DynTouches`, `Proof.Spacing`, `Proof.EnterTouches`, `Proof.GuardStep`, `Proof.GuardCode`, `Proof.DynGuard` | probe coverage: the prologue's and a dynamic allocation's touches, and the caller's guard at every call (see "Probe coverage" under "The description and the geometry") |
+| `AArch64Asm.Frame.Proof.Touch`, `Proof.DynTouches`, `Proof.Spacing`, `Proof.EnterTouches`, `Proof.GuardStep`, `Proof.GuardCode`, `Proof.DynGuard` | probe coverage: the prologue's and a dynamic allocation's touches, the caller's guard at the activation's own call states under the unprotected body contracts (`fn_callerGuard`, `fn_callerGuard_static`), and at a protected static function's failure call (`fnSP_failGuard`); not at a protected body's own calls or a protected dynamic frame's failure call (see "Probe coverage" under "The description and the geometry", and "What is not there yet") |
 | `AArch64Asm.Frame.Proof.Protector`, `Proof.ProtectorDyn`; `AArch64Asm.Program.Protector`, `Frame.Proof.ProtectorCheck` | the stack protector's contracts, static and dynamic; the stack-protector check and the theorem that generated protected functions pass it (see "The stack protector" and "The stack-protector check" under "The frame code and the CFI") |
 | `AArch64Asm.Frame.Pac`; `Frame.Proof.Pac`, `Proof.PacIntegrity`, `Proof.Boundary`, `Proof.BoundaryBti` | return-address signing: its values and premises, the authentication lemmas, the integrity of a tampered return address, and the signed entry boundary (see "Return-address signing") |
 | `AArch64Asm.Program.Pac`, `Program.PacFix`; `Frame.Proof.PacSection`, `Proof.PacGen`, `Proof.PacFn`, `Proof.PacBody`, `Proof.PacReach`, `Proof.PacSeg`, `Proof.PacChain`, `Proof.PacFrame`, `Proof.PacParts`, `Proof.PacDyn`, `Proof.PacForms`, `Proof.PacSteps` | the PAC check (`pacIssues`, `PacSpec`, `pacIssues_sound`), its fixpoint's convergence, coverage and typings, and the theorem that generated code passes it (`Pac.Gen.pacIssues_functionWith`) (see "The PAC check") |
@@ -231,12 +231,14 @@ writes `AArch64Asm.print`'s source, with each symbol's declarations at its first
   reason(s):`) and then one per issue, with its position and reason (`note:
   sections[0].items[0]: the escaping code label main does not land on bti c, …`). The options
   add no pad and no signing to the code given.
-  **`--pac-ret` assumes PSTATE.PACM is clear** at function entry and after every external call
-  returns (platform assumption A8, "Model assumption: PSTATE.PACM is clear (A8)" under
-  "Features"). That is part of the target environment, not something the PAC check
-  establishes: the PAC bit says nothing about FEAT_PAuth_LR's second modifier, and an external
-  callee, or an exception return the platform permits, could leave PACM set. The library never
-  sets it.
+  **`--pac-ret` assumes PSTATE.PACM is clear** at every signing and authentication (platform
+  assumption A8, "Model assumption: PSTATE.PACM is clear (A8)" under "Features"). In the
+  instruction stream only the `PACM` hint sets it, for the next instruction, and every branch,
+  call and return clears it; the library never emits the hint, and the PAC check refuses its
+  encoding in code. What remains is the execution regime's: an exception return the platform
+  permits can set PACM from SPSR bit 35. That is part of the target environment, not something
+  the PAC check establishes, and the PAC bit says nothing about FEAT_PAuth_LR's second
+  modifier.
 * **Not yet supported** (exit 2, `not yet supported: OPTION for --target=aarch64`): `--emit=obj`
   (the direct object writer, milestone 22) and `--peephole` (22).
   Every one given is reported,
@@ -3877,9 +3879,11 @@ claims, each with the trust boundary it checks:
 5. **stack smashing** (glibc's guard and handler): an overflowing copy reaches glibc's
    `__stack_chk_fail` (SIGABRT) and a replacement that exits 42, in static frames with and
    without a frame pointer and in a dynamic frame with a block live (the canary at exactly
-   `x29 − 8`). The controls are that dynamic function without its failure call, with its canary
-   moved to `x29 − 16`, and with its block freed before the copy, each failing exactly its own
-   checks;
+   `x29 − 8`), each byte of its copy checked to run with `sp` at the block. The controls are
+   that dynamic function without its failure call, with its canary moved to `x29 − 16`, with its
+   block freed before the copy, and with `sp` moved for the copy's first byte only (`earlysp-d`:
+   exactly its copies of one byte or more fail, by the per-byte `sp` check alone), each failing
+   exactly its own checks;
 6. **unwinding through signed frames** (libgcc, `as`'s CFI): the dynamic-stack harness's
    functions, signed with either return form, unwind in all 10 of its cases; on a PAuth CPU the
    control without `.cfi_negate_ra_state` fails all 10 at the unwinding probe, in one of up to
@@ -5459,7 +5463,8 @@ at each trap, at the helper's entry and at the early epilogue's entry, and every
 `x29`; a block of at least a page has its first probe observed (its page made inaccessible, the
 probe must fault once). A protected case also runs with its canary smashed by the trap handler
 (in a dynamic frame with the block live), and the exercised epilogue must call
-`__stack_chk_fail`, which the driver defines. `check_cfi.py` checks the RA state (DWARF column
+`__stack_chk_fail`, which the driver defines; in a dynamic frame the driver also checks that `sp`
+at that call is the live block's. `check_cfi.py` checks the RA state (DWARF column
 34) in every row and, with `--forms`, each function's forms against what it was asked for: the
 pads, the signing, the protector's checks, the canary at `x29 − 8`, the allocations, the helper
 call's form and the number of returns. The controls (`tests/aarch64/frames/controls.py`, on the
@@ -5473,6 +5478,9 @@ diagnostic, and in no other:
 * without the failure calls, exactly the protected cases' smash runs fail;
 * with the protected dynamic frames' canary moved to `x29 − 16`, every run of those cases fails
   at the protector trap, and `--forms` reports the slot at every return;
+* with the protected dynamic frames' block released before each failure call (`relfail`: `sub
+  sp, x29, #A_b` after the check's load), exactly the smash runs whose path has the block live at
+  the failure call fail, by the handler's `sp` check alone, and `check_cfi.py` reports nothing;
 * without the `bti c` pads, or without the adjacent signing pairs, `--forms` reports each such
   function. These are not run: the frames harness does not enforce BTI, which is the hardening
   harness's claim 3 ("Testing on AArch64").

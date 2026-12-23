@@ -42,9 +42,11 @@ the CLI"):
   stderr (`CheckedProgram.markNotes`). The code is the input's: the options add no pad and no
   signing to it. `--pac-ret` gives the target the `autiasp; ret` form (`Target.pacRet`), which
   only `Target.frame` reads; the check accepts either form. `--pac-ret` assumes PSTATE.PACM is
-  clear at function entry and after every external call returns (platform assumption A8,
-  `docs/ASM-aarch64.md`, "Model assumption: PSTATE.PACM is clear (A8)"), which the check does
-  not establish.
+  clear at every signing and authentication (platform assumption A8, `docs/ASM-aarch64.md`,
+  "Model assumption: PSTATE.PACM is clear (A8)"): only the `PACM` hint sets it in the
+  instruction stream, for the next instruction, and the check refuses the hint in code, but an
+  exception return the platform permits can set it from SPSR bit 35, which the check does not
+  rule out.
 
 Not yet supported, each refused with exit code 2 and the message
 `not yet supported: OPTION for --target=aarch64` (every one given is reported, `--emit=obj`

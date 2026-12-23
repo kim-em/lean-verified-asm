@@ -383,8 +383,10 @@ closed it there ([`ASM-aarch64.md`](ASM-aarch64.md), "Composing calls into
 ## Kraken gaps met by milestone 21
 
 Milestone 21 (the dynamic stack, stack probes, BTI, PAC return signing and the stack protector)
-needed no fork change: the pin is unchanged, and every instruction the frame code, the
-dynamic-area blocks and the protector emit (`paciasp`, `autiasp`, `retaa`, `bti c`/`j`/`jc`,
+needed no new Kraken semantics. The pin moved once during the milestone, after step 21.1
+(`5bca8ea7`, from `385120a3e` to `5e3ca8735`, the reviewed AArch64 API, above), and that move
+added nothing the hardening uses: every instruction the frame code, the dynamic-area blocks and
+the protector emit (`paciasp`, `autiasp`, `retaa`, `bti c`/`j`/`jc`,
 `brk`, `ldr xzr, [sp]`, `subs`/`b.lo`, `stur`/`ldur`, `cbnz`) is in Kraken's AArch64 model. What
 the model leaves out is met in this repository, as follows.
 
@@ -394,13 +396,18 @@ the model leaves out is met in this repository, as follows.
   branches) and the landing rule `Bti.compat` (`bti c` and `paciasp` for `01`/`10`, `bti j` for
   `01`/`11`, `bti jc` for all three; `paciasp` with Linux's `SCTLR_EL1.BT0 = 1`). The whole-object
   check `Bti.btiIssues`, behind the property note's BTI bit, is proved sound against its
-  declarative specification `Bti.BtiSpec` (`btiIssues_sound`) and to pass for generated programs
-  (`Frame.btiIssues_functionWith`); every padded function starts with a compatible pad
+  declarative specification `Bti.BtiSpec` (`btiIssues_sound`), and to pass for programs whose
+  code sections are BTI-padded `Frame.functionWith` functions with `PartsOk` bodies, whose
+  escaping labels are those functions' entries with addend 0, and whose declared cases are
+  defined in code with no reserved prefix (`Frame.btiIssues_functionWith`; `check` gives the
+  last two, `btiIssues_checked`); every padded function starts with a compatible pad
   (`Frame.functionWith_entry_compat`), and a bounds-checked dispatch lands on its `bti j`
   (`Jump.dispatch_lands_compatible`). What stays open is L4 itself: `BtiSpec` is not proved
   over Kraken runs, since a run checks no pad. Its reading on hardware rests on the assumptions
   BT1–BT4 (`docs/ASM-aarch64.md`, "BTI": indirect transfers target escaping entries, `ld`'s
-  stubs, return-address integrity, no interior entry to a checked dispatch). Enforcement is
+  stubs, return-address integrity, no interior entry to a checked dispatch): `check` refuses
+  this program's own direct branches and `adr`s into a dispatch past its first instruction
+  (`CheckedProgram.tables_ok`), and BT3 and BT4 cover returns and other link inputs. Enforcement is
   tested, on the local QEMU gate only (the hosted runner hides BTI): the hardening harness's
   BTI claims and the BTI link oracle, each with a padless negative control that must fault.
   Kraken's PAuth model has no `BTYPE` check at `autiasp` and `retaa` either; the epilogue
@@ -418,13 +425,16 @@ the model leaves out is met in this repository, as follows.
   keys `keyA`/`keyB`, their enables `enableA`/`enableB` (`SCTLR_EL1.EnIA`/`EnIB`; a disabled key
   signs and authenticates nothing), the level and the two address ranges. No Kraken instruction
   writes it, so in a run only a callee can change it. The frame code signs with key A only. The
-  contracts ask that every callee return the PAuth state it was called with (`KeysKept`, in
-  `ReturnsFrom`), justified for real callees by assumption A3: no `PR_PAC_RESET_KEYS` or
-  `PR_PAC_SET_ENABLED_KEYS` while a signed return address is live, and the same address regime.
-  Kraken assumes the PAuth instructions are not trapped to EL2 or EL3 (`HCR_EL2.API`,
-  `SCR_EL3.API`). The PAC algorithm is the instance argument `PACFunction`, so every signed
-  contract holds for every algorithm; `computePAC` stays opaque, and what a real PAC does is the
-  hardening harness's (bit-54 flips).
+  unprotected contracts ask that every callee return the PAuth state it was called with
+  (`KeysKept`, in `ReturnsFrom`); the protected compositions (`function_correct_sp`,
+  `function_correct_dyn_sp`) ask `KeysKept` only at body entry and at an intact exit, not at
+  each callee return or at a canary failure (the per-return clause waits for the trace-level
+  protected contract). Both are justified for real callees by assumption A3: no
+  `PR_PAC_RESET_KEYS` or `PR_PAC_SET_ENABLED_KEYS` while a signed return address is live, and
+  the same address regime. Kraken assumes the PAuth instructions are not trapped to EL2 or EL3
+  (`HCR_EL2.API`, `SCR_EL3.API`). The PAC algorithm is the instance argument `PACFunction`, so
+  every signed contract holds for every algorithm; `computePAC` stays opaque, and what a real
+  PAC does is the hardening harness's (bit-54 flips).
 - **FPAC.** Kraken's `PAuthLevel` distinguishes `.PAuth` (a failed authentication writes an
   error code), `.PAuth2` (the PAC is XORed out), `.FPAC` (a failed `aut*` raises `pac_fail`) and
   `.FPACCombine` (so does a failed `retaa`/`retab`). The contracts cover every level, relying

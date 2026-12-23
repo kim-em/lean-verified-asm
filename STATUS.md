@@ -2846,12 +2846,12 @@ this library at `076f3f98` (the milestone-13 split):
 
 - **Architecture parity for the hardening (milestone 21, step 21.17).** Additive: no proved
   statement changes.
-  - `tests/parity.txt` gains 62 rows (582 in all), its section "Hardening (milestone 21)": the
+  - `tests/parity.txt` gains 64 rows (584 in all), its section "Hardening (milestone 21)": the
     dynamic-area builders (`Frame.dynAlloc`, `alloca`, `mark`, `release`, `DynSize`), `FrameInvD`
     and the block contracts, `leave_dyn_spec` and `function_correct_dyn`; AArch64's
     `FunctionContractD`/`PD`, `functionP_correct_dyn`, the traps `dynAlloc_trap` and
-    `release_trap`, and the probe coverage (`enter_gaps`, `fn_callerGuard`,
-    `fn_callerGuard_static`, `fnSP_failGuard`); the stack protector (`fnProgSP`,
+    `release_trap`, and the probe coverage (`enter_gaps`, `dynAlloc_touches`, `dynAlloc_attempts`,
+    `fn_callerGuard`, `fn_callerGuard_static`, `fnSP_failGuard`); the stack protector (`fnProgSP`,
     `canaryStore_spec`, `canaryCheck_contract`, `function_correct_dyn_sp` and `_intact`, and
     AArch64's `CanaryExit` and `function_correct_sp` and `_intact`); `Frame.PacRet` and
     `pacEpilogue_integrity`; the BTI, PAC and stack-protector checks with their specifications,

@@ -615,7 +615,8 @@ alias for the word, not necessarily the one a caller had in mind
     PAC: every function in every executable
     section signs its return address (a path that first ends at a trap
     or a call that does not return, such as `__stack_chk_fail`'s, need
-    not) and every exit uses it only after
+    not) and every exit the check models (the returns and tail
+    transfers, not unwinding or other nonlocal exits) uses it only after
     authenticating it with the signing key and the same modifier (the
     `sp` at signing). The check traces the incoming return address
     through its saves and restores, tracking `sp`, to each exit. What
@@ -644,7 +645,9 @@ alias for the word, not necessarily the one a caller had in mind
     check over the function's control flow, like the SHSTK check on
     x86-64. It is conservative, and it is proved sound against its
     declarative rules (`PacSpec`), which are about the instruction
-    sequence and not proved against runs. When a bit's condition fails,
+    sequence and not proved against runs: their reading on hardware
+    rests on premises P0–P5 and the platform assumptions
+    (`docs/ASM-aarch64.md`, "The PAC check"). When a bit's condition fails,
     the bit is omitted (signing without the PAC bit is allowed) and the
     checker reports why;
   - FEAT_PAuth_LR's second modifier is outside what the PAC bit can
@@ -841,8 +844,11 @@ the scratch registers it is given, plus the ones its specification names.
   at `x29 − 8` in a dynamic frame. Each epilogue checks it first, with
   its own failure call (`b.eq` over `bl __stack_chk_fail`), rather than
   branching to a shared failure block.
-- Under `--pac-ret`, every function signs, leaves included (decision 45,
-  Q6 a), and only key A is emitted. The prologue begins with `paciasp`,
+- The generated frames with return-address signing (`FrameConfig.pacRet`)
+  sign in every function, leaves included (decision 45, Q6 a), and only
+  key A is emitted. The CLI's `--pac-ret` does not add signing: it checks
+  and marks the code given, and selects the `autiasp; ret` form for
+  `Target.frame`; the `retaa` form is a frame-generation choice. The prologue begins with `paciasp`,
   which signs `x30` with the entry `sp` as modifier. The epilogue
   restores the entry `sp` and the signed `x30` before `autiasp`,
   immediately followed by `ret`, or `retaa` behind the `PAUTH` feature,
@@ -854,8 +860,10 @@ the scratch registers it is given, plus the ones its specification names.
   predicates through a frame invariant, as on x86-64. The contracts are
   stated over the link-register value, the return address signed when
   FEAT_PAuth is present, for every PAC algorithm. Under `--pac-ret` they
-  hold with `PSTATE.PACM` clear (A8, Kraken's model), and they ask each
-  callee to return the PAuth state it was called with (A3).
+  hold with `PSTATE.PACM` clear (A8, Kraken's model). The unprotected
+  contracts ask each callee to return the PAuth state it was called with
+  (A3); the protected compositions ask it only at body entry and at an
+  intact exit.
 - The hardening rests on these platform assumptions, which nothing here
   discharges (`docs/ASM-aarch64.md` states each where it is used):
   - A3, the PAuth environment: while a signed return address is live,
@@ -866,10 +874,14 @@ the scratch registers it is given, plus the ones its specification names.
     field;
   - A5: the guard gap below the stack is page-aligned and at least
     1024 + 4096 bytes, the first gap's bound;
-  - A6, authentication failure: Kraken faults at `autiasp` (FEAT_FPAC) or
-    `retaa` (FEAT_FPACCOMBINE), while other hardware faults at the
-    branch through the corrupted value. The outcome is the same, but the
-    place differs;
+  - A6, authentication failure: what a failed authentication does
+    depends on the PAuth level. Kraken raises `pac_fail` at once only at
+    `autiasp` under FEAT_FPAC and at `retaa` under FEAT_FPACCOMBINE. In
+    its other modelled cases the result is a non-canonical target (under
+    the translation-range premises), where Kraken has no fetch fault: the
+    run stutters rather than faulting. Hardware without FPAC faults at
+    the branch through that value instead. A6 is that this branch faults
+    on the platform, which the theorems do not show;
   - A7: the resolved `__stack_chk_guard` is readable and constant after
     startup, and the resolved `__stack_chk_fail` does not return;
   - A8: `PSTATE.PACM` is clear at every signing and authentication;
@@ -1627,8 +1639,9 @@ one.
     unaffected by allocation, and a release restores the mark;
   - the protected and dynamic compositions, which have normal and
     terminal outcomes: a protected function returns when the canary is
-    intact and reaches its `bl __stack_chk_fail` otherwise, and a
-    dynamic body may stop at an allocation's or a release's trap. The
+    intact and reaches its `bl __stack_chk_fail` otherwise (on x86-64
+    for dynamic frames only), and a dynamic body, protected or not, may
+    stop at an allocation's or a release's trap. The
     normal outcome takes the no-wrap premise: the caller's reservation
     holds the frame, the live blocks and the callees' needs. On
     AArch64 the dynamic function contract has a trace-level form too.
@@ -1636,8 +1649,8 @@ one.
     (*Milestones*, 21);
   - on AArch64, the probe coverage of the prologue and of every dynamic
     allocation (the first gap and the 4 KiB stride), and the caller's
-    1 KiB guard at every call of every unprotected function
-    `Frame.function` emits;
+    1 KiB guard at the own calls of every unprotected function
+    `Frame.function` emits, under its body contract;
   - on AArch64, that a signed epilogue reaches its authenticating
     instruction from whatever `x30` it restored, and that a failed
     authentication returns to no address of a unit whose code is at
@@ -2213,14 +2226,24 @@ its plan; they are done.
     with its reason:
     - **BTI is modelled in this repository** (decision 45, Q1 a), as a
       landing relation and a whole-object check. The check is proved
-      sound against its specification, `BtiSpec`, and to pass for
-      generated programs. `BtiSpec` is not proved over runs, because
+      sound against its specification, `BtiSpec`. Its completeness,
+      `Frame.btiIssues_functionWith`, is for programs whose code sections
+      are BTI-padded `Frame.functionWith` functions with `PartsOk`
+      bodies, whose escaping labels are those functions' entries taken
+      with addend 0, and whose declared cases are defined in code with no
+      reserved prefix. `check` gives only the cases' conditions
+      (`btiIssues_checked`), so neither generation nor `check` alone
+      guarantees the bit. `BtiSpec` is not proved over runs, because
       Kraken checks no landing pad (gap L4). Its reading on hardware
       rests on BT1–BT4. Enforcement is tested on the local QEMU gate
       only, because the hosted runner hides BTI.
     - **The checked dispatch's run is not derived from `check`.**
       `check` establishes the program's items: the dispatch's layout, the
-      slots, the read-only section, and no branch into the dispatch.
+      slots, the read-only section, and no direct branch or `adr` of
+      this program into the dispatch past its first instruction
+      (`CheckedProgram.tables_ok`). That no transfer reaches the interior
+      at run time is not shown: other link inputs are BT4's and returns
+      BT3's (P3 of the PAC check).
       `Jump.checked_runs` needs the linked code, the symbols' addresses
       and the loaded table image. Deriving those needs a bridge from a
       checked program to its linked code, which does not exist yet.
@@ -2228,31 +2251,48 @@ its plan; they are done.
       (`PacSpec`), not against runs** (decision 45, Q3 a). Semantic
       soundness over Kraken runs was the costlier option b, about 2,000
       more lines, and was not chosen. The rules are about the
-      instruction sequence. That signing and
-      authentication happen also needs FEAT_PAuth and the key enabled,
-      and what authenticating a changed value does is A6's.
+      instruction sequence, and cover the exits the check models (returns
+      and tail transfers, not unwinding or other nonlocal exits). Their
+      reading on hardware also needs premises P0–P5: the checked code
+      image, entry only at permitted points, the linked dispatches and
+      tail destinations, and a stack that does not wrap; and FEAT_PAuth
+      with the key enabled. What authenticating a changed value does is
+      A6's (`docs/ASM-aarch64.md`, "The PAC check", lists them all).
     - **PAC completeness is narrowed.** `Pac.Gen.pacIssues_functionWith`
       proves that generated code passes the check, under two premises
-      `Frame.function` does not enforce. `PacProgram` says that code
-      sections are runs of generated functions and lone non-entry labels,
-      that no code section is writable, and that labels are defined once.
-      `PacBody` restricts each body: it does no signing, no
-      authentication and no `x29` write, writes `x30` only by a call,
-      stores nothing into the record's `x30` cell, and keeps the check's
-      operand forms. The label premises are assumed on the check's
-      context, not derived from the program. These include that no
-      label a body defines, and none of the frame's reserved names (its
-      probe-loop and canary-check labels), is a callable entry. Deriving
-      them needs facts about the program's symbols, its other sections
-      and its branch targets. Those facts belong to a whole-program link
-      model, which this milestone does not build, so step 21.10b states
-      them on the check's context instead.
+      `Frame.function` does not enforce (the full list is
+      `docs/ASM-aarch64.md`'s, "The PAC check"). `PacProgram` says that
+      code sections are runs of generated functions and lone non-entry
+      labels, that no code section is writable, that labels are defined
+      once, and (`refs`) that the other sections' items outside verified
+      table slots have the check's operand forms. `PacBody` restricts
+      each body's code and dispatch parts at the states the body's typing
+      reaches (not every emitted instruction): no signing, no
+      authentication and no `x29` write, `x30` written only by a call,
+      and no placed store into the record's `x30` cell; it also asks
+      every `adrp` to be paired, the check's operand forms, each reached
+      dispatch `br` to end an exact declared dispatch, and label
+      bindings: no label a body defines is a callable entry or names a
+      symbol without a callable binding. The same is asked of the
+      frame's reserved names (its probe-loop and canary-check labels).
+      These label facts are premises: `Pac.Ctx.of` computes them from
+      the whole `Target` and `Program` (their symbol declarations, the
+      sections' items, the table slots and the declared branch targets),
+      so `Frame.functionWith` cannot establish them for one function.
+      Proving them from restrictions on the assembled program needs no
+      link model, and is an open follow-up; where linked and loaded code
+      transfers control is a separate one (P1, P5).
     - **Protected frames have no trace-level contract yet** (deferred
       from step 21.6, the probe coverage). The
-      protected function's contracts, `function_correct_sp` and
-      `function_correct_dyn_sp`, are total-correctness contracts with
-      two outcomes: a return, or the failure call. Without a trace-level
-      form, four things are missing for protected frames:
+      protected function's contracts are total-correctness contracts.
+      `function_correct_sp`, for static frames, has two outcomes: a
+      return with the canary intact, or the failure call with `sp` at the
+      body's. `function_correct_dyn_sp`, for dynamic frames, has three:
+      the return, the failure call, which carries only the caller's
+      predicate `Sk` that the check keeps (it derives no particular `sp`
+      of the live blocks, and no probe guard there), and a trap of the
+      body (`DynTrapAtSP`, with `Tr`). Without a trace-level form, four
+      things are missing for protected frames:
       - the caller's guard at a protected body's own calls;
       - the per-return check of the PAuth state at those calls (for a
         protected body the keys are checked at body entry and at an
@@ -2266,7 +2306,13 @@ its plan; they are done.
       the canary first, with its own `b.eq` over `bl __stack_chk_fail`,
       not a `b.ne` to one shared failure block. This keeps the failure
       call under the body's unwind row and the branch unrelaxed. The
-      check's specification (`ProtectorSpec`) is about item lists. That
+      check's specification (`ProtectorSpec`) is about item lists. Its
+      completeness, `Protector.protectorIssues_function`, asks nothing
+      of the bodies, but asks every section to be a sequence of
+      `ProtPiece`s (protected generated functions, or items with no
+      return and no skip label) and `__stack_chk_fail` to be an imported
+      global function (`FailImport`): without that declaration a program
+      of generated protected functions fails the check. That
       `sp` is unchanged between the store and the check is not checked,
       and that the guard import is not weak is the caller's to keep:
       `check` accepts a weak guard import.
@@ -2293,10 +2339,15 @@ its plan; they are done.
     - the trace-level contract for protected frames, with the four items
       above;
     - x86-64's counterpart of the probe-coverage theorems;
+    - x86-64's static protected-frame composition (its
+      `function_correct_dyn_sp` covers dynamic frames only;
+      `docs/ASM-x86_64.md` records the deferral);
+    - x86-64's CET checker soundness: `Hardening.shstkIssues` has no
+      specification or soundness theorem, as the parity table records;
     - the bridge from a checked program to its linked code, which the
-      checked dispatch's run needs;
-    - deriving PAC completeness's label premises from the program, with
-      the whole-program link model their facts need;
+      checked dispatch's run and the PAC check's P1 and P5 need;
+    - proving PAC completeness's label premises from restrictions on the
+      assembled program (object-level, no link model needed);
     - x86-64: refuse writable executable sections (parity with
       AArch64's `noWx`). AArch64's PAC check refuses them
       (`Pac.wxIssues`, `PacSpec.noWx`, premise P0 of the PAC check), and
