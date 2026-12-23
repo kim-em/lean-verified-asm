@@ -34,8 +34,8 @@ meet, or a conclusion that says nothing about the call, does not build:
   `ret`s, by the emitted CFI's rows), unwinding there to the call site; with `x30` clobbered at
   the entry or at the early `ret`, or `x29` at the early `ret`, it fails;
 * `recSUnit` and `recRUnit`, the same function signed (`pacRet`: `autiasp; ret`, `recSCfg`, and
-  `retaa`, `recRCfg`), run without FEAT_PAuth and with key A under a hash PAC algorithm
-  (`hashPac`): `Frame.StaysOut` holds along the trace at every call, the recursive activations
+  `retaa`, `recRCfg`), `recSUnit` run without FEAT_PAuth and both with key A under a hash PAC
+  algorithm (`hashPac`; `PacReady` excludes `retaa` without FEAT_PAuth): `Frame.StaysOut` holds along the trace at every call, the recursive activations
   at the caller's `sp` only at their signed entry boundary (the entry, after `paciasp`, and the
   epilogue's return instructions, signed and unsigned CIE rows, by `Frame.boundaryRows`); with
   `x30` the unsigned continuation at a signed row, signed with another modifier, or signed at an

@@ -2727,8 +2727,9 @@ this library at `076f3f98` (the milestone-13 split):
   (`tests/A64DynPacRecursionTests.lean`, `sd_correct`). A tampered record value faults at the
   authenticating instruction or returns to the authenticated value (`pacEpilogue_integrity`,
   `AArch64Asm.Frame.Proof.PacIntegrity`); as hardware behaviour, with PSTATE.PACM clear (A8:
-  FEAT_PAuth_LR's second modifier unused) and FEAT_GCS off or its return check met (Kraken models no
-  GCS).
+  FEAT_PAuth_LR's second modifier unused), no EL2 or EL3 trap of the PAuth instructions
+  (`HCR_EL2.API` and `SCR_EL3.API` set, as Kraken assumes) and FEAT_GCS off or its return check met
+  (Kraken models no GCS).
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
   gate is open (see "Waiting on").
 - **The tour page** (`site/Tour.lean`, a Verso document in its own Lake package `site/`, so

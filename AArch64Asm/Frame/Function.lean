@@ -942,15 +942,16 @@ entry's (`.depth 0`) has not set `x29` and is at a CIE row whose signing state i
 `N + realignMax`, or at the body's; and at every exit, every instruction of the epilogue before
 its end has `sp` so below, its end (the first return instruction: `autiasp`, `retaa` or `ret`)
 is at a CIE row whose signing state is `pacRet`'s, and with `autiasp; ret` the `ret` is at an
-unsigned CIE row. `Frame.function` checks it for every frame with a stack (`N > 0`), in one
-pass: the function's code and rows built once (`fnFrag`, `fragRows`) and each row query two
-array lookups (`cieRowIn`, which is `cieRowAt`: `cieRowIn_eq`), the prologue's run walked once
-with its probe loop's iterations as one item each (`proItems`, `proItemsOk`: the loop's pages
-checked at their ends), the epilogue's ghosts read once for all the exits, and the exits with
-the early epilogue built once (`exitsW`): linear in the function's code, not in the pages its
-prologue probes. `boundaryRows_spec` unpacks
-it, and `FnStates.boundary` reads from it that every state of the activation at the entry's `sp`
-is the return or a nested activation's boundary (`NestedAt`). -/
+unsigned CIE row. `Frame.function` checks it for every frame with a stack (`N > 0`) and no stack
+protector (a protected frame is not checked: this reads the code without the protector, not the
+emitted `fnProgSP`), in one pass: the function's code and rows built once (`fnFrag`, `fragRows`) and
+each row query two array lookups (`cieRowIn`, which is `cieRowAt`: `cieRowIn_eq`), the prologue's
+run walked once with its probe loop's iterations as one item each (`proItems`, `proItemsOk`: the
+loop's pages checked at their ends), the epilogue's ghosts read once for all the exits, and the
+exits with the early epilogue built once (`exitsW`): linear in the function's code, not in the pages
+its prologue probes. `boundaryRows_spec` unpacks it, and `FnStates.boundary` reads from it that
+every state of the activation at the entry's `sp` is the return or a nested activation's boundary
+(`NestedAt`). -/
 def boundaryRows (c : CheckedFrameConfig) (parts : List FnPart) : Bool :=
   let G := geometry c.cfg
   let S := (sign c).prog.length

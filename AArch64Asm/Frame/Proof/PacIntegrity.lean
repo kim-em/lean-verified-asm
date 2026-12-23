@@ -48,6 +48,11 @@ return's checks Kraken does not model are off or met:
   PACM set, FEAT_PAuth_LR's `autiasp` and `retaa` authenticate with a second modifier (`x16`, and
   `paciasp` signs with the PC), which Kraken's PAuth model, with PACM clear, does not have. With
   PACM clear the second modifier is unused, and the instructions are the ones modelled here;
+* **PAuth instructions not trapped to EL2 or EL3**: with key A enabled, `HCR_EL2.API = 0` (EL2
+  enabled, in a non-host EL0 guest) or `SCR_EL3.API = 0` traps `paciasp`, `autiasp` and `retaa`
+  before they sign or authenticate. Kraken's PAuth model assumes both bits set (no such trap), so
+  the theorems say nothing of a trapped instruction; on a platform that traps them and emulates
+  or refuses them, the hardware reading does not apply;
 * **FEAT_GCS disabled, or its check met**: with the Guarded Control Stack enabled, `ret` and
   `retaa` also compare their target with the GCS's top entry and fault on a mismatch, so a
   tampered target faults there even when the authentication succeeds. Kraken models no GCS, so
@@ -345,9 +350,9 @@ end Pac
 
 /-! ## The signed epilogue's integrity -/
 
-/-- **The signed epilogue's integrity**, from a raw restored state. For a checked configuration
-`c` with `pacRet = some m`, the epilogue `leave c` at index `i` of `W` with its return
-(`retProg`) right after, linked against any resolver, from `s` in `FrameInv` with an
+/-- **The signed epilogue's integrity**, from the state before the epilogue. For a checked
+configuration `c` with `pacRet = some m`, the epilogue `leave c` at index `i` of `W` with its
+return (`retProg`) right after, linked against any resolver, from `s` in `FrameInv` with an
 **arbitrary** link-register value `v` (what the record holds when the epilogue reloads it, or
 `x30` without a record: a value an attacker may have written) and FEAT_PAuth (`s.pauth = some
 pa`): every raw run is aligned at every state and stops first at the authenticating instruction
@@ -369,8 +374,15 @@ The run notion is `exitRetAt`'s (`Guarantee` over raw runs) up to the authentica
 and explicit determined steps after it: a `Guarantee` cannot reach a `pac_fail` (it is a
 rejection), and the target `v` chooses may be any address, inside the epilogue too, so a stop at
 it would not be a first stop. As hardware behaviour, this is claimed with PSTATE.PACM clear (A8:
-FEAT_PAuth_LR's second modifier unused) and FEAT_GCS off or its return check met (Kraken models
-no GCS; see the module docstring). -/
+FEAT_PAuth_LR's second modifier unused), no EL2 or EL3 trap of the PAuth instructions
+(`HCR_EL2.API`, `SCR_EL3.API`) and FEAT_GCS off or its return check met (Kraken models
+no GCS; see the module docstring).
+
+**Two entry points.** This theorem starts before `leave c` and needs `FrameInv`, which the
+frame's own run supplies. A caller holding only a restored state at the authenticating
+instruction, with `sp = E`, an arbitrary `x30 = v` and no frame invariant, uses
+`Pac.authOutcome_of` instead: from `retProg` in place, `sp` aligned, FEAT_PAuth and those two
+registers, it gives the same `Pac.AuthOutcome`, which is this theorem's conclusion at its stop. -/
 theorem pacEpilogue_integrity [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
@@ -402,7 +414,8 @@ to a target that is not canonical (`Pac.failedAuth_not_canonical`,
 `Pac.hwTarget_not_canonical`), so each differs from every canonical address: from the return
 address of every `Pac.Signable` caller and every address of a unit whose code is canonical
 (`pacEpilogue_failed_outside`). Non-FPAC hardware faults at that branch. The hardware reading
-assumes PSTATE.PACM clear (A8) and FEAT_GCS off or its check met (the module docstring). -/
+assumes PSTATE.PACM clear (A8), no EL2 or EL3 trap of the PAuth instructions and FEAT_GCS off
+or its check met (the module docstring). -/
 theorem pacEpilogue_failed [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
@@ -433,7 +446,8 @@ addresses (`Pac.CodeCanonical`, the contract premise; `Pac.codeCanonical_of_lt` 
 a unit below `2 ^ bottomPACBit`): `pacEpilogue_failed`, with the target differing from every
 address of `W`, and so does the hardware's target (`Pac.hwTarget`). This theorem, not
 `pacEpilogue_integrity`, takes the canonical-code premise. The
-hardware reading assumes PSTATE.PACM clear (A8) and FEAT_GCS off or its check met. -/
+hardware reading assumes PSTATE.PACM clear (A8), no EL2 or EL3 trap of the PAuth instructions
+and FEAT_GCS off or its check met. -/
 theorem pacEpilogue_failed_outside [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
@@ -462,8 +476,10 @@ theorem pacEpilogue_failed_outside [PACFunction] (c : CheckedFrameConfig) (Rs : 
 link-register value of a `Pac.Signable` `ra` for the entry `t` with FEAT_PAuth
 (`t.pauth = some pa`) and valid translation parameters, the authentication gives `ra`
 (`Pac.auth_lr`) and the return branches to `ra` (`Pac.AuthRet`, `Pac.authTarget pa m ra = ra`).
-On hardware, with PSTATE.PACM clear (A8) and FEAT_GCS off or its check met (a GCS whose top
-entry is not `ra` would fault the return); the hardware's target `branchAddr ra` is `ra` too,
+On hardware, with PSTATE.PACM clear (A8), no EL2 or EL3 trap of the PAuth instructions
+(`HCR_EL2.API`, `SCR_EL3.API` set: a trap would stop `autiasp` or `retaa` before it
+authenticates) and FEAT_GCS off or its check met (a GCS whose top entry is not `ra` would fault
+the return); the hardware's target `branchAddr ra` is `ra` too,
 `ra` being signable (`Pac.branchAddr_signable`). -/
 theorem pacEpilogue_genuine [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
