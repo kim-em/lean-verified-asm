@@ -8,7 +8,7 @@ import AArch64Asm.Jump.Table
 import AArch64Asm.Decode.Decode
 
 /-!
-# The PAC check's fixtures (milestone 21, step 21.10)
+# The PAC check's fixtures (milestone 21, step 21.10a)
 
 `AArch64Asm.Pac.pacIssues`, whose passing programs have `PacSpec` (`pacIssues_sound`), on the
 forms PLAN.md's *ELF hygiene* item accepts and on one example of each refusal rule, with its
@@ -19,11 +19,12 @@ reason:
   returns, the stack protector, a dynamic area (`mark`, `dynAlloc`, `release`, `alloca`) and a
   bounds-checked jump table's dispatch, each with `adjacent` (`autiasp; ret`) and `combined`
   (`retaa`) epilogues; and hand-written tail calls (`b`, `br x16`, a fallthrough into the next
-  function) forwarding the authenticated value;
+  function) forwarding the authenticated value; `ret xN` through a register holding the
+  authenticated value; key B (`pacibsp`, `autibsp`, `retab`);
 * **refused**: an unsigned return, signing or authenticating away from the entry `sp`, `retaa`
-  away from it, `ret` through another register, key B, a tail call of the signed value, an
-  overwritten saved return address, a label, call, conditional branch or local branch between
-  `autiasp` and the exit, a branch the trace cannot follow, data in code (the PACM hint
+  away from it, `ret xN` through a register not holding the authenticated value, mixed keys, a
+  tail call of the signed value, an overwritten saved return address, a label, call,
+  conditional branch or local branch between the authentication and the exit, a branch the trace cannot follow, data in code (the PACM hint
   `hint #39` among it, with its own reason), falling off the end, a label defined twice.
 
 **Finding F2** (milestone 21's plan): the pinned Kraken has no `hint` instruction and no PACM (its
@@ -156,16 +157,35 @@ def bI (l : String) : Item := ins (.B (.label l))
   (.low (.reg .X0) .W64) (.imm ⟨.int64 0, .S0⟩)), ins (.BR (xz .X16)), lb ".Lend"] == []
 #guard why [lb "f", paci, push, blI "g", pop, auti, lb "h", paci, auti, ret, lb ".Lend"]
   ["f", "h"] == []
+-- `ret xN` through a register holding the authenticated value (`mov x17, x30` after
+-- `autiasp`), with `x30` then free; and back through `x30` (`mov x30, x17`).
+def movI (d s : XReg) : Item := ins (.ORR_s (xz d) (.low .XZR .W64) ⟨xz s, 0, .LSL⟩)
+#guard why [lb "f", paci, push, blI "g", pop, auti, movI .X17 .X30, movI .X30 .X0,
+  ins (.RET (xz .X17)), lb ".Lend"] == []
+#guard why [lb "f", paci, auti, ins (.ADD_e (.low (.reg .X17) .W64) (.low (.reg .X30) .W64)
+  (.imm ⟨.int64 0, .S0⟩)), movI .X30 .X0, movI .X30 .X17, ret, lb ".Lend"] == []
+-- Key B: `pacibsp` with `autibsp; ret` or `retab`, through the slot.
+#guard why [lb "f", ins (.PACISP .B), push, blI "g", pop, ins (.AUTISP .B), ret, lb ".Lend"] == []
+#guard why [lb "f", ins (.PACISP .B), push, blI "g", pop, ins (.RETA .B), lb ".Lend"] == []
 -- An unsigned leaf function in no `--pac-ret` object is not this check's concern; in one, its
 -- `ret` is refused (below).
 
 /-! ## Refused, each with its reason -/
 
-def noAuth : String := "ret without the authenticated return address in x30"
+def noAuth : String := "ret through a register not holding the authenticated return address"
+def signBad : String :=
+  "paciasp/pacibsp where x30 is not the incoming return address or sp is not the entry sp"
+def authBad : String :=
+  "autiasp/autibsp where x30 is not the return address signed with that key or sp is not the \
+  entry sp"
+def retBad : String :=
+  "retaa/retab where x30 is not the return address signed with that key or sp is not the \
+  entry sp"
 def tail : String :=
   "a tail call (a branch out of the function) without the authenticated return address in x30"
 def win (w : String) : String :=
-  w ++ " between autiasp and the function's exit (only straight-line code may follow it)"
+  w ++ " between the authentication and the function's exit (only straight-line code may \
+    follow it)"
 
 -- An unsigned function.
 #guard why [lb "f", ins (.NOP (w := .W64)), ret, lb ".Lend"] == [noAuth]
@@ -173,33 +193,37 @@ def win (w : String) : String :=
 def subSp : Item := .kraken (Frame.subImm Frame.spReg Frame.spReg 16)
 def addSp : Item := .kraken (Frame.addImm Frame.spReg Frame.spReg 16)
 #guard why [lb "f", subSp, paci, addSp, auti, ret, lb ".Lend"] ==
-  ["paciasp where x30 is not the incoming return address or sp is not the entry sp"]
-#guard why [lb "f", paci, subSp, auti, addSp, ret, lb ".Lend"] ==
-  ["autiasp where x30 is not the signed return address or sp is not the entry sp"]
+  [signBad]
+#guard why [lb "f", paci, subSp, auti, addSp, ret, lb ".Lend"] == [authBad]
 -- `retaa` away from the entry `sp`.
-#guard why [lb "f", paci, subSp, retaa, lb ".Lend"] ==
-  ["retaa where x30 is not the signed return address or sp is not the entry sp"]
--- `ret` through another register (the trace follows the return address in `x30` only).
-#guard why [lb "f", paci, auti, ins (.RET (xz .X17)), lb ".Lend"] ==
-  ["ret through a register other than x30"]
--- Key B.
-#guard why [lb "f", ins (.PACISP .B), ins (.AUTISP .B), ret, lb ".Lend"] ==
-  ["a key-B instruction (pacibsp, autibsp, retab): --pac-ret signs with key A",
-   "a key-B instruction (pacibsp, autibsp, retab): --pac-ret signs with key A", noAuth]
+#guard why [lb "f", paci, subSp, retaa, lb ".Lend"] == [retBad]
+-- `ret xN` through a register not holding the authenticated value: never set, set from an
+-- unauthenticated `x30`, or overwritten since.
+#guard why [lb "f", paci, auti, ins (.RET (xz .X17)), lb ".Lend"] == [noAuth]
+#guard why [lb "f", paci, movI .X17 .X30, auti, ins (.RET (xz .X17)), lb ".Lend"] == [noAuth]
+#guard why [lb "f", paci, auti, movI .X17 .X30, movI .X17 .X0, ins (.RET (xz .X17)),
+  lb ".Lend"] == [noAuth]
+-- Mixed keys: signed with one key, authenticated (or returned) with the other.
+#guard why [lb "f", paci, ins (.AUTISP .B), ret, lb ".Lend"] == [authBad]
+#guard why [lb "f", ins (.PACISP .B), auti, ret, lb ".Lend"] == [authBad]
+#guard why [lb "f", paci, push, blI "g", pop, ins (.RETA .B), lb ".Lend"] == [retBad]
+#guard why [lb "f", ins (.PACISP .B), retaa, lb ".Lend"] == [retBad]
 -- A tail call of the signed value.
 #guard why [lb "f", paci, bI "ext", lb ".Lend"] == [tail]
 -- The saved return address overwritten (`str x0, [sp, #8]` over the record's `x30`): the reload
 -- is not the signed value.
 #guard why [lb "f", paci, push, ins (.STR (xz .X0)
     { base := .low .SP .W64, off := .imm { imm := .int64 8, index := none } }), pop, auti, ret,
-    lb ".Lend"] ==
-  ["autiasp where x30 is not the signed return address or sp is not the entry sp"]
+    lb ".Lend"] == [authBad]
 -- `x30` written by anything but the trace's own moves: the value is no longer authenticated.
 #guard why [lb "f", paci, auti, ins (.ORR_s (xz .X30) (.low .XZR .W64) ⟨xz .X0, 0, .LSL⟩), ret,
   lb ".Lend"] == [noAuth]
--- Between `autiasp` and the exit: a label, a call, a conditional branch, a local branch.
+-- Between the authentication and the exit: a label, a call, a conditional branch, a local
+-- branch; and a call while a copy holds the value, `x30` overwritten (the call loses the copy).
 #guard why [lb "f", paci, auti, lb ".Lx", ret, lb ".Lend"] == [win "the label .Lx"]
 #guard why [lb "f", paci, auti, blI "g", ret, lb ".Lend"] == [win "a call", noAuth]
+#guard why [lb "f", paci, auti, movI .X19 .X30, movI .X30 .X0, blI "g", ins (.RET (xz .X19)),
+  lb ".Lend"] == [win "a call", noAuth]
 #guard why [lb "f", paci, auti, ins (.CBZ (xz .X0) (.label ".Lx")), ret, lb ".Lx", ret,
   lb ".Lend"] == [win "a conditional branch"]
 #guard why [lb "f", paci, auti, bI ".Lx", lb ".Lx", ret, lb ".Lend"] ==

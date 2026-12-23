@@ -341,7 +341,7 @@ srcDir = "tests"
 name = "A64PacRecursionTests"
 srcDir = "tests"
 
-# The PAC check's fixtures (milestone 21, step 21.10): `Pac.pacIssues` on the forms PLAN.md's ELF
+# The PAC check's fixtures (milestone 21, step 21.10a): `Pac.pacIssues` on the forms PLAN.md's ELF
 # hygiene item accepts, one example of each refusal rule, and the PACM hint's decoding (F2).
 [[lean_lib]]
 name = "A64PacCheckTests"
