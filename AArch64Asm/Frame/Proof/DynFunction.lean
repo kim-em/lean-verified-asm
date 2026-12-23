@@ -174,11 +174,11 @@ theorem LinkedAs.trap : ∀ {p q : Code} {i : Nat}, LinkedAs p q → p[i]? = som
     exact LinkedAs.trap h hi
 
 /-- **A trap of the function, linked**: at a trap `i` of the body, the linked function holds the
-`brk` at index `before.length + |enter| + i` of its unit (linking changes only calls). -/
+`brk` at index `before.length + headLen c + i` of its unit (linking changes only calls). -/
 theorem DynTrapAt.brk_at {c : CheckedFrameConfig} {parts : List FnPart} {name : String}
     {before fl after : Code} (hlink : LinkedAs (fnProg c name parts) fl) {i : Nat}
     (hi : DynTrapAt c parts i) :
-    (before ++ (fl ++ after))[before.length + (enter c).prog.length + i]? = some trapInstr := by
+    (before ++ (fl ++ after))[before.length + headLen c + i]? = some trapInstr := by
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
   obtain ⟨-, hbi⟩ := DynTrapFrom.brk c hi
   rw [Nat.sub_zero] at hbi
@@ -186,12 +186,15 @@ theorem DynTrapAt.brk_at {c : CheckedFrameConfig} {parts : List FnPart} {name : 
   have hlen : (enter c (probeLabel name)).prog.length = (enter c).prog.length :=
     (geometry c.cfg).enterProg_length _ _
   have hbfl : bfl[i]? = some trapInstr := LinkedAs.trap hb hbi
-  have hW : before ++ ((enter c (probeLabel name)).prog ++ (bfl ++ (epilogue c).prog) ++ after) =
-      (before ++ (enter c (probeLabel name)).prog) ++ (bfl ++ ((epilogue c).prog ++ after)) := by
+  have hW : before ++ ((sign c).prog ++ ((enter c (probeLabel name)).prog ++
+        (bfl ++ (epilogue c).prog)) ++ after) =
+      (before ++ (sign c).prog ++ (enter c (probeLabel name)).prog) ++
+        (bfl ++ ((epilogue c).prog ++ after)) := by
     simp
   have hbl : i < bfl.length := by rw [← LinkedAs.length_eq hb]; exact hlt
-  rw [hW, show before.length + (enter c).prog.length + i =
-      (before ++ (enter c (probeLabel name)).prog).length + i by simp [hlen],
+  rw [hW, show before.length + headLen c + i =
+      (before ++ (sign c).prog ++ (enter c (probeLabel name)).prog).length + i by
+        simp [hlen, headLen, Nat.add_assoc],
     List.getElem?_append_right (by omega), Nat.add_sub_cancel_left,
     List.getElem?_append_left hbl]
   exact hbfl
@@ -199,52 +202,78 @@ theorem DynTrapAt.brk_at {c : CheckedFrameConfig} {parts : List FnPart} {name : 
 /-! ## `FunctionContractD` -/
 
 /-- **A function with a dynamic frame meets its contract** (`FunctionContractD`, stated in
-`AArch64Asm.Frame.DynFunction`), for every checked configuration and every body: the prologue
-(`enter_correct`), the body premise to an exit in `FrameInvD` or a trap, and at an exit the
-epilogue from `FrameInvD` (`leave_dyn_spec`) and its `ret`. As in `function_correct`, the
+`AArch64Asm.Frame.DynFunction`), for every checked configuration and every body: the signing
+(`Pac.sign_run`), the prologue (`enter_correct`) for the link-register value, the body premise to
+an exit in `FrameInvD` or a trap, and at an exit the epilogue from `FrameInvD` (`leave_dyn_spec`)
+and its return (`Pac.ret_run`). As in `function_correct`, the
 premises on `Frame.function`, `ValidEntry` and the body invariant are not read. -/
 theorem function_correct_dyn [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) :
     FunctionContractD c parts := by
-  intro before fl after _ Rs e R R' ra Q Tr d t name ValidEntry W X base isExit atExit trapped
-    trappedTr inBody own targets I _hdyn _hsp _hok hlink _hvalid hd hQ hroom hbody hcall
+  intro before fl after _ Rs e R R' ra Q Tr d t name ValidEntry W X lr base isExit atExit trapped
+    trappedTr inBody own targets I _hdyn _hsp _hok hlink _hvalid hd hQ hroom hready hbody hcall
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
-  -- The prologue, at `before.length`.
-  obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before) (p := (enter c (probeLabel name)).prog)
-    (C := bfl ++ (epilogue c).prog ++ after) (by simp [W])
+  -- The signing, at `before.length`.
+  have hsc : CodeAt W before.length (signProg c.cfg.pacRet) := by
+    show CodeAt (before ++ (((sign c).prog ++ _) ++ after)) _ _
+    rw [List.append_assoc]
+    exact CodeAt.mid before (sign c).prog _
+  refine Pac.sign_run hsc hcall.1 hcall.2.1 ?_
+  -- The prologue, from the signed state.
+  obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before ++ (sign c).prog)
+    (p := (enter c (probeLabel name)).prog) (C := bfl ++ (epilogue c).prog ++ after) (by simp [W])
   have hpro := run_of_fragmentSpec hle (enter_closed c _) (enter_resolverFree c _) Rs
-    (enter_correct c (probeLabel name) e R ra t hroom hcall) (rfl : t = t)
+    (enter_correct c (probeLabel name) e R lr (Pac.signState c.cfg ra t)
+      (by rw [Pac.signState_sp]; exact hroom)
+      (by rw [Pac.stackNeed_signState]; exact Pac.call_signState hcall))
+    (rfl : Pac.signState c.cfg ra t = _)
   rw [show (enter c (probeLabel name)).prog.length = (enter c).prog.length from
-    (geometry c.cfg).enterProg_length _ _] at hpro
+    (geometry c.cfg).enterProg_length _ _,
+    show (before ++ (sign c).prog).length = before.length + (signProg c.cfg.pacRet).length by
+      simp [sign, signFrag]] at hpro
   refine eventually_trans _ _ _ _ hpro ?_
-  rintro ⟨s, pc⟩ ⟨hpc, hinv, hargs, -, -⟩
-  dsimp only at hpc hinv hargs
+  rintro ⟨s, pc⟩ ⟨hpc, hinv, hargs, -, hag⟩
+  dsimp only at hpc hinv hargs hag
   subst hpc
+  have hkeys : KeysKept c.cfg t s := fun _ => hag.2.2.2.2.2.1
+  have hbase : before.length + (signProg c.cfg.pacRet).length + (enter c).prog.length = base := by
+    simp [base, headLen, sign, signFrag, Nat.add_assoc]
+  rw [hbase]
   -- The body, to an exit or a trap.
-  refine eventually_trans _ _ _ _ (Always.toAligned (hbody s hinv hargs)) ?_
-  rintro ⟨s', pc⟩ (⟨⟨⟨j, hj, hpc⟩, -⟩, ⟨L, Out, gh, hinv'⟩, hq, -⟩ | htr)
-  · dsimp only at hpc hinv' hq
+  refine eventually_trans _ _ _ _
+    (Always.toAligned (hbody s (Pac.frameInv_signState.1 hinv) hargs hkeys)) ?_
+  rintro ⟨s', pc⟩ (⟨⟨⟨j, hj, hpc⟩, -⟩, ⟨L, Out, gh, hinv'⟩, hq, -, hkeys'⟩ | htr)
+  · dsimp only at hpc hinv' hq hkeys'
     subst hpc
     -- The epilogue there, final or early, from `FrameInvD`.
     obtain ⟨A, C, hW, hA⟩ := exit_split (before := before) (after := after) hb hj
     obtain ⟨ll, hll⟩ :=
-      sub_of_eq (W := W) (A := A) (p := (leave c).prog) (C := [retInstr] ++ C) hW
+      sub_of_eq (W := W) (A := A) (p := (leave c).prog) (C := retProg c.cfg.pacRet ++ C) hW
     have hepi := run_of_fragmentSpec hll (leave_closed c) (leave_resolverFree c) Rs
-      (leave_dyn_spec c e L Out R' ra gh t) hinv'
+      (leave_dyn_spec c e L Out R' lr gh t) hinv'
     rw [hA] at hepi
     refine eventually_trans _ _ _ _ hepi ?_
-    rintro ⟨u, pc⟩ ⟨hpc, hal, hsa, hag, hdm⟩
-    dsimp only at hpc hal hsa hag hdm
+    rintro ⟨u, pc⟩ ⟨hpc, hal, hsa, hag', hdm⟩
+    dsimp only at hpc hal hsa hag' hdm
     subst hpc
-    -- Its `ret`, to `x30 = ra`.
-    have hk : W[before.length + (enter c).prog.length + j + (leave c).prog.length]? =
-        some retInstr := by
-      show (before ++ (((enter c (probeLabel name)).prog ++ (bfl ++ (epilogue c).prog)) ++
-        after))[_]? = _
-      rw [hW, ← hA, List.getElem?_append_right (by omega), Nat.add_sub_cancel_left]
-      simp
-    refine ret_step Rs hk hsa (.inl ⟨?_, hsa, ⟨hal.1, hal.2.1, hal.2.2.2⟩,
-      hQ _ _ (Clobbers.agreeOn_of_agree hd hag) hdm hq⟩)
-    exact ret_target hal
+    -- The return, to `pc = ra`.
+    have hku : KeysKept c.cfg t u := fun h => hag'.2.2.2.2.2.1.trans (hkeys' h)
+    have hspu : u.regs.SP = t.regs.SP := UInt64.toBitVec_inj.1 hal.1
+    have hcr : CodeAt W (before.length + headLen c + j + (leave c).prog.length)
+        (retProg c.cfg.pacRet) := by
+      show CodeAt (before ++ (((sign c).prog ++ ((enter c (probeLabel name)).prog ++
+        (bfl ++ (epilogue c).prog))) ++ after)) _ _
+      rw [hW, ← hA, ← List.length_append, ← List.append_assoc]
+      exact CodeAt.mid _ _ _
+    refine Pac.ret_run Rs hcr hsa (by rw [Pac.lr_congr hku hspu]; exact hal.2.2.1)
+      (Pac.PacReady.congr hready hku) (.inl ⟨rfl, ?_, ⟨?_, Pac.savedRegs_retState hal.2.1, ?_⟩,
+        ?_, ?_⟩)
+    · show (Pac.retState c.cfg ra u).regs.SP.toBitVec.toNat % 16 = 0
+      rw [Pac.retState_sp]; exact hsa
+    · rw [Pac.retState_sp]; exact hal.1
+    · rw [Pac.retState_dmem]; exact hal.2.2.2
+    · refine hQ _ _ (Clobbers.agreeOn_of_agree hd (hag'.trans Pac.retState_agree)) ?_ hq
+      rw [Pac.retState_memory]; exact hdm
+    · intro h; rw [Pac.retState_pauth]; exact hku h
   · exact .done _ (.inr htr)
 
 /-! ## `FunctionContractPD` -/
@@ -259,118 +288,66 @@ theorem rejects_at_brk [PACFunction] (R : SymbolResolver) {W : Code} [WellFormed
   rw [effOf_at R hk (size_pos_of_instr hk) s]
   exact .exec (.reject trivial)
 
-/-- **An epilogue and its `ret` in a unit, with an invariant of the epilogue's states**:
-`exitAt_of`, with `P` at every state of the epilogue's run (`hL`) and `Pd` of the return's data
-(`hPd`: the `ret` changes only `pc`). -/
-theorem exitAt_of_inv [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+/-- **An epilogue of a dynamic frame and its return in a unit**: `exitRetAt_of`, from
+`FrameInvD` with the link-register value `lr`, with memory as at the exit state `s` at every state
+(the epilogue loads: `leave_keepsMem_dyn`; the return writes no memory), and the exit's own
+address only at `s`. -/
+theorem exitRetAtD [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
-    (hk : W[i + (leave c).prog.length]? = some retInstr) {e : Nat} {R' : Mem 64 → Prop}
-    {ra : Int64} {t s : MachineData} {P : MachineState → Prop} {Pd : MachineData → Prop}
-    (hL : Guarantee machine Rs W.toExecutable
-      (fun st => st.pc = W.toExecutable.addrOf (i + (leave c).prog.length))
-      (fun st => SpAligned st.data ∧ P st)
-      (fun st => AfterLeave c.cfg e R' ra t st.data ∧ SpAligned st.data ∧
-        memory st.data = memory s ∧ (leave c).clobbers.Agree s st.data)
-      ⟨s, W.toExecutable.addrOf i⟩)
+    (hk : CodeAt W (i + (leave c).prog.length) (retProg c.cfg.pacRet)) {e : Nat}
+    {R' : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
+    (hs : ∃ L Out gh,
+      FrameInvD c.cfg e L Out R' (c.cfg.lr t.pauth ra t.regs.SP.toBitVec) gh t s)
+    (hkeys : KeysKept c.cfg t s) (hready : PacReady c.cfg t ra)
     (hno : ∀ tr u, VerifiedAsm.Reach machine Rs W.toExecutable
-      (fun st => st.pc = W.toExecutable.addrOf (i + (leave c).prog.length))
-      ⟨s, W.toExecutable.addrOf i⟩ tr u → ¬Returned ra t.regs.SP.toBitVec u)
-    (hPd : ∀ m, P m → Pd m.data) :
-    Guarantee machine Rs W.toExecutable (Returned ra t.regs.SP.toBitVec)
-      (fun st => SpAligned st.data ∧
-        ((P st ∧ ∃ n ≤ (leave c).prog.length, st.pc = W.toExecutable.addrOf (i + n)) ∨
-          (Returned ra t.regs.SP.toBitVec st ∧ Pd st.data)))
-      (fun st => Returned ra t.regs.SP.toBitVec st ∧ SpAligned st.data ∧
-        AfterLeave c.cfg e R' ra t st.data ∧ memory st.data = memory s ∧
-        (leave c).clobbers.Agree s st.data)
-      ⟨s, W.toExecutable.addrOf i⟩ := by
-  have hL := hL.strengthen
-    (P := fun st => ¬Returned ra t.regs.SP.toBitVec st ∧
-      ∃ n ≤ (leave c).prog.length, st.pc = W.toExecutable.addrOf (i + n))
-    fun tr st hr => ⟨hno tr st hr, tr.length,
-      Reach.falls Rs (leave_falls c) hsub.get (fun _ h => h) rfl hr⟩
-  refine (Guarantee.seq hL (S₂ := Returned ra t.regs.SP.toBitVec)
-    (J := fun m st => SpAligned st.data ∧ P m ∧
-      (st = m ∨ (Returned ra t.regs.SP.toBitVec st ∧ st.data = m.data)))
-    (Q₂ := fun m st => st = ⟨m.data, ra⟩) ?_ fun _ h _ => h.2.1).weaken ?_ ?_
-  · rintro ⟨md, pc⟩ hm ⟨⟨hsa, hP⟩, hnr, -⟩ ⟨hal, -, -, -⟩
-    simp only at hm
-    subst hm
-    refine Guarantee.ofAlways (T := fun st P => ¬Returned ra t.regs.SP.toBitVec st ∧
-      @step1 _ Rs W.toExecutable st P) (fun _ _ h => h) ?_
-    refine .step _ (· = ⟨md, Int64.ofBitVec (md.regs.getRegOrZr (xz .X30))⟩)
-      ⟨⟨hsa, hP, .inl rfl⟩, hnr, ret_step1 Rs hk md⟩ fun _ h => ?_
-    subst h
-    rw [ret_target hal]
-    exact .done _ ⟨⟨hsa, hP, .inr ⟨⟨rfl, hal.1⟩, rfl⟩⟩, ⟨rfl, hal.1⟩, rfl⟩
-  · intro st h
-    rcases h with ⟨⟨hsa, hP⟩, -, hpc⟩ | ⟨m, hm, -, hsa, hP, rfl | ⟨hr, hd⟩⟩
-    · exact ⟨hsa, .inl ⟨hP, hpc⟩⟩
-    · exact ⟨hsa, .inl ⟨hP, _, Nat.le_refl _, hm⟩⟩
-    · exact ⟨hsa, .inr ⟨hr, hd ▸ hPd m hP⟩⟩
-  · intro st _ h
-    obtain ⟨m, -, ⟨hal, hsa, hmem, hag⟩, rfl⟩ := h
-    exact ⟨⟨rfl, hal.1⟩, hsa, hal, hmem, hag⟩
-
-/-- **An epilogue of a dynamic frame and its `ret` in a unit**: `exitAt`, from `FrameInvD`, with
-memory as at the exit state `s` at every state (the epilogue loads: `leave_keepsMem_dyn`), and
-the exit's own address only at `s`. -/
-theorem exitAtD [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
-    [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
-    (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
-    (hk : W[i + (leave c).prog.length]? = some retInstr) {e : Nat} {R' : Mem 64 → Prop}
-    {ra : Int64} {t s : MachineData} (hs : ∃ L Out gh, FrameInvD c.cfg e L Out R' ra gh t s)
-    (hno : ∀ tr u, VerifiedAsm.Reach machine Rs W.toExecutable
-      (fun st => st.pc = W.toExecutable.addrOf (i + (leave c).prog.length))
+      (fun st => st.pc = W.toExecutable.addrOf (i + epiRet c))
       ⟨s, W.toExecutable.addrOf i⟩ tr u → ¬Returned ra t.regs.SP.toBitVec u) :
     Guarantee machine Rs W.toExecutable (Returned ra t.regs.SP.toBitVec)
       (fun st => SpAligned st.data ∧ st.data.dmem = s.dmem ∧
-        ((∃ n ≤ (leave c).prog.length, st.pc = W.toExecutable.addrOf (i + n) ∧
-            (n = 0 → st.data = s)) ∨
+        ((∃ n ≤ epiRet c, st.pc = W.toExecutable.addrOf (i + n) ∧ (n = 0 → st.data = s)) ∨
           Returned ra t.regs.SP.toBitVec st))
       (fun st => Returned ra t.regs.SP.toBitVec st ∧ SpAligned st.data ∧
-        AfterLeave c.cfg e R' ra t st.data ∧ memory st.data = memory s ∧
-        (leave c).clobbers.Agree s st.data)
+        ∃ v, AfterLeave c.cfg e R' (c.cfg.lr t.pauth ra t.regs.SP.toBitVec) t v ∧
+          memory v = memory s ∧ (leave c).clobbers.Agree s v ∧ st.data = Pac.retState c.cfg ra v)
       ⟨s, W.toExecutable.addrOf i⟩ := by
   have hd : c.cfg.dynamic = true := by obtain ⟨_, _, _, h⟩ := hs; exact h.1
   have hL : Guarantee machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (leave c).prog.length))
       (fun st => SpAligned st.data)
-      (fun st => AfterLeave c.cfg e R' ra t st.data ∧ SpAligned st.data ∧
-        memory st.data = memory s ∧ (leave c).clobbers.Agree s st.data)
+      (fun st => AfterLeave c.cfg e R' (c.cfg.lr t.pauth ra t.regs.SP.toBitVec) t st.data ∧
+        SpAligned st.data ∧ memory st.data = memory s ∧ (leave c).clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ := ((Progressing.«at» (leaveDynProgressing c)
     (by exact leave_closed (R := Rs) c)
-    (R := Rs) trivial hsub ⟨e, R', ra, t⟩ s hs).congrStop (atEnd_sub hsub)).weaken
+    (R := Rs) trivial hsub ⟨e, R', _, t⟩ s hs).congrStop (atEnd_sub hsub)).weaken
       (fun _ h => h) fun _ _ ⟨⟨_, hal, hsa, hm⟩, hag⟩ => ⟨hal, hsa, hm, hag⟩
-  have hL' := hL.strengthen (P := fun (st : MachineState) => st.data.dmem = s.dmem ∧
-      ∃ n ≤ (leave c).prog.length, st.pc = W.toExecutable.addrOf (i + n) ∧
-        (n = 0 → st.data = s))
-    fun tr st hr => by
-      refine ⟨Reach.falls_keepsMem Rs (leave_falls c) (leave_keepsMem_dyn hd) hsub.get
-        (fun _ h => h) rfl hr, tr.length,
-        (Reach.falls Rs (leave_falls c) hsub.get (fun _ h => h) rfl hr).1,
-        (Reach.falls Rs (leave_falls c) hsub.get (fun _ h => h) rfl hr).2, fun h0 => ?_⟩
-      obtain rfl := List.length_eq_zero_iff.mp h0
-      obtain rfl := hr.nil_eq
-      rfl
-  refine (exitAt_of_inv c Rs hsub hk (Pd := fun d => d.dmem = s.dmem) hL' hno
-    fun _ h => h.1).weaken ?_ fun _ _ h => h
-  rintro st ⟨hsa, ⟨⟨hm, n, hn, hpc, h0⟩, -⟩ | ⟨hr, hm⟩⟩
-  · exact ⟨hsa, hm, .inl ⟨n, hn, hpc, h0⟩⟩
-  · exact ⟨hsa, hm, .inr hr⟩
+  have hmem : ∀ v : MachineData, memory v = memory s → v.dmem = s.dmem := fun _ h =>
+    congrArg Prod.fst h
+  refine (exitRetAt_of c Rs hsub hk hL
+    (P := fun n st => st.data.dmem = s.dmem ∧ (n = 0 → st.data = s))
+    (fun tr st hr => ⟨Reach.falls_keepsMem Rs (leave_falls c) (leave_keepsMem_dyn hd) hsub.get
+      (fun _ h => h) rfl hr, fun h0 => by
+        obtain rfl := List.length_eq_zero_iff.mp h0
+        obtain rfl := hr.nil_eq
+        rfl⟩)
+    hkeys hready hno).weaken ?_ fun _ _ h => h
+  rintro st ⟨hsa, ⟨n, hn, hpc, hP, hM⟩ | ⟨hr, hm⟩⟩
+  · by_cases hnl : n ≤ (leave c).prog.length
+    · exact ⟨hsa, (hP hnl).1, .inl ⟨n, hn, hpc, (hP hnl).2⟩⟩
+    · exact ⟨hsa, hmem _ (hM (by omega)), .inl ⟨n, hn, hpc, fun h => absurd h (by omega)⟩⟩
+  · exact ⟨hsa, hmem _ hm, .inr hr⟩
 
 /-- **A function with a dynamic frame meets its trace-level contract** (`FunctionContractPD`,
 stated in `AArch64Asm.Frame.DynFunction`), for every checked configuration and every body:
 `functionPK_correct`'s three phases, sequenced at their first stops, with the epilogue from
-`FrameInvD` (`exitAtD`) and the traps of the body as a second stop. The prologue's and the
-epilogue's states before their stops are not traps: there no step is rejected
+`FrameInvD` (`exitRetAtD`) and the traps of the body as a second stop. The signing's, the
+prologue's and the epilogue's states before their stops are not traps: there no step is rejected
 (`Safe.no_reject`), and at a trap the step is (`rejects_at_brk`). -/
 theorem functionP_correct_dyn [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) :
     FunctionContractPD c parts := by
-  intro before fl after _ Rs e R R' ra Q Tr d t name ValidEntry Jb W X base E isExit atExit
-    trapped trappedTr inBody own targets I bodyStop _hdyn _hsp _hok hlink _hvalid hd hQ hroom hro
-    hbody hcall
+  intro before fl after _ Rs e R R' ra Q Tr d t name ValidEntry Jb W X E lr base isExit atExit
+    trapped trappedTr inBody own targets I bodyStop _hdyn _hsp _hok hlink _hvalid hd hQ hroom
+    hready hro hbody hcall
   have hrej : ∀ st, trapped st → ResolvesTo (EffectMachine.eff (M := machine) Rs X st)
     [] .reject := by
     rintro ⟨md, pc⟩ ⟨i, hi, hpc⟩
@@ -379,89 +356,103 @@ theorem functionP_correct_dyn [PACFunction] (c : CheckedFrameConfig) (parts : Li
     exact rejects_at_brk Rs (DynTrapAt.brk_at hlink hi) md
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
   obtain ⟨hpro, hepi⟩ := hro
-  obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before) (p := (enter c (probeLabel name)).prog)
-    (C := bfl ++ (epilogue c).prog ++ after) (by simp [W])
-  have hWp : CodeAt W before.length (enter c (probeLabel name)).prog := fun k hk => by
-    rw [hle.get k hk]; simp
+  have hhead : CodeAt W before.length ((sign c).prog ++ (enter c (probeLabel name)).prog) := by
+    have := CodeAt.mid before ((sign c).prog ++ (enter c (probeLabel name)).prog)
+      ((bfl ++ (epilogue c).prog) ++ after)
+    simpa [W] using this
+  obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before ++ (sign c).prog)
+    (p := (enter c (probeLabel name)).prog) (C := bfl ++ (epilogue c).prog ++ after)
+    (by simp [W])
+  rw [List.length_append] at hle
   let S : MachineState → Prop := fun st => Returned ra E st ∨ trapped st
   let Inv := FnSegInvD c parts W before.length e R R' ra Q t I Jb
   let Post : MachineState → Prop := fun st => (Returned ra E st ∧ SpAligned st.data ∧
-      AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data) ∨
+      AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data ∧
+      KeysKept c.cfg t st.data) ∨
     trappedTr st
-  -- The prologue: before its end, at its addresses, neither the return nor a trap, and keeping
-  -- the entry's thread pointer and UNKNOWN bytes.
-  have hP0 := enterAt c Rs hle hroom hcall
+  -- The signing and the prologue: before their end, at their addresses, neither the return nor
+  -- a trap, and keeping the entry's thread pointer, UNKNOWN bytes and PAuth state.
+  have hP0 := headAt c Rs hhead.left hle hroom hcall
   have hP := (hP0.strengthen
     (P := fun st => (st.pc ≠ W.toExecutable.addrOf base → ¬Returned ra E st) ∧
       (st.pc ≠ W.toExecutable.addrOf base → ¬trapped st) ∧
       (st.pc ≠ W.toExecutable.addrOf base →
-        ∃ n < (enter c).prog.length, st.pc = W.toExecutable.addrOf (before.length + n)) ∧
+        ∃ n < headLen c, st.pc = W.toExecutable.addrOf (before.length + n)) ∧
       (st.pc ≠ W.toExecutable.addrOf base → ProStateAt c W before.length e R ra t st) ∧
-      EnterKeeps t st.data)
+      EnterKeeps t st.data ∧ KeysKept c.cfg t st.data)
     fun tr st hr => by
-      refine ⟨hpro tr st hr, fun hne htr => hP0.safe.no_reject tr st [] hr hne (hrej st htr),
-        fun hne => enter_at c Rs hWp hroom hcall hr hne,
-        fun hne => pro_stateAt c Rs hWp hroom hcall hr hne, ?_⟩
-      obtain ⟨-, -, -, h⟩ := enter_states c Rs hWp hroom hcall
-        (fun _ h => by rw [enter_length] at h; exact h) hr
-      exact ⟨h.2.2.1, h.2.2.2.2.1⟩).withPost
-  -- The epilogue at each exit, from `FrameInvD`: before the return, not a trap.
-  have hX : ∀ j ∈ exits c parts, ∀ s, (∃ L Out gh, FrameInvD c.cfg e L Out R' ra gh t s) →
-      Q t s → Guarantee machine Rs X S (EpiStateD c W before.length j ra E s) Post
+      obtain ⟨h1, -, h3, h4⟩ := head_at c Rs hhead.left hhead.right hroom hcall hr
+      exact ⟨hpro tr st hr, fun hne htr => hP0.safe.no_reject tr st [] hr hne (hrej st htr), h1,
+        fun hne => head_stateAt c Rs hhead.left hhead.right hroom hcall hr hne, h3,
+        fun _ => h4⟩).withPost
+  -- The epilogue and its return at each exit, from `FrameInvD`: before the return, not a trap.
+  have hX : ∀ j ∈ exits c parts, ∀ s, (∃ L Out gh, FrameInvD c.cfg e L Out R' lr gh t s) →
+      Q t s → KeysKept c.cfg t s →
+      Guarantee machine Rs X S (EpiStateD c W before.length j ra E s) Post
         ⟨s, W.toExecutable.addrOf (base + j)⟩ := by
-    intro j hj s hs hq
+    intro j hj s hs hq hkk
     obtain ⟨A, C, hW, hA⟩ := exit_split (before := before) (after := after)
       (lbl := probeLabel name) hb hj
-    obtain ⟨ll, hll⟩ := sub_of_eq (W := W) (A := A) (p := (leave c).prog) (C := [retInstr] ++ C)
-      hW
-    have hk : W[A.length + (leave c).prog.length]? = some retInstr := by
-      show (before ++ (((enter c (probeLabel name)).prog ++ (bfl ++ (epilogue c).prog)) ++
-        after))[_]? = _
-      rw [hW, List.getElem?_append_right (by omega), Nat.add_sub_cancel_left]
-      simp
+    obtain ⟨ll, hll⟩ := sub_of_eq (W := W) (A := A) (p := (leave c).prog)
+      (C := retProg c.cfg.pacRet ++ C) hW
+    have hk : CodeAt W (A.length + (leave c).prog.length) (retProg c.cfg.pacRet) := by
+      have := CodeAt.mid (A ++ (leave c).prog) (retProg c.cfg.pacRet) C
+      rw [List.length_append] at this
+      show CodeAt (before ++ (((sign c).prog ++ ((enter c (probeLabel name)).prog ++
+        (bfl ++ (epilogue c).prog))) ++ after)) _ _
+      rw [hW]
+      simpa using this
     rw [hA] at hll hk
-    have hE := exitAtD c Rs hll hk hs (hepi j hj s hs)
+    have hE := exitRetAtD c Rs hll hk hs hkk hready (hepi j hj s hs)
     refine (hE.stopOr (S' := trapped) fun tr st hr hn htr =>
       hE.safe.no_reject tr st [] hr hn (hrej st htr)).weaken (fun st h => h) ?_
-    rintro st _ ⟨hr, hsa, ⟨hsp, hsaved, -, hm⟩, hmem, hag⟩
-    exact .inl ⟨hr, hsa, ⟨hsp, hsaved, hm⟩, hQ _ _ (Clobbers.agreeOn_of_agree hd hag) hmem hq⟩
+    rintro st _ ⟨hr, hsa, v, ⟨hsp, hsaved, -, hm⟩, hmem, hag, hdat⟩
+    refine .inl ⟨hr, hsa, ⟨?_, ?_, ?_⟩, ?_, fun h => ?_⟩
+    · rw [hdat, Pac.retState_sp]; exact hsp
+    · rw [hdat]; exact Pac.savedRegs_retState hsaved
+    · rw [hdat, Pac.retState_dmem]; exact hm
+    · rw [hdat]
+      refine hQ _ _ (Clobbers.agreeOn_of_agree hd (hag.trans Pac.retState_agree)) ?_ hq
+      rw [Pac.retState_memory]; exact hmem
+    · rw [hdat, Pac.retState_pauth]; exact hag.2.2.2.2.2.1.trans (hkk h)
   -- The body, then the epilogue at its first exit; a trap ends the run.
-  have hBE : ∀ s, FrameInv c.cfg e R ra t s → SameArgs t s → EnterKeeps t s →
+  have hBE : ∀ s, FrameInv c.cfg e R lr t s → SameArgs t s → EnterKeeps t s →
+      KeysKept c.cfg t s →
       Guarantee machine Rs X S Inv Post ⟨s, W.toExecutable.addrOf base⟩ := by
-    intro s hs ha hk
-    refine (Guarantee.seq (hbody s hs ha hk) (S₂ := S) (J := fun _ u => Inv u)
+    intro s hs ha hk hkk
+    refine (Guarantee.seq (hbody s hs ha hk hkk) (S₂ := S) (J := fun _ u => Inv u)
       (Q₂ := fun _ u => Post u) ?_ fun _ _ h hS => h (hS.elim (fun h => .inr (.inl h))
         fun h => .inr (.inr h))).weaken ?_ ?_
-    · rintro ⟨md, pc⟩ - hI (⟨⟨⟨j, hj, hpc⟩, -⟩, hs', hq⟩ | ⟨i, hi, hpc, hT⟩)
+    · rintro ⟨md, pc⟩ - hI (⟨⟨⟨j, hj, hpc⟩, -⟩, hs', hq, hkk'⟩ | ⟨i, hi, hpc, hT⟩)
       · simp only at hpc
         subst hpc
-        exact (hX j hj md hs' hq).weaken (fun _ h => .inr (.inr ⟨j, hj, md, hs', hq, h⟩))
-          fun _ _ h => h
+        exact (hX j hj md hs' hq hkk').weaken
+          (fun _ h => .inr (.inr ⟨j, hj, md, hs', hq, hkk', h⟩)) fun _ _ h => h
       · obtain ⟨hsa, hI, hJ⟩ := hI
-        exact Guarantee.at_stop (.inr ⟨i, hi, hpc⟩) (.inr (.inl ⟨s, hs, ha, hsa, hI, hJ⟩))
+        exact Guarantee.at_stop (.inr ⟨i, hi, hpc⟩) (.inr (.inl ⟨s, hs, ha, hkk, hsa, hI, hJ⟩))
           (.inr ⟨i, hi, hpc, hT⟩)
     · intro u h
       rcases h with ⟨hsa, hI, hJ⟩ | ⟨_, -, -, h⟩
-      · exact .inr (.inl ⟨s, hs, ha, hsa, hI, hJ⟩)
+      · exact .inr (.inl ⟨s, hs, ha, hkk, hsa, hI, hJ⟩)
       · exact h
     · intro _ _ h
       obtain ⟨_, -, -, h⟩ := h
       exact h
   refine (Guarantee.seq hP (S₂ := S) (J := fun _ u => Inv u) (Q₂ := fun _ u => Post u) ?_
     fun _ h hn hS => hS.elim (h.1.2.1 hn) (h.1.2.2.1 hn)).weaken ?_ ?_
-  · rintro ⟨md, pc⟩ hpc ⟨⟨-, -, -, -, -, hk⟩, -⟩ ⟨hs, ha⟩
+  · rintro ⟨md, pc⟩ hpc ⟨⟨-, -, -, -, -, hk, hkk⟩, -⟩ ⟨hs, ha⟩
     simp only at hpc
     subst hpc
-    exact hBE md hs ha hk
+    exact hBE md hs ha hk hkk
   · intro u h
-    rcases h with ⟨⟨hsa, -, -, hn, hpa, hk⟩, hpost⟩ | ⟨_, -, -, h⟩
+    rcases h with ⟨⟨hsa, -, -, hn, hpa, hk, hkk⟩, hpost⟩ | ⟨_, -, -, h⟩
     · -- A state at the prologue's end is the body's first.
       by_cases hpc : u.pc = W.toExecutable.addrOf base
       · obtain ⟨hs, ha⟩ := hpost hpc
         obtain ⟨md, pc⟩ := u
         simp only at hpc
         subst hpc
-        exact (hBE md hs ha hk).safe.inv [] _ .refl
+        exact (hBE md hs ha hk hkk).safe.inv [] _ .refl
       · exact .inl ⟨⟨hsa, hn hpc⟩, hpa hpc⟩
     · exact h
   · intro _ _ h
@@ -490,21 +481,16 @@ theorem ReturnsOnceD.of_frame [PACFunction] (c : CheckedFrameConfig) (parts : Li
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t)
     (hlink : LinkedAs (fnProg c name parts) fl) (hN : 0 < (geometry c.cfg).N)
-    (hpro : ∀ n < (enter c).prog.length,
+    (hpro : ∀ n < headLen c,
       ra ≠ (before ++ (fl ++ after)).toExecutable.addrOf (before.length + n))
-    (hepi : ∀ j ∈ exits c parts, ∀ n, 0 < n → n ≤ (leave c).prog.length →
-      ra ≠ (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length + j + n)) :
+    (hepi : ∀ j ∈ exits c parts, ∀ n, 0 < n → n ≤ epiRet c →
+      ra ≠ (before ++ (fl ++ after)).toExecutable.addrOf (before.length + headLen c + j + n)) :
     ReturnsOnceD c parts (before ++ (fl ++ after)) before.length
       Rs (before ++ (fl ++ after)).toExecutable e R' ra t := by
   obtain ⟨hpro', -⟩ := ReturnsOnce.of_frame c parts Rs e R' ra t hroom hcall hlink hN hpro hepi
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
   refine ⟨hpro', fun j hj s hs tr u hr hret => ?_⟩
-  obtain ⟨A, C, hW, hA⟩ := exit_split (before := before) (after := after)
-    (lbl := probeLabel name) hb hj
-  obtain ⟨ll, hll⟩ := sub_of_eq (A := A) (p := (leave c).prog) (C := [retInstr] ++ C) hW
-  rw [hA] at hll
-  obtain ⟨hlen, hpc⟩ := Reach.falls Rs (leave_falls c) hll.get (fun _ h => h) rfl hr
+  obtain ⟨hlen, hpc⟩ := Reach.epi c Rs hb hj hr
   rcases Nat.eq_zero_or_pos tr.length with h0 | hpos
   · -- The epilogue's first state is at the dynamic area's bottom, below the entry's `sp`.
     obtain rfl := List.length_eq_zero_iff.mp h0

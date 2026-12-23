@@ -34,8 +34,9 @@ contracts' own identity: `x29 = F` in a dynamic frame (`StaysOutD`), `sp = B` in
   an own label (`BrOk`), and `sp` kept, lowered onto a probe, or raised by a release's
   `mov sp, x16` after its check (`RelJ`: `cmp sp, x16; b.ls`, taken only when `sp ≤ x16`).
 * `body_callerGuard`: from the body's start, linked in a unit. `fn_callerGuard`: from the
-  function's entry, through the prologue, for every function `Frame.function` emits with a
-  dynamic area: a touch of the prologue or of an own state at most 1 KiB above `sp`.
+  function's entry, through the signing (which touches nothing: `head_reachT`) and the
+  prologue, for every function `Frame.function` emits with a dynamic area: a touch of the
+  prologue or of an own state at most 1 KiB above `sp`.
 * `guard_body_s`: along every raw prefix of a static body's run (`FunctionContractP`'s
   `BodyInvP`), every state is own (`OwnStS`: an own position at `sp = B`) or a callee's, so
   every own call is at `B`, derived from the run. `fn_callerGuard_static`: from the entry, for
@@ -71,7 +72,7 @@ def OwnSt (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout W] (
 `relLabel`), `sp` is at most `x16`; at its `b.ls`, `ls` holds exactly when it is. -/
 def RelJ (c : CheckedFrameConfig) (name : String) (parts : List FnPart) (W : Code) [Layout W]
     (b : Nat) (st : MachineState) : Prop :=
-  ∀ j l, OwnIdx c parts j → (enter c).prog.length + 4 ≤ j →
+  ∀ j l, OwnIdx c parts j → headLen c + 4 ≤ j →
     relLabel (fnProg c name parts) j = some l →
     (st.pc = W.toExecutable.addrOf (b + j) → spN st.data ≤ x16N st.data) ∧
     (st.pc = W.toExecutable.addrOf (b + (j - 3)) →
@@ -81,7 +82,7 @@ def RelJ (c : CheckedFrameConfig) (name : String) (parts : List FnPart) (W : Cod
 part's `br` goes to one of its declared labels. -/
 def dynTargets (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout W] (b : Nat)
     (brPc pc : Int64) : Prop :=
-  ∃ bb ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (b + (enter c).prog.length + bb.1) ∧
+  ∃ bb ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (b + headLen c + bb.1) ∧
     ∃ l ∈ bb.2, W.toExecutable.labels.label? l = some pc
 
 /-- **The guard's trace invariant at an own state**: own (`OwnSt`), the releases' checks
@@ -100,7 +101,7 @@ variable {c : CheckedFrameConfig} {name : String} {parts : List FnPart} {W : Cod
 /-- An own index's address is an own position's. -/
 theorem bodyPos_of {i : Nat} (hi : OwnIdx c parts i) {pc : Int64}
     (hpc : pc = W.toExecutable.addrOf (b + i)) : BodyPos c parts W b pc :=
-  ⟨i - (enter c).prog.length, hi.2, by rw [hpc, Nat.add_assoc, Nat.add_sub_cancel' hi.1]⟩
+  ⟨i - headLen c, hi.2, by rw [hpc, Nat.add_assoc, Nat.add_sub_cancel' hi.1]⟩
 
 /-- **The checks after a fall-through**: from an instruction other than a trap, the next
 address is no release's `mov`, and a release's `b.ls` only after its `cmp` (`hcmp`). -/
@@ -125,7 +126,7 @@ theorem relJ_succ [PACFunction] (hq : LinkedAt W b (fnProg c name parts)) {m : N
 theorem relJ_label (hq : LinkedAt W b (fnProg c name parts)) {z : Nat} {l : Kraken.Label}
     (hz : (fnProg c name parts)[z]? = some (.label l)) {st : MachineState}
     (hpc : st.pc = W.toExecutable.addrOf (b + z))
-    (hrel : ∀ j, OwnIdx c parts j → (enter c).prog.length + 4 ≤ j →
+    (hrel : ∀ j, OwnIdx c parts j → headLen c + 4 ≤ j →
       relLabel (fnProg c name parts) j = some l → spN st.data ≤ x16N st.data) :
     RelJ c name parts W b st := by
   intro j l' hj ho hl
@@ -137,7 +138,7 @@ theorem relJ_label (hq : LinkedAt W b (fnProg c name parts)) {z : Nat} {l : Krak
 
 /-- **The checks at the body's start**: no release's `b.ls` or `mov` is there. -/
 theorem relJ_start (hq : LinkedAt W b (fnProg c name parts)) {st : MachineState}
-    (hpc : st.pc = W.toExecutable.addrOf (b + (enter c).prog.length)) :
+    (hpc : st.pc = W.toExecutable.addrOf (b + headLen c)) :
     RelJ c name parts W b st := fun _ _ _ ho hl =>
   ⟨fun h => absurd (hpc.symm.trans h) (start_ne_rel hq ho hl).1,
     fun h => absurd (hpc.symm.trans h) (start_ne_rel hq ho hl).2⟩
@@ -184,7 +185,7 @@ theorem guard_body [PACFunction] {c : CheckedFrameConfig} {name : String} {parts
       (bodyCode c parts W b) (fun _ _ st => bodyCode c parts W b st.pc) VE
       (dynTargets c parts W b) u)
     (hexit : ∀ u, u.data.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec →
-      (∃ j ∈ exits c parts, u.pc = W.toExecutable.addrOf (b + (enter c).prog.length + j)) →
+      (∃ j ∈ exits c parts, u.pc = W.toExecutable.addrOf (b + headLen c + j)) →
       stop u)
     (hx : OwnSt c parts W b (dynFp c.cfg t.regs.SP.toBitVec) x)
     (hxr : RelJ c name parts W b x) {lo : Nat} (hlo : CallerGuard lo (spN x.data))
@@ -205,7 +206,7 @@ theorem guard_body [PACFunction] {c : CheckedFrameConfig} {name : String} {parts
     (fun tr log st ns st' _ hinvs hO hns hp => by
       obtain ⟨⟨⟨x0, hx0, hpc⟩, h29⟩, hrel, hg⟩ := hO
       have hbc := hrows.bodyCode hq ⟨x0, hx0, hpc⟩
-      rcases own_row hcode hq _ ((enter c).prog.length + x0) rfl
+      rcases own_row hcode hq _ (headLen c + x0) rfl
           ⟨Nat.le_add_right _ _, by simpa using hx0⟩ with
         ⟨x1, hx1, he⟩ | ⟨m, i, hmown, hk, hok, he⟩
       · exact absurd (hexit st h29 ⟨x1, hx1, by rw [hpc, Nat.add_assoc, he]⟩) hns
@@ -332,7 +333,7 @@ theorem body_callerGuard [PACFunction] {c : CheckedFrameConfig} {name : String}
     {s : MachineData}
     (hG : Guarantee machine Rs (before ++ (fl ++ after)).toExecutable
       stop inv post ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length)⟩)
+        (before.length + headLen c)⟩)
     (hinv : ∀ u, inv u → BodyInvPD c.cfg e ra t
       Rs (before ++ (fl ++ after)).toExecutable
       (bodyCode c parts (before ++ (fl ++ after)) before.length)
@@ -340,13 +341,13 @@ theorem body_callerGuard [PACFunction] {c : CheckedFrameConfig} {name : String}
       (dynTargets c parts (before ++ (fl ++ after)) before.length) u)
     (hexit : ∀ u, atExitD c.cfg t (fun pc => ∃ j ∈ exits c parts,
       pc = (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length + j)) u → stop u)
+        (before.length + headLen c + j)) u → stop u)
     (hx29 : s.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec) {lo : Nat}
     (hlo : CallerGuard lo (spN s)) {log olog : List Nat} {st : MachineState}
     (hr : ReachO machine Rs (before ++ (fl ++ after)).toExecutable stop
       (OwnSt c parts (before ++ (fl ++ after)) before.length (dynFp c.cfg t.regs.SP.toBitVec))
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length)⟩ log olog st) :
+        (before.length + headLen c)⟩ log olog st) :
     (OwnSt c parts (before ++ (fl ++ after)) before.length (dynFp c.cfg t.regs.SP.toBitVec) st ∨
         CalleeRun Rs (before ++ (fl ++ after)).toExecutable st) ∧
       (OwnSt c parts (before ++ (fl ++ after)) before.length
@@ -369,6 +370,86 @@ theorem touched_of_guard {E sp : Nat} {logP olog : List Nat} (hm : lowest E logP
     exact Nat.lt_of_le_of_lt (lowest_le _ _) (hb _ hm)
   exact ⟨_, lowest_mem_of_lt hlt, hg⟩
 
+/-! ## The signing -/
+
+/-- **`paciasp` touches nothing**: every resolution of its step, at index `k` of `W`, touches no
+address. -/
+theorem paciasp_touched [PACFunction] {Rs : SymbolResolver} {W : Code} [WellFormedLayout W]
+    {k : Nat} (hk : W[k]? = some paciaspInstr) {u : MachineData} {ns : List Node}
+    {o : Outcome MachineData}
+    (hp : Path (effA Rs W.toExecutable ⟨u, W.toExecutable.addrOf k⟩) ns o) : touched ns = [] := by
+  have h := path_at hk (size_pos_of_instr hk) hp
+  simp only [AArch64Asm.Atomic.RawStep.T, paciaspInstr, Emit.ins, Directive.interp,
+    Instr.interp, Operation.interp, path_exec_iff] at h
+  obtain ⟨_, rfl, h⟩ := h
+  split at h <;> cases h <;> rfl
+
+/-- **The signing in a prefix with touches**: a raw prefix with touches from the entry `t` at
+the signing's `paciasp` (index `i`, with `pacRet`) is at the entry, having touched nothing, or a
+prefix with the same touches from the signed entry (`Pac.signState`) at index `i + 1`. -/
+theorem sign_reachT [PACFunction] (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
+    {i : Nat} {cfg : FrameConfig} (hc : CodeAt W i (signProg cfg.pacRet))
+    (hp : cfg.pacRet.isSome) {t : MachineData} {ra : Int64}
+    (h30 : t.regs.X30.toBitVec = ra.toBitVec) {S : MachineState → Prop} {log : List Nat}
+    {u : MachineState}
+    (hr : ReachT machine Rs W.toExecutable S ⟨t, W.toExecutable.addrOf i⟩ log u) :
+    (u = ⟨t, W.toExecutable.addrOf i⟩ ∧ log = []) ∨
+      ReachT machine Rs W.toExecutable S
+        ⟨Pac.signState cfg ra t, W.toExecutable.addrOf (i + 1)⟩ log u := by
+  have hk : W[i]? = some paciaspInstr := by
+    obtain ⟨x, hx⟩ := Option.isSome_iff_exists.1 hp
+    rw [hx] at hc
+    exact (CodeAt.cons.1 hc).1
+  have h1 := sign_step1 Rs hc hp h30
+  refine ReachT.induct (I := fun log st => (st = ⟨t, W.toExecutable.addrOf i⟩ ∧ log = []) ∨
+      ReachT machine Rs W.toExecutable S
+        ⟨Pac.signState cfg ra t, W.toExecutable.addrOf (i + 1)⟩ log st)
+    (.inl ⟨rfl, rfl⟩) (fun log st ns st' ih hns hpa => ?_) hr
+  rcases ih with ⟨rfl, rfl⟩ | ih
+  · have he := step_next h1 hpa.resolvesTo
+    subst he
+    rw [paciasp_touched hk hpa]
+    exact .inr .refl
+  · exact .inr (ih.step hns hpa)
+
+/-- **The prologue's prefix in a function's head**: a raw prefix with touches from the entry `t`
+at the signing (index `i`) to the head's end (`headLen c` past it) that ends there is a prefix
+of the prologue, with the same touches, from an entry `t'` with the entry's `sp` (the signed
+entry with `pacRet`, `t` without), at the prologue's start. -/
+theorem head_reachT [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {i : Nat} (hsc : CodeAt W i (sign c).prog) {t : MachineData}
+    {log : List Nat} {u : MachineState}
+    (hr : ReachT machine Rs W.toExecutable
+      (fun st => st.pc = W.toExecutable.addrOf (i + headLen c))
+      ⟨t, W.toExecutable.addrOf i⟩ log u)
+    (hu : u.pc = W.toExecutable.addrOf (i + headLen c)) :
+    ∃ t' : MachineData, t'.regs.SP = t.regs.SP ∧
+      ReachT machine Rs W.toExecutable
+        (fun st => st.pc =
+          W.toExecutable.addrOf (i + (sign c).prog.length + (enter c).prog.length))
+        ⟨t', W.toExecutable.addrOf (i + (sign c).prog.length)⟩ log u := by
+  have hi : i + headLen c = i + (sign c).prog.length + (enter c).prog.length := by
+    simp [headLen, Nat.add_assoc]
+  rw [hi] at hr hu
+  cases hp : c.cfg.pacRet with
+  | none =>
+    have hsl : (sign c).prog.length = 0 := by simp [sign, signFrag, signProg, hp]
+    rw [hsl] at hr ⊢
+    exact ⟨t, rfl, hr⟩
+  | some x =>
+    have hsl : (sign c).prog.length = 1 := by simp [sign, signFrag, signProg, hp]
+    have hsc' : CodeAt W i (signProg c.cfg.pacRet) := hsc
+    have hk : W[i]? = some paciaspInstr := by rw [hp] at hsc'; exact (CodeAt.cons.1 hsc').1
+    rw [hsl] at hr hu ⊢
+    have hs : c.cfg.pacRet.isSome := by simp [hp]
+    have h30 : t.regs.X30.toBitVec = (Int64.ofBitVec t.regs.X30.toBitVec).toBitVec := by simp
+    rcases sign_reachT Rs hsc' hs h30 hr with ⟨rfl, -⟩ | h
+    · refine absurd ?_ (addrOf_ne_of_pos hk (size_pos_of_instr hk)
+        (n := 1 + (enter c).prog.length) (by omega))
+      rw [← Nat.add_assoc]
+      exact hu.symm
+    · exact ⟨_, Pac.signState_sp, h⟩
+
 /-- **The caller's guard at every call of a dynamic function, from its entry** (milestone 21,
 step 21.6; plan F5): for every function `Frame.function` emits with a dynamic area (the code
 shape is checked at emission, `function_guard`), every state its body's run reaches is the
@@ -385,13 +466,13 @@ theorem fn_callerGuard [PACFunction] {c : CheckedFrameConfig} {name : String} {p
     {stop inv post : MachineState → Prop} {s : MachineData} {logP : List Nat}
     (hpro : ReachT machine Rs (before ++ (fl ++ after)).toExecutable
       (fun st => st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length))
+        (before.length + headLen c))
       ⟨t, (before ++ (fl ++ after)).toExecutable.addrOf before.length⟩ logP
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length)⟩)
+        (before.length + headLen c)⟩)
     (hG : Guarantee machine Rs (before ++ (fl ++ after)).toExecutable
       stop inv post ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length)⟩)
+        (before.length + headLen c)⟩)
     (hinv : ∀ u, inv u → BodyInvPD c.cfg e ra t
       Rs (before ++ (fl ++ after)).toExecutable
       (bodyCode c parts (before ++ (fl ++ after)) before.length)
@@ -399,13 +480,13 @@ theorem fn_callerGuard [PACFunction] {c : CheckedFrameConfig} {name : String} {p
       (dynTargets c parts (before ++ (fl ++ after)) before.length) u)
     (hexit : ∀ u, atExitD c.cfg t (fun pc => ∃ j ∈ exits c parts,
       pc = (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length + j)) u → stop u)
+        (before.length + headLen c + j)) u → stop u)
     (hx29 : s.regs.X29.toBitVec = dynFp c.cfg t.regs.SP.toBitVec) {log olog : List Nat}
     {st : MachineState}
     (hr : ReachO machine Rs (before ++ (fl ++ after)).toExecutable stop
       (OwnSt c parts (before ++ (fl ++ after)) before.length (dynFp c.cfg t.regs.SP.toBitVec))
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length)⟩ log olog st) :
+        (before.length + headLen c)⟩ log olog st) :
     (OwnSt c parts (before ++ (fl ++ after)) before.length (dynFp c.cfg t.regs.SP.toBitVec) st ∨
         CalleeRun Rs (before ++ (fl ++ after)).toExecutable st) ∧
       (OwnSt c parts (before ++ (fl ++ after)) before.length
@@ -414,16 +495,30 @@ theorem fn_callerGuard [PACFunction] {c : CheckedFrameConfig} {name : String} {p
         ∃ a ∈ logP ++ olog, a ≤ spN st.data + probeMin) := by
   have hlen : (enter c (probeLabel name)).prog.length = (enter c).prog.length :=
     (geometry c.cfg).enterProg_length _ _
-  have hW : CodeAt (before ++ (fl ++ after)) before.length (enter c (probeLabel name)).prog := by
+  have hi : before.length + headLen c =
+      before.length + (sign c).prog.length + (enter c).prog.length := by
+    simp [headLen, Nat.add_assoc]
+  have hS : CodeAt (before ++ (fl ++ after)) before.length (sign c).prog := by
     obtain ⟨bfl, rfl, -⟩ := fnProg_linked hlink
-    have := CodeAt.mid before (enter c (probeLabel name)).prog ((bfl ++ (epilogue c).prog) ++ after)
+    have := CodeAt.mid before (sign c).prog
+      (((enter c (probeLabel name)).prog ++ (bfl ++ (epilogue c).prog)) ++ after)
     simpa using this
+  have hW : CodeAt (before ++ (fl ++ after)) (before.length + (sign c).prog.length)
+      (enter c (probeLabel name)).prog := by
+    obtain ⟨bfl, rfl, -⟩ := fnProg_linked hlink
+    have := CodeAt.mid (before ++ (sign c).prog) (enter c (probeLabel name)).prog
+      ((bfl ++ (epilogue c).prog) ++ after)
+    simpa using this
+  obtain ⟨t', hsp', hpro⟩ := head_reachT c Rs hS hpro rfl
   rw [← hlen] at hpro
+  replace hal : t'.regs.SP.toBitVec.toNat % 16 = 0 := by rw [hsp']; exact hal
+  replace hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t'.regs.SP.toBitVec.toNat := by
+    rw [hsp']; exact hroom
   obtain ⟨hcode, hrows⟩ := function_guard hf (FrameConfig.checked_cfg c)
   have hrec : c.cfg.record = true := by simp [FrameConfig.record, FrameConfig.fp, hd]
-  have hlo := callerGuard_static c Rs hW hal hroom hpro (by rw [hlen]) hrec []
+  have hlo := callerGuard_static c Rs hW hal hroom hpro (by rw [hlen, ← hi]) hrec []
   obtain ⟨-, hb, hend⟩ := enter_touches c Rs hW hal hroom hpro
-  have hm := ((hend (by rw [hlen])).1 hrec).2
+  have hm := ((hend (by rw [hlen, ← hi])).1 hrec).2
   have h := body_callerGuard hd hrows hcode hlink hG hinv hexit hx29 hlo hr
   refine ⟨h.1, fun ho hc => touched_of_guard hm (fun a ha => (hb a ha).2) ?_⟩
   rw [lowest_append]
@@ -442,7 +537,7 @@ theorem own_callAt_record [PACFunction] {c : CheckedFrameConfig} {name : String}
   obtain ⟨u, pc⟩ := st
   simp only at hpc
   subst hpc
-  rcases own_row hcode hq _ ((enter c).prog.length + x0) rfl
+  rcases own_row hcode hq _ (headLen c + x0) rfl
       ⟨Nat.le_add_right _ _, by simpa using hx0⟩ with
     ⟨x1, hx1, he⟩ | ⟨m, i, -, hk, hok, he⟩
   · have hE := hcode.2.2 x1 hx1
@@ -490,7 +585,7 @@ theorem guard_body_s [PACFunction] {c : CheckedFrameConfig} {name : String} {par
       (bodyCode c parts W b) (OwnState (fnCode c parts W b) (cieCode c parts W b)) VE
       (dynTargets c parts W b) u)
     (hexit : ∀ u, u.data.regs.SP.toBitVec = (geometry c.cfg).bodySp t.regs.SP.toBitVec →
-      (∃ j ∈ exits c parts, u.pc = W.toExecutable.addrOf (b + (enter c).prog.length + j)) →
+      (∃ j ∈ exits c parts, u.pc = W.toExecutable.addrOf (b + headLen c + j)) →
       stop u)
     (hx : OwnStS c parts W b ((geometry c.cfg).bodySp t.regs.SP.toBitVec) x)
     {log olog : List Nat} {st : MachineState}
@@ -507,7 +602,7 @@ theorem guard_body_s [PACFunction] {c : CheckedFrameConfig} {name : String} {par
     (fun tr log st ns st' _ hinvs hO hns hp => by
       obtain ⟨⟨x0, hx0, hpc⟩, hsp⟩ := hO
       have hbc := hrows.bodyCode hq ⟨x0, hx0, hpc⟩
-      rcases own_row hcode hq _ ((enter c).prog.length + x0) rfl
+      rcases own_row hcode hq _ (headLen c + x0) rfl
           ⟨Nat.le_add_right _ _, by simpa using hx0⟩ with
         ⟨x1, hx1, he⟩ | ⟨m, i, -, hk, hok, he⟩
       · exact absurd (hexit st hsp ⟨x1, hx1, by rw [hpc, Nat.add_assoc, he]⟩) hns
@@ -577,12 +672,12 @@ theorem guard_body_s [PACFunction] {c : CheckedFrameConfig} {name : String} {par
 step 21.6; plan F5): for every function `Frame.function` emits with a static frame (with a frame
 pointer or without; the code shape is checked at emission, `function_guard`), under
 `FunctionContractP`'s premises on the body (its guarantee, `BodyInvP` at every state, its stop
-at the exits at `B`), from the entry `E` through the prologue's run to the body's start (whose
-`sp` is the body's `B`, `enter_end_sp`): every state the body's run reaches is the activation's
-own (`OwnStS`, at `B`) or a callee's before its return, and at every own call state there is an
-address the prologue of this activation touched at most 1 KiB above `sp` (a frame whose body
-calls has a record, `own_callAt_record`, and its prologue's lowest touch is one of its own,
-`enter_touches`). No callee's touch is used. -/
+at the exits at `B`), from the entry `E` through the signing and the prologue's run to the
+body's start (whose `sp` is the body's `B`, `enter_end_sp`): every state the body's run reaches
+is the activation's own (`OwnStS`, at `B`) or a callee's before its return, and at every own call
+state there is an address the prologue of this activation touched at most 1 KiB above `sp` (a
+frame whose body calls has a record, `own_callAt_record`, and its prologue's lowest touch is one
+of its own, `enter_touches`). No callee's touch is used. -/
 theorem fn_callerGuard_static [PACFunction] {c : CheckedFrameConfig} {name : String}
     {parts : List FnPart}
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))] {items : List Item}
@@ -594,13 +689,13 @@ theorem fn_callerGuard_static [PACFunction] {c : CheckedFrameConfig} {name : Str
     {stop inv post : MachineState → Prop} {s : MachineData} {logP : List Nat}
     (hpro : ReachT machine Rs (before ++ (fl ++ after)).toExecutable
       (fun st => st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length))
+        (before.length + headLen c))
       ⟨t, (before ++ (fl ++ after)).toExecutable.addrOf before.length⟩ logP
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length)⟩)
+        (before.length + headLen c)⟩)
     (hG : Guarantee machine Rs (before ++ (fl ++ after)).toExecutable
       stop inv post ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length)⟩)
+        (before.length + headLen c)⟩)
     (hinv : ∀ u, inv u → BodyInvP c.cfg ra t
       Rs (before ++ (fl ++ after)).toExecutable
       (bodyCode c parts (before ++ (fl ++ after)) before.length)
@@ -608,14 +703,14 @@ theorem fn_callerGuard_static [PACFunction] {c : CheckedFrameConfig} {name : Str
         (cieCode c parts (before ++ (fl ++ after)) before.length)) VE
       (dynTargets c parts (before ++ (fl ++ after)) before.length) u)
     (hexit : ∀ u, ((∃ j ∈ exits c parts, u.pc = (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length + j)) ∧
+        (before.length + headLen c + j)) ∧
       u.data.regs.SP.toBitVec = (geometry c.cfg).bodySp t.regs.SP.toBitVec) → stop u)
     {log olog : List Nat} {st : MachineState}
     (hr : ReachO machine Rs (before ++ (fl ++ after)).toExecutable stop
       (OwnStS c parts (before ++ (fl ++ after)) before.length
         ((geometry c.cfg).bodySp t.regs.SP.toBitVec))
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length)⟩ log olog st) :
+        (before.length + headLen c)⟩ log olog st) :
     (OwnStS c parts (before ++ (fl ++ after)) before.length
           ((geometry c.cfg).bodySp t.regs.SP.toBitVec) st ∨
         CalleeRun Rs (before ++ (fl ++ after)).toExecutable st) ∧
@@ -625,20 +720,35 @@ theorem fn_callerGuard_static [PACFunction] {c : CheckedFrameConfig} {name : Str
         ∃ a ∈ logP, a ≤ spN st.data + probeMin) := by
   have hlen : (enter c (probeLabel name)).prog.length = (enter c).prog.length :=
     (geometry c.cfg).enterProg_length _ _
-  have hW : CodeAt (before ++ (fl ++ after)) before.length (enter c (probeLabel name)).prog := by
+  have hi : before.length + headLen c =
+      before.length + (sign c).prog.length + (enter c).prog.length := by
+    simp [headLen, Nat.add_assoc]
+  have hS : CodeAt (before ++ (fl ++ after)) before.length (sign c).prog := by
     obtain ⟨bfl, rfl, -⟩ := fnProg_linked hlink
-    have := CodeAt.mid before (enter c (probeLabel name)).prog ((bfl ++ (epilogue c).prog) ++ after)
+    have := CodeAt.mid before (sign c).prog
+      (((enter c (probeLabel name)).prog ++ (bfl ++ (epilogue c).prog)) ++ after)
     simpa using this
+  have hW : CodeAt (before ++ (fl ++ after)) (before.length + (sign c).prog.length)
+      (enter c (probeLabel name)).prog := by
+    obtain ⟨bfl, rfl, -⟩ := fnProg_linked hlink
+    have := CodeAt.mid (before ++ (sign c).prog) (enter c (probeLabel name)).prog
+      ((bfl ++ (epilogue c).prog) ++ after)
+    simpa using this
+  obtain ⟨t', hsp', hpro⟩ := head_reachT c Rs hS hpro rfl
   rw [← hlen] at hpro
+  replace hal : t'.regs.SP.toBitVec.toNat % 16 = 0 := by rw [hsp']; exact hal
+  replace hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t'.regs.SP.toBitVec.toNat := by
+    rw [hsp']; exact hroom
   obtain ⟨hcode, hrows⟩ := function_guard hf (FrameConfig.checked_cfg c)
   have hq := linkedAt_of hlink before after
-  have hB := enter_end_sp c Rs hW hal hroom hpro (by rw [hlen])
+  have hB := enter_end_sp c Rs hW hal hroom hpro (by rw [hlen, ← hi])
+  rw [hsp'] at hB
   refine ⟨guard_body_s hs hrows hcode hq hG hinv (fun u hsp hex => hexit u ⟨hex, hsp⟩)
     ⟨⟨0, self_mem_ownPosFrom c 0 parts, rfl⟩, hB⟩ hr, fun ho hc => ?_⟩
   have hrec := own_callAt_record hcode hq ho.1 hc
   obtain ⟨-, -, hend⟩ := enter_touches c Rs hW hal hroom hpro
-  obtain ⟨hlt, hm⟩ := (hend (by rw [hlen])).1 hrec
-  replace hlt : lowest (spN t) logP < spN s + probeMin := hlt
+  obtain ⟨hlt, hm⟩ := (hend (by rw [hlen, ← hi])).1 hrec
+  replace hlt : lowest (spN t') logP < spN s + probeMin := hlt
   refine ⟨_, hm, ?_⟩
   have : spN st.data = spN s := by
     show st.data.regs.SP.toBitVec.toNat = s.regs.SP.toBitVec.toNat
@@ -646,10 +756,10 @@ theorem fn_callerGuard_static [PACFunction] {c : CheckedFrameConfig} {name : Str
   omega
 
 /-- **The guard at a protected function's failure call** (milestone 21, step 21.6; plan F5): in a
-frame with a stack protector (`fnProgSP`: the prologue, then the canary store), at the canary
-check's failure call `bl __stack_chk_fail`, whose state `function_correct_sp`'s overwritten
-outcome gives with `CanaryExit` (`sp` the body's `B`), there is an address the prologue of this
-activation touched at most 1 KiB above `sp`. -/
+frame with a stack protector (`fnProgSP`: the signing, the prologue, then the canary store), at
+the canary check's failure call `bl __stack_chk_fail`, whose state `function_correct_sp`'s
+overwritten outcome gives with `CanaryExit` (`sp` the body's `B`), there is an address the
+prologue of this activation touched at most 1 KiB above `sp`. -/
 theorem fnSP_failGuard [PACFunction] {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
     (hp : c.cfg.stackProtector = true) (hlink : LinkedAs (fnProgSP c name parts) fl)
@@ -658,27 +768,42 @@ theorem fnSP_failGuard [PACFunction] {c : CheckedFrameConfig} {name : String} {p
     {s : MachineData} {logP : List Nat}
     (hpro : ReachT machine Rs (before ++ (fl ++ after)).toExecutable
       (fun st => st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length))
+        (before.length + headLen c))
       ⟨t, (before ++ (fl ++ after)).toExecutable.addrOf before.length⟩ logP
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
-        (before.length + (enter c).prog.length)⟩)
+        (before.length + headLen c)⟩)
     {slot g : Int64} {G v : UInt64} {st : MachineData}
     (hst : CanaryExit c.cfg t.regs.SP.toBitVec slot g G v st) :
     ∃ a ∈ logP, a ≤ spN st + probeMin := by
   have hlen : (enter c (probeLabel name)).prog.length = (enter c).prog.length :=
     (geometry c.cfg).enterProg_length _ _
-  have hW : CodeAt (before ++ (fl ++ after)) before.length (enter c (probeLabel name)).prog := by
+  have hi : before.length + headLen c =
+      before.length + (sign c).prog.length + (enter c).prog.length := by
+    simp [headLen, Nat.add_assoc]
+  have hS : CodeAt (before ++ (fl ++ after)) before.length (sign c).prog := by
     obtain ⟨bfl, i, rfl, -⟩ := fnProgSP_linked hp hlink
-    have := CodeAt.mid before (enter c (probeLabel name)).prog
+    have := CodeAt.mid before (sign c).prog (((enter c (probeLabel name)).prog ++
+      ((canaryStore c).prog ++ (bfl ++ protExitL c (okLabel name (earlyCount parts)) i))) ++
+        after)
+    simpa using this
+  have hW : CodeAt (before ++ (fl ++ after)) (before.length + (sign c).prog.length)
+      (enter c (probeLabel name)).prog := by
+    obtain ⟨bfl, i, rfl, -⟩ := fnProgSP_linked hp hlink
+    have := CodeAt.mid (before ++ (sign c).prog) (enter c (probeLabel name)).prog
       (((canaryStore c).prog ++ (bfl ++ protExitL c (okLabel name (earlyCount parts)) i)) ++
         after)
     simpa using this
   have hrec : c.cfg.record = true := by simp [FrameConfig.record, hp]
+  obtain ⟨t', hsp', hpro⟩ := head_reachT c Rs hS hpro rfl
   rw [← hlen] at hpro
-  have hB := enter_end_sp c Rs hW hal hroom hpro (by rw [hlen])
+  replace hal : t'.regs.SP.toBitVec.toNat % 16 = 0 := by rw [hsp']; exact hal
+  replace hroom : (geometry c.cfg).N + c.cfg.realignMax ≤ t'.regs.SP.toBitVec.toNat := by
+    rw [hsp']; exact hroom
+  have hB := enter_end_sp c Rs hW hal hroom hpro (by rw [hlen, ← hi])
+  rw [hsp'] at hB
   obtain ⟨-, -, hend⟩ := enter_touches c Rs hW hal hroom hpro
-  obtain ⟨hlt, hm⟩ := (hend (by rw [hlen])).1 hrec
-  replace hlt : lowest (spN t) logP < spN s + probeMin := hlt
+  obtain ⟨hlt, hm⟩ := (hend (by rw [hlen, ← hi])).1 hrec
+  replace hlt : lowest (spN t') logP < spN s + probeMin := hlt
   refine ⟨_, hm, ?_⟩
   have : spN st = spN s := by
     show st.regs.SP.toBitVec.toNat = s.regs.SP.toBitVec.toNat

@@ -66,6 +66,19 @@ def dwarfSp : Nat := 31
 def dwarfFp : Nat := 29
 def dwarfLr : Nat := 30
 
+/-- **Return-address signing** (`--pac-ret`, milestone 21, step 21.8a). The function's first
+instruction is `paciasp`, which signs `x30` with key A and the entry `sp` as the modifier, and
+every epilogue authenticates the `x30` it reloads, with the same key and modifier, in one of two
+ways. Only key A is emitted, so the CIE needs no `B` augmentation (AADWARF64). -/
+inductive PacRet where
+  /-- `autiasp; ret`, adjacent: both are in the hint space but `ret`, so a processor without
+  FEAT_PAuth executes the pair as `nop; ret`. -/
+  | adjacent
+  /-- `retaa`, the combined authenticated return. It needs FEAT_PAuth (the program's `pauth`
+  feature): without it, it is UNDEFINED. -/
+  | combined
+  deriving DecidableEq, Repr, Inhabited
+
 /-- A declarative description of an AArch64 function's frame: the core's `FrameDesc` over
 `x19`–`x28`, and the named parameters' `Start` of a variadic function. On AArch64:
 * `leaf`: a function that makes no calls. Unless it has a frame pointer it stores no frame
@@ -84,12 +97,16 @@ def dwarfLr : Nat := 30
   rules": the callee's NSAA starts at its entry `sp`). Give one, of the largest `stackSize` of
   the calls.
 
-There is no red zone, and no stack-clash probing: a frame of 4 KiB or more is allocated
-without probes (milestone 21). -/
+There is no red zone. A body area of 1 KiB or more is probed (milestone 21, step 21.3).
+
+`pacRet` signs the return address (milestone 21, step 21.8a): `paciasp` is the function's first
+instruction, and every epilogue authenticates the reloaded `x30` before it returns (`PacRet`). -/
 structure FrameConfig extends FrameDesc CalleeSaved where
   /-- A variadic function's named parameters (`none` for a function that is not variadic). Its
   prologue stores `x_NGRN`–`x7` in the general-purpose save area. -/
   start : Option Varargs.Start := none
+  /-- Return-address signing, and how each epilogue authenticates (`none`: no signing). -/
+  pacRet : Option PacRet := none
   deriving DecidableEq, Repr, Inhabited
 
 end AArch64Asm.Frame

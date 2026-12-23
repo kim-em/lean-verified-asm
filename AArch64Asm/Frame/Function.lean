@@ -259,11 +259,11 @@ def dispatchBrs (c : CheckedFrameConfig) (parts : List FnPart) : List (Nat × Li
   dispatchBrsFrom c 0 parts
 
 /-- The code of the function `name`, as `Frame.function` emits it without a stack protector (its
-label and CFI aside): the prologue (its probe loop's label `probeLabel name`), the body
-(`bodyProg`) and the final epilogue with its `ret`. (With a stack protector it emits
-`fnProgSP`, `AArch64Asm.Frame.Proof.Protector`.) -/
+label and CFI aside): the signing (`sign`, nothing without `pacRet`), the prologue (its probe
+loop's label `probeLabel name`), the body (`bodyProg`) and the final epilogue with its return.
+(With a stack protector it emits `fnProgSP`, `AArch64Asm.Frame.Proof.Protector`.) -/
 def fnProg (c : CheckedFrameConfig) (name : String) (parts : List FnPart) : Code :=
-  (enter c (probeLabel name)).prog ++ (bodyProg c parts ++ (epilogue c).prog)
+  (sign c).prog ++ ((enter c (probeLabel name)).prog ++ (bodyProg c parts ++ (epilogue c).prog))
 
 /-- A body part's fragment, with its CFI (a part `Frame.function` accepts has none), and for an
 `earlyReturn` the early epilogue `early`. -/
@@ -287,7 +287,7 @@ CFI and length do not depend on `lbl` (`fnFrag_cfi`, `fnFrag_length`), so the un
 read from `fnFrag c parts` at the default label. -/
 def fnFrag (c : CheckedFrameConfig) (parts : List FnPart)
     (lbl : Kraken.Label := defaultProbeLabel) : Fragment :=
-  concat (enter c lbl :: (bodyFrags c parts ++ [epilogue c]))
+  concat (sign c :: enter c lbl :: (bodyFrags c parts ++ [epilogue c]))
 
 theorem bodyFrags_prog (c : CheckedFrameConfig) :
     ∀ parts, (bodyFrags c parts).flatMap (·.prog) = bodyProg c parts
@@ -300,7 +300,8 @@ theorem bodyFrags_prog (c : CheckedFrameConfig) :
 
 theorem fnFrag_prog (c : CheckedFrameConfig) (name : String) (parts : List FnPart) :
     (fnFrag c parts (probeLabel name)).prog = fnProg c name parts := by
-  rw [fnFrag, concat_prog, List.flatMap_cons, List.flatMap_append, bodyFrags_prog]
+  rw [fnFrag, concat_prog, List.flatMap_cons, List.flatMap_cons, List.flatMap_append,
+    bodyFrags_prog]
   simp [fnProg]
 
 /-! ### The unwind rows -/
@@ -429,10 +430,11 @@ theorem rowsScan_getElem (cfi : List (Nat × CfiDirective)) (m j : Nat) (h : j <
   rw [rowsScan_eq, List.map_map, List.getElem?_map, List.getElem?_range h]
   simp [rowAt, List.range_eq_range']
 
-/-- **The body's row**: the row after the prologue, the one at every instruction of the body
-(the CFA `sp + N` or `x29 + fpToCfa`, the record and the saved registers at their slots).
-`UnwindOk` is what it reads. -/
-def bodyRow (c : CheckedFrameConfig) : UnwindRow := rowAt (enter c).cfi (enter c).prog.length
+/-- **The body's row**: the row after the signing and the prologue, the one at every
+instruction of the body (the CFA `sp + N` or `x29 + fpToCfa`, the record and the saved registers
+at their slots, and with `pacRet` the return address signed). `UnwindOk` is what it reads. -/
+def bodyRow (c : CheckedFrameConfig) : UnwindRow :=
+  rowAt (sign c ++ enter c).cfi ((sign c).prog.length + (enter c).prog.length)
 
 /-- **A fragment's rows**, before each of its directives, from its CFI, in one pass over its CFI
 buckets (`Fragment.cfiBuckets`, computed once). Entry `j` is `rowAt f.cfi j`
@@ -622,7 +624,7 @@ def ownLabels (q : Array Directive) (n0 : Nat) (own : List Nat) : List Kraken.La
 body-row indices `bi`, its own positions `own` and its release checks `sites`. -/
 def guardTabs (c : CheckedFrameConfig) (q : Array Directive) (ex bi own : List Nat)
     (sites : List (Kraken.Label × Nat)) : GuardTabs :=
-  let n0 := (enter c).prog.length
+  let n0 := headLen c
   let blank := Array.replicate (q.size + 1) false
   { dyn := c.cfg.dynamic, record := c.cfg.record, code := q, n0,
     own := markAll (own.map (n0 + ·)) blank, exit := markAll ex blank, body := markAll bi blank,
@@ -634,7 +636,7 @@ body-row indices `bi`, its own positions `own` and its `dispatch` parts' declare
 `tgts` (`guardCheck`). -/
 def guardCheckOf (c : CheckedFrameConfig) (q : Array Directive) (ex bi own : List Nat)
     (tgts : List Kraken.Label) : Bool :=
-  let n0 := (enter c).prog.length
+  let n0 := headLen c
   let sites := relSites q n0 own
   let T := guardTabs c q ex bi own sites
   allNew sites {} &&
@@ -789,7 +791,8 @@ code, own positions and exits are built with the early epilogue built once (`bod
 `exitsW`, `ownPosW`), and are `fnProg`'s, `exits`' and `ownPosFrom`'s (`guardCheck_eq`). -/
 def guardCheck (c : CheckedFrameConfig) (name : String) (parts : List FnPart) : Bool :=
   let ep := (epilogue c false).prog
-  let q := (enter c (probeLabel name)).prog ++ (bodyProgW ep parts ++ (epilogue c).prog)
+  let q := (sign c).prog ++
+    ((enter c (probeLabel name)).prog ++ (bodyProgW ep parts ++ (epilogue c).prog))
   guardCheckOf c q.toArray (exitsW ep.length 0 parts) (bodyIdx c parts) (ownPosW ep.length 0 parts)
     (FnPart.brTargets parts)
 
@@ -812,7 +815,8 @@ theorem FrameConfig.checked_cfg (c : CheckedFrameConfig) : c.cfg.checked = .ok c
 
 /-! ## The whole function -/
 
-/-- A whole function as program items: `name:`, `.cfi_startproc`, the prologue, the body (each
+/-- A whole function as program items: `name:`, `.cfi_startproc`, with `pacRet` the signing
+`paciasp` and `.cfi_negate_ra_state`, the prologue, the body (each
 `earlyReturn` replaced by `epilogue c (last := false)`), the final epilogue and `ret`,
 `.cfi_endproc`. With a stack protector, the prologue is followed by the canary store and each
 epilogue is preceded by the canary check with its failure call (`Geometry.canaryStore`,
@@ -842,7 +846,7 @@ def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
     | .earlyReturn =>
       ((g.exitFrag (okLabel name n) (last := false)).items.foldl Array.push acc, n + 1)
   return [Item.kraken (A := aarch64) (.label name), .cfi .startproc] ++
-    (g.enter (probeLabel name)).items ++ g.canaryStore.items ++
+    (signFrag cfg.pacRet).items ++ (g.enter (probeLabel name)).items ++ g.canaryStore.items ++
     body.toList ++ (g.exitFrag (okLabel name n)).items ++ [.cfi .endproc]
 
 end AArch64Asm.Frame

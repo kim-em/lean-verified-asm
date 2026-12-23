@@ -44,10 +44,10 @@
 == Frame.FrameConfig
 x86_64   X86Asm.Frame.Config
 aarch64  AArch64Asm.Frame.Config
-differs: the core's `FrameDesc` with one field of each architecture's own: x86-64's `redZone`; AArch64's `start`, the named parameters of a variadic function, whose save area is part of AArch64's frame
+differs: the core's `FrameDesc` with fields of each architecture's own: x86-64's `redZone`; AArch64's `start`, the named parameters of a variadic function, whose save area is part of AArch64's frame, and `pacRet`, return-address signing
 type : Type
 ctor@x86_64 mk (toFrameDesc : VerifiedAsm.Frame.FrameDesc Frame.CalleeSaved) (redZone : Bool) : Frame.FrameConfig
-ctor@aarch64 mk (toFrameDesc : VerifiedAsm.Frame.FrameDesc Frame.CalleeSaved) (start : Option Varargs.Start) : Frame.FrameConfig
+ctor@aarch64 mk (toFrameDesc : VerifiedAsm.Frame.FrameDesc Frame.CalleeSaved) (start : Option Varargs.Start) (pacRet : Option Frame.PacRet) : Frame.FrameConfig
 
 == Frame.CalleeSaved
 x86_64   X86Asm.Frame.Config

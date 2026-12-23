@@ -5,7 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import AArch64Asm.Frame.Proof.EnterStates
-import AArch64Asm.Frame.Proof.Progressing
+public import AArch64Asm.Frame.Proof.Progressing
 import Kraken.SeparationTactics
 import all Kraken.Separation
 
@@ -15,7 +15,11 @@ import all Kraken.Separation
 Milestone 20, step 20.14d: every state of every raw prefix of an epilogue and its `ret`, from a
 body state in `FrameInv`, is at its index `k` in `EpiAt k`, or is the return after the `ret`
 (`leave_states`), with the facts 20.14c reads off it (`EpiAt.frameMem`, `EpiAt.unwindCells`,
-`EpiAt.sp_bounds`, `EpiAt.atRet`).
+`EpiAt.sp_bounds`, `EpiAt.atRet`). Milestone 21, step 21.8a: `epi_states`, the same with the
+return of a signed frame (`retProg`: `autiasp; ret` or `retaa`), from `FrameInv` with the
+link-register value `lr` and the entry's PAuth state, under `PacReady`: after the epilogue, the
+states of its return's run (`retChain`, `ret_chain`), in the data after the authentication
+(`Pac.retState`).
 
 As for the prologue (`EnterStates`), the epilogue is a chain (`GSteps`) through its ghost
 (`epiOps`), whose invariant (`EpiInv`, private) is `EpiAt`'s description with `sp` aligned and
@@ -1134,5 +1138,106 @@ theorem leave_states [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver
         subst hst'
         exact .inr ⟨by omega, ⟨ret_target hal, hal.1⟩, hal', hat⟩
     · exact absurd hret hns
+
+
+/-- **Every state of every raw prefix of an epilogue and its return** (`retProg`), with the
+link-register value: from a body state `s` in `FrameInv` with `lr` (`FrameConfig.lr`) and the
+entry's PAuth state (`KeysKept`) at the epilogue's index `i` in `W`, with `retProg` right after,
+under `PacReady`, every raw prefix up to the return (`Returned ra E`) ends at the epilogue's index
+of its length, aligned, in `EpiAt` of it; or, from a state `v` at the epilogue's end (aligned, in
+`EpiAt` of its end), in the data after the authentication (`Pac.retState`), after `autiasp` at the
+`ret` (with `pacRet = some .adjacent`) or the return. -/
+theorem epi_states [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {i : Nat} (hW : CodeAt W i (leave c).prog)
+    (hk : CodeAt W (i + (leave c).prog.length) (retProg c.cfg.pacRet)) {e : Nat}
+    {R' : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
+    (hs : FrameInv c.cfg e R' (c.cfg.lr t.pauth ra t.regs.SP.toBitVec) t s)
+    (hkeys : KeysKept c.cfg t s) (hready : PacReady c.cfg t ra)
+    {tr : List (MachineState × List Bool)} {u : MachineState}
+    (hr : VerifiedAsm.Reach machine Rs W.toExecutable
+      (Returned ra t.regs.SP.toBitVec) ⟨s, W.toExecutable.addrOf i⟩ tr u) :
+    (tr.length ≤ (leave c).prog.length ∧ u.pc = W.toExecutable.addrOf (i + tr.length) ∧
+        SpAligned u.data ∧
+        EpiAt c (c.cfg.lr t.pauth ra t.regs.SP.toBitVec) t s tr.length u.data) ∨
+      ∃ v, EpiAt c (c.cfg.lr t.pauth ra t.regs.SP.toBitVec) t s (leave c).prog.length v ∧
+        SpAligned v ∧ u.data = Pac.retState c.cfg ra v ∧
+        ((c.cfg.pacRet = some .adjacent ∧
+            u.pc = W.toExecutable.addrOf (i + (leave c).prog.length + 1)) ∨
+          Returned ra t.regs.SP.toBitVec u) := by
+  generalize hlr : c.cfg.lr t.pauth ra t.regs.SP.toBitVec = lr at hs
+  have h := leave_gsteps (R := Rs) (W := W) c hs hW
+  unfold GSteps at h
+  rw [epiOps_length, show (geometry c.cfg).leaveProg = (leave c).prog from rfl] at h
+  have h0 := EpiInv.entry hs
+  -- The return's run from a state at the epilogue's end.
+  have hchain : ∀ v, EpiAt c lr t s (leave c).prog.length v → ∀ n < (retProg c.cfg.pacRet).length,
+      @step1 _ Rs W.toExecutable
+        (retChain c.cfg ra W.toExecutable (i + (leave c).prog.length) v n)
+        (· = retChain c.cfg ra W.toExecutable (i + (leave c).prog.length) v (n + 1)) := by
+    intro v hv n hn
+    obtain ⟨hal, -⟩ := hv.atRet hs
+    have hkv : KeysKept c.cfg t v := fun h => hv.2.2.1.trans (hkeys h)
+    have hsp : v.regs.SP = t.regs.SP := UInt64.toBitVec_inj.1 hal.1
+    refine ret_chain Rs hk ?_ (Pac.PacReady.congr hready hkv) hn
+    rw [Pac.lr_congr hkv hsp, hlr]
+    exact hal.2.2.1
+  have hret : ∀ v, EpiAt c lr t s (leave c).prog.length v →
+      (Pac.retState c.cfg ra v).regs.SP.toBitVec = t.regs.SP.toBitVec := fun v hv => by
+    rw [Pac.retState_sp]; exact (hv.atRet hs).1.1
+  have hr1 : 1 ≤ (retProg c.cfg.pacRet).length := by
+    cases c.cfg.pacRet with
+    | none => decide
+    | some x => cases x <;> decide
+  suffices H : ∀ {tr u}, VerifiedAsm.Reach machine Rs W.toExecutable
+      (Returned ra t.regs.SP.toBitVec) ⟨s, W.toExecutable.addrOf i⟩ tr u →
+      (tr.length ≤ (leave c).prog.length ∧ u.pc = W.toExecutable.addrOf (i + tr.length) ∧
+        SpAligned u.data ∧ EpiAt c lr t s tr.length u.data) ∨
+      ∃ v, EpiAt c lr t s (leave c).prog.length v ∧ SpAligned v ∧
+        ∃ n, 0 < n ∧ n ≤ (retProg c.cfg.pacRet).length ∧
+          u = retChain c.cfg ra W.toExecutable (i + (leave c).prog.length) v n by
+    rcases H hr with h | ⟨v, hv, hal, n, hn0, hnr, rfl⟩
+    · exact .inl h
+    · refine .inr ⟨v, hv, hal, by simp [retChain, Nat.pos_iff_ne_zero.1 hn0], ?_⟩
+      rcases Nat.lt_or_eq_of_le hnr with hlt | heq
+      · refine .inl ⟨?_, ?_⟩
+        · cases hp : c.cfg.pacRet with
+          | none => rw [hp] at hlt; simp [retProg] at hlt; omega
+          | some x =>
+            cases x with
+            | adjacent => rfl
+            | combined => rw [hp] at hlt; simp [retProg] at hlt; omega
+        · have hn1 : n = 1 := by
+            have : (retProg c.cfg.pacRet).length ≤ 2 := by
+              cases c.cfg.pacRet with
+              | none => decide
+              | some x => cases x <;> decide
+            omega
+          subst hn1
+          simp [retChain, hlt]
+      · subst heq
+        rw [retChain_end]
+        exact .inr ⟨rfl, hret v hv⟩
+  intro tr u hr
+  induction hr with
+  | refl => exact .inl ⟨Nat.zero_le _, rfl, h0.1, h0.2.1⟩
+  | @step tr st st' ls hr' hns hres ih =>
+    simp only [List.length_append, List.length_singleton]
+    rcases ih with ⟨hle, hpc, -, hat⟩ | ⟨v, hv, hal, n, hn0, hnr, rfl⟩
+    · rcases Nat.lt_or_eq_of_le hle with hlt | heq
+      · have := h.reach_le h0 (hr'.step hns hres) (by simp; omega)
+        simp only [List.length_append, List.length_singleton] at this
+        exact .inl ⟨by omega, this.1, this.2.1, this.2.2.1⟩
+      · rw [heq] at hpc hat
+        have hst : st = retChain c.cfg ra W.toExecutable (i + (leave c).prog.length) st.data 0 := by
+          rw [retChain_zero, ← hpc]
+        rw [hst] at hres
+        have hst' := step_next (M := machine) (hchain _ hat 0 (by omega)) hres
+        exact .inr ⟨st.data, hat, (hat.atRet hs).2, 1, Nat.one_pos, hr1, hst'⟩
+    · rcases Nat.lt_or_eq_of_le hnr with hlt | heq
+      · have hst' := step_next (M := machine) (hchain _ hv n hlt) hres
+        exact .inr ⟨v, hv, hal, n + 1, by omega, hlt, hst'⟩
+      · subst heq
+        rw [retChain_end] at hns
+        exact absurd ⟨rfl, hret v hv⟩ hns
 
 end AArch64Asm.Frame

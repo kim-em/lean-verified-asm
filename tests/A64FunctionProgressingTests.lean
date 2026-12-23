@@ -146,7 +146,8 @@ theorem recUnit_eq (off : Int64) : recUnit off = [] ++ (recFl off ++ []) := by
 
 theorem recParts_linked (off : Int64) :
     LinkedAs (fnProg recCfg recName recParts) (recFl off) := by
-  rw [fnProg, enter_label recCfg (by decide) (probeLabel recName) defaultProbeLabel]
+  rw [fnProg, show (sign recCfg).prog = [] from rfl, List.nil_append,
+    enter_label recCfg (by decide) (probeLabel recName) defaultProbeLabel]
   have h := linkedAs_call CodeModel.nonPic false recName ".Lrec_skip" off
   simp only [linkedCall, CodeModel.callAccess] at h
   refine LinkedAs.append (LinkedAs.refl _) (LinkedAs.append ?_ (LinkedAs.refl _))
@@ -322,7 +323,7 @@ abbrev recI (ra : Int64) (t : MachineData) : MachineState → Prop :=
     (OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0))
     (· = addr 0)
     (fun brPc pc => ∃ b ∈ dispatchBrs recCfg recParts,
-      brPc = (recUnit recOff).toExecutable.addrOf (0 + (enter recCfg).prog.length + b.1) ∧
+      brPc = (recUnit recOff).toExecutable.addrOf (0 + headLen recCfg + b.1) ∧
         ∃ l ∈ b.2, (recUnit recOff).toExecutable.labels.label? l = some pc)
 
 /-- **The contract at depth `n`**: from every entry with `x0 = n`, an allowance of at least
@@ -350,7 +351,7 @@ def RecContract (n : Nat) : Prop :=
 
 /-- The body's exit: the final epilogue's entry at the body's `sp`. -/
 abbrev recAtExit (t : MachineData) (st : MachineState) : Prop :=
-  (∃ j ∈ exits recCfg recParts, st.pc = addr (([] : Code).length + (enter recCfg).prog.length + j)) ∧
+  (∃ j ∈ exits recCfg recParts, st.pc = addr (([] : Code).length + headLen recCfg + j)) ∧
     st.data.regs.SP.toBitVec = recG.bodySp t.regs.SP.toBitVec
 
 /-- The body's stop: its exit or the activation's return. -/
@@ -372,7 +373,7 @@ def BodyOK (n : Nat) : Prop :=
         (fun u => SpAligned u.data ∧ recI M ra t u ∧ RecJb F t s u)
         (fun st => recAtExit t st ∧ FrameInv recCfg.cfg e R ra t st.data ∧
           RecQ (recA th o) t st.data)
-        ⟨s, addr (([] : Code).length + (enter recCfg).prog.length)⟩
+        ⟨s, addr (([] : Code).length + headLen recCfg)⟩
 
 end Contract
 
@@ -486,9 +487,17 @@ theorem rec_actInv [PACFunction] (M : LinkModel) {e : Nat} {F : Mem 64 → Prop}
     obtain ⟨⟨hsp, hsr, h30, hm⟩, -⟩ := hat.atRet hs
     exact ⟨by rw [hsp]; exact Nat.le_refl _, fun _ => ⟨hpc, toInt64_of_toBitVec h30, hsr⟩,
       keepsF_of hm⟩
-  rcases (h : FnSegmentsBy _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) tr u (by rw [recW_exe]; exact hr) with
-    ⟨-, -, ⟨-, k, hk, hpc, hat⟩, -⟩ | ⟨tr₁, m, tr₂, rfl, -, -, -, -, -, -, hrest⟩
+  have hlr : recCfg.cfg.lr t.pauth ra t.regs.SP.toBitVec = ra := Pac.lr_noPac rfl _ _ _
+  unfold FnStates FnSegmentsBy at h
+  simp only [hlr] at h
+  rcases h tr u (by rw [recW_exe]; exact hr) with
+    ⟨-, -, ⟨-, hpa⟩, -⟩ | ⟨tr₁, m, tr₂, rfl, -, -, -, -, -, -, -, hrest⟩
   · -- The prologue.
+    rcases hpa with ⟨h0, -⟩ | ⟨k, hk, hpc, hat⟩
+    · exact absurd h0 (by decide)
+    simp only [hlr, show recCfg.cfg.pacRet.isSome = false from rfl, Bool.false_eq_true,
+      ↓reduceIte] at hat
+    rw [show (sign recCfg).prog.length = 0 from rfl, Nat.add_zero] at hpc
     rw [rec_enterSteps] at hk
     have hkeep : KeepsF F u := keepsF_of (hat.reserve hneed)
     rcases (by omega : k = 0 ∨ k = 1) with rfl | rfl
@@ -513,8 +522,8 @@ theorem rec_actInv [PACFunction] (M : LinkModel) {e : Nat} {F : Mem 64 → Prop}
       rw [hsp]
       simp only [SpAt.value, below, BitVec.toNat_sub, BitVec.toNat_ofNat]
       omega
-  rcases hrest with ⟨-, -, ⟨-, -, hJ⟩, -⟩ | ⟨tr₂', m', tr₃, rfl, -, -, -, hs', -, j, hj, -, -, -,
-      -, hepi⟩
+  rcases hrest with ⟨-, -, ⟨-, -, hJ⟩, -⟩ | ⟨tr₂', m', tr₃, rfl, -, -, -, hs', -, -, j, hj, -, -,
+      -, -, hepi⟩
   · -- The body.
     have := hJ.1
     exact hbelow u (by omega) hJ.2
@@ -522,8 +531,9 @@ theorem rec_actInv [PACFunction] (M : LinkModel) {e : Nat} {F : Mem 64 → Prop}
     rw [rec_exits, List.mem_singleton] at hj
     subst hj
     obtain ⟨-, hepi⟩ := hepi
-    rcases hepi with ⟨k, hk, hpc, hat⟩ | ⟨hret, hat⟩
-    · rw [rec_leaveLen] at hk
+    rcases hepi with ⟨k, hk, hpc, hat⟩ | ⟨hadj, -⟩ | ⟨hret, v, hat, hv⟩
+    · rw [hlr] at hat
+      rw [rec_leaveLen] at hk
       rcases (by omega : k = 0 ∨ k = 1) with rfl | rfl
       · have hsp := hat.2.2.2.2.2.1
         rw [rec_epiGhost_0] at hsp
@@ -532,7 +542,10 @@ theorem rec_actInv [PACFunction] (M : LinkModel) {e : Nat} {F : Mem 64 → Prop}
         simp only [SpAt.value, below, BitVec.toNat_sub, BitVec.toNat_ofNat]
         omega
       · exact hafter m'.data u hs' hat (.inr (.inl (by rw [hpc, recW_exe]; rfl)))
-    · exact hafter m'.data u hs' hat (.inr (.inr hret.1))
+    · exact absurd hadj (by decide)
+    · have hv' : u.data = v := by rw [hv]; rfl
+      rw [hlr, ← hv'] at hat
+      exact hafter m'.data u hs' hat (.inr (.inr hret.1))
 
 /-! ## The function's contract from its body's -/
 
@@ -541,23 +554,28 @@ theorem rec_of_body [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.ThreadT
   intro e he F ra t E R hx0 hroom hcall htp hk h0 h15
   have hroom' : (geometry recCfg.cfg).N + recCfg.cfg.realignMax + e ≤ E.toNat := by
     rw [rec_N, rec_realignMax]; omega
+  have hlr : recCfg.cfg.lr t.pauth ra t.regs.SP.toBitVec = ra := Pac.lr_noPac rfl _ _ _
   have hfn := functionPK_correct recCfg recParts [] (recFl recOff) [] M.resolver e R R ra
-    (RecQ (recA th o)) {} t recName (· = addr 0) (RecJb F t) rfl recParts_function
-    (recParts_linked recOff) ?_ rfl ?_ hroom' (rec_returnsOnce M hroom hcall h0 h15) ?_ hcall
+    (RecQ (recA th o)) {} t recName (· = addr 0) (RecJb F t)
+  simp only [hlr] at hfn
+  have hfn := hfn rfl recParts_function (recParts_linked recOff) ?_ rfl ?_ hroom'
+    (fun h => absurd h (by decide)) (rec_returnsOnce M hroom hcall h0 h15) ?_ hcall
   rotate_left
   · rintro pc rfl j hj0 hj
     rw [recW_exe]
     exact rec_addr_ne0 j hj0 hj
   · rintro s s' ⟨-, -, -, -, -, -, htp'⟩ hm ⟨hk', htp''⟩
     exact ⟨known_of_unknown (memory_eq_iff.mp hm).2 hk', htp'.trans htp''⟩
-  · intro s hs ha hk'
+  · intro s hs ha hk' _
     have := (hbody : BodyOK M th o n) e he F ra t hx0 hroom hcall htp hk h0 h15 s hs ha hk'
     simp only [recW_exe]
-    exact this
+    exact this.weaken (fun _ h => h) fun _ _ h => ⟨h.1, h.2.1, h.2.2, fun h => absurd h (by decide)⟩
   obtain ⟨hG, hseg⟩ := hfn
-  have hst := FnSegments.states recCfg recParts (recParts_linked recOff) hroom' hcall hseg
+  have hst := FnSegments.states recCfg recParts (recParts_linked recOff) hroom' hcall
+    (fun h => absurd h (by decide)) hseg
   simp only [recW_exe] at hG hst
-  exact ⟨hG.strengthen (rec_actInv M hroom hcall hst), hst⟩
+  exact ⟨(hG.strengthen (rec_actInv M hroom hcall hst)).weaken (fun _ h => h)
+    fun _ _ h => ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩, hst⟩
 
 
 
@@ -1210,7 +1228,7 @@ theorem rec_bodyStep [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.Thread
   have hbl : BodyInvP recCfg.cfg ra t M.resolver recX (bodyCode recCfg recParts recW 0)
       (OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0)) (· = addr 0)
       (fun brPc pc => ∃ b ∈ dispatchBrs recCfg recParts,
-        brPc = (recUnit recOff).toExecutable.addrOf (0 + (enter recCfg).prog.length + b.1) ∧
+        brPc = (recUnit recOff).toExecutable.addrOf (0 + headLen recCfg + b.1) ∧
           ∃ l ∈ b.2, (recUnit recOff).toExecutable.labels.label? l = some pc) ⟨s₁, P⟩ :=
     fun _ _ => ⟨⟨hs₁.unwindCells, fun h => absurd h (by decide), hs₁.2.2.2.1⟩, fun _ => hEV,
       fun h => absurd h (rec_noBr _)⟩

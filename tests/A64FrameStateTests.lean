@@ -297,6 +297,7 @@ theorem ex_states [PACFunction] (off : Int64) [l : WellFormedLayout (exUnit off)
   have hs := fun I => @FnSegments.states _ exCfg exParts [] (exFl off) helper (castLayout hU l)
     M.resolver e R R ra (fun _ _ => True) t I (fun _ _ => True) "ex_fn" (exParts_linked off)
     (by have : (geometry exCfg.cfg).N + exCfg.cfg.realignMax = 16 := rfl; omega) hcall
+    (fun h => absurd h (by decide))
   simp only [toExecutable_cast hU l] at hs
   exact ⟨_, hs _ h⟩
 
@@ -322,7 +323,13 @@ theorem ex_pro [PACFunction] {W : Code} [Layout W] {e : Nat} {R : Mem 64 → Pro
           (u.data.dmem =⋆ (Cell t.regs.X29 (below E 16) ⋆ RaCell ra (below E 16 + 8)) ⋆
             fun _ => True))) := by
   intro E
-  obtain ⟨k, hk, hpc, hat⟩ := h
+  rcases h with ⟨h0, -⟩ | ⟨k, hk, hpc, hat⟩
+  · exact absurd h0 (by decide)
+  have hs0 : (sign exCfg).prog.length = 0 := rfl
+  have hlr : exCfg.cfg.lr t.pauth ra t.regs.SP.toBitVec = ra := Pac.lr_noPac rfl _ _ _
+  simp only [hlr, show exCfg.cfg.pacRet.isSome = false from rfl, Bool.false_eq_true,
+    ↓reduceIte] at hat
+  rw [hs0, Nat.add_zero] at hpc
   have hn : enterSteps exCfg = 2 := by decide
   have hk' : ∀ k < 2, proPc exCfg k = k := by decide
   rw [hn] at hk
@@ -381,9 +388,11 @@ theorem ex_epi [PACFunction] {W : Code} [Layout W] {e : Nat} {R' : Mem 64 → Pr
         u.data.regs.X30.toBitVec = ra.toBitVec ∧ memory u.data = memory s) := by
   intro E
   have hLl : (leave exCfg).prog.length = 1 := rfl
-  have hL : (enter exCfg).prog.length = 2 := rfl
-  rcases h with ⟨k, hk, hpc, hat⟩ | ⟨hret, hat⟩
-  · rcases (by omega : k = 0 ∨ k = 1) with rfl | rfl
+  have hL : headLen exCfg = 2 := rfl
+  have hlr : exCfg.cfg.lr t.pauth ra t.regs.SP.toBitVec = ra := Pac.lr_noPac rfl _ _ _
+  rcases h with ⟨k, hk, hpc, hat⟩ | ⟨hadj, -⟩ | ⟨hret, v, hat, hv⟩
+  · rw [hlr] at hat
+    rcases (by omega : k = 0 ∨ k = 1) with rfl | rfl
     · refine .inl ⟨by simpa [hL] using hpc, ?_, hat.unwindCells hs⟩
       have := hat.2.2.2.2.2.1
       rw [ex_epiGhost_0] at this
@@ -394,7 +403,9 @@ theorem ex_epi [PACFunction] {W : Code} [Layout W] {e : Nat} {R' : Mem 64 → Pr
       obtain ⟨h29, h30⟩ := hpop rfl
       exact .inr (.inl ⟨by simpa [hL] using hpc, by simpa [SpAt.value] using hsp, h29, h30,
         hat.1⟩)
-  · rw [hLl] at hat
+  · exact absurd hadj (by decide)
+  · have hv' : u.data = v := by rw [hv]; rfl
+    rw [hlr, hLl, ← hv'] at hat
     have hpop := hat.2.2.2.2.2.2.2.1
     rw [ex_epiGhost_1] at hpop
     obtain ⟨h29, h30⟩ := hpop rfl
@@ -454,10 +465,12 @@ theorem ex_prefix [PACFunction] (off : Int64) [l : WellFormedLayout (exUnit off)
   · subst h0
     obtain ⟨hpc, -, hregs⟩ := ex_entry hr
     exact ⟨hpc, hregs⟩
+  have hlr : exCfg.cfg.lr t.pauth ra t.regs.SP.toBitVec = ra := Pac.lr_noPac rfl _ _ _
   unfold FnStates FnSegmentsBy at hst
+  simp only [hlr] at hst
   rcases hst tr u hr' with ⟨-, -, ⟨-, hpa⟩, -⟩ |
-      ⟨tr₁, m, tr₂, -, -, -, -, -, hfi, -, ⟨-, -, ⟨hsa, -⟩, -⟩ |
-        ⟨-, m', -, -, -, -, -, hfi', -, j, hj, -, -, -, -, -, hepi⟩⟩
+      ⟨tr₁, m, tr₂, -, -, -, -, -, hfi, -, -, ⟨-, -, ⟨hsa, -⟩, -⟩ |
+        ⟨-, m', -, -, -, -, -, hfi', -, -, j, hj, -, -, -, -, -, hepi⟩⟩
   · -- The prologue.
     obtain ⟨hregs, h29, hpc⟩ := @ex_pro _ _ (castLayout hU l).toLayout _ _ _ _ _ hpa
     rw [ha, ha] at hpc

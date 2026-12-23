@@ -449,18 +449,24 @@ The abstraction does not give a run free of faults. A stutter is `.done`, not a 
 proof that claims execution without a fault must show separately that the failed authentication is
 unreachable.
 
-These are step 21.8a's obligations. It relies neither on `pac_fail` nor on `.FPACCombine`:
+Step 21.8a meets these obligations as follows. It relies neither on `pac_fail` nor on
+`.FPACCombine`:
 
-* It covers the levels `.PAuth` (the error code) and `.FPAC` (the XORed address of a combined
-  return).
-* Its contracts require valid translation parameters: `bottomPACBit` at most 52 in both address
-  ranges.
-* Its PAC contracts prove that the failed target, the address after `PAuth.branchAddr`, is never
-  equal to any return address or stop `pc`. The failed target is not `PAuth.Canonical`, so this
-  follows from the return addresses and stop `pc`s being canonical, which the contracts must
-  therefore require.
-* It establishes the code-placement premise in one of two ways, and must pick one: a
-  canonicality condition in the AArch64 layout check, or a premise of each contract.
+* It covers every level, `.PAuth` (the error code) and `.FPAC` (the XORed address of a combined
+  return) among them: `Pac.failedAuth_not_canonical` (the value `autiasp` leaves) and
+  `Pac.failedTarget_not_canonical` (`retaa`'s target, after `PAuth.branchAddr`).
+* Its contracts require valid translation parameters, `bottomPACBit` at most 52 in both address
+  ranges (`Pac.ValidRanges`, in `PacReady`).
+* The failed target is never a return address or a canonical stop `pc` (`Pac.failedTarget_ne`).
+  The return address is canonical because the contracts require it to be signable
+  (`Pac.Signable`, in `PacReady`; `Pac.Signable.canonical`).
+* The code-placement choice is **a contract premise**, not a layout check, and 21.8a's contracts
+  need none: their runs authenticate the signature their own prologue made, with the entry's
+  PAuth state (`KeysKept`) and `sp`, so the authentication succeeds (`Pac.auth_lr`) and no run
+  of theirs reaches a failed authentication at all; their one successful stop is `pc = ra` after
+  it. The premise that the unit's instructions are at canonical addresses belongs to the theorem
+  in which a failed authentication is reachable, step 21.8b's `pacEpilogue_integrity` (from an
+  arbitrary restored `x30`), whose successful stops must exclude the failed target.
 
 ## Refusals
 
@@ -3650,8 +3656,9 @@ varargs on AArch64") and the contracts all read the layout's `Geometry`, and non
 address. This section covers frames for integer code, with their stack-clash probes (step 21.3),
 the stack protector of static frames (step 21.7) and the dynamic area's blocks in a function
 body with their frame invariant and the function's contracts of a dynamic frame (steps 21.4,
-21.5a and 21.5b, "Dynamic frames"): the stack protector of dynamic frames, BTI and PAC-ret are
-milestone 21's later steps, and the saves of `d8`–`d15` milestone 18's.
+21.5a and 21.5b, "Dynamic frames"), and return-address signing's code and contracts (step 21.8a,
+"Return-address signing"): the stack protector of dynamic frames, BTI, signed unwinding and
+PAC integrity are milestone 21's later steps, and the saves of `d8`–`d15` milestone 18's.
 
 | Module | Contents |
 |---|---|
@@ -3660,7 +3667,9 @@ milestone 21's later steps, and the saves of `d8`–`d15` milestone 18's.
 | `AArch64Asm.Frame.Code` | `Frame.enter`, `leave` and `epilogue`, with the CFI, and the body's directive checks (`FnPart.directiveProblem`) |
 | `AArch64Asm.Frame.Dynamic` | the dynamic area's blocks: `Frame.dynAlloc`, `alloca`, `mark` and `release` (step 21.4) |
 | `AArch64Asm.Frame.Function` | `FnPart`, `FnPart.ok`, the function's code and unwind rows (`fnProg`, `fnFrag`, `fnRows`, `bodyIdx`), the guard's code check (`guardCheck`, step 21.6) and `Frame.function` |
+| `AArch64Asm.Frame.Pac` | return-address signing's values and premises: `Pac.lr`, `Pac.Signable`, `Pac.ValidRanges`, `FrameConfig.lr`, `PacReady`, `KeysKept`, `exitClobbers` (step 21.8a) |
 | `AArch64Asm.Frame.Spec` | the aligned machine (`alignedMachine`), the frame invariants and the frame, call and `va_start` contracts |
+| `AArch64Asm.Frame.Proof.Pac` | the authentication lemmas over Kraken's PAuth model (`Pac.auth_lr`, `Pac.failedTarget_ne`), the signing's and the return's runs and the split states (step 21.8a) |
 | `AArch64Asm.Frame.Proof.Step`, `Proof.Mem`, `Proof.Enter`, `Proof.Varargs`, `Proof.Call`, `Proof.Function`, `Proof.Protector`, `Proof.CallExample` | the contracts' proofs, and `Frame.enterVerified`/`leaveVerified` (see "Frame and call proofs") |
 | `AArch64Asm.Frame.Trace` | the contracts over raw runs (`CalleeContractP`, `CallRuleP`, `ReturnsOnce`, `FunctionContractP`, and `FunctionContractPK`, whose body premise also has what the prologue keeps, `EnterKeeps`), for bodies and callees that retry (see "Trace-level frame contracts") |
 | `AArch64Asm.Frame.Proof.Falls`, `Proof.CallP`, `Proof.FunctionP` | their proofs (`callRuleP_correct`, `functionP_correct`) and adapters from the total contracts |
@@ -4322,14 +4331,14 @@ the epilogue and its `ret` (`exitAt_of`).
   or stops at a trap with `Tr t i`. At trace level, the guarantee stops at the first return or
   trap, with `FnSegInvD` at every state: `FnSegInv`, with each prologue state's description
   (`ProStateAt`, its `x29` among its registers) and the epilogue entered from `FrameInvD` with
-  memory as at the exit (`EpiStateD`; `exitAtD`, from `exitAt_of_inv`), which a recursive caller
+  memory as at the exit (`EpiStateD`; `exitRetAtD`, from `exitRetAt_of`), which a recursive caller
   reads; under `ReturnsOnceD` (`ReturnsOnce` with exits in `FrameInvD`; `ReturnsOnceD.of_frame`). It
   has no trace decomposition: its consumer, the frame states of `AArch64Asm.Frame.States`, is
   not stated for dynamic frames yet.
 
 Proved (`AArch64Asm.Frame.Proof.DynFunction`):
 * `leave_dyn_spec`: `LeaveContract` from `FrameInvD` (`atExit_dyn`); `leaveDynVerified`,
-  `leaveDynProgressing`, `exitAtD`;
+  `leaveDynProgressing`, `exitRetAtD`;
 * `function_correct_dyn : ∀ c parts, FunctionContractD c parts` and
   `functionP_correct_dyn : ∀ c parts, FunctionContractPD c parts`;
 * the traps as terminal outcomes: `DynTrapAt.of_dynAlloc`, `of_alloca`, `of_release` (the
@@ -4463,6 +4472,56 @@ included, and no other check; `dyn_unwind` with a static frame's CFI (the CFA on
 unwind assertions with its blocks live, and no other check, in every case, without a fault; a
 block released before the call lies in the call's locals and reads the call's writes; and the
 trampoline sees a function that moves `sp` or changes `x19`.
+
+### Return-address signing
+
+`FrameConfig.pacRet` (step 21.8a; `--pac-ret`, decision 45) signs the return address with key A
+and `sp` as the modifier. Every function signs, the empty frame included (Q6 a), and only key A
+is emitted, so no B-key CIE augmentation is needed:
+
+* `paciasp` is the function's first instruction, after `.cfi_startproc`, followed by
+  `.cfi_negate_ra_state` (`sign c`, `signFrag`); the body starts after it and the prologue
+  (`headLen c`);
+* every epilogue restores `sp = E` and `x30 = lr`, then returns with `retProg`: `autiasp`,
+  `.cfi_negate_ra_state`, `ret` (`PacRet.adjacent`), or `retaa` (`PacRet.combined`, which needs
+  the `pauth` feature, and leaves the row signed). Early epilogues stay inside the
+  remember/restore bracket, which also restores the row's signing state;
+* no `PACM` hint is emitted, so PSTATE.PACM is clear at every signing and authentication.
+
+The contracts keep the logical return address `ra` apart from the **link-register value**
+`lr = FrameConfig.lr cfg t.pauth ra E`: `Pac.lr`, `ra` itself when `pauth = none` (no FEAT_PAuth:
+the hints are `nop`s) and `PAuth.sign` with key A and `E` otherwise (the identity for a disabled
+key). The PAC algorithm is Kraken's `PACFunction` instance argument, so every contract holds for
+every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned one:
+
+* `RecordCell x29 lr E`, and a recordless frame keeps `x30 = lr` through the body: `FrameInv`,
+  `BodyInv` and the unwind cells are over `lr`;
+* `AfterLeave` splits into `BeforeAuth` (`x30 = lr`, `sp = E`, the entry's PAuth state),
+  `AfterAuth` (`x30 = ra`, after `autiasp`) and, for `retaa`, the return to `ra` with `x30 = lr`
+  (`Pac.autiasp_step`, `Pac.retaa_step`);
+* the entry premise `PacReady`: valid translation parameters, a signable `ra` (`Pac.Signable`:
+  bit 55, the top byte and the lower range's PAC field clear), and FEAT_PAuth when `retaa` is used;
+* the body keeps the entry's PAuth state (`KeysKept`, assumption A3: no `prctl` resets or disables
+  the keys, and the address regime is fixed): it is given at the body's start, the body premise
+  returns it at the exit, and the contract returns it at the return. Kraken keeps the keys
+  constant in a run, but a callee's contract is an assumption, so a body with calls takes it
+  from its callees' result facts (`CallRule`'s `Mres`);
+* `Q` must be disjoint from `exitClobbers`, which adds `x30` (written by `autiasp`) to
+  `leaveClobbers`.
+
+The same holds for the other contracts: `FunctionContractP` and `FunctionContractPK` (trace
+level), `FunctionContractD` and `FunctionContractPD` (dynamic frames) and `function_correct_sp`
+(the protector) have the same `lr`, `PacReady`, `KeysKept` and `exitClobbers`. In the trace
+contracts, the prologue is the signing and the prologue proper (`headLen`), and an epilogue runs
+up to its final return instruction (`epiRet`: the `ret` after `autiasp`, or `retaa`).
+`ReturnsOnce`, `ProState` and `EpiState` are over these. A prologue state's description
+(`ProStateAt`) is the entry before the signing, or `ProAt` from the signed entry. An epilogue
+state's (`EpiStateAt`) is `EpiAt` with `lr`, the state after `autiasp` with `x30 = ra`, or the
+return. `exitRetAt_of` (`AArch64Asm.Frame.Proof.FunctionP`) runs an epilogue and its return from
+the epilogue's guarantee; `exitRetAt` (static) and `exitRetAtD` (dynamic) are its instances.
+
+Signed unwinding (the RA-state bit in the unwind rows, `NestedAt` at a signed boundary) and the
+integrity of a tampered return address are step 21.8b's.
 
 ### Tests and the frames harness
 
@@ -4674,7 +4733,7 @@ early returns, and the unwind cells at every state of a call.
 | `AArch64Asm.Frame.Proof.CallExample` | `CallExample.ex_correct`: a function with a frame pointer whose body is one `bl` to a helper, through `function_correct` with the body premise met by `callRule_correct` and `bodyInv_of_staysOut`, from `BodyInv` at the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`) |
 | `AArch64Asm.Frame.Proof.Falls` | `Reach.falls`: a raw prefix through code that falls through (`fallsB`: the frame code's operations, which continue only to the next directive; `stepProg_falls` for every step but the probe loop, `leave_falls`) is at the address its length gives, up to the code's end |
 | `AArch64Asm.Frame.Proof.CallP` | `callRuleP_correct : ∀ cfg, cfg.record = true → CallRuleP cfg`, from `callSeq_chain` (the call sequence's `callSeqLen` determined steps through `callChain`'s states), `Guarantee.chain_then`, the veneer's guarded derivation cut at its first end (`Always.cutFin`) and `Guarantee.always_then_reach`, with the trace cut by `Reach.chain` and `Reach.split_always_src`; the adapters `CalleeContract.toP`, `EntersValidCallee.toP`, `BodyInv.toP`, `CalleeContractP.routed` (the callee premise at routed entries); `EntersValidCalleeP.of_bl` and `of_blr` (the callee's guarantee at the arrivals the call actually produces, `EntryFrom` after the veneer or the `blr`'s one entry, gives the call's, with `OwnState.of_keeps` for the `blr`'s `x16`, `x17` and `x30`; `CallRouted.of_step` and `CallRouted.entryFrom` relate `EntryFrom` to `CallRouted`); `bodyInvP_of_callSeg` and `bodyInvP_of_calleeSeg` |
-| `AArch64Asm.Frame.Proof.FunctionP` | `functionPK_correct : ∀ c parts, FunctionContractPK c parts`, and `functionP_correct : ∀ c parts, FunctionContractP c parts` as its case: the prologue and each epilogue over the raw machine (`enterAt`, `exitAt`), composed with the body premise by `Guarantee.seq`, and `FnSegments` from `Reach.splitFirst` with each phase's invariant and the prologue's step count (`enter_count`, `enterSteps`) and states (`enter_at`), from its run's states (`enter_states`); `ReturnsOnce.of_frame`; `CalleeContractP.of_guarantee`; `FnSegInv.spAligned` |
+| `AArch64Asm.Frame.Proof.FunctionP` | `functionPK_correct : ∀ c parts, FunctionContractPK c parts`, and `functionP_correct : ∀ c parts, FunctionContractP c parts` as its case: the signing and the prologue, and each epilogue and its return, over the raw machine (`headAt`, `exitRetAt`, from `exitRetAt_of`; `Reach.epi`), composed with the body premise by `Guarantee.seq`, and `FnSegments` from `Reach.splitFirst` with each phase's invariant and the prologue's step count (`enter_count`, `enterSteps`) and states (`enter_at`), from its run's states (`enter_states`); `ReturnsOnce.of_frame`; `CalleeContractP.of_guarantee`; `FnSegInv.spAligned` |
 | `AArch64Asm.Frame.Proof.StateSteps` | the frame code's instructions as determined steps (`StepTo`, `step_at`), and chains of them (`Steps`, `GSteps` through a ghost) with `Steps.reach`: every raw prefix through a chain is at the index of its length, in the chain's invariant there |
 | `AArch64Asm.Frame.Proof.EnterStates` | `enter_states`: every state of every raw prefix of a prologue, at any index of any unit, is at its index `k`, aligned, in `ProAt k` (the frame's cells stored so far hold their entry values, `sp` where the ghost `proGhost k` says, every register but `x16` and `x29` as on entry); `ProAt.saved`, `ProAt.reserve` (the caller's `Reserve ⋆ R` at every state), `ProAt.sp_bounds` (`B ≤ sp ≤ E`) |
 | `AArch64Asm.Frame.Proof.LeaveStates` | `leave_states`: the same for an epilogue and its `ret`, from a body state in `FrameInv`, in `EpiAt k` (memory the exit's, the registers reloaded so far their entry values) or the return after the `ret`; `EpiAt.frameMem`, `EpiAt.unwindCells`, `EpiAt.sp_bounds`, `EpiAt.leaveOut`, `EpiAt.atRet` |

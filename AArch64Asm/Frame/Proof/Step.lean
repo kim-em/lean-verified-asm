@@ -1074,8 +1074,9 @@ theorem leaveProg_eq_snoc {init : List Step} {last : Step} (h : g.epilogue = ini
   rw [concat_prog, List.flatMap_append, flatMap_zipIdx _ (leaveStep_prog g)]
   simp
 
-/-- The epilogue and `ret`, whether or not it is the last. -/
-theorem epilogueFrag_prog (last : Bool) : (g.epilogueFrag last).prog = g.leaveProg ++ [retInstr] := by
+/-- The epilogue and its return, whether or not it is the last. -/
+theorem epilogueFrag_prog (last : Bool) :
+    (g.epilogueFrag last).prog = g.leaveProg ++ retProg g.pacRet := by
   unfold epilogueFrag
   split <;> rfl
 
@@ -1122,7 +1123,18 @@ variable {a b : XReg} {n off : Nat} {i : Int} {hi : Bool} {idx : Option Index}
 @[simp] theorem frameSafe_subImm : frameSafe (subImm d src n hi) = true := rfl
 @[simp] theorem frameSafe_addImm : frameSafe (addImm d src n hi) = true := rfl
 @[simp] theorem frameSafe_retInstr : frameSafe retInstr = true := rfl
+@[simp] theorem frameSafe_paciaspInstr : frameSafe paciaspInstr = true := rfl
+@[simp] theorem frameSafe_autiaspInstr : frameSafe autiaspInstr = true := rfl
+@[simp] theorem frameSafe_retaaInstr : frameSafe retaaInstr = true := rfl
 end
+
+/-- The return is frame-safe, with or without signing. -/
+theorem retProg_safe (p : Option PacRet) : (retProg p).all frameSafe = true := by
+  rcases p with _ | _ | _ <;> rfl
+
+/-- The signing is frame-safe. -/
+theorem signProg_safe (p : Option PacRet) : (signProg p).all frameSafe = true := by
+  rcases p with _ | _ | _ <;> rfl
 
 theorem movInto_safe (r : XReg) (n : Nat) : (movInto r n).all frameSafe = true := by
   unfold movInto
@@ -1245,7 +1257,7 @@ theorem leaveProg_safe (hl : ∀ st ∈ g.epilogue, st.isLoop = false) :
 
 theorem epilogueFrag_safe (hl : ∀ st ∈ g.epilogue, st.isLoop = false) (last : Bool) :
     (g.epilogueFrag last).prog.all frameSafe = true := by
-  rw [epilogueFrag_prog, List.all_append, leaveProg_safe g hl]
+  rw [epilogueFrag_prog, List.all_append, leaveProg_safe g hl, retProg_safe]
   rfl
 
 end Geometry
@@ -1388,7 +1400,7 @@ theorem fnFrag_shape (c : CheckedFrameConfig) (parts : List FnPart) (lbl : Krake
     (fnFrag c parts lbl).prog.length = (fnFrag c parts).prog.length ∧
       (fnFrag c parts lbl).cfi = (fnFrag c parts).cfi := by
   refine concat_shape ?_
-  rw [List.map_cons, List.map_cons, enter_length, enter_cfi]
+  rw [List.map_cons, List.map_cons, List.map_cons, List.map_cons, enter_length, enter_cfi]
 
 theorem fnFrag_length (c : CheckedFrameConfig) (parts : List FnPart) (lbl : Kraken.Label) :
     (fnFrag c parts lbl).prog.length = (fnFrag c parts).prog.length :=
@@ -1431,8 +1443,26 @@ theorem epilogue_noCalls [PACFunction] (c : CheckedFrameConfig) (last : Bool) :
   alignedNoCalls_of_safe (epilogue_safe c last)
 
 theorem epilogue_prog (c : CheckedFrameConfig) (last : Bool) :
-    (epilogue c last).prog = (leave c).prog ++ [retInstr] :=
+    (epilogue c last).prog = (leave c).prog ++ retProg c.cfg.pacRet :=
   (geometry c.cfg).epilogueFrag_prog last
+
+theorem sign_safe (c : CheckedFrameConfig) : (sign c).prog.all frameSafe = true :=
+  signProg_safe _
+
+/-- **The signing is label-closed, resolver-free and call-free.** -/
+theorem sign_closed [PACFunction] (c : CheckedFrameConfig) :
+    (alignedMachine R).Closed (sign c).prog :=
+  closed_of_safe (sign_safe c)
+theorem sign_resolverFree (c : CheckedFrameConfig) : resolverFreeB (sign c).prog = true :=
+  resolverFreeB_of_safe (sign_safe c)
+
+/-- The return is label-closed and resolver-free. -/
+theorem ret_closed [PACFunction] (c : CheckedFrameConfig) :
+    (alignedMachine R).Closed (retProg c.cfg.pacRet) :=
+  closed_of_safe (retProg_safe _)
+theorem ret_resolverFree (c : CheckedFrameConfig) :
+    resolverFreeB (retProg c.cfg.pacRet) = true :=
+  resolverFreeB_of_safe (retProg_safe _)
 
 end
 

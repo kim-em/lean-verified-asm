@@ -188,7 +188,8 @@ theorem rdUnit_eq (off : Int64) : rdUnit off = [] ++ (rdFl off ++ []) := by
   simp [rdFl, rdRest, linkedCall, CodeModel.callAccess]
 
 theorem rd_linked (off : Int64) : LinkedAs (fnProg exsCfg rdName rdParts) (rdFl off) := by
-  rw [fnProg, enter_label exsCfg (by decide) (probeLabel rdName) defaultProbeLabel]
+  rw [fnProg, enter_label exsCfg (by decide) (probeLabel rdName) defaultProbeLabel,
+    show (sign exsCfg).prog = [] from rfl, List.nil_append]
   have h := linkedAs_call CodeModel.nonPic false rdName ".Lskip" off
   simp only [linkedCall, CodeModel.callAccess] at h
   refine LinkedAs.append (LinkedAs.refl _) (LinkedAs.append ?_ (LinkedAs.refl _))
@@ -238,7 +239,9 @@ theorem rd_bodyIdx : bodyIdx exsCfg rdParts = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1
     20, 21, 22, 23, 25, 26, 27, 29, 30, 31, 32, 34, 35, 36, 37, 39, 40] := by
   decide +kernel
 theorem rd_enterLen : (enter exsCfg).prog.length = 4 := rfl
-theorem rd_leaveLen : (leave exsCfg).prog.length = 2 := rfl
+theorem rd_signLen : (sign exsCfg).prog.length = 0 := rfl
+theorem rd_headLen : headLen exsCfg = 4 := rfl
+theorem rd_epiRet : epiRet exsCfg = 2 := rfl
 theorem rd_flLen : (rdFl rdOff).length = 43 := rfl
 
 /-- The body's traps: the allocation's `brk` (body index 9) and the release's (33). -/
@@ -396,12 +399,14 @@ theorem rd_actInv [PACFunction] (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop}
     {u : MachineState} (h : rdSeg M e Rt ra t u) : ActInvD Rt ra t u := by
   have hneed : stackNeed exsCfg.cfg e t ≤ t.regs.SP.toBitVec.toNat := by
     rw [rd_stackNeed]; exact hroom
-  rcases h with ⟨-, k, hk, hpc, hat⟩ | ⟨s, -, -, -, -, hJ⟩ |
-    ⟨j, hj, s, ⟨L, Out, gh, hs⟩, -, -, hm, hepi⟩
+  rcases h with ⟨-, ⟨hs0, -⟩ | ⟨k, hk, hpc, hat⟩⟩ | ⟨s, -, -, -, -, -, hJ⟩ |
+    ⟨j, hj, s, ⟨L, Out, gh, hs⟩, -, -, -, hm, hepi⟩
+  · exact absurd hs0 (by decide)
   · -- The prologue.
+    change ProAt exsCfg e Rt ra t k u.data at hat
     rw [rd_enterSteps] at hk
     have hpc' : u.pc = addr k := by
-      rw [hpc, rd_proPc k hk, addrW, List.length_nil, Nat.zero_add]
+      rw [hpc, rd_proPc k hk, addrW, List.length_nil, rd_signLen, Nat.zero_add]
     refine ⟨sep_mono (fun _ _ => trivial) (fun _ h => h) (hat.reserve hneed),
       .inr ⟨k, by omega, .inl hk, hpc'⟩, fun hlt hin => ?_⟩
     rcases (by omega : k = 0 ∨ k = 1 ∨ 2 ≤ k) with rfl | rfl | h2
@@ -423,7 +428,7 @@ theorem rd_actInv [PACFunction] (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop}
       rw [hm]; exact hs.frameMem.2
     rcases hepi with ⟨n, hn, hpc, h0⟩ | hr
     · have hpc' : u.pc = addr (40 + n) := by
-        rw [hpc, addrW, List.length_nil, rd_enterLen]
+        rw [hpc, addrW, List.length_nil, rd_headLen]
       rcases Nat.eq_zero_or_pos n with rfl | hpos
       · obtain rfl := h0 rfl
         have hB := bodySp_lt (cfg := exsCfg.cfg) (E := t.regs.SP.toBitVec) (by decide)
@@ -434,9 +439,9 @@ theorem rd_actInv [PACFunction] (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop}
         · rw [hs.x29_dynFp] at hlt
           exact absurd hlt (Nat.lt_irrefl _)
       · have hk : 40 + n ∈ [0, 1, 41, 42] := by
-          rw [rd_leaveLen] at hn
+          rw [rd_epiRet] at hn
           rcases (by omega : n = 1 ∨ n = 2) with rfl | rfl <;> simp
-        exact ⟨hkeep, .inr ⟨40 + n, by rw [rd_leaveLen] at hn; omega, .inr (by omega), hpc'⟩,
+        exact ⟨hkeep, .inr ⟨40 + n, by rw [rd_epiRet] at hn; omega, .inr (by omega), hpc'⟩,
           fun _ hin => absurd (hpc' ▸ hin) (rd_notIn hk)⟩
     · exact ⟨hkeep, .inl (by rw [hr.2]; exact Nat.le_refl _), fun _ _ => hr⟩
 
@@ -456,26 +461,31 @@ theorem rd_of_body [PACFunction] (M : LinkModel) (n : Nat)
   have hro := ReturnsOnceD.of_frame exsCfg rdParts (before := []) (after := []) M.resolver e Rt
     ra t hroom' hcall (rd_linked rdOff) (by decide)
     (fun k hk he => by
-      rw [rd_enterLen] at hk
+      rw [rd_headLen] at hk
       exact hra ⟨k, by omega, .inl hk, by rw [he, addrW, List.length_nil, Nat.zero_add]⟩)
     (fun j hj k hk0 hk => by
       rw [rd_exits, List.mem_singleton] at hj
       subst hj
-      rw [rd_leaveLen] at hk
+      rw [rd_epiRet] at hk
       intro he
       refine hra ⟨40 + k, by omega, .inr (by omega), ?_⟩
-      rw [he, addrW, List.length_nil, rd_enterLen])
-  have h := functionP_correct_dyn exsCfg rdParts [] (rdFl rdOff) [] M.resolver e Rt Rt ra
-    (fun _ _ => True) (fun _ _ _ => False) {} t rdName (· = addr 0) (rdJb Rt t) exs_dynamic rfl
-    rd_function (rd_linked rdOff)
+      rw [he, addrW, List.length_nil, rd_headLen])
+  have hlr : exsCfg.cfg.lr t.pauth ra t.regs.SP.toBitVec = ra := Pac.lr_noPac rfl _ _ _
+  have hhl : headLen exsCfg = (enter exsCfg).prog.length := rfl
+  have hfn := functionP_correct_dyn exsCfg rdParts [] (rdFl rdOff) [] M.resolver e Rt Rt ra
+    (fun _ _ => True) (fun _ _ _ => False) {} t rdName (· = addr 0) (rdJb Rt t)
+  simp only [hlr, hhl] at hfn
+  have h := hfn exs_dynamic rfl rd_function (rd_linked rdOff)
     (fun pc hpc j hj0 hj => by
       subst hpc
       rw [addrW, List.length_nil, Nat.zero_add]
       exact rd_valid j hj hj0)
-    (by decide) (fun _ _ _ _ h => h) hroom' hro
-    (fun s hs ha hk => by rw [rdW_exe]; exact hbody e he Rt ra t hx0 hroom hcall hra s hs ha hk)
+    (by decide) (fun _ _ _ _ h => h) hroom' (fun h => absurd h (by decide)) hro
+    (fun s hs ha hk _ => by
+      rw [rdW_exe]
+      exact (hbody e he Rt ra t hx0 hroom hcall hra s hs ha hk).weaken (fun _ h => h)
+        fun _ _ h => h.imp (fun ⟨h1, h2, h3⟩ => ⟨h1, h2, h3, fun h => absurd h (by decide)⟩) id)
     hcall
-  dsimp only at h
   rw [rdW_exe] at h
   have h' := Guarantee.narrowStop (M := machine) (S := Returned ra t.regs.SP.toBitVec)
     (S' := rdTrapped) h ?_
@@ -492,7 +502,7 @@ theorem rd_of_body [PACFunction] (M : LinkModel) (n : Nat)
 
 theorem rdSeg_aligned [PACFunction] {M : LinkModel} {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64}
     {t : MachineData} {u : MachineState} (h : rdSeg M e Rt ra t u) : SpAligned u.data := by
-  rcases h with ⟨⟨h, -⟩, -⟩ | ⟨_, -, -, h, -⟩ | ⟨_, -, _, -, -, h, -⟩ <;> exact h
+  rcases h with ⟨⟨h, -⟩, -⟩ | ⟨_, -, -, -, h, -⟩ | ⟨_, -, _, -, -, -, h, -⟩ <;> exact h
 
 /-- The return address `addr 34` is out of the frame code. -/
 theorem rd_notFrame34 : ¬FrameCode (addr 34) := by
@@ -715,12 +725,12 @@ theorem rd_frame [PACFunction] (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} 
       rw [← rdW_exe]; exact hb
   stop u hr h := by
     rcases h with ⟨⟨j, hj, hpc⟩, -⟩ | ⟨-, hsp⟩ | ⟨i, hi, hpc⟩
-    · exact ⟨j, .inl hj, by rw [hpc, addrW]⟩
+    · exact ⟨j, .inl hj, by rw [hpc, addrW]; rfl⟩
     · have hB := rd_bodySp_lt (t := t) (by omega)
       have := hr.2
       rw [hsp] at this
       omega
-    · exact ⟨i, .inr hi, by rw [hpc, addrW]⟩
+    · exact ⟨i, .inr hi, by rw [hpc, addrW]; rfl⟩
 
 /-- **Not the body's stop**: below the entry's `sp`, away from the exit and the traps. -/
 theorem rd_notStop {ra : Int64} {t : MachineData} {u : MachineState}
@@ -790,11 +800,11 @@ theorem rd_pre [PACFunction] (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {r
     exact hm
   have hW : Always I (gstepUntil (alignedMachine M.resolver) SpAligned
       rdW.toExecutable stop) (RdF e Rt ra t s)
-      ⟨s, rdW.toExecutable.addrOf (([] : Code).length + (enter exsCfg).prog.length +
+      ⟨s, rdW.toExecutable.addrOf (([] : Code).length + headLen exsCfg +
         (bodyProg exsCfg []).length)⟩ := by
     refine body_mark (pre := []) hB (rd_linked rdOff) rfl exs_mark hD fun s1 hF1 hag1 _ => ?_
-    rw [show ([] : Code).length + (enter exsCfg).prog.length + (bodyProg exsCfg []).length +
-      exsMark.prog.length = ([] : Code).length + (enter exsCfg).prog.length +
+    rw [show ([] : Code).length + headLen exsCfg + (bodyProg exsCfg []).length +
+      exsMark.prog.length = ([] : Code).length + headLen exsCfg +
         (bodyProg exsCfg [.mark 0 exsMark]).length from rfl]
     refine body_dynAlloc (pre := [.mark 0 exsMark]) hB (rd_linked rdOff) rfl exs_a1
       (.ofNat 64 16) hF1 rfl ?_ (by rw [hpad]; exact Nat.zero_le _) ?_ fun s2 hF2 hoc2 _ => ?_
@@ -806,7 +816,7 @@ theorem rd_pre [PACFunction] (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {r
       simp only [alignDown, BitVec.toNat_ofNat, show (2 : Nat) ^ max 4 4 = 16 from rfl]
       generalize ((geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec).toNat = b at *
       omega
-    rw [show ([] : Code).length + (enter exsCfg).prog.length +
+    rw [show ([] : Code).length + headLen exsCfg +
       (bodyProg exsCfg [.mark 0 exsMark]).length + exsA1.prog.length = 30 from rfl]
     have hT := dynSp_allocFrom (B := (geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec)
       (gh := ({} : DynGhost).mark 0 s.regs.SP)
@@ -854,16 +864,16 @@ theorem rd_cont [PACFunction] (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {
       rdW.toExecutable stop)
       (fun st => rdAtExit t st ∧ (∃ L Out gh, FrameInvD exsCfg.cfg e L Out Rt ra gh t st.data) ∧
         SpAligned st.data)
-      ⟨u, rdW.toExecutable.addrOf (([] : Code).length + (enter exsCfg).prog.length +
+      ⟨u, rdW.toExecutable.addrOf (([] : Code).length + headLen exsCfg +
         (bodyProg exsCfg [.mark 0 exsMark, .dynAlloc (.imm 16) .X9 ".La" 4 exsA1,
           .code rdCall]).length)⟩ := by
     refine body_release (post := []) hB (rd_linked rdOff) rfl exs_r1 hm hF fun u3 hF3 _ _ => ?_
-    rw [show ([] : Code).length + (enter exsCfg).prog.length + (bodyProg exsCfg
+    rw [show ([] : Code).length + headLen exsCfg + (bodyProg exsCfg
       [.mark 0 exsMark, .dynAlloc (.imm 16) .X9 ".La" 4 exsA1, .code rdCall]).length +
-        exsR1.prog.length = ([] : Code).length + (enter exsCfg).prog.length + 36 from rfl]
+        exsR1.prog.length = ([] : Code).length + headLen exsCfg + 36 from rfl]
     exact body_exit hB exs_dynamic (rd_linked rdOff) h36 hF3.frameMem hF3.x29_dynFp
       hF3.sp_aligned hF3.inReserve
-      ⟨⟨⟨36, h36, by rw [addrW]⟩, hF3.x29_dynFp⟩, ⟨_, _, _, hF3⟩, hF3.sp_aligned⟩
+      ⟨⟨⟨36, h36, by rw [addrW]; rfl⟩, hF3.x29_dynFp⟩, ⟨_, _, _, hF3⟩, hF3.sp_aligned⟩
   rw [rdW_exe] at hW
   exact Always.toRaw hW fun st _ hq => ⟨hstop st hq.1, hq.2.2, .inl ⟨hq.1, hq.2.1, trivial⟩⟩
 
@@ -1099,7 +1109,7 @@ theorem rd_bodyOK [PACFunction]
 theorem rd_ownCall {t : MachineData} {st : MachineState} (hc : CallAt rdX st)
     (hfp : st.data.regs.X29.toBitVec = dynFp exsCfg.cfg t.regs.SP.toBitVec) :
     OwnSt exsCfg rdParts rdW 0 (dynFp exsCfg.cfg t.regs.SP.toBitVec) st :=
-  ⟨⟨28, by decide, by rw [rd_callAt_pc hc, rd_enterLen, addrW]⟩, hfp⟩
+  ⟨⟨28, by decide, by rw [rd_callAt_pc hc, rd_headLen, addrW]⟩, hfp⟩
 
 /-- **The caller's guard at the body's call** (milestone 21, step 21.6), as an instance of the
 generic `body_callerGuard`: along every raw prefix of the body's run at depth `n` (from its start

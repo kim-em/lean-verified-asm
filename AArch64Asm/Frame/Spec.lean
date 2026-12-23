@@ -7,6 +7,7 @@ module
 public import Kraken.AArch64.AAPCS64
 public import Kraken.AArch64.Sep
 public import AArch64Asm.Frame.Function
+public import AArch64Asm.Frame.Pac
 public import AArch64Asm.Call.Varargs
 public import AArch64Asm.Link.Lowering
 public import AArch64Asm.Guarded
@@ -525,6 +526,21 @@ def AfterLeave (cfg : FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
   s.regs.X30.toBitVec = ra.toBitVec ∧
   (s.dmem =⋆ Reserve (stackNeed cfg e t) t.regs.SP.toBitVec ⋆ R)
 
+/-- **Before the authentication**: the state after the epilogue of a function with frame `cfg`
+entered in `t` with return address `ra`, before its return (`retProg`): `AfterLeave` for the
+link-register value (`FrameConfig.lr`: `x30 = lr`, `sp = E`), with the entry's PAuth state
+(`KeysKept`). Without `pacRet` it is `AfterLeave` for `ra`. -/
+def BeforeAuth [PACFunction] (cfg : FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
+    (t s : MachineData) : Prop :=
+  AfterLeave cfg e R (cfg.lr t.pauth ra t.regs.SP.toBitVec) t s ∧ KeysKept cfg t s
+
+/-- **After the authentication** (`autiasp`, before the `ret`): `AfterLeave` for `ra` itself
+(`x30 = ra`), with the entry's PAuth state. `retaa` has no such state: it returns to `ra` from
+`BeforeAuth` and leaves `x30 = lr` (`Pac.retaa_step`). -/
+def AfterAuth (cfg : FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
+    (t s : MachineData) : Prop :=
+  AfterLeave cfg e R ra t s ∧ KeysKept cfg t s
+
 /-! ## The prologue and the epilogue -/
 
 /-- **The prologue's contract** (proved: `enter_correct`, in `AArch64Asm.Frame.Proof.Enter`): from the entry state `t`, with
@@ -872,11 +888,13 @@ the `blr`'s included, where its
   under that row to the call site (`NestedAt`), as a recursive activation does at its entry and
   at a `ret` after its epilogue restored `sp`, `x30`, `x29` and the saved registers;
 * **the body premise**: from every state in `FrameInv` with the arguments as on entry
-  (`SameArgs`, which the prologue guarantees), at the body's start, every guarded aligned run
+  (`SameArgs`, which the prologue guarantees) and the entry's PAuth state, at the body's
+  start, every guarded aligned run
   (calls at aligned states: `gstepUntil (alignedMachine Rs) SpAligned`) stops at the first state at
   an epilogue's entry (the final one, or an `earlyReturn`'s) **with `sp` at this activation's
   `B`** (`atExit`; a recursive activation reaches the same addresses at a lower `sp`, as in
-  `Returned`), in `FrameInv` with the rest of memory now `R'`, with `Q t`, and aligned; and
+  `Returned`), in `FrameInv` with the rest of memory now `R'`, with `Q t`, aligned and with the
+  entry's PAuth state; and
   **at every state of the run** (`Always`), the stopping one included, `BodyInv`: in this activation's body
   the record and the saved registers' slots hold their saved values (`UnwindCells`: the unwind
   row is right at every boundary, not only at the ends), every call taken there enters a
@@ -885,11 +903,24 @@ the `blr`'s included, where its
   matched by its own address, with its part's targets; a label at its address in the unit; `Jump.br_lands` with `Jump.toBr_runs` for a jump table), the body's
   semantic obligations of
   `docs/ASM-aarch64.md`;
-* **`Q`** reads only state disjoint from `leaveClobbers` (`d`: say `x0`–`x7`), and memory, which
-  the epilogue does not write (`LeavePreservesMem`);
+* **`Q`** reads only state disjoint from `exitClobbers` (`d`: say `x0`–`x7`): the epilogue's
+  `leaveClobbers` and the return's (`x30`, by `autiasp`); and memory, which the epilogue does not
+  write (`LeavePreservesMem`);
+* **return-address signing** (`c.cfg.pacRet`, milestone 21, step 21.8a): the function's first
+  instruction signs `x30` (`paciasp`, `sign c`), so the body starts after the signing and the
+  prologue (`headLen c`), and every epilogue ends in `autiasp; ret` or `retaa` (`retProg`). The
+  frame keeps the **link-register value** `lr` (`FrameConfig.lr`: `ra` signed with key A and the
+  entry `sp`, or `ra` itself without `pacRet` or without FEAT_PAuth) where it kept `ra`: in its
+  record, and in `x30` without one, so `FrameInv` and `BodyInv` are over `lr`. The PAC premise
+  `PacReady` (valid translation parameters, a signable `ra`, FEAT_PAuth for `retaa`), and the body
+  keeps the entry's PAuth state (`KeysKept`, given at its start): the epilogue authenticates
+  with it. Without `pacRet` all of this is the unsigned contract;
 * **the conclusion**: from `AAPCS64.Call (stackNeed c.cfg e t) R ra t`, an aligned run of the
-  whole unit from the prologue reaches `pc = ra` (stated explicitly: `AAPCS64.Ret` says nothing
-  of `pc`) with `sp` aligned, `AAPCS64.Ret` and `Q`.
+  whole unit from the function's first instruction reaches `pc = ra` (stated explicitly:
+  `AAPCS64.Ret` says nothing of `pc`) with `sp` aligned, `AAPCS64.Ret`, `Q` and the entry's PAuth
+  state. With signing, the authentication succeeds (`Pac.auth_lr`), so the run never reaches a
+  failed authentication's target (`Pac.failedTarget_ne`); it is not a claim that the code has no
+  other fault.
 
 Proved for every frame and parts: `function_correct`, in `AArch64Asm.Frame.Proof.Function`. -/
 def FunctionContract [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
@@ -899,7 +930,8 @@ def FunctionContract [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart
     (ValidEntry : Int64 → Prop),
     let W := before ++ (fl ++ after)
     let X := W.toExecutable
-    let base := before.length + (enter c).prog.length
+    let lr := c.cfg.lr t.pauth ra t.regs.SP.toBitVec
+    let base := before.length + headLen c
     let B := (geometry c.cfg).bodySp t.regs.SP.toBitVec
     let atExit : MachineState → Prop := fun st =>
       (∃ j ∈ exits c parts, st.pc = W.toExecutable.addrOf (base + j)) ∧
@@ -910,24 +942,26 @@ def FunctionContract [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
-    let I := BodyInv c.cfg ra t Rs X inBody own ValidEntry targets
+    let I := BodyInv c.cfg lr t Rs X inBody own ValidEntry targets
     c.cfg.stackProtector = false →
     (∃ items, Frame.function c.cfg name parts = .ok items) →
     LinkedAs (fnProg c name parts) fl →
     (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →
       pc ≠ W.toExecutable.addrOf (before.length + j)) →
-    d.disjoint (geometry c.cfg).leaveClobbers = true →
+    d.disjoint (exitClobbers c) = true →
     (∀ s s', d.AgreeOn s s' → memory s' = memory s → Q t s → Q t s') →
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat →
-    (∀ s, FrameInv c.cfg e R ra t s → SameArgs t s →
+    PacReady c.cfg t ra →
+    (∀ s, FrameInv c.cfg e R lr t s → SameArgs t s → KeysKept c.cfg t s →
       Always I (gstepUntil (alignedMachine Rs) SpAligned X atExit)
-        (fun st => atExit st ∧ FrameInv c.cfg e R' ra t st.data ∧ Q t st.data ∧
-          SpAligned st.data)
+        (fun st => atExit st ∧ FrameInv c.cfg e R' lr t st.data ∧ Q t st.data ∧
+          SpAligned st.data ∧ KeysKept c.cfg t st.data)
         ⟨s, W.toExecutable.addrOf base⟩) →
     AAPCS64.Call (stackNeed c.cfg e t) R ra t →
     Eventually (alignedStep Rs X)
       (fun st => st.pc = ra ∧ SpAligned st.data ∧
-        AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data)
+        AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data ∧
+        KeysKept c.cfg t st.data)
       ⟨t, W.toExecutable.addrOf before.length⟩
 
 /-! ## Calls from the body -/

@@ -20,7 +20,9 @@ x86-64 counterpart is `X86Asm.Frame.CallExample`.
 
 The function `ex_fn` has the frame `{ framePointer := true }` (a record and a frame pointer:
 `onePush`, `N = 16`, `fpToCfa = some 16`, so `x29 = E − 16` in the body, no body area) and the
-body `CodeModel.call .nonPic false "ex_helper" _`, the `bl ex_helper` the emitter makes. Linked,
+body `CodeModel.call .nonPic false "ex_helper" _`, the `bl ex_helper` the emitter makes. It does
+not sign its return address (`pacRet = none`: the signing is empty, the link-register value
+`lr` is `ra`, `Pac.lr_noPac`, and `PacReady` and `KeysKept` hold trivially). Linked,
 with the `bl` resolved to the displacement `off`, it is
 
     stp x29, x30, [sp, #-16]!     (the prologue)
@@ -129,7 +131,11 @@ def exParts : List FnPart :=
 /-- The helper: its label, then `ret`. -/
 def helper : Code := [.label "ex_helper", retInstr]
 
-/-- The function as linked: its `bl` resolved to the displacement `off`. -/
+/-- The frame does not sign: its signing is empty. -/
+theorem exSign : (sign exCfg).prog = [] := rfl
+
+/-- The function as linked: its `bl` resolved to the displacement `off` (the empty signing
+omitted, `exSign`). -/
 def exFl (off : Int64) : Code := (enter exCfg).prog ++ (Seq.blRel off ++ (epilogue exCfg).prog)
 
 /-- The unit, as the call rule splits it at the call: the prologue, the linked call, then the
@@ -158,6 +164,7 @@ theorem exParts_function : ∃ items, Frame.function exCfg.cfg "ex_fn" exParts =
 
 theorem exParts_linked (off : Int64) : LinkedAs (fnProg exCfg "ex_fn" exParts) (exFl off) := by
   have h := linkedAs_call CodeModel.nonPic false "ex_helper" ".Lex_skip" off
+  rw [fnProg, exSign, List.nil_append]
   refine LinkedAs.append (LinkedAs.refl _) (LinkedAs.append ?_ (LinkedAs.refl _))
   simp only [linkedCall, CodeModel.callAccess] at h
   simpa [bodyProg, exParts] using h
@@ -348,9 +355,11 @@ theorem ex_correct [PACFunction] (off : Int64) [l : WellFormedLayout (exUnit off
   have h3 : addr (off := off) 3 = addr (off := off) 2 + 4 := addrOf_instr_succ h4.1 get2
   have hfn := @function_correct _ exCfg exParts [] (exFl off) helper (castLayout hU l) M.resolver e
     R R ra (fun _ _ => True) {} t "ex_fn" (· = addr (off := off) 5)
-  simp only [toExecutable_cast hU l] at hfn
+  have hlr : exCfg.cfg.lr t.pauth ra t.regs.SP.toBitVec = ra := Pac.lr_noPac rfl _ _ _
+  simp only [toExecutable_cast hU l, hlr] at hfn
   refine eventually_weaken _ _ _ _ (fun _ ⟨h1, h1a, h3, _⟩ => ⟨h1, h1a, h3⟩)
-    (hfn rfl exParts_function (exParts_linked off) ?_ rfl (fun _ _ _ _ _ => trivial) ?_ ?_ hcall)
+    (hfn rfl exParts_function (exParts_linked off) ?_ rfl (fun _ _ _ _ _ => trivial) ?_
+      (fun h => absurd h (by decide)) ?_ hcall)
   · -- The helper is not inside the function.
     rintro pc rfl j hj0 hj
     have : (exFl off).length = 5 := rfl
@@ -359,7 +368,7 @@ theorem ex_correct [PACFunction] (off : Int64) [l : WellFormedLayout (exUnit off
   · have : (geometry exCfg.cfg).N + exCfg.cfg.realignMax = 16 := rfl
     omega
   -- The body premise, by the call rule.
-  intro s hinv _
+  intro s hinv _ _
   have hsB := hinv.2.2.1
   have hB : ((geometry exCfg.cfg).bodySp t.regs.SP.toBitVec).toNat % 16 = 0 := by
     rw [← hsB]; exact hinv.sp_aligned
@@ -480,6 +489,7 @@ theorem ex_correct [PACFunction] (off : Int64) [l : WellFormedLayout (exUnit off
   have hpc' : pc' = addr (off := off) 3 := hret.trans h3.symm
   subst hpc'
   refine .done _ ⟨bodyInv_exit hinv'.unwindCells hinv'.2.2.2.1,
-    ⟨⟨1, by rw [hexits]; simp, rfl⟩, hsp⟩, hinv'.toFrameInv, trivial, hal⟩
+    ⟨⟨1, by rw [hexits]; simp, rfl⟩, hsp⟩, hinv'.toFrameInv, trivial, hal,
+    fun h => absurd h (by decide)⟩
 
 end AArch64Asm.Frame.CallExample

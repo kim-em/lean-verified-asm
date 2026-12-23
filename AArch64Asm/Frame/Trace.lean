@@ -21,6 +21,10 @@ only the callee may rely on `FinFail` there. `#148`'s statements are
 unchanged; these sit beside them, and the `toP` adapters (`AArch64Asm.Frame.Proof.CallP`) turn
 each total contract into its trace-level form.
 
+Milestone 21, step 21.8a: the function contracts for signed frames (`FrameConfig.pacRet`), as
+`FunctionContract`: the frame predicates over the link-register value `lr`, `PacReady`,
+`exitClobbers`, and the entry's PAuth state kept (`KeysKept`) through the body and on return.
+
 Every contract is a `Guarantee machine Rs X stop inv post x` over the raw AArch64 machine, with
 `SpAligned` in its invariant, which replaces `alignedStep`'s guard (an aligned run checks `sp`
 at every step's source).
@@ -43,14 +47,17 @@ at every step's source).
   call's part splits again at the callee's **first** `Halt`, if any; unfinished calls are prefixes
   of the callee with no `Halt` state. The continuation premise is indexed by the entry the
   routing actually reached (`CallRouted`) and the state the call returns to from it.
-* **Functions.** `ReturnsOnce`: no prologue state before its end, and no epilogue state up to and
-  including its `ret`, is the activation's return; with the body's stop that is "no state before
-  the activation's own `ret` is at `ra` with the entry `sp`". `FunctionContractP`: the function
-  from its entry to the first `Returned ra E`, with the activation's segment invariant
-  (`FnSegInv`) and its trace decomposition (`FnSegments`: every prefix splits at the prologue's
-  end, after its instructions' steps, and at the body's first exit, with each phase's invariant on its part), so a
-  stronger invariant proved of one phase later applies to that phase's part of every trace
-  without a change of statement.
+* **Functions.** `ReturnsOnce`: no prologue state before its end (the signing's, `paciasp` with
+  `pacRet`, included), and no epilogue state up to and including its final return instruction
+  (`epiRet`: the `ret`, after `autiasp`; or `retaa`), is the activation's return; with the body's
+  stop that is "no state before the activation's own final return instruction is at `ra` with the
+  entry `sp`". `FunctionContractP`: the function from its entry to the first `Returned ra E`,
+  with the activation's segment invariant (`FnSegInv`) and its trace decomposition (`FnSegments`:
+  every prefix splits at the prologue's end, after its instructions' steps, and at the body's
+  first exit, with each phase's invariant on its part), so a stronger invariant proved of one
+  phase later applies to that phase's part of every trace without a change of statement. The
+  frame predicates are over the link-register value `lr` (`FrameConfig.lr`: the return address,
+  signed with `pacRet`), the return is to `ra`.
 
 Every part of a trace is fixed by the indices of boundary events (an instruction executed, a
 phase completed: a step count, or a first boundary state after the steps that must precede it),
@@ -349,10 +356,17 @@ def CallRuleP (cfg : FrameConfig) : Prop :=
 
 /-! ## Functions -/
 
+/-- **The index of an epilogue's final return instruction**, from the epilogue's start: past
+`leave`, the last of `retProg` (the `ret`, after `autiasp` with `pacRet = some .adjacent`; or
+`retaa`). Without `pacRet`, `leave`'s length, the `ret`'s index. -/
+def epiRet (c : CheckedFrameConfig) : Nat :=
+  (leave c).prog.length + ((retProg c.cfg.pacRet).length - 1)
+
 /-- **The activation returns once** (a premise of `FunctionContractP`), for a function at index
 `start` of `W`, entered in `t` with return address `ra`: with `E` the entry `sp`, no state of the
-prologue's run from the entry before its end is `Returned ra E`; and from every state in
-`FrameInv … R'` at an exit `j`, no state of the epilogue's run up to and including its `ret` is.
+prologue's run from the entry (the signing, then the prologue) before its end is `Returned ra E`;
+and from every state in `FrameInv … R'` (with the link-register value `lr`) at an exit `j`, no
+state of the epilogue's run up to and including its final return instruction (`epiRet`) is.
 Each clause is about one phase's raw prefixes alone.
 `ReturnsOnce.of_frame` discharges it for a frame with a positive frame size when `ra` is
 neither a prologue address nor an epilogue address past the epilogue's first (so
@@ -360,36 +374,39 @@ neither a prologue address nor an epilogue address past the epilogue's first (so
 def ReturnsOnce (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout W]
     (start : Nat) (Rs : SymbolResolver) (X : Executable) (e : Nat) (R' : Mem 64 → Prop) (ra : Int64)
     (t : MachineData) : Prop :=
-  let base := start + (enter c).prog.length
+  let base := start + headLen c
   let E := t.regs.SP.toBitVec
+  let lr := c.cfg.lr t.pauth ra E
   (∀ tr u, VerifiedAsm.Reach machine Rs X (fun st => st.pc = W.toExecutable.addrOf base)
       ⟨t, W.toExecutable.addrOf start⟩ tr u →
     u.pc ≠ W.toExecutable.addrOf base → ¬Returned ra E u) ∧
-  (∀ j ∈ exits c parts, ∀ s, FrameInv c.cfg e R' ra t s →
+  (∀ j ∈ exits c parts, ∀ s, FrameInv c.cfg e R' lr t s →
     ∀ tr u, VerifiedAsm.Reach machine Rs X
-        (fun st => st.pc = W.toExecutable.addrOf (base + j + (leave c).prog.length))
+        (fun st => st.pc = W.toExecutable.addrOf (base + j + epiRet c))
         ⟨s, W.toExecutable.addrOf (base + j)⟩ tr u → ¬Returned ra E u)
 
-/-- **A state of the prologue**, strictly before its end: aligned, at one of its addresses. -/
+/-- **A state of the prologue**, strictly before its end: aligned, at one of its addresses (the
+signing's, `sign`, or the prologue's proper, `enter`: `headLen`). -/
 def ProState (c : CheckedFrameConfig) (W : Code) [Layout W] (start : Nat) (u : MachineState) :
     Prop :=
-  SpAligned u.data ∧ ∃ n < (enter c).prog.length, u.pc = W.toExecutable.addrOf (start + n)
+  SpAligned u.data ∧ ∃ n < headLen c, u.pc = W.toExecutable.addrOf (start + n)
 
-/-- **A state of the epilogue at exit `j`**, up to the return: aligned, at one of its addresses or
-its `ret`'s, or the return. -/
+/-- **A state of the epilogue at exit `j`**, up to the return: aligned, at one of its addresses up
+to its final return instruction's (`epiRet`), or the return. -/
 def EpiState (c : CheckedFrameConfig) (W : Code) [Layout W] (start j : Nat) (ra : Int64)
     (E : BitVec 64) (u : MachineState) : Prop :=
   SpAligned u.data ∧
-    ((∃ n ≤ (leave c).prog.length,
-        u.pc = W.toExecutable.addrOf (start + (enter c).prog.length + j + n)) ∨
+    ((∃ n ≤ epiRet c, u.pc = W.toExecutable.addrOf (start + headLen c + j + n)) ∨
       Returned ra E u)
 
 /-- **The activation's invariant, by phase**, for a function at index `start` of `W` entered in
 `t`: one of
 * **the prologue**, strictly before its end (`ProState`);
-* **the body**, from a start `s` in `FrameInv` with the arguments: aligned, `BodyInvP` (`I`) and
-  the body prover's own `Jb s`;
-* **an epilogue** `j`, from a first exit `s` in `FrameInv … R'` with `Q` (`EpiState`).
+* **the body**, from a start `s` in `FrameInv` (with the link-register value `lr`) with the
+  arguments and the entry's PAuth state (`KeysKept`): aligned, `BodyInvP` (`I`) and the body
+  prover's own `Jb s`;
+* **an epilogue** `j`, from a first exit `s` in `FrameInv … R'` with `Q` and `KeysKept`
+  (`EpiState`).
 
 A state at the prologue's end is not a prologue state, so it is the body's (or an epilogue's).
 This is the pointwise form; `FnSegments` says which part of a trace each phase covers. -/
@@ -397,9 +414,11 @@ def FnSegInv (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout W
     (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64) (Q : MachineData → MachineData → Prop)
     (t : MachineData) (I : MachineState → Prop) (Jb : MachineData → MachineState → Prop)
     (u : MachineState) : Prop :=
+  let lr := c.cfg.lr t.pauth ra t.regs.SP.toBitVec
   ProState c W start u ∨
-    (∃ s, FrameInv c.cfg e R ra t s ∧ SameArgs t s ∧ SpAligned u.data ∧ I u ∧ Jb s u) ∨
-    (∃ j ∈ exits c parts, ∃ s, FrameInv c.cfg e R' ra t s ∧ Q t s ∧
+    (∃ s, FrameInv c.cfg e R lr t s ∧ SameArgs t s ∧ KeysKept c.cfg t s ∧ SpAligned u.data ∧
+      I u ∧ Jb s u) ∨
+    (∃ j ∈ exits c parts, ∃ s, FrameInv c.cfg e R' lr t s ∧ Q t s ∧ KeysKept c.cfg t s ∧
       EpiState c W start j ra t.regs.SP.toBitVec u)
 
 /-- **The activation's trace decomposition, by phase predicates**: `FnSegments`, with the
@@ -411,8 +430,9 @@ def FnSegmentsBy (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layo
     (ra : Int64) (Q : MachineData → MachineData → Prop) (t : MachineData) (I : MachineState → Prop)
     (Jb : MachineData → MachineState → Prop) (Pro : MachineState → Prop)
     (Epi : Nat → MachineData → MachineState → Prop) : Prop :=
-  let base := start + (enter c).prog.length
+  let base := start + headLen c
   let E := t.regs.SP.toBitVec
+  let lr := c.cfg.lr t.pauth ra E
   let atExit : MachineState → Prop := fun st =>
     (∃ j ∈ exits c parts, st.pc = W.toExecutable.addrOf (base + j)) ∧
       st.data.regs.SP.toBitVec = (geometry c.cfg).bodySp E
@@ -424,13 +444,13 @@ def FnSegmentsBy (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layo
       (∀ p ∈ tr, Pro p.1) ∧ Pro u ∧ ¬proEnd u) ∨
     ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧
       VerifiedAsm.Reach machine Rs X proEnd ⟨t, W.toExecutable.addrOf start⟩ tr₁ m ∧
-      tr₁.length = enterSteps c ∧ (∀ p ∈ tr₁, Pro p.1) ∧ proEnd m ∧
-      FrameInv c.cfg e R ra t m.data ∧ SameArgs t m.data ∧
+      tr₁.length = (sign c).prog.length + enterSteps c ∧ (∀ p ∈ tr₁, Pro p.1) ∧ proEnd m ∧
+      FrameInv c.cfg e R lr t m.data ∧ SameArgs t m.data ∧ KeysKept c.cfg t m.data ∧
       ((VerifiedAsm.Reach machine Rs X bodyStop m tr₂ u ∧ (∀ p ∈ tr₂, Body m.data p.1) ∧
           Body m.data u ∧ ¬bodyStop u) ∨
         ∃ tr₂' m' tr₃, tr₂ = tr₂' ++ tr₃ ∧ VerifiedAsm.Reach machine Rs X bodyStop m tr₂' m' ∧
           (∀ p ∈ tr₂', Body m.data p.1) ∧ Body m.data m' ∧
-          FrameInv c.cfg e R' ra t m'.data ∧ Q t m'.data ∧
+          FrameInv c.cfg e R' lr t m'.data ∧ Q t m'.data ∧ KeysKept c.cfg t m'.data ∧
           ∃ j ∈ exits c parts, m'.pc = W.toExecutable.addrOf (base + j) ∧
             m'.data.regs.SP.toBitVec = (geometry c.cfg).bodySp E ∧
             VerifiedAsm.Reach machine Rs X (Returned ra E) m' tr₃ u ∧
@@ -440,14 +460,15 @@ def FnSegmentsBy (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layo
 `t`, with each phase's invariant on its own part of the trace. Every raw prefix from the entry up
 to the return `Returned ra E` is
 * a **prologue** prefix strictly before the prologue's end, every state a `ProState`; or
-* a prologue prefix to its **first** end `m`, after its run's steps (`enterSteps`: every
-  prologue instruction executed, the probe loop's once per iteration, so the end is an event), in
-  `FrameInv` with the arguments, then
+* a prologue prefix to its **first** end `m`, after its run's steps (the signing's, then
+  `enterSteps`: every prologue instruction executed, the probe loop's once per iteration, so the
+  end is an event), in `FrameInv` (with the link-register value `lr`) with the arguments and the
+  entry's PAuth state (`KeysKept`), then
   * an **unfinished body** prefix from `m`, before the body's first stop, every state aligned,
     in `I` and in `Jb m`; or
   * the body's prefix to its **first** stop `m'`, an exit `j` (`atExit`, in `FrameInv … R'` with
-    `Q`), every state aligned, in `I` and in `Jb m`, then an **epilogue** prefix from `m'`, every
-    state an `EpiState` of `j`.
+    `Q` and `KeysKept`), every state aligned, in `I` and in `Jb m`, then an **epilogue** prefix
+    from `m'`, every state an `EpiState` of `j`.
 
 The split points are first stops, so the trace fixes them, not the pc: a body state at the
 prologue's end (a loop back to the body's first address) is in the body's part. -/
@@ -460,18 +481,20 @@ def FnSegments (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout
 
 /-- **The function's trace-level contract** (proved for every frame and body:
 `functionP_correct`, in `AArch64Asm.Frame.Proof.FunctionP`): `FunctionContract`, over raw runs.
-The premises are `FunctionContract`'s (an unprotected frame among them), with
+The premises are `FunctionContract`'s (an unprotected frame among them, `exitClobbers`,
+`PacReady`, the frame predicates over the link-register value `lr`), with
 * **`ReturnsOnce`** (`ReturnsOnce.of_frame` discharges it from the code's addresses);
 * **the body premise** a raw-run guarantee from every body start in `FrameInv` with the
-  arguments, to its first exit with `sp = B` (`atExit`) **or the activation's return**
-  (`bodyStop`; its postcondition says the first is an exit, so a body's calls are proved with
-  `CallRuleP`'s `Stop` at least `bodyStop`), in `FrameInv … R'` with `Q`, aligned, `BodyInvP`
-  and the prover's own `Jb s` at every state.
+  arguments and the entry's PAuth state (`KeysKept`), to its first exit with `sp = B`
+  (`atExit`) **or the activation's return** (`bodyStop`; its postcondition says the first is an
+  exit, so a body's calls are proved with `CallRuleP`'s `Stop` at least `bodyStop`), in
+  `FrameInv … R'` with `Q` and `KeysKept`, aligned, `BodyInvP` and the prover's own `Jb s` at
+  every state.
 
 The conclusion, from `AAPCS64.Call`: from the entry, a raw-run guarantee to the activation's
-first return (`Returned ra E`), aligned with `AAPCS64.Ret` and `Q` there, with the activation's
-invariant by phase (`FnSegInv`) at every state, every run with finitely many failures in the
-whole invocation reaching it; and the trace decomposition (`FnSegments`). -/
+first return (`Returned ra E`), aligned with `AAPCS64.Ret`, `Q` and `KeysKept` there, with the
+activation's invariant by phase (`FnSegInv`) at every state, every run with finitely many
+failures in the whole invocation reaching it; and the trace decomposition (`FnSegments`). -/
 def FunctionContractP (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
   ∀ (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
@@ -479,8 +502,9 @@ def FunctionContractP (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     (ValidEntry : Int64 → Prop) (Jb : MachineData → MachineState → Prop),
     let W := before ++ (fl ++ after)
     let X := W.toExecutable
-    let base := before.length + (enter c).prog.length
     let E := t.regs.SP.toBitVec
+    let lr := c.cfg.lr t.pauth ra E
+    let base := before.length + headLen c
     let B := (geometry c.cfg).bodySp E
     let atExit : MachineState → Prop := fun st =>
       (∃ j ∈ exits c parts, st.pc = W.toExecutable.addrOf (base + j)) ∧
@@ -491,26 +515,29 @@ def FunctionContractP (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
-    let I := BodyInvP c.cfg ra t Rs X inBody own ValidEntry targets
+    let I := BodyInvP c.cfg lr t Rs X inBody own ValidEntry targets
     let bodyStop : MachineState → Prop := fun st => atExit st ∨ Returned ra E st
     c.cfg.stackProtector = false →
     (∃ items, Frame.function c.cfg name parts = .ok items) →
     LinkedAs (fnProg c name parts) fl →
     (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →
       pc ≠ W.toExecutable.addrOf (before.length + j)) →
-    d.disjoint (geometry c.cfg).leaveClobbers = true →
+    d.disjoint (exitClobbers c) = true →
     (∀ s s', d.AgreeOn s s' → memory s' = memory s → Q t s → Q t s') →
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ E.toNat →
+    PacReady c.cfg t ra →
     ReturnsOnce c parts W before.length Rs X e R' ra t →
-    (∀ s, FrameInv c.cfg e R ra t s → SameArgs t s →
+    (∀ s, FrameInv c.cfg e R lr t s → SameArgs t s → KeysKept c.cfg t s →
       Guarantee machine Rs X bodyStop (fun u => SpAligned u.data ∧ I u ∧ Jb s u)
-        (fun st => atExit st ∧ FrameInv c.cfg e R' ra t st.data ∧ Q t st.data)
+        (fun st => atExit st ∧ FrameInv c.cfg e R' lr t st.data ∧ Q t st.data ∧
+          KeysKept c.cfg t st.data)
         ⟨s, W.toExecutable.addrOf base⟩) →
     AAPCS64.Call (stackNeed c.cfg e t) R ra t →
     Guarantee machine Rs X (Returned ra E)
         (FnSegInv c parts W before.length e R R' ra Q t I Jb)
         (fun st => Returned ra E st ∧ SpAligned st.data ∧
-          AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data)
+          AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data ∧
+          KeysKept c.cfg t st.data)
         ⟨t, W.toExecutable.addrOf before.length⟩ ∧
       FnSegments c parts W before.length Rs X e R R' ra Q t I Jb
 
@@ -522,8 +549,8 @@ def EnterKeeps (t s : MachineData) : Prop := s.tpidrEL0 = t.tpidrEL0 ∧ s.unkno
 /-- **The function's trace-level contract, with what the prologue keeps** (proved for every
 frame and body: `functionPK_correct`, in `AArch64Asm.Frame.Proof.FunctionP`):
 `FunctionContractP`, with the body premise asked only from body starts that also keep the entry's
-thread pointer and UNKNOWN bytes (`EnterKeeps`), as the prologue does. `FunctionContractP` is the
-case of a body premise that does not use them (`functionP_correct`). -/
+thread pointer and UNKNOWN bytes (`EnterKeeps`), as the signing and the prologue do.
+`FunctionContractP` is the case of a body premise that does not use them (`functionP_correct`). -/
 def FunctionContractPK (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
   ∀ (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
@@ -531,8 +558,9 @@ def FunctionContractPK (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     (ValidEntry : Int64 → Prop) (Jb : MachineData → MachineState → Prop),
     let W := before ++ (fl ++ after)
     let X := W.toExecutable
-    let base := before.length + (enter c).prog.length
     let E := t.regs.SP.toBitVec
+    let lr := c.cfg.lr t.pauth ra E
+    let base := before.length + headLen c
     let B := (geometry c.cfg).bodySp E
     let atExit : MachineState → Prop := fun st =>
       (∃ j ∈ exits c parts, st.pc = W.toExecutable.addrOf (base + j)) ∧
@@ -543,26 +571,29 @@ def FunctionContractPK (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
-    let I := BodyInvP c.cfg ra t Rs X inBody own ValidEntry targets
+    let I := BodyInvP c.cfg lr t Rs X inBody own ValidEntry targets
     let bodyStop : MachineState → Prop := fun st => atExit st ∨ Returned ra E st
     c.cfg.stackProtector = false →
     (∃ items, Frame.function c.cfg name parts = .ok items) →
     LinkedAs (fnProg c name parts) fl →
     (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →
       pc ≠ W.toExecutable.addrOf (before.length + j)) →
-    d.disjoint (geometry c.cfg).leaveClobbers = true →
+    d.disjoint (exitClobbers c) = true →
     (∀ s s', d.AgreeOn s s' → memory s' = memory s → Q t s → Q t s') →
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ E.toNat →
+    PacReady c.cfg t ra →
     ReturnsOnce c parts W before.length Rs X e R' ra t →
-    (∀ s, FrameInv c.cfg e R ra t s → SameArgs t s → EnterKeeps t s →
+    (∀ s, FrameInv c.cfg e R lr t s → SameArgs t s → EnterKeeps t s → KeysKept c.cfg t s →
       Guarantee machine Rs X bodyStop (fun u => SpAligned u.data ∧ I u ∧ Jb s u)
-        (fun st => atExit st ∧ FrameInv c.cfg e R' ra t st.data ∧ Q t st.data)
+        (fun st => atExit st ∧ FrameInv c.cfg e R' lr t st.data ∧ Q t st.data ∧
+          KeysKept c.cfg t st.data)
         ⟨s, W.toExecutable.addrOf base⟩) →
     AAPCS64.Call (stackNeed c.cfg e t) R ra t →
     Guarantee machine Rs X (Returned ra E)
         (FnSegInv c parts W before.length e R R' ra Q t I Jb)
         (fun st => Returned ra E st ∧ SpAligned st.data ∧
-          AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data)
+          AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data ∧
+          KeysKept c.cfg t st.data)
         ⟨t, W.toExecutable.addrOf before.length⟩ ∧
       FnSegments c parts W before.length Rs X e R R' ra Q t I Jb
 

@@ -72,7 +72,7 @@ theorem self_mem_ownPosFrom (c : CheckedFrameConfig) :
 the body's own positions (`ownPosFrom`). -/
 def BodyPos (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout W] (start : Nat)
     (pc : Int64) : Prop :=
-  ∃ x ∈ ownPosFrom c 0 parts, pc = W.toExecutable.addrOf (start + (enter c).prog.length + x)
+  ∃ x ∈ ownPosFrom c 0 parts, pc = W.toExecutable.addrOf (start + headLen c + x)
 
 theorem exists_of_isLabelAt {p : Code} {y : Nat} (h : isLabelAt p y = true) :
     ∃ l, p[y]? = some (.label l) := by
@@ -83,11 +83,11 @@ theorem exists_of_isLabelAt {p : Code} {y : Nat} (h : isLabelAt p y = true) :
   · cases h
 
 /-- **The body's own positions are its body-row code** (a static fact about the emitted CFI,
-decided for a given body): each, past the prologue, is an index of `bodyIdx`, or labels up to
-one (a label's address is its next directive's). -/
+decided for a given body): each, past the signing and the prologue (`headLen`), is an index of
+`bodyIdx`, or labels up to one (a label's address is its next directive's). -/
 def BodyRows (c : CheckedFrameConfig) (name : String) (parts : List FnPart) : Prop :=
-  ∀ x ∈ ownPosFrom c 0 parts, ∃ m ∈ bodyIdx c parts, (enter c).prog.length + x ≤ m ∧
-    (List.range' ((enter c).prog.length + x) (m - ((enter c).prog.length + x))).all
+  ∀ x ∈ ownPosFrom c 0 parts, ∃ m ∈ bodyIdx c parts, headLen c + x ≤ m ∧
+    (List.range' (headLen c + x) (m - (headLen c + x))).all
       (isLabelAt (fnProg c name parts)) = true
 
 instance (c : CheckedFrameConfig) (name : String) (parts : List FnPart) :
@@ -191,9 +191,10 @@ section Shape
 
 variable (c : CheckedFrameConfig) (name : String) (parts : List FnPart)
 
-/-- **An own index** of `fnProg`: past the prologue, at an own position. -/
+/-- **An own index** of `fnProg`: past the signing and the prologue (`headLen`), at an own
+position. -/
 def OwnIdx (i : Nat) : Prop :=
-  (enter c).prog.length ≤ i ∧ i - (enter c).prog.length ∈ ownPosFrom c 0 parts
+  headLen c ≤ i ∧ i - headLen c ∈ ownPosFrom c 0 parts
 
 instance (i : Nat) : Decidable (OwnIdx c parts i) := by unfold OwnIdx; infer_instance
 
@@ -236,7 +237,7 @@ def InstrOk (i : Nat) (ins : Instr) : Prop :=
       BrTargetOk c name parts i (branchTarget? ins) ∧
       ((Writes.ofInstr ins).sp = false ∨ c.cfg.dynamic = true ∧
         ((fnProg c name parts)[i + 1]? = some probeInstr ∨
-          ((enter c).prog.length + 4 ≤ i ∧ (relLabel (fnProg c name parts) i).isSome)))
+          (headLen c + 4 ≤ i ∧ (relLabel (fnProg c name parts) i).isSome)))
 
 instance (i : Nat) (ins : Instr) : Decidable (InstrOk c name parts i ins) := by
   unfold InstrOk; infer_instance
@@ -267,9 +268,9 @@ declared target is an own label (`TargetOk`), and every exit is an instruction o
 (`ExitOk`). -/
 def GuardCode : Prop :=
   (∀ x ∈ ownPosFrom c 0 parts, x ∉ exits c parts →
-      RowOk c name parts ((enter c).prog.length + x)) ∧
+      RowOk c name parts (headLen c + x)) ∧
     (∀ bb ∈ dispatchBrs c parts, ∀ l ∈ bb.2, TargetOk c name parts l) ∧
-    ∀ x ∈ exits c parts, ExitOk c name parts ((enter c).prog.length + x)
+    ∀ x ∈ exits c parts, ExitOk c name parts (headLen c + x)
 
 instance : Decidable (GuardCode c name parts) := by
   unfold GuardCode TargetOk; infer_instance
@@ -334,7 +335,7 @@ structure TabsSound (c : CheckedFrameConfig) (name : String) (parts : List FnPar
   dyn : T.dyn = c.cfg.dynamic
   record : T.record = c.cfg.record
   code : T.code = (fnProg c name parts).toArray
-  n0 : T.n0 = (enter c).prog.length
+  n0 : T.n0 = headLen c
   own : ∀ j, isSet T.own j = true → OwnIdx c parts j
   exit : ∀ x, isSet T.exit x = true → x ∈ exits c parts
   body : ∀ m, isSet T.body m = true → m ∈ bodyIdx c parts
@@ -345,12 +346,12 @@ structure TabsSound (c : CheckedFrameConfig) (name : String) (parts : List FnPar
   uniq : ∀ {l j j'}, (l, j) ∈ sites → (l, j') ∈ sites → j = j'
 
 theorem guardTabs_sound
-    (h : allNew (relSites (fnProg c name parts).toArray (enter c).prog.length
+    (h : allNew (relSites (fnProg c name parts).toArray (headLen c)
       (ownPosFrom c 0 parts)) {} = true) :
     TabsSound c name parts (guardTabs c (fnProg c name parts).toArray (exits c parts)
       (bodyIdx c parts) (ownPosFrom c 0 parts)
-      (relSites (fnProg c name parts).toArray (enter c).prog.length (ownPosFrom c 0 parts)))
-      (relSites (fnProg c name parts).toArray (enter c).prog.length (ownPosFrom c 0 parts)) where
+      (relSites (fnProg c name parts).toArray (headLen c) (ownPosFrom c 0 parts)))
+      (relSites (fnProg c name parts).toArray (headLen c) (ownPosFrom c 0 parts)) where
   dyn := rfl
   record := rfl
   code := rfl
@@ -373,7 +374,7 @@ theorem guardTabs_sound
     · cases he
   site j l hj hr := by
     simp only [relSites, List.mem_filterMap]
-    refine ⟨j - (enter c).prog.length, hj.2, ?_⟩
+    refine ⟨j - headLen c, hj.2, ?_⟩
     rw [Nat.add_sub_cancel' hj.1, relLabelA_toArray, hr]
     rfl
   rels l j hs := by
@@ -763,11 +764,11 @@ the labels between them (`GuardCode`). -/
 theorem own_row (hG : GuardCode c name parts) (hq : LinkedAt W b (fnProg c name parts)) :
     ∀ (n i : Nat), (fnProg c name parts).length - i = n → OwnIdx c parts i →
       (∃ x ∈ exits c parts,
-          W.toExecutable.addrOf (b + i) = W.toExecutable.addrOf (b + (enter c).prog.length + x)) ∨
+          W.toExecutable.addrOf (b + i) = W.toExecutable.addrOf (b + headLen c + x)) ∨
         ∃ m ins, OwnIdx c parts m ∧ (fnProg c name parts)[m]? = some (.instr ins) ∧
           InstrOk c name parts m ins ∧ W.toExecutable.addrOf (b + i) = W.toExecutable.addrOf (b + m)
   | n, i, hn, hi => by
-    by_cases hx : i - (enter c).prog.length ∈ exits c parts
+    by_cases hx : i - headLen c ∈ exits c parts
     · refine .inl ⟨_, hx, ?_⟩
       rw [Nat.add_assoc, Nat.add_sub_cancel' hi.1]
     have hR := hG.1 _ hi.2 hx
