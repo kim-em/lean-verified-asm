@@ -106,8 +106,8 @@ theorem pr_rows : boundaryRows prCfg prParts = true := by decide +kernel
 
 theorem prParts_function : ∃ items, Frame.function prCfg.cfg prName prParts = .ok items := by
   have hg : guardCheck prCfg prName prParts = true := by decide +kernel
-  simp only [Frame.function, FrameConfig.checked_cfg, bind, Except.bind, hg, pr_rows, Bool.or_true,
-    Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  simp only [Frame.function, Frame.functionWith, FrameConfig.checked_cfg, bind, Except.bind, hg,
+    pr_rows, Bool.or_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   have h0 := prPart_problem
   generalize FnPart.Ctx.of prCfg.cfg prName prParts = cx at h0 ⊢
   simp only [prParts, List.forIn_cons, List.forIn_nil, h0]

@@ -108,8 +108,8 @@ theorem sd_rows (pr : PacRet) : boundaryRows (sdCfg pr) rdParts = true := by
 theorem sd_function (pr : PacRet) :
     ∃ items, Frame.function (sdCfg pr).cfg rdName rdParts = .ok items := by
   have h := sd_problem pr
-  simp only [Frame.function, FrameConfig.checked_cfg, bind, Except.bind, sd_guard, sd_rows,
-    Bool.or_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  simp only [Frame.function, Frame.functionWith, FrameConfig.checked_cfg, bind, Except.bind,
+    sd_guard, sd_rows, Bool.or_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   generalize FnPart.Ctx.of (sdCfg pr).cfg rdName rdParts = cx at h ⊢
   simp only [rdParts, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
     forall_eq] at h

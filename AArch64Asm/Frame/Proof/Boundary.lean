@@ -23,6 +23,11 @@ authenticating `x30`, which gives the continuation only with FEAT_PAuth present,
 translation parameters in that state's PAuth configuration and a signable continuation
 (`Pac.ValidRanges`, `Pac.Signable`): `NestedAt.auth_signed`.
 
+The emission premises take `Frame.functionWith` with any options (`FnOptions`), `Frame.function`
+being the default ones: the BTI entry pad comes before `fnProg`, so the theorems are about the
+code after it, linked at `before := pre ++ [bti c]`, and `AArch64Asm.Frame.Proof.BoundaryBti`
+lifts them to the run from the pad.
+
 * `function_boundaryRows`: a function `Frame.function` emits with a stack (`0 < N`) and no
   stack protector has the rows `boundaryRows` checks, which `Frame.function` checks on emission;
 * `FnStates.boundary`: from the activation's trace decomposition with its frame states
@@ -481,17 +486,18 @@ theorem boundaryRows_spec {c : CheckedFrameConfig} {parts : List FnPart}
   · obtain ⟨hr, ha⟩ := hepi j hj
     exact ⟨hepiK, hr, fun hadj => ha.resolve_left fun h => h hadj⟩
 
-/-- **Emission checks the boundary rows**: a function that `Frame.function` emits with a stack
-(`0 < N`) and no stack protector has the rows `boundaryRows` checks. -/
+/-- **Emission checks the boundary rows**: a function that `Frame.functionWith` emits, with any
+options, with a stack (`0 < N`) and no stack protector has the rows `boundaryRows` checks. -/
 theorem function_boundaryRows {cfg : FrameConfig} {name : String} {parts : List FnPart}
-    {items : List Item} (hf : Frame.function cfg name parts = .ok items)
+    {items : List Item} {opts : FnOptions}
+    (hf : Frame.functionWith cfg name parts opts = .ok items)
     {c : CheckedFrameConfig} (hc : cfg.checked = .ok c) (hN : 0 < (geometry c.cfg).N)
     (hprot : c.cfg.stackProtector = false) :
     boundaryRows c parts = true := by
   cases hb : boundaryRows c parts
   · exfalso
     have hN0 : ((geometry c.cfg).N == 0) = false := by simpa using Nat.ne_of_gt hN
-    simp only [Frame.function, hc, hb, hN0, hprot, Bool.or_false, Bool.not_false, ↓reduceIte,
+    simp only [Frame.functionWith, hc, hb, hN0, hprot, Bool.or_false, Bool.not_false, ↓reduceIte,
       bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at hf
     repeat' split at hf
     all_goals cases hf
@@ -539,7 +545,8 @@ theorem FnStates.boundary [PACFunction] (c : CheckedFrameConfig) (parts : List F
     {Rs : SymbolResolver} {e : Nat} {R R' : Mem 64 → Prop} {ra : Int64}
     {Q : MachineData → MachineData → Prop} {t : MachineData} {I : MachineState → Prop}
     {Jb : MachineData → MachineState → Prop} {items : List Item}
-    (hf : Frame.function c.cfg name parts = .ok items) (hN : 0 < (geometry c.cfg).N)
+    {opts : FnOptions}
+    (hf : Frame.functionWith c.cfg name parts opts = .ok items) (hN : 0 < (geometry c.cfg).N)
     (hprot : c.cfg.stackProtector = false) (hlink : LinkedAs (fnProg c name parts) fl)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t)
@@ -685,7 +692,8 @@ theorem FnStates.staysOut [PACFunction] (c : CheckedFrameConfig) (parts : List F
     {Rs : SymbolResolver} {e : Nat} {R R' : Mem 64 → Prop} {ra : Int64}
     {Q : MachineData → MachineData → Prop} {t s : MachineData} {I : MachineState → Prop}
     {Jb : MachineData → MachineState → Prop} {items : List Item}
-    (hf : Frame.function c.cfg name parts = .ok items) (hN : 0 < (geometry c.cfg).N)
+    {opts : FnOptions}
+    (hf : Frame.functionWith c.cfg name parts opts = .ok items) (hN : 0 < (geometry c.cfg).N)
     (hprot : c.cfg.stackProtector = false) (hlink : LinkedAs (fnProg c name parts) fl)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t)
@@ -716,7 +724,8 @@ theorem FnStates.within [PACFunction] (c : CheckedFrameConfig) (parts : List FnP
     {W : Code} [Layout W] {start : Nat} {Rs : SymbolResolver} {X : Executable} {e : Nat}
     {R R' : Mem 64 → Prop} {ra : Int64} {Q : MachineData → MachineData → Prop}
     {t : MachineData} {I : MachineState → Prop} {Jb : MachineData → MachineState → Prop}
-    {name : String} {items : List Item} (hf : Frame.function c.cfg name parts = .ok items)
+    {name : String} {items : List Item} {opts : FnOptions}
+    (hf : Frame.functionWith c.cfg name parts opts = .ok items)
     (hN : 0 < (geometry c.cfg).N) (hprot : c.cfg.stackProtector = false)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t)
@@ -1202,9 +1211,11 @@ theorem forIn_except_ok {α ε : Type} {f : α → PUnit → Except ε (ForInSte
           simp only [hb, bind, Except.bind] at h
           exact forIn_except_ok hy l h a ha
 
-/-- **The parts `Frame.function` accepts**: none has a problem (`FnPart.problem?`). -/
+/-- **The parts `Frame.functionWith` accepts, with any options**: none has a problem
+(`FnPart.problem?`). -/
 theorem function_parts {cfg : FrameConfig} {name : String} {parts : List FnPart}
-    {items : List Item} (hf : Frame.function cfg name parts = .ok items) :
+    {items : List Item} {opts : FnOptions}
+    (hf : Frame.functionWith cfg name parts opts = .ok items) :
     ∀ p ∈ parts, p.problem? (FnPart.Ctx.of cfg name parts) = none := by
   intro p hp
   cases hq : p.problem? (FnPart.Ctx.of cfg name parts) with
@@ -1212,9 +1223,9 @@ theorem function_parts {cfg : FrameConfig} {name : String} {parts : List FnPart}
   | some e =>
     exfalso
     cases hc : cfg.checked with
-    | error => simp [Frame.function, hc, bind, Except.bind] at hf
+    | error => simp [Frame.functionWith, hc, bind, Except.bind] at hf
     | ok c =>
-      simp only [Frame.function, hc, bind, Except.bind, pure, Except.pure] at hf
+      simp only [Frame.functionWith, hc, bind, Except.bind, pure, Except.pure] at hf
       generalize FnPart.Ctx.of cfg name parts = cx at hf hq
       split at hf
       · cases hf
@@ -1223,11 +1234,12 @@ theorem function_parts {cfg : FrameConfig} {name : String} {parts : List FnPart}
           revert h; split <;> simp [throw, throwThe, MonadExceptOf.throw]) parts heq p hp
         simp [hq, throw, throwThe, MonadExceptOf.throw] at hs
 
-/-- **Without `pacRet`, no row of a function `Frame.function` emits is signed** (milestone 21,
+/-- **Without `pacRet`, no row of a function `Frame.functionWith` emits is signed** (milestone 21,
 step 21.8b): `signedIdx` is empty. Only `paciasp`'s and `autiasp`'s
 `.cfi_negate_ra_state` toggle the signing state, and the body's parts carry no CFI. -/
 theorem signedIdx_nil {cfg : FrameConfig} {name : String} {parts : List FnPart}
-    {items : List Item} (hf : Frame.function cfg name parts = .ok items)
+    {items : List Item} {opts : FnOptions}
+    (hf : Frame.functionWith cfg name parts opts = .ok items)
     {c : CheckedFrameConfig} (hp : c.cfg.pacRet = none) : signedIdx c parts = [] :=
   signedIdx_nil_of (noNegate_fnFrag hp (fun p hp' he =>
     FnPart.frag_cfi (function_parts hf p hp') _ he) _)
