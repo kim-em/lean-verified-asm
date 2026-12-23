@@ -6,7 +6,10 @@
  * (frames_cases.h, from a64-frames-gen) through frames_call (trampoline.S) and checks
  *   - x19-x29 and sp preserved across the call, and x30 at return equal to the call's return
  *     address, from a snapshot frames_call wrote on this very call (out is poisoned before each
- *     call, and frames_call writes a marker after its snapshot);
+ *     call, and frames_call writes a marker after its snapshot); for a function returning by
+ *     `retaa` (milestone 21, step 21.15), which authenticates x30 without writing it, x30 is the
+ *     return address as `paciasp` signed it at entry: `pacia1716` of it with the entry sp as
+ *     the modifier (the same key and modifier, so the same value);
  *   - the function's own checks (the argument registers and the general-purpose save area
  *     after the prologue, every slot's pattern and alignment, before and after each trap and
  *     call): a failed one executes `brk #0xbad`, reported here with its address;
@@ -51,6 +54,7 @@ struct frames_case {
   int early;            /* has an early epilogue, taken when bit 0 of x8 is set */
   unsigned long need;   /* the stack the frame needs below its entry sp */
   int nargs;            /* the helper's stack arguments */
+  int pac;              /* 0: unsigned; 1: paciasp, autiasp; ret; 2: paciasp, retaa */
 };
 #include "frames_cases.h"
 
@@ -235,6 +239,14 @@ static __attribute__((noinline)) void run_case(int i, int early, uint64_t *out) 
   frames_call(frames_cases[i].fn, cur_vals, out, args);
 }
 
+/* PACIA1716 (a hint): x17 signed with key A and the modifier x16. */
+static uint64_t pacia(uint64_t value, uint64_t modifier) {
+  register uint64_t x17 __asm__("x17") = value;
+  register uint64_t x16 __asm__("x16") = modifier;
+  __asm__("hint #8" : "+r"(x17) : "r"(x16));
+  return x17;
+}
+
 static void check_case(int i, const uint64_t *out, const char *mode, const char *expected) {
   if (out[14] != SNAPSHOT_MARKER) {
     printf("case %d%s: frames_call returned without writing its snapshot\n", i, mode);
@@ -247,9 +259,12 @@ static void check_case(int i, const uint64_t *out, const char *mode, const char 
              (unsigned long)out[r], (unsigned long)cur_vals[r]);
       failures++;
     }
-  if (out[11] != out[12]) {
-    printf("case %d%s: x30 is %#lx at return, not the return address %#lx\n", i, mode,
-           (unsigned long)out[11], (unsigned long)out[12]);
+  /* retaa leaves x30 signed: the return address signed at entry (sp = frames_top). */
+  uint64_t ra = frames_cases[i].pac == 2 ? pacia(out[12], frames_top) : out[12];
+  if (out[11] != ra) {
+    printf("case %d%s: x30 is %#lx at return, not the %sreturn address %#lx\n", i, mode,
+           (unsigned long)out[11], frames_cases[i].pac == 2 ? "signed " : "",
+           (unsigned long)ra);
     failures++;
   }
   if (out[13] != frames_top) {

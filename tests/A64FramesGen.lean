@@ -40,6 +40,20 @@ Each body (between the generated prologue and epilogue):
   (a direct `bl`, or through the GOT with a null check), checks the slots again (the outgoing
   ones aside), traps once more (with the other instruction), and checks the slots again.
 A failed check executes `brk #0xbad`, which the driver reports as a failure and resumes from.
+
+**Milestone 21** (step 21.15). Each random frame is also, independently: BTI-padded (half,
+`FnOptions.bti`: `bti c`, or the signing `paciasp`), signed (half, `FrameConfig.pacRet`, by
+`autiasp; ret` or by `retaa`), and either dynamic (a quarter of those without over-aligned
+slots) or protected (a third of the others, `FrameConfig.stackProtector`, with the guard and
+`__stack_chk_fail` imported from glibc). A dynamic frame's body allocates one block after the
+slot writes, of 0 to 70000 bytes aligned to 16 to 4096, its size a constant or in `x9`: by
+`Frame.mark` (into a slot of its own) and `Frame.dynAlloc`, released by `Frame.release` after the
+traps and the call (the slots are then checked again), or by `Frame.alloca`. The early return
+comes after the allocation (its epilogue frees a live block), and the traps and the call run with
+the block live, the helper's stack arguments at the new `sp`. The directed cases add one of each
+kind. The driver's table gives each case's signing (`pacCode`): `retaa` leaves `x30` signed. No
+property note is asked for (the notes, and BTI enforcement, are step 21.14's). The generator
+prints how many cases of each kind there are, and fails if a kind has none.
 -/
 
 open VerifiedAsm AArch64Asm AArch64Asm.Frame VerifiedAsm.Frame Kraken.AArch64
@@ -77,6 +91,20 @@ def shuffle {α : Type} [Inhabited α] (xs : List α) : Rand (List α) := do
 
 /-! ## Cases -/
 
+/-- A block of a dynamic frame's dynamic area (milestone 21, step 21.15), allocated after the
+slots are written: by `Frame.dynAlloc` after `Frame.mark` and released by `Frame.release` after
+the traps and the call, or by `Frame.alloca`, live until the function returns. -/
+structure DynBlock where
+  /-- `Frame.alloca` (no mark and no release) rather than `Frame.dynAlloc`. -/
+  alloca : Bool
+  /-- The block's size in bytes. -/
+  size : Nat
+  /-- The size is in `x9` (put there by the body) rather than a constant of the builder's. -/
+  inReg : Bool
+  /-- The block's alignment (log 2), 4 to 12. -/
+  log2Align : Nat
+  deriving Repr
+
 structure Case where
   cfg : FrameConfig
   /-- An early epilogue, taken when the driver sets bit 0 of `x8`. -/
@@ -85,6 +113,10 @@ structure Case where
   udf : Bool := false
   /-- Call the helper through its GOT slot (`CodeModel.call` with `nullable`). -/
   got : Bool := false
+  /-- Start with the BTI entry pad (`FnOptions.bti`: `bti c`, or the signing `paciasp`). -/
+  bti : Bool := false
+  /-- The dynamic-area block the body allocates (with `cfg.dynamic`). -/
+  dyn : Option DynBlock := none
 
 def genCase : Rand Case := do
   let leaf ← chance 1 3
@@ -114,7 +146,25 @@ def genCase : Rand Case := do
       pure (some ({ ngrn := ← below 9, stackOffset := 8 * (← below 3) } : Varargs.Start))
     else pure none
   let cfg : FrameConfig := { slots, saved, leaf, start, framePointer := ← chance 1 3 }
-  return { cfg, early := ← chance 1 3, udf := ← chance 1 2, got := ← chance 1 3 }
+  let c : Case := { cfg, early := ← chance 1 3, udf := ← chance 1 2, got := ← chance 1 3 }
+  -- Milestone 21 (step 21.15): BTI entry pads, signed return addresses, stack protectors and
+  -- dynamic areas (a protector and a dynamic area are exclusive, `FrameConfig.check`).
+  let bti ← chance 1 2
+  let pacRet ← pick [none, none, some PacRet.adjacent, some PacRet.combined]
+  -- A dynamic area needs a frame without over-aligned slots (`FrameConfig.check`).
+  let dynamic ← if cfg.overAligned then pure false else chance 1 4
+  let stackProtector := !dynamic && (← chance 1 3)
+  let dyn ← if !dynamic then pure none else do
+    let alloca ← chance 1 3
+    pure (some ({ alloca, size := ← pick [0, 1, 24, 100, 4095, 4096, 5000, 9000, 70000],
+                  inReg := ← chance 1 2, log2Align := ← pick [4, 4, 5, 6, 8, 12] } : DynBlock))
+  -- A dynamic frame without `alloca` keeps its mark in a slot of its own (the last).
+  let slots' := if dynamic && !(dyn.map (·.alloca)).getD false then
+      cfg.slots ++ [({ size := 8, log2Align := 3, purpose := .spill } : SlotSpec)]
+    else cfg.slots
+  let cfg := { cfg with slots := slots', pacRet, stackProtector, dynamic,
+                        alloca := (dyn.map (·.alloca)).getD false }
+  return { c with cfg, bti, dyn }
 
 /-! ## Instructions -/
 
@@ -184,11 +234,17 @@ def slotBytes (s : SlotSpec) : List Nat :=
   if s.size ≤ 256 then List.range s.size
   else List.range 8 ++ (List.range 8).map (s.size - 8 + ·)
 
+/-- The mark slot of a dynamic frame without `alloca`: its last slot (`genCase`). -/
+def markSlot (c : Case) : Option Nat :=
+  match c.dyn with
+  | some d => if d.alloca then none else some (c.cfg.slots.length - 1)
+  | none => none
+
 /-- The slots written and checked: every one, the outgoing ones only `before` a call (a callee
 may write its stack arguments). -/
 def slotsOf (c : Case) (afterCall : Bool) : List (Nat × SlotSpec) :=
-  (c.cfg.slots.zipIdx.map fun (s, i) => (i, s)).filter fun (_, s) =>
-    s.size > 0 && !(afterCall && s.purpose == .outgoingArgs)
+  (c.cfg.slots.zipIdx.map fun (s, i) => (i, s)).filter fun (i, s) =>
+    s.size > 0 && !(afterCall && s.purpose == .outgoingArgs) && markSlot c != some i
 
 /-- A byte access to `sp + off`: directly below 4096, else through `x10`. -/
 def byteAt (off : Nat) (load : Bool) : Code :=
@@ -262,26 +318,55 @@ def events (c : Case) : String :=
   let k (u : Bool) := if u then "U" else "B"
   if c.cfg.leaf then k c.udf else k c.udf ++ "H" ++ k !c.udf
 
-def body (c : Case) (id : Nat) : List Frame.FnPart := Id.run do
+/-- The dynamic-area parts after the slots are written: the size into `x9` (`DynSize.reg`),
+then `Frame.mark` and `Frame.dynAlloc`, or `Frame.alloca`, its address in `x10`. -/
+def dynParts (c : Case) (id : Nat) : Except String (List Frame.FnPart) := do
+  let some d := c.dyn | return []
+  let size : DynSize := if d.inReg then .reg .X9 else .imm d.size
+  let load : List Frame.FnPart := if d.inReg then [.code { prog := movImm .X9 d.size }] else []
+  if d.alloca then
+    return load ++ [← FnPart.allocaOf c.cfg size .X10 s!".Ld{id}_a" d.log2Align]
+  let some m := markSlot c | throw "no mark slot"
+  return load ++ [← FnPart.markOf c.cfg m,
+    ← FnPart.dynAllocOf c.cfg size .X10 s!".Ld{id}_a" d.log2Align]
+
+/-- The body. Without a dynamic area: the checks, the slot writes, the early return, the traps
+and the call with the slot checks between them. With one, the block is allocated after the
+slot writes, before the early return (so an early epilogue frees a live block), and the traps
+and the call run with it live (`sp` below the block, the outgoing area at `sp`); the slots are
+checked again only after `Frame.release` has put `sp` back (never with `alloca`), the mark slot
+aside. -/
+def body (c : Case) (id : Nat) : Except String (List Frame.FnPart) := do
   let g := geometry c.cfg
+  let dyn ← dynParts c id
+  let rel ← (markSlot c).mapM fun m => FnPart.releaseOf c.cfg m s!".Ld{id}_r"
+  let isDyn := c.dyn.isSome
   let gen : Gen (List Frame.FnPart) := do
     -- The general-purpose save area is checked again after the slot writes (a slot that
     -- overlapped it would corrupt it), before the early return.
     let pre := (← checkArgs id) ++ (← checkGpArea g id) ++ clobber g ++ (← writeSlots c g id) ++
       (← checkGpArea g id)
+    let checks (afterCall : Bool) : Gen Code :=
+      if isDyn then pure [] else checkSlots c g id afterCall
     let after : Code ← if c.cfg.leaf then pure [] else do
-      pure ((← callHelper c g id) ++ (← checkSlots c g id true) ++ trap { c with udf := !c.udf } ++
-        (← checkSlots c g id true))
-    let rest := trap c ++ (← checkSlots c g id false) ++ after
+      pure ((← callHelper c g id) ++ (← checks true) ++ trap { c with udf := !c.udf } ++
+        (← checks true))
+    let rest := trap c ++ (← checks false) ++ after
+    -- After the release, the slots again (the outgoing ones only before any call).
+    let post : List Frame.FnPart ← match rel with
+      | some r => do pure [r, .code { prog := ← checkSlots c g id !c.cfg.leaf }]
+      | none => pure []
     -- `x8` is exactly the mode the driver passed: `0x8000` on a normal run, `0x8001` on an
     -- early-return one (checked on each side of the branch).
     if c.early then
       let cont ← fresh id
       let early ← expectReg id .X8 0x8001
       let normal ← expectReg id .X8 0x8000
-      return [.code { prog := pre ++ [ins (.TBZ (xr .X8) 0 (lbl cont))] ++ early }, .earlyReturn,
-              .code { prog := .label cont :: normal ++ rest }]
-    else return [.code { prog := pre ++ (← expectReg id .X8 0x8000) ++ rest }]
+      return [.code { prog := pre }] ++ dyn ++
+        [.code { prog := ins (.TBZ (xr .X8) 0 (lbl cont)) :: early }, .earlyReturn,
+         .code { prog := .label cont :: normal ++ rest }] ++ post
+    else return [.code { prog := pre ++ (← expectReg id .X8 0x8000) }] ++ dyn ++
+      [.code { prog := rest }] ++ post
   return (gen.run' 0)
 
 /-! ## The program -/
@@ -292,11 +377,26 @@ def describe (c : Case) : String :=
   let slot (s : SlotSpec) : String := s!"{s.size}/{s.align}{if s.purpose == .outgoingArgs then "o" else ""}"
   s!"slots={c.cfg.slots.map slot} saved={c.cfg.saved.map (·.name)} leaf={c.cfg.leaf} " ++
   s!"fp={c.cfg.framePointer} ngrn={c.cfg.start.map (·.ngrn)} early={c.early} udf={c.udf} got={c.got} " ++
+  s!"bti={c.bti} pac={(repr c.cfg.pacRet).pretty.replace "AArch64Asm.Frame.PacRet." ""} " ++
+  s!"protector={c.cfg.stackProtector} " ++
+  s!"dyn={c.dyn.map fun d => (d.alloca, d.size, d.inReg, d.log2Align)} " ++
   s!"-> shape={(repr g.shape).pretty.replace "AArch64Asm.Frame.Shape." ""} N={g.N} P={g.P} A_b={g.A_b} out={g.out} " ++
   s!"offsets={repr ((List.range c.cfg.slots.length).map (slotSp g))}"
 
+/-- The driver's code of the signing: 0 none, 1 `autiasp; ret`, 2 `retaa` (which leaves `x30`
+signed). -/
+def pacCode (c : Case) : Nat :=
+  match c.cfg.pacRet with
+  | none => 0
+  | some .adjacent => 1
+  | some .combined => 2
+
 /-- The stack a case needs below its entry `sp`: the frame and its realignment gap. -/
-def need (c : Case) : Nat := c.cfg.N + c.cfg.realignMax
+def need (c : Case) : Nat :=
+  c.cfg.N + c.cfg.realignMax +
+    match c.dyn with
+    | some d => d.size + 2 ^ d.log2Align + c.cfg.outPad
+    | none => 0
 
 def throwE {α : Type} [Inhabited α] (what : String) (e : Except String α) : α :=
   match e with
@@ -306,7 +406,7 @@ def throwE {α : Type} [Inhabited α] (what : String) (e : Except String α) : �
 /-- Function `id`: its items, ending at `.Lend_gen_f{id}`, and its symbol. -/
 def functionItems (c : Case) (id : Nat) : List Item × Symbol :=
   let name := s!"gen_f{id}"
-  let items := throwE name (Frame.function c.cfg name (body c id))
+  let items := throwE name (body c id >>= fun b => Frame.functionWith c.cfg name b { bti := c.bti })
   (Item.comment s!"{name}: {(describe c).replace "\n" ""}" :: items ++
       [Item.label s!".Lend_{name}"],
    { name, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{name}")) })
@@ -314,6 +414,11 @@ def functionItems (c : Case) (id : Nat) : List Item × Symbol :=
 /-- The helpers the functions call (defined in the executable, by the driver's trampoline). -/
 def externs : List Symbol :=
   (List.range 5).map fun n => { name := s!"frames_helper{n}", type := .function, visibility := .hidden }
+
+/-- The stack protector's imports: glibc's guard (an object) and failure handler. -/
+def protectorExterns : List Symbol :=
+  [{ name := "__stack_chk_guard", type := .object },
+   { name := "__stack_chk_fail", type := .function }]
 
 /-- The directed cases: the fixed `onePush` and `noRecord` cases of step 17.3, an early return
 from every shape, and large frames. -/
@@ -348,7 +453,27 @@ def directedCases : List Case :=
     { cfg := big 0x180000 false, early := true },
     { cfg := big 0x180000 true 12, early := true, udf := true },
     { cfg := big 0x1000400 false, early := true, got := true },
-    { cfg := big 0x1000400 true, early := false } ]
+    { cfg := big 0x1000400 true, early := false },
+    -- Milestone 21 (step 21.15): protected, signed (both forms), BTI-padded and dynamic frames,
+    -- each with an early return.
+    { cfg := { stackProtector := true, saved := [.x19], slots := [{ size := 24 }] },
+      early := true },
+    { cfg := { stackProtector := true, pacRet := some .combined,
+               slots := [{ size := 8 }, { size := 16, purpose := .outgoingArgs }] },
+      early := true, bti := true, got := true },
+    { cfg := { pacRet := some .adjacent, leaf := true }, early := true, bti := true },
+    { cfg := { pacRet := some .combined, leaf := true, saved := [.x20], start := some ⟨2, 0⟩ },
+      early := true, udf := true },
+    { cfg := { dynamic := true, saved := [.x19, .x21],
+               slots := [{ size := 16 }, { size := 16, purpose := .outgoingArgs },
+                         { size := 8, log2Align := 3, purpose := .spill }] },
+      early := true, dyn := some { alloca := false, size := 5000, inReg := true, log2Align := 6 } },
+    { cfg := { dynamic := true, alloca := true, pacRet := some .adjacent, saved := [.x22] },
+      early := true, bti := true,
+      dyn := some { alloca := true, size := 70000, inReg := false, log2Align := 12 } },
+    { cfg := { dynamic := true, leaf := true, pacRet := some .combined,
+               slots := [{ size := 8, log2Align := 3, purpose := .spill }] },
+      early := true, dyn := some { alloca := false, size := 0, inReg := false, log2Align := 4 } } ]
 
 def main (args : List String) : IO UInt32 := do
   let [seedS, countS, out] := args
@@ -369,8 +494,12 @@ def main (args : List String) : IO UInt32 := do
   for (c, i) in cases.zipIdx do
     let (items, sym) := functionItems c i
     let prog : AArch64Asm.Program :=
-      { sections := [{ name := .text, items }], symbols := [sym] ++ externs }
-    match AArch64Asm.emit { codeModel := .pie } prog with
+      { sections := [{ name := .text, items }],
+        symbols := [sym] ++ externs ++ (if c.cfg.stackProtector then protectorExterns else []) }
+    -- `retaa` needs the `pauth` feature (`.arch_extension pauth`); no note is asked for (the
+    -- target's `bti` and `pacRet` are off: the notes are step 21.14's).
+    let features := if c.cfg.pacRet == some .combined then [Feature.pauth] else []
+    match AArch64Asm.emit { codeModel := .pie, features } prog with
     | .ok s => src := src ++ s
     | .error es =>
       for e in es.toList.take 20 do IO.eprintln s!"a64-frames-gen: gen_f{i}: check: {e}"
@@ -380,6 +509,19 @@ def main (args : List String) : IO UInt32 := do
   for sh in shapes do
     unless cases.any (·.cfg.shape == sh) do
       IO.eprintln s!"a64-frames-gen: no case of shape {repr sh}"; return 1
+  -- Every milestone 21 kind occurs (the directed cases have each), and the counts are printed.
+  let nOf (p : Case → Bool) := (cases.filter p).length
+  let kinds : List (String × Nat) :=
+    [("protected", nOf (·.cfg.stackProtector)),
+     ("dynamic with mark and release", nOf fun c => c.dyn.any (!·.alloca)),
+     ("dynamic with alloca", nOf fun c => c.dyn.any (·.alloca)),
+     ("BTI-padded", nOf (·.bti)),
+     ("signed, autiasp; ret", nOf (·.cfg.pacRet == some .adjacent)),
+     ("signed, retaa", nOf (·.cfg.pacRet == some .combined))]
+  for (k, n) in kinds do
+    if n == 0 then IO.eprintln s!"a64-frames-gen: no {k} case"; return 1
+  IO.println (s!"a64-frames-gen: seed {seed}: {cases.length} cases: " ++
+    ", ".intercalate (kinds.map fun (k, n) => s!"{n} {k}"))
   -- The functions' sizes, for the driver's check that a trap interrupts the case's own
   -- function.
   src := src ++ "\t.section .rodata\n\t.globl frames_sizes\n\t.hidden frames_sizes\n" ++
@@ -393,7 +535,7 @@ def main (args : List String) : IO UInt32 := do
   hdr := hdr ++ "static const struct frames_case frames_cases[] = {\n"
   for (c, i) in cases.zipIdx do
     hdr := hdr ++ s!"  \{gen_f{i}, \"{events c}\", {if c.early then 1 else 0}, {need c}ul, " ++
-      s!"{nStackArgs (geometry c.cfg)}},\n"
+      s!"{nStackArgs (geometry c.cfg)}, {pacCode c}},\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out
   IO.FS.writeFile (out ++ "/frames.s") src
