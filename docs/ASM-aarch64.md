@@ -4347,6 +4347,52 @@ never traps.
 
 Not yet: the protector's dynamic form (`function_correct_dyn_sp`, with step 21.7's).
 
+**The dynamic-stack harness** (`tests/A64DynStackGen.lean`, `lake exe a64-dynstack-gen`, driven
+by `tests/aarch64/dynstack/run.sh`, step "AArch64: dynamic-stack harness"; milestone 21, step
+21.13) is x86-64's `tests/dynstack/run.sh` on AArch64. It tests what the proofs cannot: the guard
+gap (Kraken has no page faults), libgcc's unwinding through the generated CFI, and the C ABI. Its
+trusted base is QEMU user mode (or the hardware, natively), the kernel, glibc's loader and
+libgcc. For each code model (`nonPic` linked `-no-pie`, `pie` linked `-pie`, `pic` as a shared
+library under a PIE, which must call each callback through the PLT: an `R_AARCH64_JUMP_SLOT`
+and no `R_AARCH64_GLOB_DAT` for it), the generator's functions, built with `Frame.function` and
+the dynamic-area parts and checked by `emit` for that model, are linked with the C driver and
+run:
+
+* **VLA loops.** 10,000 iterations of `mark`, `dynAlloc`, a write to the block's ends, a call
+  and `release` (register and constant sizes, alignments 16 to 4096): every iteration sees the
+  same block and the same `sp` at the call, the same as with one iteration; `sp` after the loop,
+  before the epilogue resets it from `x29`, is `sp` before it (a call on each side); and `sp`
+  and `x19`–`x28` are restored at the return.
+* **`alloca`.** Blocks filled and kept across calls that fill 16 KiB of locals each: at each call,
+  after its writes, every block so far holds its pattern and lies outside its locals; at the
+  last call before the return, whose count, size and array must be the driver's own, every
+  block is checked (pattern, alignment, bounds, disjointness).
+* **Unwinding** through unsigned dynamic frames with blocks live: `_Unwind_Backtrace` finds the
+  function, its caller (with `x19`–`x28` recovered through the CFI and the CFA equal to the
+  function's entry `sp`) and `main`; `backtrace()` shows the function, its caller and then
+  `main`. The callback fills the dynamic area with the address of read-only data that has no
+  FDE, so an unwinder that reads its return address there stops instead of faulting. A second
+  call, after the release, sees `sp` back where it was before the allocations. Signed frames
+  wait for step 21.8a.
+* **The guard gap.** On an `mmap`'d region of a 64 KiB sentinel, a 64 KiB gap and a usable stack
+  sized so that the block's lowest byte lands in the sentinel (the mapping is rounded to a page,
+  the usable stack is not): with the gap mapped, the function returns with its block in the
+  sentinel; with the gap `PROT_NONE`, the first fault is a `SIGSEGV` with `SEGV_ACCERR` in the
+  gap, and the sentinel is unchanged. It runs with the system's pages and again with the
+  mappings rounded to 64 KiB pages, a 64 KiB-page kernel's geometry, which QEMU user mode cannot
+  give. Its random sizes come from a generator of their own, seeded by the seed alone, so every
+  build and mode runs the same cases, which each run logs.
+
+Each claim has a negative control that must fail it in every case, with an exact summary: the
+source with every probe deleted reaches the sentinel without a fault (in both page geometries),
+on the same cases as the positive run; the loops' releases without their write of `sp` move `sp`
+at every call of the loops of more than one iteration and fail the exit check in every run; the
+release skipped in the last iteration fails the exit check in every run, one-iteration runs
+included, and no other check; `dyn_unwind` with a static frame's CFI (the CFA on `sp`) fails
+unwind assertions with its blocks live, and no other check, in every case, without a fault; a
+block released before the call lies in the call's locals and reads the call's writes; and the
+trampoline sees a function that moves `sp` or changes `x19`.
+
 ### Tests and the frames harness
 
 **Unit tests.** `tests/A64FrameTests.lean` has the numbers and the text of each shape,
