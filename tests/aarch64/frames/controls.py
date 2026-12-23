@@ -5,24 +5,33 @@
 first seed): each takes a feature out of frames.s, and the run and check_cfi.py must notice it in
 every function that has the feature.
 
-  controls.py mutate KIND FORMS IN.s OUT.s      write the control's source
-  controls.py expect KIND FORMS RUN.log CFI.log check the run's and check_cfi.py's reports
+  controls.py mutate KIND FORMS IN.s OUT.s             write the control's source
+  controls.py expect KIND FORMS RUN.log CFI.log STATUS check the run's (and its exit status's)
+                                                       and check_cfi.py's reports
 
 KIND (FORMS is a64-frames-gen's frames_forms.txt, which says which functions have what):
+  ra        (run.sh writes the source: every `.cfi_negate_ra_state` removed; run with
+            --ra-control) the run must fail first at the case the driver names, by the
+            unwinder (`unwinding from ... failed`, or a fault `during unwinding`), and
+            check_cfi.py must report a rule or register holding a signed value in every signed
+            function, and in no other;
   noalloc   every dynamic allocation's code removed (its descent, from `subs x16, sp, ...` to
             `.Ld<N>_a_done:` and the `add` of the block's address after it), marks and releases
-            kept: every dynamic case must fail its run (the block's placement checks), no other
-            case may, and check_cfi.py --forms must report every dynamic function;
+            kept: every dynamic case must fail first by its block's checks (`a dynamic-block
+            check failed`), on its normal and early-return runs, and check_cfi.py --forms must
+            report each dynamic function's missing descent (a failed block check abandons that
+            run, so the run finishes);
   nocheck   every `bl __stack_chk_fail` removed (the protector's checks no longer call it): every
-            protected case must fail its smash runs, no other case may, and check_cfi.py --forms
-            must report every protected function;
+            protected case must fail exactly its smash runs (`__stack_chk_fail called 0 times`,
+            normal and early return), the run must finish, and check_cfi.py --forms must report
+            each protected function's missing check;
   nobti     every `bti c` removed: check_cfi.py --forms must report every function asked to be
             BTI-padded without signing (no run: BTI is not enforced here);
   nopair    in every function signed by `autiasp; ret`, the `paciasp`, the `autiasp`s and their
             `.cfi_negate_ra_state`s removed together (consistent CFI, and the run still returns):
-            check_cfi.py --forms must report every such function.
-A run that stops early (a fault) must have failed only in functions with the feature, and every
-case with it up to where it stopped.
+            check_cfi.py --forms must report every such function's missing paciasp and autiasp.
+No other function may be reported, by the run or by check_cfi.py. A noalloc or nocheck run must
+finish (its `frames: N cases` line), and no run may exit 0 or time out (124).
 """
 import re
 import sys
@@ -39,7 +48,8 @@ def read_forms(path):
 
 def has(kind, f):
     return {"noalloc": f["dynamic"] == 1, "nocheck": f["protector"] == 1,
-            "nobti": f["bti"] == 1 and f["pac"] == 0, "nopair": f["pac"] == 1}[kind]
+            "nobti": f["bti"] == 1 and f["pac"] == 0, "nopair": f["pac"] == 1,
+            "ra": f["pac"] != 0}[kind]
 
 
 def mutate(kind, forms, src):
@@ -70,30 +80,102 @@ def mutate(kind, forms, src):
     return "".join(out)
 
 
-def expect(kind, forms, run_log, cfi_log):
+# The form error each control must cause in each function with its feature (check_cfi.py
+# --forms): all of them.
+FORM_ERRORS = {
+    "noalloc": [r"form: dynamic, but no allocation's descent"],
+    "nocheck": [r"form: protected, but no __stack_chk_fail check before the return"],
+    "nobti": [r"form: BTI-padded but the first instruction is not bti c"],
+    "nopair": [r"form: signed \(pac=1\) but the first instruction is not paciasp",
+               r"form: a return \(ret\) at \+0x[0-9a-f]+ not by autiasp; ret"],
+}
+MODE = r"(?: \(own stack\))?"
+
+
+def name_key(n):
+    return (len(n), n)
+
+
+def case_lines(text):
+    """The run's failure lines, by case number, in order."""
+    lines = {}
+    for m in re.finditer(r"^case (\d+)(.*)$", text, re.M):
+        lines.setdefault(int(m.group(1)), []).append(f"case {m.group(1)}{m.group(2)}")
+    return lines
+
+
+def expect_static(kind, want, cfi_log, errs):
+    """check_cfi.py's report: each function with the feature has the control's errors, and no
+    other function has any (the RA control: a signed rule in each signed function only)."""
+    text = open(cfi_log).read()
+    if kind == "ra":
+        pats, line_re = [r"it holds signed"], r"^(gen_f\d+)\+0x[0-9a-f]+: .*$"
+    else:
+        pats, line_re = FORM_ERRORS[kind], r"^(gen_f\d+): (form: .*)$"
+    by = {}
+    for m in re.finditer(line_re, text, re.M):
+        by.setdefault(m.group(1), []).append(m.group(0))
+    for n in sorted(want, key=name_key):
+        for p in pats:
+            if not any(re.search(p, x) for x in by.get(n, [])):
+                errs.append(f"check_cfi.py does not report {n} with /{p}/")
+    for n in sorted(set(by) - want, key=name_key):
+        if kind != "ra" or any(re.search(pats[0], x) for x in by[n]):
+            errs.append(f"check_cfi.py reports {n}, which does not have the feature: {by[n][0]}")
+
+
+def expect(kind, forms, run_log, cfi_log, status):
     want = {n for n, f in forms.items() if has(kind, f)}
     errs = []
     if not want:
         errs.append(f"no function has the feature {kind} takes out")
-    reported = {line.split(":")[0] for line in open(cfi_log) if ": form: " in line}
-    for n in sorted(want - reported, key=lambda n: (len(n), n)):
-        errs.append(f"check_cfi.py --forms does not report {n}")
-    for n in sorted(reported - want, key=lambda n: (len(n), n)):
-        errs.append(f"check_cfi.py --forms reports {n}, which does not have the feature")
-    if kind in ("noalloc", "nocheck"):
-        text = open(run_log).read()
-        failed = {f"gen_f{m}" for m in re.findall(r"^case (\d+)", text, re.M)}
-        done = re.search(r"^frames: \d+ cases", text, re.M) is not None
-        last = max((int(n[5:]) for n in failed), default=-1)
-        ran = {n for n in forms if done or int(n[5:]) <= last}
-        if not failed:
-            errs.append("the run reports no failure")
-        for n in sorted(failed - want, key=lambda n: (len(n), n)):
-            errs.append(f"the run fails {n}, which does not have the feature")
-        for n in sorted((want & ran) - failed, key=lambda n: (len(n), n)):
-            errs.append(f"the run does not fail {n}")
-        if not done:
-            print(f"{kind}: the run stopped after case {last}")
+    expect_static(kind, want, cfi_log, errs)
+    if kind not in ("noalloc", "nocheck", "ra"):
+        return errs, len(want)
+    text = open(run_log).read()
+    lines = case_lines(text)
+    done = re.search(r"^frames: \d+ cases", text, re.M) is not None
+    if status == 124:
+        errs.append("the run timed out")
+    elif status == 0:
+        errs.append("the run exited 0")
+    if kind == "ra":
+        m = re.search(r"^ra-control: case (\d+) \(signed", text, re.M)
+        if m is None:
+            errs.append("the run names no signed case whose return address differs")
+            return errs, len(want)
+        k = int(m.group(1))
+        first = min(lines, default=None)
+        # The unwinder must fail at case k first: _Unwind_Backtrace's report, or a fault in it.
+        if first != k or not re.search(r"unwinding from .* failed|during unwinding",
+                                       lines[k][0]):
+            got = lines[first][0] if first is not None else "no failure"
+            errs.append(f"the run does not fail first at case {k} in unwinding: {got}")
+        return errs, len(want)
+    for n in sorted(lines):
+        if f"gen_f{n}" not in want:
+            errs.append(f"the run fails gen_f{n}, which does not have the feature: {lines[n][0]}")
+    for n in sorted(want, key=name_key):
+        i, f = int(n[5:]), forms[n]
+        got = lines.get(i, [])
+        # Each exercised path's failure.
+        if kind == "noalloc":
+            modes = ["", " \\(early return\\)"] if f.get("early") else [""]
+            ps = [rf"^case {i}{MODE}{md}: a dynamic-block check failed" for md in modes]
+            if not got or not re.search(ps[0], got[0]):
+                errs.append(f"the run does not fail {n} first by its block's placement: "
+                            f"{got[0] if got else 'no failure'}")
+        else:
+            modes = ["smash", "smash, early return"] if f.get("early") else ["smash"]
+            ps = [rf"^case {i}{MODE} \({md}\): __stack_chk_fail called 0 times" for md in modes]
+            bad = [x for x in got if not any(re.search(p, x) for p in ps)]
+            if bad:
+                errs.append(f"the run fails {n} otherwise: {bad[0]}")
+        for p in ps:
+            if not any(re.search(p, x) for x in got):
+                errs.append(f"the run does not fail {n} with /{p}/")
+    if not done:
+        errs.append(f"the run stopped early (exit {status}), after case {max(lines, default=-1)}")
     return errs, len(want)
 
 
@@ -102,8 +184,8 @@ def main(argv):
         with open(argv[4], "w") as f:
             f.write(mutate(argv[1], read_forms(argv[2]), open(argv[3]).read()))
         return 0
-    if len(argv) == 5 and argv[0] == "expect":
-        errs, n = expect(argv[1], read_forms(argv[2]), argv[3], argv[4])
+    if len(argv) == 6 and argv[0] == "expect":
+        errs, n = expect(argv[1], read_forms(argv[2]), argv[3], argv[4], int(argv[5]))
         for e in errs:
             print(f"{argv[1]} control: FAIL: {e}")
         if not errs:

@@ -97,8 +97,9 @@ relative to the CFA (its size a constant, or a register set by `movz`/`movk`).
   `DW_CFA_AARCH64_negate_ra_state`, 0 in the CIE, saved and restored with the other columns by
   `remember_state`/`restore_state`): where it is 0 the return-address column's location holds
   the return address, and where it is 1 the return address signed with the CFA as the modifier
-  (which the unwinder authenticates or strips); a rule of column 34 other than the negation
-  is an error;
+  (which the unwinder authenticates or strips); any other operation on column 34 in the raw
+  stream (a restore, an offset, `same_value`, ...) is an error, wherever it is, even when a later
+  negation leaves the rows as they should be;
 * independently of the CFI, the return address (unsigned, or signed at entry) lives only in
   `x30` or in the frame record's `x30` word (the record being the function's first instruction
   after its entry pad, `bti c` or `paciasp`, `stp x29, x30, [sp, #-n]!`):
@@ -170,14 +171,17 @@ dynamic frame (a mark, an allocation with its probe loop, a call and a trap with
 the release); reported are a `.cfi_negate_ra_state` missing after `paciasp` (with and without a
 record) or after the last `autiasp`, one added after an early return's `restore_state` or
 before `retaa`, `autiasp`, `retaa` and `paciasp` at an `sp` other than the entry one, a rule for
-column 34 other than the negation, a dynamic frame with an `sp`-based CFA, an allocation of an
-unknown size, one aligned to 8 bytes only, and its probe loop without the `cbz` that skips a
-count of 0. Each is reported on its own line.
+column 34 other than the negation, a restore of column 34 before the negation, a dynamic frame
+with an `sp`-based CFA, an allocation of an unknown size, one aligned to 8 bytes only, and its
+probe loop without the `cbz` that skips a count of 0. And `--forms`: the dynamic frame (at
+least a page) is clean, and reported are its page loop without its probe (no recognised
+descent), its allocation made too small to reach the probe loop, and a signed form asked of an
+unsigned function. Each is reported on its own line.
 
 Usage:
   check_cfi.py [--functions REGEX] [--callee [FUNC:]SYM=BYTES[,OFF:LEN@LOC]...]...
                [--result FUNC=BYTES]... [--interp FILE] [--frames FILE] [--expect N]
-               [--names FILE] [--args-file FILE] OBJECT
+               [--names FILE] [--args-file FILE] [--forms FILE] [--max-errors N] OBJECT
   check_cfi.py --self-test     (assembles its test functions with the AArch64 `as` on PATH)
 `objdump` and `readelf` on PATH must read AArch64 objects. `--interp FILE` reads the
 `frames-interp` dump from FILE instead of running readelf (for the self-test of the
@@ -185,7 +189,9 @@ comparison), and `--frames FILE` the raw `frames` dump likewise (for the self-te
 overlapping FDEs). `--expect N`: the selected functions must be exactly `gen_f0` ..
 `gen_f<N-1>` (run.sh passes the case table's count); `--names FILE`: exactly the
 whitespace-separated names in FILE. `--args-file FILE` reads more options from FILE
-(whitespace-separated), as if given in its place.
+(whitespace-separated), as if given in its place. `--forms FILE` checks each function's
+instructions against the forms a64-frames-gen asked for (`check_forms`); `--max-errors N`
+prints at most N errors (default 50).
 """
 
 import math
@@ -1415,6 +1421,13 @@ def reg_name(col):
 # The augmentation string of each FDE's CIE, by the FDE's offset in `.eh_frame` (set by
 # `raw_rows`): a `B` says the return address is signed with key B (`.cfi_b_key_frame`).
 FDE_AUG = {}
+# The operations on RA_SIGN_STATE (column 34) other than DW_CFA_AARCH64_negate_ra_state, by the
+# FDE's offset (set by `raw_rows`): (address or "CIE", operation). Each is an error wherever it
+# is, so that a later operation (a negation after a restore) cannot hide it from the rows.
+FDE_BAD34 = {}
+# Each function's dynamic allocations' descents (set by `check_function`): (address, whether
+# its probe loop is entered).
+DESCENTS = {}
 
 
 def raw_rows(text):
@@ -1442,7 +1455,8 @@ def raw_rows(text):
             continue
         m = re.match(r"^([0-9a-f]+) [0-9a-f]+ [0-9a-f]+ CIE", line)
         if m:
-            cur = {"kind": "cie", "st": {"cfa": "?", "regs": {}}, "racol": None, "undefs": []}
+            cur = {"kind": "cie", "st": {"cfa": "?", "regs": {}}, "racol": None, "undefs": [],
+                   "bad34": []}
             cies[int(m.group(1), 16)] = cur
             continue
         m = re.search(r"^([0-9a-f]+) .*FDE cie=([0-9a-f]+) pc=([0-9a-f]+)\.\.([0-9a-f]+)", line)
@@ -1458,6 +1472,7 @@ def raw_rows(text):
                    "undefs": [("CIE", col) for _, col in (cie["undefs"] if cie else [])]}
             cur["rows"].append((lo, snap(st)))
             FDE_AUG[off] = cie.get("aug", "") if cie else "?"
+            cur["bad34"] = FDE_BAD34[off] = [("CIE", o) for _, o in (cie["bad34"] if cie else [])]
             fdes.append([lo, int(m.group(3), 16), cur["racol"], cur["rows"], cur["undefs"], off])
             continue
         m = re.match(r'^\s+Augmentation:\s+"([^"]*)"', line)
@@ -1479,6 +1494,12 @@ def raw_rows(text):
             cur["loc"] = int(re.search(r"to ([0-9a-f]+)", arg).group(1), 16)
             continue
         if op == "nop":
+            continue
+        if col == RA_STATE_COL and op not in ("AARCH64_negate_ra_state", "GNU_window_save"):
+            # Only the negation is emitted for RA_SIGN_STATE: libgcc aborts on, or misreads, a
+            # restore (to the CIE's rule), an offset or any other rule for it.
+            cur["bad34"].append((cur["loc"] if cur["kind"] == "fde" else "CIE", op))
+            st["regs"][col] = "?"
             continue
         if op == "def_cfa":
             mm = re.match(r"r(\d+) \(\w+\) ofs (\d+)", arg)
@@ -1951,6 +1972,10 @@ def check_function(name, insns, fdes, interp, ctx):
             if old is None or not new.same(old):
                 states[t] = new
                 work.append(t)
+    # Each recognised descent, and whether its probe loop was reached (with a count of at least
+    # 1, else an error above): `check_forms` requires a descent of every dynamic function, and a
+    # reached probe loop of one whose allocation is of at least a page.
+    DESCENTS[name] = [(a, code[index[a] + 4].addr in loop_entry) for a, _ in descents.values()]
     # Every word of the function is an instruction this script interprets, reachable or not
     # (no data in a frame body).
     for c in code:
@@ -1978,6 +2003,10 @@ def check_function(name, insns, fdes, interp, ctx):
                                              for c in code):
         errors.append(f"{name}: the CIE's augmentation {FDE_AUG[foff]!r} selects key B, but the "
                       f"function signs its return address with key A (paciasp)")
+    for loc, op in FDE_BAD34.get(foff, []):
+        at = f"{name}+{loc - start:#x}" if loc != "CIE" else f"{name} (in the CIE)"
+        errors.append(f"{at}: DW_CFA_{op} of RA_SIGN_STATE (r34) in the raw stream: only "
+                      f"DW_CFA_AARCH64_negate_ra_state may change it")
     for loc, col in undefs:
         at = f"{name}+{loc - start:#x}" if loc != "CIE" else f"{name} (in the CIE)"
         errors.append(f"{at}: explicit DW_CFA_undefined of r{col} (in the raw stream)")
@@ -2066,7 +2095,9 @@ def check_forms(funcs, forms):
     an `autiasp; ret`, `pac=2`: every return a `retaa`, `pac=0`: no PAuth instruction, and with
     `paciasp` only first); with the protector, a call of `__stack_chk_fail` between each return
     and the one before it (or the entry), and none without; with a dynamic area, an allocation's
-    descent (`sub sp, sp, x17`), and none without. Every function must have a line."""
+    descent (`dyn_descent_at`, summarised by `check_function`, which runs first), and none
+    without (no `sub sp, sp, x17`); with `pages=1` (an allocation of at least a page), a descent
+    whose probe loop is reached, with a count of at least 1. Every function must have a line."""
     errors = []
     for name in sorted(funcs, key=lambda n: (len(n), n)):
         want = forms.get(name)
@@ -2113,8 +2144,12 @@ def check_forms(funcs, forms):
             bad.append("a __stack_chk_fail call in an unprotected function")
         descents = sum(1 for m, o, _ in ins if m == "sub" and o.replace(" ", "") in
                        ("sp,sp,x17", "sp,sp,x17,uxtx"))
-        if want["dynamic"] and not descents:
-            bad.append("dynamic, but no allocation's descent (sub sp, sp, x17)")
+        rec = DESCENTS.get(name, [])
+        if want["dynamic"] and not rec:
+            bad.append("dynamic, but no allocation's descent (Frame.dynAlloc's, summarised)")
+        if want.get("pages") and not any(probed for _, probed in rec):
+            bad.append("an allocation of at least a page, but no descent's probe loop is "
+                       "reached with a count of at least 1")
         if not want["dynamic"] and descents:
             bad.append("an allocation's descent in a function without a dynamic area")
         errors += [f"{name}: form: {b}" for b in bad]
@@ -2172,12 +2207,13 @@ def check(obj, select, callees, interp_file=None, frames_file=None, expect=None,
             errors.append(f"FDEs {a0:#x}..{a1:#x} and {b0:#x}..{b1:#x} of {s1} overlap")
     for name in sorted(set(extents) - set(funcs)):
         errors.append(f"{name}: selected but not disassembled")
-    if forms is not None:
-        errors += check_forms(funcs, forms)
+    DESCENTS.clear()
     for name in sorted(funcs, key=lambda n: (len(n), n)):
         ctx = Ctx(name, callees, results)
         ctx.extent = extents[name]
         errors += check_function(name, funcs[name], fdes, interp, ctx)
+    if forms is not None:
+        errors += check_forms(funcs, forms)
     return len(funcs), errors
 
 
@@ -2764,7 +2800,11 @@ SELF_TESTS = [
      r"the CFA as the modifier \(RA_SIGN_STATE 1\): it holds signed\(entry x30, modifier E-16\)"),
     ("a rule for column 34 other than the negation (.cfi_same_value 34)",
      mutate(PAC_LEAF, "\tudf #0x7a2\n", "\t.cfi_same_value 34\n\tudf #0x7a2\n"),
-     r"unexpected rule same for column 34 \(RA_SIGN_STATE\)"),
+     r"DW_CFA_same_value of RA_SIGN_STATE \(r34\) in the raw stream"),
+    ("a restore of column 34 before the negation (.cfi_restore 34; hidden by the negation)",
+     mutate(PAC_LEAF, "\tpaciasp\n\t.cfi_negate_ra_state\n",
+            "\tpaciasp\n\t.cfi_restore 34\n\t.cfi_negate_ra_state\n"),
+     r"DW_CFA_restore of RA_SIGN_STATE \(r34\) in the raw stream"),
     ("a signed frame whose CIE selects key B (.cfi_b_key_frame)",
      "\t.cfi_b_key_frame\n" + PAC_LEAF, r"augmentation 'zRB' selects key B"),
     ("clean dynamic frame (mark, dynAlloc with a probe loop, call, release)", DYN, "clean"),
@@ -2985,6 +3025,22 @@ CALL_SELF_TESTS = [
 ]
 
 
+# `--forms` against a function (its line for gen_f0): (name, source, form, expected).
+DYN_FORM = {"bti": 0, "pac": 0, "protector": 0, "dynamic": 1, "pages": 1}
+FORMS_SELF_TESTS = [
+    ("forms: clean dynamic frame with its probe loop reached (pages=1)", DYN, DYN_FORM, "clean"),
+    ("forms: a dynamic frame's page loop without its probe (not Frame.dynAlloc's descent)",
+     mutate(DYN, "\tsub sp, sp, #1, lsl #12\n\tldr xzr, [sp]\n", "\tsub sp, sp, #1, lsl #12\n"),
+     DYN_FORM, r"form: dynamic, but no allocation's descent"),
+    ("forms: a dynamic frame of at least a page whose probe loop is never reached",
+     mutate(DYN, "\tmovz x17, #4050\n", "\tmovz x17, #16\n"), DYN_FORM,
+     r"form: an allocation of at least a page, but no descent's probe loop is reached"),
+    ("forms: an unsigned frame asked for as signed",
+     DYN, dict(DYN_FORM, pac=1), r"form: signed \(pac=1\) but the first instruction is not "
+     r"paciasp"),
+]
+
+
 def assemble_src(d, name, src):
     path = os.path.join(d, name + ".s")
     with open(path, "w") as f:
@@ -3021,6 +3077,14 @@ def self_test():
                 fail = 1
                 continue
             n, errors = check(obj, select, {})
+            fail |= report(name, n, errors, expect)
+        for k, (name, src, form, expect) in enumerate(FORMS_SELF_TESTS):
+            obj, err = assemble(d, f"f{k}", src)
+            if obj is None:
+                print(f"check_cfi self-test: {name}: as failed: {err.strip()}")
+                fail = 1
+                continue
+            n, errors = check(obj, select, {}, forms={"gen_f0": form})
             fail |= report(name, n, errors, expect)
         for k, (name, src, expect, callees, results) in enumerate(CALL_SELF_TESTS):
             obj, err = assemble(d, f"c{k}", src)

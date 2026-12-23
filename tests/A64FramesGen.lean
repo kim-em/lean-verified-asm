@@ -48,10 +48,14 @@ slots) or protected (a third of the others, `FrameConfig.stackProtector`, with t
 `__stack_chk_fail` imported from glibc). A dynamic frame's body allocates one block after the
 slot writes, of 0 to 70000 bytes aligned to 16 to 4096, its size a constant or in `x9`: by
 `Frame.mark` (into a slot of its own) and `Frame.dynAlloc`, released by `Frame.release` after the
-traps and the call (the slots are then checked again), or by `Frame.alloca`. The early return
-comes after the allocation (its epilogue frees a live block), and the traps and the call run with
-the block live, the helper's stack arguments at the new `sp`. The directed cases add one of each
-kind. The driver's table gives each case's signing (`pacCode`): `retaa` leaves `x30` signed. No
+traps and the call (`sp` is then checked to be back at the body base, and the slots are checked
+from it), or by `Frame.alloca`. The early return comes after the allocation (its epilogue frees
+a live block), and the traps and the call run with the block live, the helper's stack arguments
+at the new `sp`: the block's address stays in `x19` (which every dynamic frame saves), and the
+driver checks `sp = x19 - outPad` at each trap and at the helper's entry; after them the body
+checks `sp` again, the block's bytes, and the fixed slots, read from `x29` (`blockKept`). A
+failed check of the block or of `sp` against it is `brk #0xbae`. The directed cases add one of
+each kind, and an unsigned BTI-padded frame (`bti c`). The driver's table gives each case's signing (`pacCode`): `retaa` leaves `x30` signed. No
 property note is asked for (the notes, and BTI enforcement, are step 21.14's). The generator
 prints how many cases of each kind there are, and fails if a kind has none.
 -/
@@ -162,7 +166,9 @@ def genCase : Rand Case := do
   let slots' := if dynamic && !(dyn.map (·.alloca)).getD false then
       cfg.slots ++ [({ size := 8, log2Align := 3, purpose := .spill } : SlotSpec)]
     else cfg.slots
-  let cfg := { cfg with slots := slots', pacRet, stackProtector, dynamic,
+  -- A dynamic case keeps its block's address in x19 (`blockPlaced`), so saves it.
+  let saved' := if dynamic && !cfg.saved.contains .x19 then cfg.saved ++ [.x19] else cfg.saved
+  let cfg := { cfg with slots := slots', saved := saved', pacRet, stackProtector, dynamic,
                         alloca := (dyn.map (·.alloca)).getD false }
   return { c with cfg, bti, dyn }
 
@@ -215,9 +221,13 @@ def fresh (id : Nat) : Gen String := do
   return s!".Lg{id}_{k}"
 
 /-- After a comparison: on `cond` continue, else `brk #0xbad` (the driver reports it). -/
-def expect (id : Nat) (cond : CondCode) : Gen Code := do
+def expect (id : Nat) (cond : CondCode) (code : Nat := 0xbad) : Gen Code := do
   let ok ← fresh id
-  return [ins (.B_cond cond (lbl ok)), ins (.BRK 0xbad), .label ok]
+  return [ins (.B_cond cond (lbl ok)), ins (.BRK code), .label ok]
+
+/-- The trap code of a failed check of a dynamic block's placement or of `sp` against it (the
+driver reports it as such). -/
+def dynBad : Nat := 0xbae
 
 /-- `x r` must equal `v` (put in `x12` by `movImm`). -/
 def expectReg (id : Nat) (r : XReg) (v : Nat) : Gen Code := do
@@ -323,6 +333,9 @@ def events (c : Case) : String :=
   (if c.cfg.stackProtector then "P" else "") ++
     if c.cfg.leaf then k c.udf else k c.udf ++ "H" ++ k !c.udf
 
+/-- A dynamic case's outgoing room (`sp = x19 - outPad` while its block is live), or -1. -/
+def dynOut (c : Case) : Int := if c.dyn.isSome then (geometry c.cfg).outPad else -1
+
 /-- The canary's offset from the body's `sp` (where the protector trap is), or -1. -/
 def canarySp (c : Case) : Int :=
   match (geometry c.cfg).canaryOff with
@@ -348,34 +361,55 @@ def blockByte (off : Nat) (load : Bool) : Code :=
   if off < 4096 then [op { base := xsp .X10, off := .imm { imm := int off, index := none } }]
   else movImm .X12 off ++ [addR .X11 .X10 .X12, op (at0 .X11)]
 
+/-- `sp` must be `base - k` for `base` in a register (`x11 := sp + k`, compared). -/
+def spIs (id : Nat) (base : XReg) (k : Nat) : Gen Code := do
+  return [ins (.ADD_e (xsp .X11) Frame.spReg (Frame.imm12 k)),
+    ins (.SUBS_s xzr (xr base) { reg := xr .X11, amount := 0, shift := .LSL })] ++
+    (← expect id .EQ dynBad)
+
+/-- `x13 := x29 - A_b`, the body base of a dynamic frame (twoStep: the body area is the `A_b`
+bytes below the record `x29` points to), where `sp` is before the allocation. -/
+def bodyBaseInto (g : Geometry) : Code := movImm .X13 g.A_b ++ [subR .X13 .X29 .X13]
+
 /-- Right after the allocation (`x10` its address): the block is placed exactly as
 `Frame.dynAlloc` places it, so `sp` moved by the size, the alignment gap and the outgoing area.
 `x10 = sp + outPad` (the outgoing area below the block, at the new `sp`), `x10` is aligned to
 `2^k`, and the block's end lies less than `2^k` bytes below the body base `x29 - A_b` (the `sp`
-it was allocated at). Then its first and last bytes get a pattern. -/
+it was allocated at). Then its first and last bytes get a pattern, and `x19` (saved by every
+dynamic case) keeps the block's address: the driver checks `sp = x19 - outPad` at every trap
+and at the helper's entry, and `blockKept` after them. Each failed check is `brk #0xbae`. -/
 def blockPlaced (c : Case) (d : DynBlock) (id : Nat) : Gen Code := do
   let g := geometry c.cfg
-  let mut p : Code := [ins (.ADD_e (xsp .X11) Frame.spReg (Frame.imm12 g.outPad)),
-    ins (.SUBS_s xzr (xr .X10) { reg := xr .X11, amount := 0, shift := .LSL })]
-  p := p ++ (← expect id .EQ) ++ [ins (.ANDS_i xzr (xr .X10) (int (2 ^ d.log2Align - 1)))] ++
-    (← expect id .EQ)
-  p := p ++ movImm .X12 d.size ++ [addR .X11 .X10 .X12] ++ movImm .X13 g.A_b ++
-    [subR .X13 .X29 .X13, subR .X14 .X13 .X11] ++ movImm .X12 (2 ^ d.log2Align) ++
+  let mut p : Code := (← spIs id .X10 g.outPad) ++
+    [ins (.ANDS_i xzr (xr .X10) (int (2 ^ d.log2Align - 1)))] ++ (← expect id .EQ dynBad)
+  p := p ++ movImm .X12 d.size ++ [addR .X11 .X10 .X12] ++ bodyBaseInto g ++
+    [subR .X14 .X13 .X11] ++ movImm .X12 (2 ^ d.log2Align) ++
     [ins (.SUBS_s xzr (xr .X14) { reg := xr .X12, amount := 0, shift := .LSL })] ++
-    (← expect id .LO)
+    (← expect id .LO dynBad)
   for (off, v) in blockBytes d id do
     p := p ++ [ins (.MOVZ (wr .X9) (int v) .LSL0)] ++ blockByte off false
+  return p ++ [ins (.ADD_e (xsp .X19) (xsp .X10) (Frame.imm12 0))]
+
+/-- The fixed slots read back from `x29` (`x29 - (A_b - off)`), as `checkSlots` reads them from
+the body's `sp`: in a dynamic frame while the block is live. -/
+def checkSlotsFp (c : Case) (g : Geometry) (id : Nat) (afterCall : Bool) : Gen Code := do
+  let mut p : Code := []
+  for (i, s) in slotsOf c afterCall do
+    for j in slotBytes s do
+      p := p ++ movImm .X11 (g.A_b - (slotSp g i + j)) ++ [subR .X12 .X29 .X11,
+        ins (.LDRB (wr .X9) (at0 .X12)), ins (.SUBS_e wzr (wsp .X9) (Frame.imm12 (pattern id i j)))] ++
+        (← expect id .EQ)
   return p
 
-/-- After the traps and the call, the block is still where it was (`x10 := sp + outPad` again)
-and holds its pattern. -/
+/-- After the traps and the call: `sp` is still `x19 - outPad`, the block (`x10 := x19`) holds
+its pattern, and the fixed slots (read from `x29`) theirs. -/
 def blockKept (c : Case) (d : DynBlock) (id : Nat) : Gen Code := do
   let g := geometry c.cfg
-  let mut p : Code := [ins (.ADD_e (xsp .X10) Frame.spReg (Frame.imm12 g.outPad))]
+  let mut p : Code := (← spIs id .X19 g.outPad) ++ [ins (.ADD_e (xsp .X10) (xsp .X19) (Frame.imm12 0))]
   for (off, v) in blockBytes d id do
     p := p ++ blockByte off true ++ [ins (.SUBS_e wzr (wsp .X9) (Frame.imm12 v))] ++
-      (← expect id .EQ)
-  return p
+      (← expect id .EQ dynBad)
+  return p ++ (← checkSlotsFp c g id !c.cfg.leaf)
 
 /-- The dynamic-area parts after the slots are written: the size into `x9` (`DynSize.reg`),
 then `Frame.mark` and `Frame.dynAlloc`, or `Frame.alloca`, its address in `x10`. -/
@@ -392,8 +426,9 @@ def dynParts (c : Case) (id : Nat) : Except String (List Frame.FnPart) := do
 /-- The body. Without a dynamic area: the checks, the slot writes, the early return, the traps
 and the call with the slot checks between them. With one, the block is allocated after the
 slot writes, before the early return (so an early epilogue frees a live block), and the traps
-and the call run with it live (`sp` below the block, the outgoing area at `sp`); the slots are
-checked again only after `Frame.release` has put `sp` back (never with `alloca`), the mark slot
+and the call run with it live (`sp` below the block, the outgoing area at `sp`); while it is
+live the slots are checked from `x29` (`blockKept`), and after `Frame.release` (never with
+`alloca`) `sp` must be the body base again and the slots are checked from it, the mark slot
 aside. -/
 def body (c : Case) (id : Nat) : Except String (List Frame.FnPart) := do
   let g := geometry c.cfg
@@ -419,7 +454,10 @@ def body (c : Case) (id : Nat) : Except String (List Frame.FnPart) := do
     let rest := trap c ++ (← checks false) ++ after ++ kept
     -- After the release, the slots again (the outgoing ones only before any call).
     let post : List Frame.FnPart ← match rel with
-      | some r => do pure [r, .code { prog := ← checkSlots c g id !c.cfg.leaf }]
+      | some r => do
+        -- `sp` is back at the body base, then the slots from it.
+        let back := bodyBaseInto g ++ (← spIs id .X13 0)
+        pure [r, .code { prog := back ++ (← checkSlots c g id !c.cfg.leaf) }]
       | none => pure []
     -- `x8` is exactly the mode the driver passed: `0x8000` on a normal run, `0x8001` on an
     -- early-return one (checked on each side of the branch).
@@ -527,16 +565,18 @@ def directedCases : List Case :=
                slots := [{ size := 8 }, { size := 16, purpose := .outgoingArgs }] },
       early := true, bti := true, got := true },
     { cfg := { pacRet := some .adjacent, leaf := true }, early := true, bti := true },
+    -- An unsigned BTI-padded frame (`bti c` first), with a call.
+    { cfg := { saved := [.x21], slots := [{ size := 16 }] }, early := true, bti := true },
     { cfg := { pacRet := some .combined, leaf := true, saved := [.x20], start := some ⟨2, 0⟩ },
       early := true, udf := true },
     { cfg := { dynamic := true, saved := [.x19, .x21],
                slots := [{ size := 16 }, { size := 16, purpose := .outgoingArgs },
                          { size := 8, log2Align := 3, purpose := .spill }] },
       early := true, dyn := some { alloca := false, size := 5000, inReg := true, log2Align := 6 } },
-    { cfg := { dynamic := true, alloca := true, pacRet := some .adjacent, saved := [.x22] },
+    { cfg := { dynamic := true, alloca := true, pacRet := some .adjacent, saved := [.x22, .x19] },
       early := true, bti := true,
       dyn := some { alloca := true, size := 70000, inReg := false, log2Align := 12 } },
-    { cfg := { dynamic := true, leaf := true, pacRet := some .combined,
+    { cfg := { dynamic := true, leaf := true, pacRet := some .combined, saved := [.x19],
                slots := [{ size := 8, log2Align := 3, purpose := .spill }] },
       early := true, dyn := some { alloca := false, size := 0, inReg := false, log2Align := 4 } } ]
 
@@ -581,6 +621,7 @@ def main (args : List String) : IO UInt32 := do
      ("dynamic with mark and release", nOf fun c => c.dyn.any (!·.alloca)),
      ("dynamic with alloca", nOf fun c => c.dyn.any (·.alloca)),
      ("BTI-padded", nOf (·.bti)),
+     ("BTI-padded by bti c (unsigned)", nOf fun c => c.bti && c.cfg.pacRet.isNone),
      ("signed, autiasp; ret", nOf (·.cfg.pacRet == some .adjacent)),
      ("signed, retaa", nOf (·.cfg.pacRet == some .combined))]
   for (k, n) in kinds do
@@ -600,16 +641,19 @@ def main (args : List String) : IO UInt32 := do
   hdr := hdr ++ "static const struct frames_case frames_cases[] = {\n"
   for (c, i) in cases.zipIdx do
     hdr := hdr ++ s!"  \{gen_f{i}, \"{events c}\", {if c.early then 1 else 0}, {need c}ul, " ++
-      s!"{nStackArgs (geometry c.cfg)}, {pacCode c}, {canarySp c}},\n"
+      s!"{nStackArgs (geometry c.cfg)}, {pacCode c}, {canarySp c}, {dynOut c}},\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out
   IO.FS.writeFile (out ++ "/frames.s") src
   IO.FS.writeFile (out ++ "/frames_cases.h") hdr
   -- The forms each function was asked for, which `check_cfi.py --forms` compares with the
-  -- assembled instructions: the BTI pad, the signing, the protector, the dynamic area.
+  -- assembled instructions: the BTI pad, the signing, the protector, the dynamic area (and
+  -- whether it is of at least a page, so its descent's probe loop runs); and the early return
+  -- (which controls.py expects a run of).
   IO.FS.writeFile (out ++ "/frames_forms.txt") <| String.join <| cases.zipIdx.map fun (c, i) =>
     s!"gen_f{i} bti={if c.bti then 1 else 0} pac={pacCode c} " ++
-      s!"protector={if c.cfg.stackProtector then 1 else 0} dynamic={if c.dyn.isSome then 1 else 0}\n"
+      s!"protector={if c.cfg.stackProtector then 1 else 0} dynamic={if c.dyn.isSome then 1 else 0} " ++
+      s!"pages={if c.dyn.any (·.size ≥ 4096) then 1 else 0} early={if c.early then 1 else 0}\n"
   return 0
 
 end A64FramesGen

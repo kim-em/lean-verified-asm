@@ -34,15 +34,22 @@
  * The others run on the normal stack, with the handlers on the interrupted stack.
  *
  * Milestone 21 (step 21.15): a protected case starts its body with the protector trap
- * (`brk #0x7a3`, the event P). Each protected case also runs in smash mode, normally and with
- * the early return: the handler of that trap flips a bit of the canary (at sp + canary), and the
+ * (`brk #0x7a3`, the event P), whose handler checks that the canary (at sp + canary) is glibc's
+ * __stack_chk_guard. Each protected case also runs in smash mode, normally and with
+ * the early return: the handler of that trap flips a bit of the canary, and the
  * exercised epilogue's check must then call __stack_chk_fail, which this driver defines (the
  * link resolves the functions' calls to it): in smash mode it records the call and jumps back
  * out of the case; otherwise a call is a failure. With --ra-control (run.sh's RA-state control,
  * whose frames.s has no .cfi_negate_ra_state), before the first signed case that traps or calls
  * whose signed return address differs from the unsigned one in this process (computed with
  * the same modifier, by a call of frames_noop from the same place), the driver prints
- * "ra-control: case N", the case where unwinding must then fail first.
+ * "ra-control: case N", the case where unwinding must then fail first (a fault inside
+ * _Unwind_Backtrace is reported "during unwinding").
+ *
+ * A dynamic case's checks of its block fail by `brk #0xbae` ("a dynamic-block check failed"),
+ * which abandons the run (the body would go on to write through the block's address),
+ * and x19 holds the live block's address: at each trap and at the helper's entry, sp must be
+ * x19 - dynout, the outgoing area adjoining the block.
  *
  * `frames_test --sigbus-selftest` checks instead that a load through a misaligned sp raises
  * SIGBUS (natively only: run.sh skips it under QEMU, saying so).
@@ -67,6 +74,8 @@ struct frames_case {
   int nargs;            /* the helper's stack arguments */
   int pac;              /* 0: unsigned; 1: paciasp, autiasp; ret; 2: paciasp, retaa */
   long canary;          /* protected: the canary's offset from sp at the protector trap; or -1 */
+  long dynout;          /* dynamic: sp = x19 - dynout at every trap and call (x19 holds the
+                           live block's address, the outgoing area adjoining it); or -1 */
 };
 #include "frames_cases.h"
 
@@ -86,6 +95,7 @@ extern const uint64_t frames_sizes[] HIDDEN; /* each gen_f<i>'s size, from frame
 
 static uint64_t cur_vals[11];
 static int cur_case;
+static const char *cur_mode = ""; /* the run's mode, as check_case prints it */
 static int n_events, failures;
 static char events[8]; /* the events seen, as in frames_case.events */
 
@@ -97,7 +107,10 @@ static void *outer_fn; /* the outermost function the unwinder must reach */
 static int smash;      /* smash mode: the protector trap corrupts the canary */
 static int chk_calls;  /* the calls of __stack_chk_fail in this run */
 static sigjmp_buf chk_jmp;
+static sigjmp_buf dyn_jmp; /* a failed dynamic-block check abandons the run (run_case) */
 static int ra_control, ra_announced;
+static volatile int in_unwind; /* inside _Unwind_Backtrace: a fault there is an unwinding one */
+extern uintptr_t __stack_chk_guard; /* glibc's guard, which the protected prologues store */
 
 /* As in A64FramesGen: x_i's value in case id, and stack argument k's. */
 static uint64_t reg_arg(int id, int i) { return 0x4000 + (uint64_t)(id * 9 + i) % 0x4000; }
@@ -138,7 +151,9 @@ static _Unwind_Reason_Code unwind_cb(struct _Unwind_Context *ctx, void *arg) {
 
 static void check_unwind(const char *from) {
   struct unwind_state st = {0};
+  in_unwind = 1;
   _Unwind_Backtrace(unwind_cb, &st);
+  in_unwind = 0;
   if (!st.saw_gen || st.saw_call != 1 || !st.regs_ok || !st.saw_outer) {
     printf("case %d: unwinding from %s failed (gen %d, frames_call %d, x19-x29 %d, outer %d)\n",
            cur_case, from, st.saw_gen, st.saw_call, st.regs_ok, st.saw_outer);
@@ -146,9 +161,20 @@ static void check_unwind(const char *from) {
   }
 }
 
-/* Reached from frames_helper<n> (trampoline.S) with its entry sp. */
-HIDDEN void frames_helper_common(long id, long n, const uint64_t *sp) {
+/* A dynamic case's sp at an event: x19 - dynout, the outgoing area below the live block. */
+static void check_dyn_sp(uint64_t sp, uint64_t x19, const char *at) {
+  long d = frames_cases[cur_case].dynout;
+  if (d >= 0 && sp != x19 - (uint64_t)d) {
+    printf("case %d%s: a dynamic-block check failed: sp %#lx at %s, not the block's %#lx - %ld\n",
+           cur_case, cur_mode, (unsigned long)sp, at, (unsigned long)x19, d);
+    failures++;
+  }
+}
+
+/* Reached from frames_helper<n> (trampoline.S) with its entry sp and the caller's x19. */
+HIDDEN void frames_helper_common(long id, long n, const uint64_t *sp, uint64_t x19) {
   event('H');
+  check_dyn_sp((uint64_t)(uintptr_t)sp, x19, "the helper's entry");
   if (id != cur_case) {
     printf("case %d: helper called with id %ld\n", cur_case, id);
     failures++;
@@ -206,11 +232,25 @@ static void on_trap(int sig, siginfo_t *info, void *uctx) {
   if (sig == SIGTRAP && insn == (0xd4200000u | (0xbad << 5))) {
     printf("case %d: a check failed at %s\n", cur_case, fn_offset(pc, where, sizeof where));
     failures++;
+  } else if (sig == SIGTRAP && insn == (0xd4200000u | (0xbae << 5))) {
+    printf("case %d%s: a dynamic-block check failed at %s\n", cur_case, cur_mode,
+           fn_offset(pc, where, sizeof where));
+    failures++;
+    /* The block's address is not to be trusted (the body would write through it): the run is
+       abandoned, back to run_case (check_case then reports the missing snapshot). */
+    siglongjmp(dyn_jmp, 1);
   } else if (sig == SIGTRAP && insn == (0xd4200000u | (0x7a3 << 5)) &&
              frames_cases[cur_case].canary >= 0) {
     event('P');
     check_unwind("the protector trap");
-    if (smash) *(uint64_t *)(uintptr_t)(uc->uc_mcontext.sp + frames_cases[cur_case].canary) ^= 1;
+    uint64_t *canary = (uint64_t *)(uintptr_t)(uc->uc_mcontext.sp + frames_cases[cur_case].canary);
+    if (*canary != (uint64_t)__stack_chk_guard) {
+      printf("case %d: the canary at sp + %ld is %#lx, not __stack_chk_guard %#lx\n", cur_case,
+             frames_cases[cur_case].canary, (unsigned long)*canary,
+             (unsigned long)__stack_chk_guard);
+      failures++;
+    }
+    if (smash) *canary ^= 1;
   } else if ((sig == SIGTRAP && insn == (0xd4200000u | (0x7a1 << 5))) ||
              (sig == SIGILL && insn == 0x7a2)) {
     /* Counted only where it interrupts the generated function itself. */
@@ -220,6 +260,7 @@ static void on_trap(int sig, siginfo_t *info, void *uctx) {
       failures++;
     }
     event(sig == SIGTRAP ? 'B' : 'U');
+    check_dyn_sp(uc->uc_mcontext.sp, uc->uc_mcontext.regs[19], "a trap");
     check_unwind("a trap");
   } else {
     printf("case %d: unexpected signal %d at %s (instruction %#x)\n", cur_case, sig,
@@ -234,8 +275,9 @@ static void on_fault(int sig, siginfo_t *info, void *uctx) {
   ucontext_t *uc = uctx;
   if (bus_mode && sig == SIGBUS) siglongjmp(bus_jmp, 1);
   char where[64];
-  printf("case %d: %s at %s (address %p, sp %#llx)\n", cur_case,
+  printf("case %d: %s%s at %s (address %p, sp %#llx)\n", cur_case,
          sig == SIGBUS ? "SIGBUS (a misaligned sp?)" : "SIGSEGV",
+         in_unwind ? " during unwinding" : "",
          fn_offset(uc->uc_mcontext.pc, where, sizeof where), info->si_addr,
          (unsigned long long)uc->uc_mcontext.sp);
   fflush(stdout);
@@ -290,7 +332,7 @@ static __attribute__((noinline)) void run_case(int i, int early, uint64_t *out) 
   n_events = 0;
   memset(events, 0, sizeof events);
   memset(out, 0xa5, 15 * sizeof *out); /* poisoned: a snapshot not written by this call fails */
-  frames_call(frames_cases[i].fn, cur_vals, out, args);
+  if (sigsetjmp(dyn_jmp, 0) == 0) frames_call(frames_cases[i].fn, cur_vals, out, args);
 }
 
 static void check_case(int i, const uint64_t *out, const char *mode, const char *expected) {
@@ -329,6 +371,9 @@ static void check_case(int i, const uint64_t *out, const char *mode, const char 
    __stack_chk_fail, after every event of the run. */
 static void run_smash(int i, int early, const char *mode) {
   static uint64_t out[15];
+  static char m[64];
+  snprintf(m, sizeof m, "%s (smash%s)", mode, early ? ", early return" : "");
+  cur_mode = m;
   chk_calls = 0;
   smash = 1;
   if (sigsetjmp(chk_jmp, 0) == 0) run_case(i, early, out);
@@ -344,19 +389,23 @@ static void run_smash(int i, int early, const char *mode) {
 
 static void run_both(int i, const char *mode) {
   uint64_t out[15];
+  cur_mode = mode;
   run_case(i, 0, out);
   check_case(i, out, mode, frames_cases[i].events);
   if (frames_cases[i].early) {
     /* The early epilogue comes before every helper call and trap (but the protector trap). */
     char m[64];
     snprintf(m, sizeof m, "%s (early return)", mode);
+    cur_mode = m;
     run_case(i, 1, out);
     check_case(i, out, m, frames_cases[i].canary >= 0 ? "P" : "");
+    cur_mode = mode;
   }
   if (frames_cases[i].canary >= 0) {
     run_smash(i, 0, mode);
     if (frames_cases[i].early) run_smash(i, 1, mode);
   }
+  cur_mode = "";
 }
 
 /* A run on a stack of its own. */
