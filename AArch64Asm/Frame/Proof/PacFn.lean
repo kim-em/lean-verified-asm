@@ -29,6 +29,12 @@ makes (`Frame.FnPart.problem?`). Under them, and the body predicate, **the body'
 body states** (`reach_fnBody`): a code or dispatch part's instructions keep them (`codeIns`), as do
 the dynamic-area parts' and the canary checks' (the frame's code, `FrameI`), and a probe loop's
 exit, which only a dynamic-area part holds in the region (`body_counted`).
+
+The typing starts from **the body's start states** (`Gen.Start`), which the head reaches: the
+prologue ends in one in each of its forms (`head_start`: empty, `start_empty`; straight,
+`head_noLoop_start`; with a probe loop, `head_post_start` from the loop's exit), and the optional
+canary store keeps them (`canary_start`: it writes neither `sp` nor `x30`, and a protected frame
+is not dynamic, so its body states are at the start depth).
 -/
 
 @[expose] public section
@@ -282,5 +288,202 @@ theorem reach_fnBody {cx : Ctx}
     · exact absurd hn check_notSub
 
 end
+
+/-! ## The body's start states after the head -/
+
+theorem sp_of_body {g : Geometry} (hd : g.dynamic = false) {σ : St} (hb : Body g σ) :
+    σ.sp = startSp g := by
+  have := hb.sp
+  simp only [SpOk, hd, Bool.false_eq_true, ↓reduceIte] at this
+  exact this
+
+/-- **The prologue's last state** is a start state. -/
+theorem start_of_headSt {cfg : FrameConfig} (hne : cfg.shape ≠ .empty)
+    {re : Bool} (hre : re = true ↔ cfg.shape = .realigned) {σ : St}
+    (h : HeadSt cfg re cfg.bodyTrack σ) : Start (geometry cfg) σ := by
+  refine ⟨head_body hne hre h, ?_, ?_⟩
+  · obtain ⟨c, rfl⟩ := h
+    simp only [headOf, startSp, geometry_shape, geometry_N, spOf]
+    by_cases hr : cfg.shape = .realigned
+    · simp [hre.2 hr, hr]
+    · have : re = false := by cases re <;> simp_all
+      have hd : cfg.bodyTrack.depth = cfg.N := by
+        rw [cfg.bodyTrack_spec]; cases hs : cfg.shape <;> simp_all
+      simp [this, hr, hd]
+  · obtain ⟨c, rfl⟩ := h; rfl
+
+/-- **The prologue without a probe loop** ends in a start state. -/
+theorem head_noLoop_start {cfg : FrameConfig} (hv : cfg.valid = true) {first : Step}
+    {r₁ r₂ : List Step} (hf : ProForm cfg first r₁ none r₂) (lbl : Kraken.Label) :
+    Start (geometry cfg) (run σs ((geometry cfg).enterProg lbl)) := by
+  rw [enterProg_noLoop hf, ← List.append_assoc, ← List.append_assoc, run_append,
+    List.append_assoc]
+  have h1 := head_first hv hf lbl
+  have hR : ∀ s ∈ r₁ ++ r₂, Rest s := by
+    intro s hs
+    rcases List.mem_append.mp hs with hs | hs
+    · rcases hf.r₁ with rfl | rfl
+      · cases hs
+      · simp only [List.mem_singleton] at hs; subst hs; exact .setFp
+    · exact hf.rest s hs
+  have hft : .setFp ∉ (r₁ ++ r₂).tail := by
+    rcases hf.r₁ with rfl | rfl
+    · exact fun h => hf.nofp (List.mem_of_mem_tail h)
+    · exact hf.nofp
+  have h2 := headSt_rest lbl h1 hR hft (fun _ => rfl)
+  refine start_of_headSt (re := false || (r₁ ++ r₂).any isRe) (pf_ne hf) ?_ ?_
+  · have : r₁.any isRe = false := by rcases hf.r₁ with rfl | rfl <;> rfl
+    simp [List.any_append, this, hf.re]
+  · have : cfg.bodyTrack = Step.run (r₁ ++ r₂) (first.apply .entry) := by
+      rw [FrameConfig.bodyTrack, hf.eq]; simp [loopSteps]
+    rw [this]; exact h2
+
+/-- **The prologue after its probe loop** ends in a start state. -/
+theorem head_post_start {cfg : FrameConfig} {first : Step} {r₁ r₂ : List Step}
+    {q : Nat} (hf : ProForm cfg first r₁ (some q) r₂) (lbl : Kraken.Label) :
+    Start (geometry cfg) (run (counted (loopHead cfg (Step.run r₁ (first.apply .entry)) q))
+      (r₂.flatMap (stepProg lbl))) := by
+  have h1 := headSt_counted (cfg := cfg) (t := Step.run r₁ (first.apply .entry)) (hf.loop q rfl).1
+  have h2 := headSt_rest lbl h1 hf.rest (fun h => hf.nofp (List.mem_of_mem_tail h))
+    (fun _ => rfl)
+  refine start_of_headSt (re := false || r₂.any isRe) (pf_ne hf) ?_ ?_
+  · simp [hf.re]
+  · have : cfg.bodyTrack =
+        Step.run r₂ ((Step.probeLoop q).apply (Step.run r₁ (first.apply .entry))) := by
+      rw [FrameConfig.bodyTrack, hf.eq]; simp [loopSteps, Step.run_append]
+    rw [this]; exact h2
+
+/-- **Without a frame**, the state after the signing is a start state. -/
+theorem start_empty {cfg : FrameConfig} (hv : cfg.valid = true) (hs : cfg.shape = .empty) :
+    Start (geometry cfg) σs := by
+  have h0 := cfg.shape_empty hs
+  have hNP : cfg.N = cfg.P + cfg.A_b := rfl
+  have hrec : cfg.record = false := by
+    cases h : cfg.record
+    · rfl
+    · have := cfg.record_P h; omega
+  have hfp : cfg.fp = false := by
+    cases h : cfg.fp
+    · rfl
+    · rw [cfg.fp_record h] at hrec; cases hrec
+  have hd : cfg.dynamic = false := by
+    cases h : cfg.dynamic
+    · rfl
+    · rw [cfg.dynamic_shape h (cfg.valid_layoutValid hv)] at hs; cases hs
+  have hsp : σs.sp = startSp (geometry cfg) := by
+    simp [σs, St.entry, startSp, hs, h0]
+  refine ⟨⟨?_, ?_, .inl rfl, ?_, rfl, rfl⟩, hsp, rfl⟩
+  · simp only [SpOk, geometry_dynamic, hd, Bool.false_eq_true, ↓reduceIte]
+    exact hsp
+  · simp [σs, St.entry, FrameConfig.fpToCfa, hfp]
+  · simp [σs, St.entry, recordFromE_none hrec]
+
+/-- **The prologue ends in a start state**, in each of its forms (`prologue_form`): empty,
+straight, or with a probe loop, whose head state is `run σs (headPre …)` and whose exit is
+`counted` of it. -/
+theorem head_start {cfg : FrameConfig} (hv : cfg.valid = true) (lbl : Kraken.Label) :
+    ((geometry cfg).enterProg lbl = [] ∧ Start (geometry cfg) σs) ∨
+    (∃ first r₁ r₂, ProForm cfg first r₁ none r₂ ∧
+      Start (geometry cfg) (run σs ((geometry cfg).enterProg lbl))) ∨
+    (∃ first r₁ q r₂, ProForm cfg first r₁ (some q) r₂ ∧
+      (geometry cfg).enterProg lbl =
+        headPre cfg lbl first r₁ q ++ (loopTail lbl ++ r₂.flatMap (stepProg lbl)) ∧
+      Start (geometry cfg) (run (counted (run σs (headPre cfg lbl first r₁ q)))
+        (r₂.flatMap (stepProg lbl)))) := by
+  rcases prologue_form cfg hv with ⟨hp, hs⟩ | ⟨first, r₁, lp, r₂, hf⟩
+  · have hP : cfg.P = 0 := by
+      have := cfg.shape_empty hs
+      have hNP : cfg.N = cfg.P + cfg.A_b := rfl
+      omega
+    refine .inl ⟨?_, start_empty hv hs⟩
+    rw [Geometry.enterProg_eq, geometry_prologue, hp]
+    exact saves_nil hP
+  · rcases lp with _ | q
+    · exact .inr (.inl ⟨first, r₁, r₂, hf, head_noLoop_start hv hf lbl⟩)
+    · refine .inr (.inr ⟨first, r₁, q, r₂, hf, enterProg_loop hf lbl, ?_⟩)
+      rw [head_pre hv hf lbl]
+      exact head_post_start hf lbl
+
+/-! ## Straight frame code keeps the start states -/
+
+theorem run_keep {g : Geometry} :
+    ∀ {D : List Directive}, (∀ x, Kraken.Directive.instr x ∈ D → ∀ σ, Body g σ →
+      Body g (next σ x)) → ∀ {σ : St}, Body g σ → Body g (run σ D)
+  | [], _, _, hb => hb
+  | d :: D, h, σ, hb => by
+    rw [run_cons]
+    refine run_keep (fun x hx => h x (List.mem_cons_of_mem _ hx)) ?_
+    cases d with
+    | instr x => exact h x List.mem_cons_self σ hb
+    | _ => exact hb
+
+theorem run_lr : ∀ {D : List Directive},
+    (∀ x, Kraken.Directive.instr x ∈ D → (Writes.ofInstr x).xregs.contains .X30 = false) →
+      ∀ (σ : St), (run σ D).lr = σ.lr
+  | [], _, _ => rfl
+  | d :: D, h, σ => by
+    rw [run_cons, run_lr (fun x hx => h x (List.mem_cons_of_mem _ hx))]
+    cases d with
+    | instr x => simp [nextD, next, h x List.mem_cons_self]
+    | _ => rfl
+
+theorem movInto_x30 {r : XReg} (hr : r ≠ .X30) {n : Nat} {x : Instr}
+    (hx : Kraken.Directive.instr x ∈ movInto r n) :
+    (Writes.ofInstr x).xregs.contains .X30 = false := by
+  unfold movInto at hx
+  split at hx
+  · simp at hx
+  · simp only [List.mem_cons, List.mem_map] at hx
+    rcases hx with hx | ⟨_, _, hx⟩ <;> cases hx <;>
+      simp only [Writes.ofInstr, Writes.ofOp, Writes.ofZr, xz] <;> cases r <;>
+      first | exact absurd rfl hr | decide
+
+theorem canaryStore_x30 (co : Nat) :
+    ∀ x, Kraken.Directive.instr x ∈ canaryStoreProg co →
+      (Writes.ofInstr x).xregs.contains .X30 = false := by
+  intro x hx
+  simp only [canaryStoreProg, guardAddrProg, Emit.gotLoad, List.mem_append, List.mem_cons,
+    List.mem_nil_iff, or_false] at hx
+  rcases hx with (((hx | hx) | hx) | hx) | hx | hx
+  rotate_left 3
+  · unfold canaryAddrProg at hx
+    split at hx
+    · cases hx
+    · simp only [List.mem_append, List.mem_cons, List.mem_nil_iff, or_false] at hx
+      rcases hx with hx | hx
+      · exact movInto_x30 (by decide) hx
+      · cases hx; decide
+  all_goals
+    cases hx
+    (try unfold canaryMem)
+    (try split)
+    all_goals first
+      | decide
+      | simp [Writes.ofInstr, Writes.ofOp, Writes.ofAddr, spAddr, spReg]
+
+/-- **The canary store keeps the start states.** -/
+theorem canary_start {cfg : FrameConfig} (hv : cfg.valid = true) {σ : St}
+    (h : Start (geometry cfg) σ) :
+    Start (geometry cfg) (run σ (geometry cfg).canaryStore.prog) := by
+  unfold Geometry.canaryStore
+  split
+  · rename_i o ho
+    have hp : cfg.stackProtector = true := by
+      rw [geometry_canaryOff] at ho; split at ho
+      · assumption
+      · cases ho
+    have ho' : o = cfg.canaryOff := by
+      rw [geometry_canaryOff] at ho; simp only [hp, ↓reduceIte] at ho
+      exact (Option.some.inj ho).symm
+    subst ho'
+    have hd : cfg.dynamic = false := by
+      have := (cfg.check_spec.1 hv).1
+      cases h' : cfg.dynamic
+      · rfl
+      · exact absurd ⟨h', hp⟩ this
+    have hb := run_keep (fun x hx => (store_in hp hv x hx).1.keep) h.body
+    exact ⟨hb, sp_of_body (by rw [geometry_dynamic]; exact hd) hb,
+      by rw [run_lr (canaryStore_x30 _)]; exact h.lr⟩
+  · exact h
 
 end AArch64Asm.Pac.Gen
