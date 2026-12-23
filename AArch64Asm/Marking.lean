@@ -53,7 +53,9 @@ target's signing form under `pacRet` (unless the frame gives its own), and the B
 theorems' premises, not unconditionally. For BTI (`Frame.btiIssues_functionWith`, and
 `Frame.btiIssues_checked` for a checked program), each code section is a sequence of such
 functions with the entry pad (`Frame.Generated`), and every escaping code label is one's entry,
-with addend 0. For the stack protector (`Protector.protectorIssues_function`), each section is a
+with addend 0; for `Frame.btiIssues_functionWith` also, every case of a declared bounds-checked
+table is defined in code and avoids the reserved frame prefixes, which `check` discharges for
+`Frame.btiIssues_checked`. For the stack protector (`Protector.protectorIssues_function`), each section is a
 sequence of pieces the check accepts (`Protector.ProtPiece`), and `__stack_chk_fail` is declared
 an imported global function (`Protector.FailImport`). Other code gets its bits from the checks
 alone.
