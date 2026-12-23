@@ -635,8 +635,10 @@ Step 21.8b keeps the code placement a contract premise, `Pac.CodeCanonical pa W`
 of the unit canonical under `pa`), rather than a layout check. Canonicity depends on the runtime
 translation regime, `bottomPACBit` (from `TCR_ELx.TxSZ`), which the layout cannot know: a layout
 check would need an assumed minimum VA size, a premise again. A unit laid out below
-`2 ^ bottomPACBit` meets it (`Pac.codeCanonical_of_lt`). Under it a failed authentication that
-returns a value branches to no address of the unit (`pacEpilogue_failed_outside`), and one that
+`2 ^ bottomPACBit` meets it (`Pac.codeCanonical_of_lt`). Under it, with `Pac.ValidRanges` and
+`Pac.AuthFails`, a failed authentication that returns a value branches to no directive's address
+of the unit (`addrOf k` for every `k` up to its end; not every byte of its span:
+`pacEpilogue_failed_outside`), and one that
 faults (`pac_fail`, FPAC or FPACCOMBINE) has no successor (`Pac.autiasp_fail_stuck`,
 `Pac.retaa_fail_stuck`).
 
@@ -3866,13 +3868,19 @@ with `Frame.functionWith`, `Target.frame` and `Target.fnOptions` under `--bti`, 
 property note the checks justify (`MarkedProgram.print`); the C drivers link and run them. The
 claims, each with the trust boundary it checks:
 
-1. **GNU-stack** (`as`, `ld`): every object has a `.note.GNU-stack` that is not executable, and
-   every executable and shared library a `GNU_STACK` segment RW;
+1. **GNU-stack** (`as`, `ld`): every generated object has a `.note.GNU-stack` that is not
+   executable, and every executable and shared library the checked links below build from them a
+   `GNU_STACK` segment RW (the controls' links are not checked);
 2. **notes** (`as`, `readelf`, `ld`'s AND of the inputs' bits): each object shows exactly the
-   bits `check` gave it, an object with neither bit has no `.note.gnu.property`, and each link
-   has the AND of its relocatable inputs' bits, one `PT_GNU_PROPERTY` segment for a nonempty
-   set and none with an unmarked C object among the inputs. When the startup objects declare no
-   BTI or PAC (Ubuntu 24.04's, the Arm GNU toolchain's) the marked links are `-nostdlib`;
+   bits `check` gave it, and an object with neither bit has no `.note.gnu.property`. Each checked
+   link has its stated bits, which the AND of its relocatable inputs' bits must also give: one
+   `PT_GNU_PROPERTY` segment for a nonempty set, and none with an unmarked C object among the
+   inputs. The checked links are the `-nostdlib` ones (the start object, claim 3's static images
+   and `-shared` libraries of the generated objects) and the links with the unmarked C object.
+   The normal links of claims 4–6 are checked only when the startup objects declare BTI and PAC
+   (the AND then over every input `ld --trace` lists), and under PIC that check is on the shared
+   library holding the generated code, not the PIE that loads it. With Ubuntu 24.04's or the Arm
+   GNU toolchain's startup objects, which declare neither, they are not;
 3. **BTI** (BTYPE enforcement on `PROT_BTI` pages, where `HWCAP2_BTI` is set): in a `-nostdlib
    -static` image the generated functions are called through pointers (`blr`: `bti c` and
    `paciasp` entries), through their table dispatches (`br`, BTYPE `11`: the `bti j` cases) and
@@ -3966,17 +3974,17 @@ PAC check (steps 21.10a and 21.10b, "The PAC check"), and the BTI entry pad and 
 | `AArch64Asm.Program.Pac`, `AArch64Asm.Program.PacFix` | the PAC check (`Pac.pacIssues`, `PacSpec`, `pacIssues_sound`) and its fixpoint's convergence, coverage and typings (`certOf_ok`, `certOf_covers`, `certOf_typed`, `entryIssues_nil`) (steps 21.10a and 21.10b, "The PAC check") |
 | `AArch64Asm.Frame.Proof.PacSection`, `Proof.PacGen`, `Proof.PacFn`, `Proof.PacBody`, `Proof.PacReach`, `Proof.PacSeg`, `Proof.PacChain`, `Proof.PacFrame`, `Proof.PacParts`, `Proof.PacDyn`, `Proof.PacForms`, `Proof.PacSteps` | generated code passes the PAC check (`Pac.Gen.pacIssues_functionWith`, under `Pac.Gen.PacProgram` and the body predicate `Pac.Gen.PacBody`): a section entry typed by segments, the head's from the frame's exact states and the body's by its least typing (step 21.10b, "The PAC check") |
 | `AArch64Asm.Frame.Proof.Step`, `Proof.Mem`, `Proof.Enter`, `Proof.Varargs`, `Proof.Call`, `Proof.Function`, `Proof.Protector`, `Proof.CallExample` | the contracts' proofs, and `Frame.enterVerified`/`leaveVerified` (see "Frame and call proofs") |
-| `AArch64Asm.Frame.Proof.ProtectorDyn` | the protected dynamic frame's contract (`function_correct_dyn_sp`, `function_correct_dyn_sp_intact`), with the protected body's traps (`DynTrapAtSP`) and `InReserve` carried to the failure call (`inReserve_check`) (step 21.7) |
+| `AArch64Asm.Frame.Proof.ProtectorDyn` | the protected dynamic frame's contract (`function_correct_dyn_sp`, `function_correct_dyn_sp_intact`), with the traps of the protected body's allocation, `alloca` and release parts (`DynTrapAtSP`) and `InReserve` carried to the failure call (`inReserve_check`) (step 21.7) |
 | `AArch64Asm.Program.Protector`, `AArch64Asm.Frame.Proof.ProtectorCheck` | the stack-protector check (`protectorIssues`, its specification `ProtectorSpec`, `protectorIssues_eq_nil_iff`) and the theorem that programs of `ProtPiece`s, generated protected functions among them, with `__stack_chk_fail` imported (`FailImport`), pass it (`protectorIssues_function`) (step 21.11, "The stack-protector check" under "The frame code and the CFI") |
 | `AArch64Asm.Frame.Trace` | the contracts over raw runs (`CalleeContractP`, `CallRuleP`, `ReturnsOnce`, `FunctionContractP`, and `FunctionContractPK`, whose body premise also has what the prologue keeps, `EnterKeeps`), for bodies and callees that retry (see "Trace-level frame contracts") |
 | `AArch64Asm.Frame.Proof.Falls`, `Proof.CallP`, `Proof.FunctionP` | their proofs (`callRuleP_correct`, `functionP_correct`) and adapters from the total contracts |
 | `AArch64Asm.Frame.DynSpec` | a dynamic frame's body: `FrameInvD`, `CallRuleD`, `CallRulePD`, `BodyInvD`, `atExitD` (see "Dynamic frames") |
 | `AArch64Asm.Frame.Proof.Dynamic`, `Proof.DynFrame`, `Proof.DynCall` | the blocks' contracts, and `FrameInvD` across the start, each dynamic-area part, a call and an exit |
-| `AArch64Asm.Frame.DynFunction` | the function's contracts of a dynamic frame: `FunctionContractD`, `FunctionContractPD`, with the body's traps (`DynTrapAt`) as a terminal outcome (see "Dynamic frames") |
+| `AArch64Asm.Frame.DynFunction` | the function's contracts of a dynamic frame: `FunctionContractD`, `FunctionContractPD`, with the traps of the body's allocation, `alloca` and release parts (`DynTrapAt`) as a terminal outcome (see "Dynamic frames") |
 | `AArch64Asm.Frame.Proof.DynFunction`, `Proof.DynExample` | their proofs (`function_correct_dyn`, `functionP_correct_dyn`), `leave_dyn_spec`, the traps lifted, `bodyInvD_of_staysOut`, and a function with a dynamic frame through `function_correct_dyn` |
 | `AArch64Asm.Frame.Proof.DynStates`, `Proof.DynSteps`, `Proof.DynBody`, `Proof.DynScopeExample` | the body part by part: memory kept per opcode (`always_of_part_inv`), `sp` within the reservation at every state (`SpInv`, `DescK`), the part and scope lemmas (`BodyFrame`, `body_seg`, `body_scope`), and a function with two scopes through both contracts |
 | `AArch64Asm.Frame.Proof.Touch`, `Proof.DynTouches`, `Proof.Spacing`, `Proof.EnterTouches`, `Proof.GuardStep`, `Proof.GuardCode`, `Proof.DynGuard` | probe coverage (step 21.6): what each instruction touches, a dynamic allocation's touches (`dynAlloc_touches`), the prologue's spacing model (`proOps_spaced`) and touches (`enter_touches`, `enter_gaps`), and the caller's guard (`CallerGuard`, `callerGuard_static`, `callerGuard_dynAlloc`; the guard's code shape of every function `Frame.function` emits, `function_guard`; dynamic, `body_callerGuard`, `fn_callerGuard`; static, `guard_body_s`, `fn_callerGuard_static`; a protected static function's failure call, `fnSP_failGuard`) |
-| `AArch64Asm.Frame.Proof.Bti` | programs of generated functions pass the BTI check under these theorems' premises (`btiSpec_functionWith`, `btiIssues_functionWith`, `Frame.PartsOk`), and every case of a function's code is followed by `bti j` (`fnProg_caseEntries`, `fnProgSP_caseEntries`) (step 21.9) |
+| `AArch64Asm.Frame.Proof.Bti` | programs of generated functions pass the BTI check under these theorems' premises (`btiSpec_functionWith`, `btiIssues_functionWith`, `Frame.PartsOk`), and, for a body meeting `Frame.PartsOk` whose declared cases have neither reserved prefix, every case of the function's code is followed by `bti j` (`fnProg_caseEntries`, `fnProgSP_caseEntries`) (step 21.9) |
 
 ### The description and the geometry
 
@@ -4087,11 +4095,14 @@ record, whose `stp` touches its new `sp`, and a descent of the body area of 1 Ki
 a probe `ldr xzr, [sp]` at the new `sp` (`descentSteps`), so a body area below 1 KiB leaves `sp`
 less than 1 KiB below a touch. The guard is not kept at every prologue exit: a recordless leaf with
 a 1008-byte local emits only `sub sp, sp, #1008`, and its body starts up to 2032 bytes below the
-caller's touch, within the first gap's bound, and the leaf makes no call. The first gap, the stride and the guard
-after the prologue and after each dynamic allocation are proved for every frame; the guard at the
-activation's own calls is proved over the trace under the unprotected body contracts, static and
-dynamic, and at a protected static function's failure call, but not at a protected body's own
-calls or a protected dynamic frame's failure call (step 21.6, "Probe coverage" below).
+caller's touch, within the first gap's bound, and the leaf makes no call. The first gap and the
+stride are proved for every frame (`enter_gaps`) and every allocation (`dynAlloc_touches`). The
+guard at an endpoint is proved after a completed prologue of a frame with a record
+(`callerGuard_static`) and after a completed allocation from a guarded start
+(`callerGuard_dynAlloc`). The guard at the activation's own calls is proved over the trace under
+the unprotected body contracts, static and dynamic, and at a protected static function's failure
+call, but not at a protected body's own calls or a protected dynamic frame's failure call (step
+21.6, "Probe coverage" below).
 For a body area `A_b` below 64 KiB the descent is page pieces, each followed by
 its probe; from 64 KiB it is a counted loop (the cutoff is on `A_b`, not the whole descent: a
 16-byte record and a
@@ -5055,9 +5066,10 @@ The signed epilogue's outcomes from a tampered return address are `pacEpilogue_i
 `Pac.pacIssues t p` (`AArch64Asm.Program.Pac`, step 21.10a) checks, conservatively and over the
 program's items (not runs: "What a certificate says about hardware"), the PAC bit's condition:
 every function in every executable section signs its return address (a path that first ends at
-a trap or at a call that does not return, such as `__stack_chk_fail`'s, need not) and every exit
-uses it only after authenticating it with the signing key and the signing `sp` (PLAN.md, "ELF
-hygiene"). The guarantee is one way,
+a trap, `brk` or `udf`, or at a `bl __stack_chk_fail` to that plain label when the program does
+not define it, need not; every other `bl`, and every `blr`, is an ordinary call, even to a
+handler that does not return) and every exit uses it only after authenticating it with the
+signing key and the signing `sp` (PLAN.md, "ELF hygiene"). The guarantee is one way,
 **`pacIssues_sound : pacIssues t p = [] → PacSpec t p`**; the check may refuse valid code (it
 follows one copy of the authenticated value, for example). The PAC bit is set from it under
 `Target.pacRet` (`--pac-ret`, step 21.12; "The property note's bits").
@@ -5390,8 +5402,9 @@ Four assumptions carry the rest. They are premises, and nothing here discharges 
   ("Testing on AArch64").
 * **BT3**, return-address integrity: every return goes to the instruction after a call (`bl`,
   `blr`). This is a premise for signed functions too. Step 21.8b covers only the failed case: a
-  return whose authentication fails reaches no address of a unit whose code is canonical
-  (`pacEpilogue_failed_outside`, under its platform conditions), so it enters no dispatch. When
+  return whose authentication fails, under `Pac.ValidRanges`, either faults at once or reaches
+  no directive's address of a unit whose code is canonical (`pacEpilogue_failed_outside`, under
+  its platform conditions), so it enters no dispatch instruction. When
   authentication succeeds the theorem says nothing about the destination (a genuine signature
   replayed from another call at the same `sp` passes), so BT3 stays an explicit assumption for
   signed returns. `Jump.checked_runs` covers a dispatch entered at its first instruction only,
@@ -5476,9 +5489,11 @@ at each trap, at the helper's entry and at the early epilogue's entry, and every
 `x29`; a block of at least a page has its first probe observed (its page made inaccessible, the
 probe must fault once). A protected case also runs with its canary smashed by the trap handler
 (in a dynamic frame with the block live), and the exercised epilogue must call
-`__stack_chk_fail`, which the driver defines; in a dynamic frame the driver also checks that `sp`
-at that call is the live block's. `check_cfi.py` checks the RA state (DWARF column
-34) in every row and, with `--forms`, each function's forms against what it was asked for: the
+`__stack_chk_fail`, which the driver defines. The driver checks `sp` at that call: with a block live
+(the early return, or the last return of an `alloca` frame) it must be the block less the outgoing
+area (`dynout`), and otherwise (a released block, or a static frame) the body's `sp`. `check_cfi.py`
+checks the RA state (DWARF column 34) in every row and, with `--forms`, each function's forms
+against what it was asked for: the
 pads, the signing, the protector's checks, the canary at `x29 − 8`, the allocations, the helper
 call's form and the number of returns. The controls (`tests/aarch64/frames/controls.py`, on the
 first seed) each take a feature out, and must be caught in every function that has it, by its own
@@ -6760,8 +6775,9 @@ it. In outline:
   * `PacSpec` is not proved against runs ("What a certificate says about hardware" under "The
     PAC check");
   * the PAC check's completeness (`Pac.Gen.pacIssues_functionWith`) is scoped to the premises
-    `Pac.Gen.PacProgram` and `Pac.Gen.PacBody`, and their label premises (no callable entry, and
-    no name without a callable binding, among the labels the frame and the body define) are
+    `Pac.Gen.PacProgram` and `Pac.Gen.PacBody`, to code generated with `pacRet`, and their label
+    premises (no label the body defines is a callable entry or a name without a callable binding;
+    an emitted probe-loop label is no callable entry; the canary skip labels are neither) are
     stated on the check's context (`Ctx.of`), not derived from the program's symbols, branch
     targets and other sections;
   * the trace decomposition of a dynamic frame: `FunctionContractPD` has no `FnSegments`, since

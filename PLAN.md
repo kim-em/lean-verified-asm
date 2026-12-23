@@ -587,13 +587,16 @@ alias for the word, not necessarily the one a caller had in mind
   - on AArch64, `--bti` and `--pac-ret` select the BTI and PAC bits of
     `GNU_PROPERTY_AARCH64_FEATURE_1_AND`. Each bit is set only when its
     check, over the object's items, passes for the whole object,
-    including raw and inline assembly. BTI: every address that can be
-    reached indirectly has a compatible landing instruction.
-    Concretely:
+    including raw and inline assembly. BTI's check (`BtiSpec`) is about
+    the object's items: its escaping code labels, its declared table
+    cases and the form of its `br`s. That every address reached
+    indirectly at run time has a compatible landing instruction is its
+    reading on the linked code, under BT1–BT4 below. The items:
     - every label that escapes lands on `bti c`, `bti jc` or
       `paciasp`/`pacibsp`, taken with addend 0. A label escapes when it is
-      a global, weak or `@function` symbol, or when anything other than a
-      direct branch or a verified table slot refers to it. A code
+      a global, weak or `@function` symbol, a declared indirect branch
+      target (`Target.branchTargets`), or when anything other than a
+      direct branch or a verified table slot refers to it. Such a
       reference with a nonzero addend is refused. A `paciasp` entry is a
       pad only for `blr` and `br x16`/`br x17` (BTYPE `01`/`10`), since
       Linux sets `SCTLR_EL1.BT0`;
@@ -617,9 +620,10 @@ alias for the word, not necessarily the one a caller had in mind
       first instruction.
 
     PAC: every function in every executable
-    section signs its return address (a path that first ends at a trap
-    or a call that does not return, such as `__stack_chk_fail`'s, need
-    not) and every exit the check models (the returns and tail
+    section signs its return address (a path that first ends at a trap,
+    `brk` or `udf`, or at a `bl __stack_chk_fail` to that plain label
+    when the program does not define it, need not; every other `bl` and
+    `blr` is an ordinary call) and every exit the check models (the returns and tail
     transfers, not unwinding or other nonlocal exits) uses it only after
     authenticating it with the signing key and the same modifier (the
     `sp` at signing). The check traces the incoming return address
@@ -818,16 +822,24 @@ the scratch registers it is given, plus the ones its specification names.
 - The dynamic area is as on x86-64, with `x29` as the CFA base, except:
   - a release checks its mark and traps (`brk`) unless `sp` is at or
     below it, so a release never moves `sp` down (decision 45, Q8 a);
-  - an allocation's alignment is at most 4 KiB, since the `and` mask
-    must encode, and a dynamic frame with over-aligned slots is refused;
+  - `Frame.dynAlloc` caps an allocation's alignment at 4 KiB, the page
+    limit `FrameConfig.check` applies to slots (a builder policy: larger
+    masks would also encode), and a dynamic frame with over-aligned
+    slots is refused;
   - an allocation traps before `sp` moves when the size or the outgoing
     area would wrap below address 0, and the contracts prove it.
 - Protected and dynamic frames keep the frame record above the body
   area: no single pre-indexed push of the whole frame. A stack
   protector forces the record, and a dynamic area the frame pointer.
-- Stack probes. Every descent probes at least every 4 KiB (the
-  smallest page size Linux supports), so the probes are sound for 4, 16
-  and 64 KiB pages:
+- Stack probes. The proved rule is about touches, not a probe on every
+  descent: from an incoming touch within 1 KiB above the entry `sp`,
+  the prologue's first new lowest touch is at most 1024 + 4096 bytes
+  below it, and every later new lowest touch at most 4096 (the smallest
+  page size Linux supports) below the one before (`enter_gaps`,
+  `dynAlloc_touches`). A small static descent may be a bare `sub`, and
+  an allocation of zero bytes probes nothing. That a touch then hits the
+  guard gap rests on the caller convention below and on A5 (a guard gap
+  of at least the first gap's bound), for 4, 16 and 64 KiB pages:
   - a static body area of 1 KiB or more ends its descent with a probe at
     the new `sp`, and every realigned prologue probes its realigned
     `sp`. A dynamic frame's prologue always probes the body's `sp`, and
@@ -868,10 +880,13 @@ the scratch registers it is given, plus the ones its specification names.
   every instruction.
 - `Frame.enter`/`Frame.leave` refine `AAPCS64` call and return
   predicates through a frame invariant, as on x86-64. The contracts are
-  stated over the link-register value: with `pacRet`, the return address
-  signed when FEAT_PAuth is present, for every PAC algorithm. With
-  `pacRet` they ask `PacReady` at entry (valid translation ranges and a
-  signable return address, A4), and hold with `PSTATE.PACM` clear (A8,
+  stated over the link-register value (`Pac.lr`), for every PAC
+  algorithm: with `pacRet`, the return address signed when FEAT_PAuth is
+  present and the key enabled, and `ra` itself without FEAT_PAuth or
+  with the key disabled. With `pacRet` they ask `PacReady` at entry
+  (valid translation ranges, a signable return address, A4, and, for
+  the combined `retaa` form only, FEAT_PAuth present; the adjacent form
+  is covered without it), and hold with `PSTATE.PACM` clear (A8,
   Kraken's model). The unprotected
   contracts ask each callee to return the PAuth state it was called with
   (A3); the protected compositions ask it only at body entry and at an
@@ -1664,9 +1679,10 @@ one.
     for dynamic frames only). On AArch64 a dynamic body, protected or
     not, may also stop at an allocation's or a release's trap; x86-64's
     compositions have no trap outcome, and its release does not check
-    the mark. The
-    normal outcome takes the no-wrap premise: the caller's reservation
-    holds the frame, the live blocks and the callees' needs. On
+    the mark. Every outcome takes the entry premise that the frame and
+    the reservation fit below the entry `sp`, without wrapping; the
+    reservation holds the live blocks and the callees' needs, and an
+    intact exit's invariant (`FrameInvD`) keeps the blocks within it. On
     AArch64 the dynamic function contract has a trace-level form too.
     The trace-level form for protected frames is not proved yet
     (*Milestones*, 21);
@@ -1682,7 +1698,10 @@ one.
     (`Pac.CodeCanonical`, `pacEpilogue_failed_outside`). These are
     Kraken runs. Their hardware reading also needs A6, A8, no EL2 or EL3
     trap of the PAuth instructions, BTI-compatible entry to the
-    authentication, and GCS off or its check met (`docs/ASM-aarch64.md`);
+    authentication, GCS off or its check met, and the epilogue laid out
+    as AArch64 instructions (`A64Layout`: 4 bytes each, at multiples of
+    4, which `WellFormedLayout` and `CodeAt` do not give)
+    (`docs/ASM-aarch64.md`);
   - `Varargs.start` produces a `va_list` that matches the classification
     of the named parameters;
   - `Block.copy` and `Block.set` are correct for every size and
@@ -1931,8 +1950,10 @@ for `lock`, and the AAPCS64 classifier for the System V one.
      - A stack-smashing test triggers `__stack_chk_fail`, with glibc's
        handler and with a replacement, with and without a frame pointer,
        and, on AArch64, in a dynamic frame with a live block.
-     - On AArch64, unwinding works through signed frames, on PAC and
-       non-PAC CPUs, and a control without `.cfi_negate_ra_state` fails.
+     - On AArch64, unwinding works through signed frames: both return
+       forms on a PAC CPU, and the adjacent form on the hint-only path
+       (`retaa` is UNDEFINED there). The control without
+       `.cfi_negate_ra_state` runs on a PAC CPU only, and fails.
      - A claim skipped for a missing feature is reported as not run. The
        local gate runs QEMU 11.1.4 with two profiles: `-cpu max` (BTI
        enforced, FPAC and FPACCOMBINE), which must run every claim, and
@@ -2317,16 +2338,19 @@ its plan; they are done.
     - **Protected frames have no trace-level contract yet** (deferred
       from step 21.6, the probe coverage). The
       protected function's contracts are total-correctness contracts.
-      `function_correct_sp`, whose body premise ends an intact exit in
-      the static invariant `FrameInvS`, has two outcomes: a return with
-      the canary intact, or the failure call with `CanaryExit` (`sp` at
-      the body's in a static frame). `function_correct_dyn_sp`, whose
+      `function_correct_sp` has two outcomes: a return with the canary
+      intact, with `K v`, `Q` and the keys kept, or the failure call with
+      `K v` and `CanaryExit` (`sp` at the body's in a static frame). Its
+      body premise must reach a protected exit with `K v` and
+      `CanaryExit`, and, with the canary intact, the static invariant
+      `FrameInvS`, `Q` and `KeysKept`. `function_correct_dyn_sp`, whose
       intact exits are in `FrameInvD`, has three:
       the return; the failure call, which keeps `CanaryExit` (aligned
       `sp`, `x29` at the record, the guard's and the canary's cells), the
       caller's `K` of the canary's value and the caller's predicate `Sk`
       that the check keeps, but derives no particular `sp` of the live
-      blocks and no probe guard there; and a trap of the body
+      blocks and no probe guard there; and a trap of an allocation,
+      `alloca` or release part
       (`DynTrapAtSP`, with `Tr`). Its body premise asks `FrameInvD`, `Q`
       and `KeysKept` at an intact exit and `Sk` at a mismatching one.
       Without a trace-level form, four things are missing for protected
@@ -2349,8 +2373,9 @@ its plan; they are done.
       of the bodies, but asks every section to be a sequence of
       `ProtPiece`s (protected generated functions, or items with no
       return and no skip label) and `__stack_chk_fail` to be an imported
-      global function (`FailImport`): without that declaration a program
-      of generated protected functions fails the check. That
+      global function (`FailImport`; the check itself asks it only of a
+      program that calls `__stack_chk_fail`, as generated protected
+      functions do, so without that declaration they fail the check). That
       `sp` is unchanged between the store and the check is not checked,
       and that the guard import is not weak is the caller's to keep:
       `check` accepts a weak guard import.

@@ -391,16 +391,18 @@ the protector emit (`paciasp`, `autiasp`, `retaa`, `bti c`/`j`/`jc`, `brk`, `ldr
 met in this repository, as follows.
 
 - **L4, BTI not enforced: narrowed, not closed.** The branch-type rule is an in-repo relation
-  (decision 45, Q1 a): `AArch64Asm.Bti` gives each transfer's `BTYPE` (`Bti.btypeOf`: `01` for
-  `br x16`/`br x17`, `10` for `blr`, `11` for any other `br`, `00` for returns and direct
-  branches) and the landing rule `Bti.compat` (`bti c` and `paciasp` for `01`/`10`, `bti j` for
-  `01`/`11`, `bti jc` for all three; `paciasp` with Linux's `SCTLR_EL1.BT0 = 1`). The
-  whole-object check `Bti.btiIssues`, behind the property note's BTI bit, is proved sound
-  against its declarative specification `Bti.BtiSpec` (`btiIssues_sound`), and to pass for
-  programs whose code sections are BTI-padded `Frame.functionWith` functions with `PartsOk`
-  bodies, whose escaping labels are those functions' entries with addend 0, and whose declared
-  cases are defined in code with no reserved prefix (`Frame.btiIssues_functionWith`; `check`
-  gives the last two, `btiIssues_checked`); every padded function starts with a compatible pad
+  (decision 45, Q1 a): `AArch64Asm.Bti` gives each indirect branch's `BTYPE` in the worst case,
+  a guarded source page (`Bti.btypeOf`: `some 01` for `br x16`/`br x17`, `some 10` for `blr`,
+  `some 11` for any other `br`, which on hardware sets `01` from an unguarded page, `some 00`
+  for returns, and `none` for an instruction that is no indirect branch) and the landing rule
+  `Bti.compat` (`bti c` and `paciasp` for `01`/`10`, `bti j` for `01`/`11`, `bti jc` for all
+  three; `paciasp` with Linux's `SCTLR_EL1.BT0 = 1`). The whole-object check `Bti.btiIssues`,
+  behind the property note's BTI bit, is proved sound against its declarative specification
+  `Bti.BtiSpec` (`btiIssues_sound`), and to pass for programs whose code sections are BTI-padded
+  `Frame.functionWith` functions with `PartsOk` bodies, whose escaping labels are those
+  functions' entries with addend 0, and whose declared cases are defined in code with no
+  reserved prefix (`Frame.btiIssues_functionWith`; `check` gives the last two,
+  `btiIssues_checked`); every padded function starts with a compatible pad
   (`Frame.functionWith_entry_compat`), and a bounds-checked dispatch, in linked code with its
   table image and symbols resolved and an index in bounds, reaches the instruction after the
   selected case's label, which is compatible when it is already `bti j`
