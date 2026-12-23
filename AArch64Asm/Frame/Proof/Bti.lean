@@ -859,7 +859,7 @@ def Generated (t : Target) (items : List Item) : Prop :=
 
 /-- **Generated programs meet the BTI spec.** A program each of whose code section entries is a
 sequence of generated functions (`Generated`) meets `Bti.BtiSpec`, given:
-* `hesc`: every escaping code label (`Bti.escRefs`) has addend 0 and is defined only at the start
+* `hesc`: every escaping code label (`Bti.EscRef`) has addend 0 and is defined only at the start
   of a generated function (its entry; A1 is the caller's, as is not taking a body label's
   address);
 * `hdef`: every case of a declared bounds-checked table is defined in code;
@@ -870,7 +870,7 @@ theorem btiSpec_functionWith (t : Target) (p : Program)
     (hcode : ∀ s ∈ p.sections, s.name.isCode = true →
       ∃ fns : List (List Item), s.items = fns.flatten ∧ ∀ f ∈ fns, Generated t f)
     (hesc : ∀ s ∈ p.sections, s.name.isCode = true → ∀ (ii : Nat) (l : Kraken.Label),
-      s.items[ii]? = some (.kraken (.label l)) → ∀ z, (l, z) ∈ escRefs t p →
+      s.items[ii]? = some (.kraken (.label l)) → ∀ z, EscRef t p l z →
         z = true ∧ ∃ pre f post, s.items = pre ++ f ++ post ∧ pre.length = ii ∧ Generated t f)
     (hdef : ∀ c ∈ checkedCases t,
       ∃ s ∈ p.sections, s.name.isCode = true ∧ Item.kraken (.label c) ∈ s.items)
@@ -904,7 +904,7 @@ theorem btiIssues_functionWith (t : Target) (p : Program)
     (hcode : ∀ s ∈ p.sections, s.name.isCode = true →
       ∃ fns : List (List Item), s.items = fns.flatten ∧ ∀ f ∈ fns, Generated t f)
     (hesc : ∀ s ∈ p.sections, s.name.isCode = true → ∀ (ii : Nat) (l : Kraken.Label),
-      s.items[ii]? = some (.kraken (.label l)) → ∀ z, (l, z) ∈ escRefs t p →
+      s.items[ii]? = some (.kraken (.label l)) → ∀ z, EscRef t p l z →
         z = true ∧ ∃ pre f post, s.items = pre ++ f ++ post ∧ pre.length = ii ∧ Generated t f)
     (hdef : ∀ c ∈ checkedCases t,
       ∃ s ∈ p.sections, s.name.isCode = true ∧ Item.kraken (.label c) ∈ s.items)
@@ -916,13 +916,15 @@ theorem btiIssues_functionWith (t : Target) (p : Program)
 cases' premises of `btiIssues_functionWith` are `check`'s: every case of a declared table is
 defined in code, and none has a prefix the frame code reserves (`Interface.branchTargetErrors`,
 `Bti.cases_of_branchTargetErrors`). What remains is the program's own shape (`hcode`) and its
-escaping labels (`hesc`: each a generated function's entry, with addend 0), the condition
-`check --bti` reports when it fails (clause 1 of `Bti.BtiSpec`). -/
+escaping labels (`hesc`: each a generated function's entry, with addend 0). `hesc` is a
+sufficient premise, not one the check diagnoses in full: clause 1 of `Bti.BtiSpec` asks only that
+an escaping label land on an entry pad with addend 0, so an internal label followed by `bti c`
+breaks `hesc` and still passes. -/
 theorem btiIssues_checked (c : CheckedProgram)
     (hcode : ∀ s ∈ c.program.sections, s.name.isCode = true →
       ∃ fns : List (List Item), s.items = fns.flatten ∧ ∀ f ∈ fns, Generated c.target f)
     (hesc : ∀ s ∈ c.program.sections, s.name.isCode = true → ∀ (ii : Nat) (l : Kraken.Label),
-      s.items[ii]? = some (.kraken (.label l)) → ∀ z, (l, z) ∈ escRefs c.target c.program →
+      s.items[ii]? = some (.kraken (.label l)) → ∀ z, EscRef c.target c.program l z →
         z = true ∧ ∃ pre f post, s.items = pre ++ f ++ post ∧ pre.length = ii ∧
           Generated c.target f) :
     btiIssues c.target c.program = [] := by

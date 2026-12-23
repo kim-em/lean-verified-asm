@@ -2249,9 +2249,11 @@ after relaxation, and the positions are those of the program given to `check`:
    (entries of one name in order, items of no bytes skipped), by an instruction in an allocated
    code section, and is not weak, nor preemptible under `--pic` (use a local alias). Nor may it
    have a prefix the frame code reserves for its own labels, `.Lprobe` or `.Lssp_ok`
-   (`AArch64Asm.Frame.Reserved`): no branch of the program's own reaches the frame code's labels,
-   as `Frame.function` already refuses such a function name, body label or dynamic-area label
-   prefix (step 21.9).
+   (`AArch64Asm.Frame.Reserved`), as `Frame.function` already refuses such a function name, body
+   label or dynamic-area label prefix (step 21.9). This is about the declared targets only: no
+   declared target or case is a frame code's label, which is what `btiIssues_checked` uses. It
+   does not scan direct branch operands in raw assembly, and the frame code itself branches to
+   its reserved labels.
 
 ## The encoder
 
@@ -4635,19 +4637,22 @@ every other quantity the unpadded contract's at `before := pre ++ [bti c]`:
 too, given that the pad is not the return address: `FunctionContractPB`
 (`functionWith_correctP`), `FunctionContractPKB` (`functionWith_correctPK`) and
 `FunctionContractPDB` (`functionWith_correctP_dyn`). Their invariant has the pad's state besides
-the phases, and their trace decomposition is the pad's step (`PadSegments`) followed by the
-unpadded `FnSegments` from the instruction after it. With `pacRet` the unpadded contracts apply
-as stated.
+the phases, and all three decompose the trace as the pad's step (`PadSegments`) followed by a
+run from the instruction after it. For P and PK that run is the unpadded `FnSegments`; PD, like
+the unpadded `FunctionContractPD`, has no `FnSegments` decomposition. With `pacRet` the unpadded
+contracts apply as stated.
 
 **The check.** `Bti.btiIssues t p` decides `Bti.BtiSpec t p` (`btiIssues_eq_nil_iff`, so
 `btiIssues_sound`). In every code section entry:
 
 1. every label that **escapes** lands on an entry pad, with addend 0. A label escapes when it is a
    symbol that is global, weak or `@function`, or when anything references it other than a direct
-   branch or call (`b`, `bl`, `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`) or a registered table word
-   (`.4byte c+4k-.` of a declared bounds-checked table's `k`-th case). `adr`, `adrp`,
-   `add :lo12:`, the GOT forms, literals and data words all make it escape (`Bti.escRefs`). A
-   reference with a nonzero addend into code is refused;
+   branch or call (`b`, `bl`, `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`) or a verified table slot
+   (`Bti.IsTableSlot`: slot `k` of a declared bounds-checked table as `check`'s table check
+   verifies it, the word `.4byte c+4k-.` at base `+ 4k`, `c` the `k`-th case). The exemption is
+   positional: a word of the same spelling anywhere else escapes. `adr`, `adrp`, `add :lo12:`,
+   the GOT forms, literals and data words all make it escape (`Bti.EscRef`). A reference with a
+   nonzero addend into code is refused;
 2. every case of a declared bounds-checked table (`Jump.checkedDecl`) is defined in code, and
    every definition lands on a jump pad;
 3. every `br` goes through `x16`/`x17`, or ends an **exact checked dispatch**: the items up to it
@@ -4658,8 +4663,9 @@ as stated.
 A label *lands* on the first item after it that occupies bytes (`Bti.landsOn`), within its
 section entry. A label at the entry's end, or one followed by an alignment, is refused. The check
 is linear in the program but for the dispatch windows (each `br` is compared with each declared
-bounds-checked dispatch); a data word is looked up among the registered table words in one hash
-lookup (`Bti.tableWordSet`, `tableWordIn_eq`).
+bounds-checked dispatch): each entry's landings are computed in one pass (`Bti.landings`), so
+labels that share a pad do not each scan to it, and the verified slots are read once
+(`Bti.tableSlotList`, `mem_tableSlotList`) and looked up by position.
 
 **Generated programs pass** (`btiIssues_functionWith`, in `AArch64Asm.Frame.Proof.Bti`). Take
 a program whose code section entries are sequences of `functionWith … { bti := true }` functions
@@ -4682,10 +4688,14 @@ definitions, and a code part has none by `FnPart.directiveProblem`.
 **The user's condition** is the first, `hesc`: every code address the program lets escape is a
 function's entry, taken with addend 0. It is about the program, not the emitter: taking the
 address of a label inside a body (`adr x0, .Lcase`), or of an entry plus an offset, breaks it.
-The BTI check reports a break as clause 1's issues: "the escaping code label … does not land on
-bti c, bti jc, paciasp or pacibsp", or "the code label … is referenced with a nonzero addend". A
-program that meets it, built from `functionWith … { bti :=
-true }` functions with `Frame.PartsOk` bodies and accepted by `check`, passes the BTI check.
+It is a sufficient premise of `btiIssues_checked`, not a condition the check diagnoses in full.
+The BTI check asks less (clause 1): an escaping label must land on an entry pad with addend 0,
+not start a generated function. So some breaks of `hesc` pass the check, such as taking the
+address of an internal label that is followed by `bti c`, and those it refuses are reported as
+"the escaping code label … does not land on bti c, bti jc, paciasp or pacibsp", or "the code
+label … is referenced with a nonzero addend". A program that meets `hesc`, built from
+`functionWith … { bti := true }` functions with `Frame.PartsOk` bodies and accepted by `check`,
+passes the BTI check.
 
 **The dispatch lands on its pad** (`Jump.dispatch_lands_compatible`, `AArch64Asm.Jump.Bti`).
 Take an in-bounds index and `checked_runs`' premises. The bounds-checked dispatch then runs to

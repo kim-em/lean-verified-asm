@@ -586,13 +586,15 @@ def btgt : AArch64Asm.Target := { jumpTables := switchDecls bsws }
 padded (`pads`) with `bti j`, and the frame signing with `pac`. -/
 def btiProgram (opts : Frame.FnOptions) (pads : Bool := true)
     (pac : Option Frame.PacRet := none) (extra : List AArch64Asm.Item := [])
-    (sws : List Switch := bsws) : Except String AArch64Asm.Program := do
+    (sws : List Switch := bsws) (rodata : List AArch64Asm.Item := []) :
+    Except String AArch64Asm.Program := do
   let fns ← sws.zipIdx.mapM fun (sw, k) => do
     let items ← Frame.functionWith { leaf := true, pacRet := pac } (fnName k)
       (← sw.parts .on k pads) opts
     return items ++ [Item.label s!".Lend_{fnName k}"]
   return { sections := [{ name := .text, items := fns.flatten ++ extra }] ++
-             sws.zipIdx.flatMap (fun (sw, k) => (sw.block .on k).dataSections)
+             sws.zipIdx.flatMap (fun (sw, k) => (sw.block .on k).dataSections) ++
+             (if rodata.isEmpty then [] else [{ name := .rodata, items := rodata }])
            symbols := sws.zipIdx.map fun (_, k) => fnSym (fnName k) }
 
 /-- The BTI issues of `p` under `t`, or why it was not built. -/
@@ -629,5 +631,17 @@ def btiErrs (t : AArch64Asm.Target) (p : Except String AArch64Asm.Program) : Lis
   (extra := [Item.kraken (.word 4 (.int64 0))]))) == 1
 #guard count "nonzero addend" (btiErrs btgt (btiProgram { bti := true }
   (extra := [Item.kraken (Emit.adrp .X0 (.add (.label (fnName 0)) (.int64 4)))]))) == 1
+-- The table-word exemption is positional (Codex, round 1): a copy of the first switch's slot 1,
+-- the same spelling, appended unused to `.rodata` is no verified slot. Its case escapes, with a
+-- nonzero addend, and lands on `bti j`, not an entry pad.
+def slot1Copy : List AArch64Asm.Item :=
+  (((bsws.take 1).flatMap fun sw => (sw.block .on 0).dataSections.flatMap (·.items)).filter fun
+    | .kraken (.word ..) => true
+    | _ => false).drop 1 |>.take 1
+#guard slot1Copy.length == 1
+#guard count "nonzero addend" (btiErrs btgt (btiProgram { bti := true }
+  (rodata := slot1Copy))) == 1
+#guard count "escaping code label" (btiErrs btgt (btiProgram { bti := true }
+  (rodata := slot1Copy))) == 1
 
 end A64JumpTests
