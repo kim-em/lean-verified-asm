@@ -153,6 +153,7 @@ def encCfi : CfiDirective → Json
   | .restore r => obj [("op", .str "restore"), ("reg", nat r)]
   | .rememberState => obj [("op", .str "rememberState")]
   | .restoreState => obj [("op", .str "restoreState")]
+  | .negateRaState => obj [("op", .str "negateRaState")]
   | .adjustCfaOffset d => obj [("op", .str "adjustCfaOffset"), ("offset", int d)]
   | .relOffset r o => obj [("op", .str "relOffset"), ("reg", nat r), ("offset", int o)]
 
@@ -227,6 +228,7 @@ def decCfi (j : Json) : Except String CfiDirective := do
   | "restore" => do keys ["reg"]; return .restore (← reg)
   | "rememberState" => do keys []; return .rememberState
   | "restoreState" => do keys []; return .restoreState
+  | "negateRaState" => do keys []; return .negateRaState
   | "adjustCfaOffset" => do keys ["offset"]; return .adjustCfaOffset (← off)
   | "relOffset" => do keys ["reg", "offset"]; return .relOffset (← reg) (← off)
   | _ => .error s!"unknown CFI directive {quoteUser op}"

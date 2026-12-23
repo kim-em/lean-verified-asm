@@ -9,7 +9,8 @@ Reads the parity table `tests/parity.txt` and checks, against the built librarie
   `module` sees it after `public import X86Asm` or `public import AArch64Asm`, and is declared
   in the module the table gives, for both architectures (`X86Asm.NAME` and `AArch64Asm.NAME`; a
   core name must be exported by both), or for the one architecture a row marks
-  architecture-specific (`only ARCH: REASON`), the other umbrella then not exporting it;
+  architecture-specific (`only ARCH: REASON`), the other umbrella then not exporting it (a core
+  name too, from a core module only ARCH's umbrella imports);
 * the two printed signatures agree once the architecture namespaces are normalised away, or
   else the row lists the allowed difference (`differs: REASON`);
 * the printed signature (and constructors, and a type abbreviation's definition) is the one the
@@ -24,7 +25,9 @@ Kraken's directive list `Kraken.Program` stays apart from the sectioned `Program
 
 Table format: `#` starts a comment line. A row starts with `== NAME`; its lines are
   x86_64 MODULE | aarch64 MODULE   the declaring module (NAME relative to the namespace)
-  core MODULE                      a core entry point (NAME absolute), shared by both
+  core MODULE                      a core entry point (NAME absolute, `VerifiedAsm.*`, of a
+                                   `VerifiedAsm.*` module), shared by both, or with
+                                   `only ARCH`, exported by ARCH's umbrella alone
   only ARCH: REASON                the entry point exists for ARCH alone, because REASON
   differs: REASON                  the signatures may differ, because REASON
   type SIG | ctor C SIG | value V  the normalised printed signature, each constructor, and a
@@ -32,11 +35,14 @@ Table format: `#` starts a comment line. A row starts with `== NAME`; its lines 
   type@ARCH ... (and ctor@, value@) the same for ARCH alone (in a `differs` row)
   name@ARCH NAME                   ARCH's entry point is NAME, in another namespace than the
                                    row's (in a `differs` row, whose reason says why)
+Each line but `ctor` appears at most once per architecture in a row.
 
 Usage: scripts/check-parity.py [--self-test] [TABLE]
   --self-test: also check that the check fails on injected faults (a mark removed, a type
   changed, a difference not listed, a module or name wrong, a stale mark on either
-  architecture, a stale difference).
+  architecture, a stale difference, a mark, a difference or a signature given twice), and
+  that `scripts/Parity.lean` refuses a name with a line break, which its one-line printing
+  would lose, wherever its lines would print it.
 """
 import os
 import re
@@ -80,14 +86,18 @@ def parse(lines):
             cur.modules[key] = rest
         elif key == "only":
             m = re.match(r"^(\w+):\s*(.*)$", rest)
-            if not m or m.group(1) not in ARCHS or not m.group(2).strip():
+            if cur.only is not None:
+                errs.append(f"line {k}: {cur.name}: a second `only` line")
+            elif not m or m.group(1) not in ARCHS or not m.group(2).strip():
                 errs.append(f"line {k}: {cur.name}: `only ARCH: REASON` with a reason")
             else:
                 cur.only = (m.group(1), m.group(2).strip())
         elif key == "differs:":
-            if not rest:
+            if cur.differs is not None:
+                errs.append(f"line {k}: {cur.name}: a second `differs:` line")
+            elif not rest:
                 errs.append(f"line {k}: {cur.name}: `differs:` without a reason")
-            cur.differs = rest
+            cur.differs = cur.differs if cur.differs is not None else rest
         elif key.startswith("name@"):
             arch = key[len("name@"):]
             if arch not in ARCHS or not rest or arch in cur.names:
@@ -98,6 +108,12 @@ def parse(lines):
             kind, _, arch = key.partition("@")
             if kind not in ("type", "ctor", "value") or (arch and arch not in ARCHS):
                 errs.append(f"line {k}: {cur.name}: unknown line `{key}`")
+                continue
+            # One signature, and at most one definition, per architecture: a `type` line covers
+            # both architectures, a `type@ARCH` line its own (constructors repeat).
+            if kind != "ctor" and any(
+                    k2 == kind and (x is None or not arch or x == arch) for x, k2, _ in cur.shape):
+                errs.append(f"line {k}: {cur.name}: a second `{kind}` line for an architecture")
                 continue
             cur.shape.append((arch or None, kind, rest))
     return rows, errs
@@ -160,7 +176,8 @@ def query(umbrella, names):
 
 def check(rows, decls):
     """The errors of the table `rows` against the declarations `decls`: for each architecture,
-    what its umbrella exports (`query`). A core row's name must be exported by both."""
+    what its umbrella exports (`query`). A core row's name must be exported by both, or with
+    `only ARCH` by ARCH's alone."""
     errs = []
     seen = set()
     resolved = {}  # (arch, declaration) -> the first row that checks it
@@ -174,11 +191,25 @@ def check(rows, decls):
             errs.append(f"{where}: a per-architecture name (`name@ARCH`) outside a two-architecture "
                         f"`differs:` row")
         if "core" in r.modules:
-            if set(r.modules) != {"core"} or r.only or r.differs:
+            if set(r.modules) != {"core"} or r.differs:
                 errs.append(f"{where}: a core row has its one module only")
                 continue
-            arches = list(ARCHS)
+            # A core row names a core declaration: an architecture's own goes through the
+            # counterpart check, its name relative to the architecture's namespace.
+            if not (r.modules["core"].startswith("VerifiedAsm.")
+                    and r.name.startswith("VerifiedAsm.")):
+                errs.append(f"{where}: a core row names a `VerifiedAsm.*` declaration of a "
+                            f"`VerifiedAsm.*` module")
+                continue
             names = {a: r.name for a in ARCHS}
+            arches = list(ARCHS)
+            if r.only:
+                arch, _ = r.only
+                other = [a for a in ARCHS if a != arch][0]
+                arches = [arch]
+                if decls[other].get(r.name) is not None:
+                    errs.append(f"{where}: marked `only {arch}`, but {ARCHS[other]} exports "
+                                f"{r.name}: drop the mark")
             mods = {a: r.modules["core"] for a in ARCHS}
         else:
             listed = [a for a in ARCHS if a in r.modules]
@@ -268,9 +299,139 @@ def mutations(lines):
     sub("a stale difference", r"^(== Frame\.function\n)", r"\1differs: none\n")
     sub("a per-architecture name wrong", r"^name@aarch64 Terminal$", "name@aarch64 Builtin.Terminal")
     sub("a per-architecture name removed", r"^name@aarch64 Terminal\n", "")
+    sub("a stale mark on a core row (X86Asm exports the name)",
+        r"^(== VerifiedAsm\.Atomic\.Order\ncore .*\n)", r"\1only aarch64: none\n")
+    sub("a core row's mark removed (X86Asm does not export the name)",
+        r"^(== VerifiedAsm\.Writes\.performed\ncore .*\n)only aarch64: .*\n", r"\1")
+    sub("a second, conflicting mark on a core row",
+        r"^(== VerifiedAsm\.Writes\.performed\ncore .*\n)(only aarch64: )",
+        r"\1only x86_64: stale duplicate\n\2")
+    sub("an architecture's entry point as a core row",
+        r"^== Frame\.function\nx86_64 .*\naarch64 .*\n",
+        "== AArch64Asm.Frame.function\ncore     AArch64Asm.Frame.Code\n"
+        "only aarch64: AArch64 frame implementation\n")
+    sub("an architecture's module in a core row",
+        r"^== Frame\.function\nx86_64 .*\naarch64 .*\n",
+        "== Frame.function\ncore     AArch64Asm.Frame.Code\nonly aarch64: none\n")
+    sub("a second listed difference", r"^(differs: .*\n)", r"\1differs: none\n")
+    sub("a second type line", r"^(== Frame\.function\n(?:.*\n)*?)(type .*\n)", r"\1\2\2")
     sub("a per-architecture name pointing at another row's declaration",
         r"^(== Builtin\.clz\nx86_64 .*\naarch64 .*\n)", r"\1name@aarch64 Builtin.ctz\n")
     return out
+
+
+# Declarations whose lines would print a name with a line break, each of which `Parity.describe`
+# must refuse, then a control it must accept: appended to `scripts/Parity.lean` and run with
+# `lake env lean --stdin`. Among them, from reviews: `Name.mkSimple "a»\n b"`, which prints as
+# `«a»\n b»`; a field printed in structure instance notation from a constructor application
+# alone (`ctorOnly`), with no mention of the structure's type; an inaccessible name with a
+# trailing break (`«a✝\n»`, printed as `a✝` like its twin); and auto-parameter tactics whose
+# layout matters (`tacInner` and `tacOuter` differ only in a column) or that force an alignment
+# (`tacAlign`), refused, against a one-line one (`tacOneLine`), printed.
+BREAKS = r"""
+namespace Parity.T
+opaque «a
+ b» : Nat
+opaque «a b» : Nat
+axiom const : «a
+ b» = 0
+axiom univ.{«u
+ v»} : Type «u
+ v»
+axiom binder : ∀ («x
+ y» : Nat), «x
+ y» = 0
+structure S where
+  «x
+ y» : Nat
+axiom field (s : S) : s.«x
+ y» = 0
+axiom build : (fun _ => True) (S.mk 0)
+axiom P : S → Prop
+axiom ctorOnly : P (S.mk 1)
+axiom letBind : let «x
+ y» := 0; «x
+ y» = 0
+abbrev value : Type := ∀ («x
+ y» : Nat), Fin «x
+ y»
+inductive I where
+  | «c
+ d»
+opaque «a✝
+» : Nat
+opaque «a✝» : Nat
+axiom dagger : 0 = «a✝
+»
+axiom daggerTwin : 0 = «a✝»
+def tacInner (x : Nat := by
+  first
+  | try first
+        | fail "oops"
+        | exact 1) : Nat := x
+def tacOuter (x : Nat := by
+  first
+  | try first
+        | fail "oops"
+  | exact 1) : Nat := x
+structure Pair where
+  a : Nat
+  b : Nat
+def tacAlign (x : Pair := by
+  exact {
+    a := 1
+    b := 2 }) : Pair := x
+def tacOneLine (x : Nat := by exact 1) : Nat := x
+end Parity.T
+
+open Lean Meta in
+run_meta do
+  let raw := Name.mkSimple "a»\n b"
+  let ax (n : Name) (lps : List Name) (t : Expr) : MetaM Unit :=
+    addDecl (.axiomDecl { name := n, levelParams := lps, type := t, isUnsafe := false })
+  ax raw [] (mkConst ``Nat)
+  ax (.mkSimple "a» b") [] (mkConst ``Nat)
+  ax `Parity.T.rawConst [] (mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) (mkConst raw) (mkNatLit 0))
+  ax `Parity.T.rawBinder [] (.forallE raw (mkConst ``Nat) (mkConst ``Nat) .default)
+  ax `Parity.T.rawUniverse [raw] (.sort (.succ (.param raw)))
+  let env ← getEnv
+  let refused := [raw, `Parity.T.«a
+ b», `Parity.T.const, `Parity.T.univ, `Parity.T.binder,
+    `Parity.T.S, `Parity.T.field, `Parity.T.build, `Parity.T.ctorOnly, `Parity.T.letBind,
+    `Parity.T.value, `Parity.T.I, `Parity.T.rawConst, `Parity.T.rawBinder, `Parity.T.rawUniverse]
+  -- Refused, for the reason `why` says.
+  let refuses (n : Name) (why : String) : MetaM Unit := do
+    let msg? ← try
+        discard <| Parity.describe env n
+        pure none
+      catch e => some <$> e.toMessageData.toString
+    let some msg := msg? |
+      throwError "Parity.describe printed {repr n}, which it must refuse ({why})"
+    unless (msg.splitOn why).length > 1 do
+      throwError "Parity.describe refused {repr n} for another reason: {msg}"
+  for n in refused ++ [`Parity.T.dagger] do refuses n "line break"
+  -- An auto-parameter's tactic whose layout matters, two that differ only in it (`tacOuter`'s
+  -- `exact 1` is an alternative of the outer `first`), and one with a forced alignment.
+  for n in [`Parity.T.tacInner, `Parity.T.tacOuter, `Parity.T.tacAlign] do
+    refuses n "does not print on one line"
+  for n in [Name.mkSimple "a» b", `Parity.T.«a b», `Parity.T.daggerTwin] do
+    discard <| Parity.describe env n
+  let ls ← Parity.describe env `Parity.T.tacOneLine
+  unless ls.contains "type (x : Nat := by exact 1) : Nat" do
+    throwError "a one-line auto-parameter's tactic printed as {ls}"
+  IO.println s!"parity-breaks: {refused.length + 4} refused"
+"""
+
+
+def breaks():
+    """Run `BREAKS` after `scripts/Parity.lean`: None if every name was refused, else the fault."""
+    with open(os.path.join(ROOT, "scripts", "Parity.lean")) as f:
+        src = f.read()
+    p = subprocess.run(["lake", "env", "lean", "--stdin"], cwd=ROOT, input=src + BREAKS,
+                       capture_output=True, text=True)
+    if p.returncode != 0 or "parity-breaks:" not in p.stdout:
+        return (p.stdout + p.stderr).strip() or "no output"
+    return None
 
 
 def main(argv):
@@ -305,10 +466,15 @@ def main(argv):
             print(f"check-parity --self-test: {desc}: {'caught' if e else 'NOT CAUGHT'}"
                   + (f" ({e[0].strip()})" if e else ""))
             bad += 0 if e else 1
+        e = breaks()
+        print("check-parity --self-test: names with a line break: "
+              + ("refused" if e is None else f"NOT REFUSED ({e})"))
+        bad += 0 if e is None else 1
         if bad:
             print(f"check-parity --self-test: FAILED ({bad} faults not caught)")
             return 1
-        print(f"check-parity --self-test: all {len(parsed) - 1} faults caught")
+        print(f"check-parity --self-test: all {len(parsed) - 1} faults caught, and names with a "
+              "line break refused")
     return 0
 
 

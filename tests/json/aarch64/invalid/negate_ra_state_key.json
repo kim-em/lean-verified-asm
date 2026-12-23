@@ -1,0 +1,53 @@
+{
+  "format": "lean-verified-asm",
+  "version": 1,
+  "target": "aarch64",
+  "symbols": [
+    {
+      "name": "f",
+      "type": "function",
+      "definition": {
+        "atLabel": {
+          "size": {
+            "untilLabel": ".Lf_end"
+          }
+        }
+      }
+    }
+  ],
+  "sections": [
+    {
+      "name": ".text",
+      "items": [
+        {
+          "label": "f"
+        },
+        {
+          "cfi": {
+            "op": "startproc"
+          }
+        },
+        {
+          "cfi": {
+            "op": "negateRaState",
+            "reg": 34
+          }
+        },
+        {
+          "instr": {
+            "op": "RET",
+            "target": "x30"
+          }
+        },
+        {
+          "cfi": {
+            "op": "endproc"
+          }
+        },
+        {
+          "label": ".Lf_end"
+        }
+      ]
+    }
+  ]
+}

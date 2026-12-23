@@ -26,6 +26,14 @@ operands it gets back are `va`, `save` and `cfa` in that order, from three disti
 
 Milestone 19 (step 19.23) adds a `Block.copy` between two of the base registers, a `Select.gpr`
 and a two-case `Jump.table` whose cases are landing pads.
+
+Milestone 20 (step 20.24) adds the C11 vocabulary through each instance's re-export, a generic
+libatomic compare-exchange over three buffers at the base registers (its entry point, its buffers
+in order and its checks) with the call it emits, the halves of a 16-byte value, and a local-exec
+thread-local access. The libatomic constructor, the call it should emit and the TLS address
+function are passed in: x86-64's `libCall` takes a `LibSpec` and AArch64's a `LibReq`, x86-64
+calls `sym@PLT` and AArch64 branches with `bl sym`, and AArch64's `Tls.address` takes a scratch
+register.
 -/
 
 /-- The call layout in a classifier's result: x86-64's `Call.classify` returns a `CallLayout`,
@@ -38,11 +46,11 @@ instance (β : Type) : ParityShape.LayoutOf β β := ⟨some⟩
 instance (ε β : Type) : ParityShape.LayoutOf (Except ε β) β := ⟨Except.toOption⟩
 
 set_option hygiene false in
-/-- `parity_consumer ns f₁ f₂ b₁ b₂ b₃ scratch cc w r₁ r₂ mode*`: the common consumer, in
-namespace `Parity<ns>`, against the architecture namespace `ns`. -/
+/-- `parity_consumer ns f₁ f₂ b₁ b₂ b₃ scratch cc w r₁ r₂ lib call tls mode*`: the common consumer,
+in namespace `Parity<ns>`, against the architecture namespace `ns`. -/
 local macro "parity_consumer " ns:ident f₁:term:max f₂:term:max b₁:term:max b₂:term:max
-    b₃:term:max sc:term:max cc:term:max w:term:max r₁:term:max r₂:term:max
-    mode:term:max* : command => do
+    b₃:term:max sc:term:max cc:term:max w:term:max r₁:term:max r₂:term:max lib:term:max
+    call:term:max tls:term:max mode:term:max* : command => do
   let nsFrame := Lean.mkIdent (ns.getId ++ `Frame)
   let here := Lean.mkIdent (.mkSimple s!"Parity{ns.getId}")
   `(namespace $here
@@ -102,11 +110,49 @@ local macro "parity_consumer " ns:ident f₁:term:max f₂:term:max b₁:term:ma
     example : (jump.prog.length != 0, jump.data.length, jump.landingPads) =
         (true, 1, [".Lc0", ".Lc1"]) := by decide
 
+    -- The C11 vocabulary, through the instance's re-export (`ns.Atomic.Order`).
+    example : Atomic.Order.casOk .seqCst .acquire = true := by decide
+
+    /-- A 3-byte generic compare-exchange: the object at `b₁`, the expected value at `b₂ + 8`,
+    the desired value at `b₃ + 16`. -/
+    def libSpec : Atomic.LibSpec :=
+      .compareExchange 3 ⟨$b₁, 0⟩ ⟨$b₂, 8⟩ ⟨$b₃, 16⟩ .seqCst .acquire
+    example : libSpec.op = .compareExchange := by decide
+    example : libSpec.op.symbol = "__atomic_compare_exchange" := by decide
+    -- The buffers are the inputs, by position, and pass the checks.
+    example : libSpec.addrs = [⟨$b₁, 0⟩, ⟨$b₂, 8⟩, ⟨$b₃, 16⟩] := by decide
+    example : (libSpec.ordersOk, libSpec.overlap, libSpec.shapeOk) = (true, false, true) := by
+      decide
+    /-- The call is accepted, and its specification is the input. -/
+    def libCallSpec := match ($lib libSpec : Except String Atomic.LibCall) with
+      | .ok c => some c.spec
+      | .error _ => none
+    example : libCallSpec = some libSpec := rfl
+    /-- The call it emits after the setup: to `__atomic_compare_exchange`, as each ABI calls an
+    undefined function (`call`), and the symbol to declare. -/
+    def libCallCode := match ($lib libSpec : Except String Atomic.LibCall) with
+      | .ok c => some (c.call, c.symbol.name, c.prog.drop c.setup.prog.length)
+      | .error _ => none
+    example : libCallCode = some ($call, "__atomic_compare_exchange", $call) := rfl
+
+    -- The 16-byte value's halves.
+    example : (Atomic.hi (Atomic.pair 1 2), Atomic.lo (Atomic.pair 1 2)) = (1, 2) := by decide
+
+    -- A thread-local address in a PIE, for a name that is not preemptible: local-exec, inline.
+    example : Tls.model .pie [] "x" = .localExec := by decide
+    example : (match ($tls .pie [] "x" : Except String Tls.Access) with
+        | .ok a => a.model == .localExec && !a.isCall && !a.items.isEmpty
+        | .error _ => false) = true := by decide
+
     end $here)
 
 parity_consumer X86Asm { prog := [.instr (Instr.regular .W64 .W64 (.nop 1) false)] }
   { prog := [.instr (Instr.regular .W64 .W64 (.nop 1) false)] } .rsp .rsp .rsp .rax
-  .z .w64 .rax .rcx .rel .endbr
+  .z .w64 .rax .rcx (fun sp => X86Asm.Atomic.libCall sp)
+  [X86Asm.Emit.callq (.sym .plt "__atomic_compare_exchange")]
+  (fun cm syms sym => X86Asm.Tls.address cm syms sym .rax) .rel .endbr
 parity_consumer AArch64Asm { prog := [AArch64Asm.Emit.ins (.NOP (w := .W64))] }
   { prog := [AArch64Asm.Emit.ins (.NOP (w := .W64))] } .SP .SP (.reg .X29) ⟨.X9, .X10⟩
-  .EQ .W64 .X0 .X1 .on
+  .EQ .W64 .X0 .X1 (fun sp => AArch64Asm.Atomic.libCall (.call sp))
+  [AArch64Asm.Emit.bl (.label "__atomic_compare_exchange")]
+  (fun cm syms sym => AArch64Asm.Tls.address cm syms sym .X0 .X1) .on

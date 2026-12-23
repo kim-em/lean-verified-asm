@@ -95,6 +95,11 @@ structure CfiConvention where
   /-- The relocation type of a FDE's initial location, 32-bit PC-relative
   (`DW_EH_PE_pcrel | DW_EH_PE_sdata4`). -/
   pcrel32 : Nat
+  /-- The column of the return-address signing state `DW_CFA_AARCH64_negate_ra_state` toggles,
+  when the machine has one (AArch64's `RA_SIGN_STATE`, 34; AADWARF64); `none` on x86-64, where
+  `0x2d` means nothing (it is SPARC's `DW_CFA_GNU_window_save`). The writer requires it to be
+  the architecture's `Arch.cfiRaStateReg` (`writeObject`). -/
+  raStateReg : Option Nat := none
   deriving Inhabited
 
 /-- The CFA state the convention's initial instructions leave (`Cfi.step` from CFA offset 0;
@@ -129,6 +134,7 @@ def cfaOp (cc : CfiConvention) (cfa : Int) (d : CfiDirective) : List UInt8 :=
   | .restore r => if r < 64 then [(0xc0 + r).toUInt8] else 0x06 :: uleb r
   | .rememberState => [0x0a]
   | .restoreState => [0x0b]
+  | .negateRaState => [0x2d]
 
 /-- The smallest `DW_CFA_advance_loc*` by `d` units of the code alignment factor; nothing for 0. -/
 def advanceLoc (d : Nat) : List UInt8 :=
@@ -190,12 +196,28 @@ def stateDepth (depth : Nat) : List CfiDirective → Except CfiDirective Nat
   | .restoreState :: ds => if depth == 0 then .error .restoreState else stateDepth (depth - 1) ds
   | _ :: ds => stateDepth depth ds
 
+/-- Why a directive is not one the convention's return-address signing state allows, if it is
+not: `DW_CFA_AARCH64_negate_ra_state` without that state (`raStateReg = none`), or any other
+rule for its column, which AADWARF64 does not let a sequence mix with the toggle (and which
+`.cfi_negate_ra_state`'s row model does not track). -/
+def CfiConvention.raIssue (cc : CfiConvention) (d : CfiDirective) : Option String :=
+  if d == .negateRaState && cc.raStateReg.isNone then
+    some "a DW_CFA_AARCH64_negate_ra_state on a machine without the return-address signing state"
+  else if let some c := cc.raStateReg then
+    if d.regs.contains c then
+      some (s!"the CFI directive {repr d} gives a rule for the return-address signing " ++
+        s!"state's column {c}")
+    else none
+  else none
+
 /-- Why the CIE cannot encode the convention `cc` exactly, if it cannot: a code alignment
 factor of 0 (advances are divided by it) or a data alignment factor of 0 (factored offsets
 are); a return address column that does not fit version 1's one-byte field (below 256); or
 an initial instruction that is a `startproc`/`endproc` (which have no encoding), a
-`restore_state` with nothing remembered, or a factored offset that is not a multiple of the
-data alignment factor. (The augmentation `"zR"` and the FDE pointer encoding `0x1b` are
+`restore_state` with nothing remembered, a factored offset that is not a multiple of the
+data alignment factor, a `negate_ra_state` (a procedure starts with its return address
+unsigned, as `as` keeps the toggle in the FDE) or a rule for the signing state's column
+(`raIssue`). (The augmentation `"zR"` and the FDE pointer encoding `0x1b` are
 constants of the writer, not the convention's; register numbers and CFA offsets are LEB128,
 which holds any.) -/
 def CfiConvention.issue (cc : CfiConvention) : Option String :=
@@ -209,6 +231,11 @@ def CfiConvention.issue (cc : CfiConvention) : Option String :=
     some "the CIE's initial instructions restore a state nothing remembered"
   else if let some d := (Cfi.resolveFrom { cfa := 0 } cc.initial).find? cc.badData then
     some s!"the CIE's initial instruction {repr d} has an offset that is not a multiple of the data alignment factor {cc.dataAlign}"
+  else if cc.initial.contains .negateRaState then
+    some ("the CIE's initial instructions toggle the return-address signing state " ++
+      "(a procedure starts unsigned)")
+  else if let some e := cc.initial.findSome? cc.raIssue then
+    some s!"the CIE's initial instructions: {e}"
   else none
 
 /-- Why a procedure's CFI cannot be encoded exactly under the convention `cc`, if it cannot:
@@ -219,10 +246,11 @@ directive preceding it or after the procedure's end; a directive whose distance 
 start is not a multiple of the code alignment factor; a factored offset (`factoredOffset`)
 that is not a multiple of the data alignment factor, a relative directive checked as the
 absolute one it resolves to (`Fde.resolve`); a `startproc`/`endproc` among the directives
-(they delimit the FDE and have no encoding); or a `restore_state` with nothing remembered
+(they delimit the FDE and have no encoding); a `restore_state` with nothing remembered
 since the procedure's start (or in the CIE's initial instructions), which an unwinder cannot
-execute. `cfaOps` would otherwise round, drop or pass them on, and the unwind rules would
-silently differ from the directives. -/
+execute; or a directive the return-address signing state does not allow (`raIssue`). `cfaOps`
+would otherwise round, drop or pass them on, and the unwind rules would silently differ from
+the directives. -/
 def fdeIssue (cc : CfiConvention) (f : Fde) : Option String :=
   if let some e := cc.issue then some e
   else if f.stop < f.start then
@@ -243,6 +271,7 @@ def fdeIssue (cc : CfiConvention) (f : Fde) : Option String :=
         some s!"{f.sec}+{off}: the CFI directive {repr d} has an offset that is not a multiple of the data alignment factor {cc.dataAlign}"
       else if d == .startproc || d == .endproc then
         some s!"{f.sec}+{off}: a {repr d} among a procedure's CFI directives"
+      else if let some e := cc.raIssue d then some s!"{f.sec}+{off}: {e}"
       else match stateDepth depth [d] with
         | .ok depth => go off depth rest
         | .error _ => some s!"{f.sec}+{off}: a .cfi_restore_state with no state remembered"
@@ -251,9 +280,11 @@ def fdeIssue (cc : CfiConvention) (f : Fde) : Option String :=
   go f.start ((stateDepth 0 cc.initial).toOption.getD 0) (f.resolve cc).ops
 
 /-- Whether `as` may move a directive at a procedure's start into its CIE's initial
-instructions: every directive but `remember_state`/`restore_state`. -/
+instructions: every directive but `remember_state`/`restore_state` and `negate_ra_state`
+(`as` 2.46 on AArch64 keeps a leading `.cfi_negate_ra_state` in the FDE, and procedures with
+and without one share the CIE: black box). -/
 def foldable : CfiDirective → Bool
-  | .rememberState | .restoreState | .startproc | .endproc => false
+  | .rememberState | .restoreState | .negateRaState | .startproc | .endproc => false
   | _ => true
 
 /-- The CFA state after a CIE's initial instructions: the convention's

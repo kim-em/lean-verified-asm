@@ -122,7 +122,7 @@ def probe (p : X86Asm.Program) (opts : PrintOptions) (targets : List Target) : A
   -- The writer is meant for programs the structural checker accepts (an alignment beyond
   -- `maxLog2Align` would be written out).
   for keepLocals in (if p.wellFormed then [false, true] else []) do
-    let o : Elf.ObjOptions := { cet := opts.cet, shstk := opts.shstk, keepLocals }
+    let o : Elf.ObjOptions := { featureAnd := opts.featureAnd, keepLocals }
     let a := p.encodeObject o
     let b := p'.encodeObject o
     if !sameObj a b then

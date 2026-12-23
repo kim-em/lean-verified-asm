@@ -138,7 +138,7 @@ def sample : X86Asm.Program where
   "\t.size main, .L0_0-main\n\t.size \"x y\", 8\n\t.size t, 4\n\t.comm c, 8, 8\n\t.comm g, 4, 4\n" ++
   "\t.section .note.GNU-stack,\"\",@progbits\n"
 
-#guard (sample.print { cet := true }).endsWith
+#guard (sample.print { featureAnd := some (X86Asm.X86.cetMask false) }).endsWith
   ("\t.section .note.GNU-stack,\"\",@progbits\n" ++
    "\t.section .note.gnu.property,\"a\",@note\n\t.p2align 3\n\t.long 4\n\t.long 16\n\t.long 5\n" ++
    "\t.ascii \"GNU\\000\"\n\t.long 0xc0000002\n\t.long 4\n\t.long 1\n\t.long 0\n")
@@ -461,6 +461,15 @@ def mov32 (a : AddrExpr) : Instr := .regular .W32 .W64 (.mov (.reg .rax) (.regOr
     Item.cfi .restoreState, Item.cfi (.offset 6 (-12)), Item.cfi (.offset 6 (-16)),
     Item.cfi .endproc]⟩] [] ==
   [.cfiRestoreWithoutRemember, .badCfiOffset (-12)]
+-- `.cfi_negate_ra_state` is AArch64's (x86-64 has no return-address signing state); column 34
+-- is an ordinary register here.
+#guard kinds [⟨.text, [Item.cfi .startproc, ret, Item.cfi .negateRaState,
+    Item.cfi (.offset 34 (-16)), Item.cfi .endproc]⟩] [] == [.cfiNegateRaState]
+-- The core's decimal printer is `toString`'s (the x86-64 note's mask is printed with it).
+#guard (List.range 100000).all fun n => Print.decimal n == toString n
+#guard [2 ^ 31, 2 ^ 32 - 1, 2 ^ 64, 10 ^ 20 - 1].all fun n => Print.decimal n == toString n
+#guard (List.range 65536).all fun n =>
+  Print.hexWord n == s!"0x{String.ofList ((Nat.toDigits 16 n).leftpad 8 '0')}"
 #guard kinds [⟨.custom ".x" { alloc := false, exec := true }, [Item.loc 1 1 1, ret]⟩,
     ⟨.text, [Item.loc 1 (2 ^ 31) 0, Item.loc 1 1 (2 ^ 32), Item.loc 1 (2 ^ 31 - 1) (2 ^ 32 - 1)]⟩]
     [] ["a.c", "b\x00.c", ""] ==

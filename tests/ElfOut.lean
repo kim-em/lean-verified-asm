@@ -30,8 +30,7 @@ def writeProgram (base : String) (p : X86Asm.Program) (opts : PrintOptions := {}
     (keepLocals : Bool := false) (allowRefusal : Option String := none) : IO Unit := do
   IO.FS.writeFile (base ++ ".s") (p.print opts)
   CommentProbe.hook base p opts
-  let o : Elf.ObjOptions := { cet := opts.cet, shstk := opts.shstk,
-                              typedImports := opts.typedImports }
+  let o : Elf.ObjOptions := { featureAnd := opts.featureAnd, typedImports := opts.typedImports }
   match p.encodeObject o with
   | .ok b => IO.FS.writeBinFile (base ++ ".lxa.o") b
   | .error e =>

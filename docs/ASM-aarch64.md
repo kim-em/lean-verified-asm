@@ -579,7 +579,8 @@ core's types over it.
 | `wordShape` | `constant` (a label-free `+`/`-` expression of integers), any width; `diff` (`a - b`), any width; `abs` (`sym ± k`) and `pcRel` (`sym ± k - .`) in 4 or 8 bytes. No relocation modifiers |
 | `printCodeAlign k` | nothing for `k = 0`; `.p2align k` for `k ≤ 2`; else `.p2align 2` then `.p2alignl k, 0xd503201f` (below) |
 | `maxInstrSize`, `cfiOffsetAlign`, `cfiInitialCfaOffset` | 4; 8 (the CIE's data alignment factor is `-8`); 0 (the CFA is `sp + 0` on entry) |
-| `commentPrefix`, `cetNote` | `//`; no note (`--cet` is x86-64's) |
+| `commentPrefix`, `featureAndNote` | `//`; `GNU_PROPERTY_AARCH64_FEATURE_1_AND` printed as a header and eight `.4byte` words (`AArch64.propertyNote_bytes`); `print` emits none yet (`print_no_note`; milestone 21) |
+| `cfiRaStateReg` | 34 (`RA_SIGN_STATE`, toggled by `.cfi_negate_ra_state`) |
 | `instrModRefs` | the symbol of each relocation modifier, with whether it is a TLS one: the GOT forms' symbols (`false`; the core then requires a symbol-table entry that is not a `tlsObject`), and the TLS operators' and `.tlsdesccall`'s (`true`; the core then requires a `tlsObject`) |
 | `instrPltRefs`, `instrDiffs` | none: no `@PLT`, and no label differences in operands |
 
@@ -5276,6 +5277,33 @@ object and the slot, and `block_exits` gives every exit as one of the row's exit
 | store, exchange, fetch-op | the passing store-exclusive writes the object once | one iteration: one object write |
 | compare-exchange, match | the passing store-exclusive writes `des` | the `casp` writes `des` |
 | compare-exchange, mismatch | three writes: the passing store-exclusive writes the object back unchanged, then the `stp` writes the slot's low and high 8 bytes | the `stp` writes the slot's low and high 8 bytes under both write-back choices; before it, the `casp` writes the object only on the write-back choice |
+
+Which choice leads to which exit is proved for the rows where it differs
+(`AArch64Asm.Atomic.Branches`). Every exit and tail claim below is for a run that reaches the
+end: the branch checks' end witnesses are abstract (the analyzer forgets comparison results), so
+a checked suffix whose concrete runs all loop can pass, and nothing is said of such a run. The
+checks `lseCasOk` and `weakSpuriousOk` also require that a certificate state reaches the
+branching instruction (abstract reachability); `lseCas_unique` and `weakCas_unique` say it is
+the shape's only one of its kind.
+
+* **An `lse` compare-exchange**, narrow or 16-byte, writes nothing before its compare-and-swap
+  (`lseCas_prefix`). For a run that reaches the end, the compare-and-swap's raw path decides the
+  exit (`lseCas_outcome`, `lseCas_mismatch`): a match writes the object and nothing more, and a
+  mismatch writes the object under write-back and nothing without, then the slot (16-byte: its
+  two halves). The exit's monitor is the entry's in the model only: Arm permits a mismatching
+  `cas` or `casp` read to clear a reservation held at entry, even without the write-back.
+* **The narrow weak compare-exchange without `lse`** writes nothing before its store-exclusive
+  (`weakCas_prefix`); a mismatch's `cmp; b.ne` bypasses it. When the store-exclusive fails, under
+  both `Access` choices, it writes nothing, and a run that reaches the end does so at the
+  spurious exit having written only the slot. In Kraken's sequential model the block's contract
+  then puts the object's entry value in both the object and the slot, so when that is the
+  expected value the slot's bytes are as at entry (`weakCas_spurious`). That two-cell result is
+  not a guarantee under interference: another PE may store to the object between the `ldxr` and
+  the failed `stxr`, leaving the object changed while the failure tail writes the old value to
+  the slot.
+* **The single-`casp` 16-byte load**: a run that reaches the end is its one step; it writes
+  nothing exactly when its `casp` is the mismatch without write-back, and otherwise writes the
+  object once (`load16Lse_nil_iff`).
 
 The exclusive monitor at exit: every completed baseline row opens it (its last exclusive is a
 passing store-exclusive); the `lse` rows leave it out of their clobbers, so in the model they

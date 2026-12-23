@@ -89,7 +89,8 @@ structure Arch where
   cfiOffsetAlign : Nat                      -- CFI offsets `as` factors are multiples of this
   cfiInitialCfaOffset : Int                 -- the CFA offset at `.cfi_startproc` (8 on x86-64)
   commentPrefix : String                    -- what starts a comment to the end of the line (`#`; AArch64 `//`)
-  cetNote : Bool → List String              -- the control-flow-protection note (`--cet`; the argument: SHSTK too)
+  featureAndNote : Option FeatureAndNote    -- the property note's type and printer (none: no note)
+  cfiRaStateReg : Option Nat                -- the DWARF column of the return-address signing state
 ```
 
 The printer and checker are generic over `Arch`: sections, symbols, raw data, zero fill,
@@ -204,7 +205,10 @@ escape (`\000`–`\377`), so an escape followed by a digit is never ambiguous. E
 round-trips (checked by the data oracle).
 
 **CFI.** `CfiDirective` has `startproc`, `endproc`, `defCfa reg off`, `defCfaRegister reg`,
-`defCfaOffset off`, `offset reg off`, `restore reg`, `rememberState`, `restoreState`, and the
+`defCfaOffset off`, `offset reg off`, `restore reg`, `rememberState`, `restoreState`,
+`negateRaState` (AArch64's `.cfi_negate_ra_state`, `DW_CFA_AARCH64_negate_ra_state`, which
+records whether the return address is signed, not with which key: key-B frames need a `zRB` CIE,
+which is not supported, so the unwind tables describe key-A signing only), and the
 two relative forms `adjustCfaOffset delta` and `relOffset reg off`. Register operands are DWARF
 register numbers, printed as numbers (`.cfi_offset 6, -16`). The frame code generates the
 absolute forms (milestone 5).
@@ -394,8 +398,7 @@ preemptible under every code model.
 
 ```lean
 structure PrintOptions where
-  cet : Bool := false          -- --cet: emit Arch.cetNote
-  shstk : Bool := false        -- with cet: declare SHSTK too
+  featureAnd : Option UInt32 := none  -- the feature-AND property note's mask (none: no note)
   declsAtUse : Bool := false   -- --decls-at-use: declarations where each symbol is first mentioned
   typedImports : Bool := false -- `.type f, @function` for undefined functions (x86-64: --assume-canonical-plt)
 
@@ -410,10 +413,22 @@ The output is, in order:
 4. `.size` and `.comm` directives (`.comm` only for the common symbols no `comm` item places);
 5. `.section .note.GNU-stack,"",@progbits`, always, so the stack is never executable by
    default;
-6. with `cet`, `Arch.cetNote`; for x86-64 a `.note.gnu.property` section (`"a",@note`, 8-byte
-   aligned) holding one `NT_GNU_PROPERTY_TYPE_0` note owned by `GNU` with the property
-   `GNU_PROPERTY_X86_FEATURE_1_AND` (`0xc0000002`, 4 bytes, padded to 8) whose value is IBT
-   (bit 0), plus SHSTK (bit 1) when `PrintOptions.shstk`.
+6. with `featureAnd := some m` and `Arch.featureAndNote = some n`, `n.print ⟨n.prType, m⟩`
+   (`Print.noteLines`): a `.note.gnu.property` section (`"a",@note`, 8-byte aligned) holding
+   one `NT_GNU_PROPERTY_TYPE_0` note owned by `GNU` with the property `n.prType` (4 bytes,
+   padded to 8) whose value is `m`; nothing otherwise (`Print.noteLines_none`).
+
+**The property note** (module `VerifiedAsm.Program.Property`). `Property` is a `prType` and a
+`mask`; `Property.payload` is the note's 32 bytes (namesz 4, descsz 16, type 5, `GNU\0`, the
+type, size 4, the mask, padding), which the object writer places as is (`Elf.propertyNote`)
+and which each architecture's printer renders. For x86-64 and AArch64 the printed directives'
+words are proved to be the payload's (`X86.propertyNote_bytes`, `AArch64.propertyNote_bytes`,
+through `words32` of the payload, `payload_words`); that GNU `as` assembles those directives to
+those words is not modelled, and is tested (the CET object comparisons, and the AArch64 notes
+under `as` 2.42, 2.45.1 and 2.46). A custom architecture's `FeatureAndNote.print` carries no
+proof obligation. x86-64's type is `GNU_PROPERTY_X86_FEATURE_1_AND`
+(`0xc0000002`: IBT bit 0, SHSTK bit 1), AArch64's `GNU_PROPERTY_AARCH64_FEATURE_1_AND`
+(`0xc0000000`: BTI bit 0, PAC bit 1).
 
 **Declarations at first use** (`declsAtUse`, the CLI's `--decls-at-use`). Step 2 is spread
 over the sections: each symbol's declarations (`.globl`/`.weak`/`.local`, the visibility and
@@ -519,7 +534,10 @@ satisfies:
   section fragment, `.cfi_startproc` and `.cfi_endproc` alternate, starting with `startproc`
   and ending closed, with the other CFI directives between them (`cfiUnbalanced`);
   `.cfi_restore_state` needs an earlier `.cfi_remember_state` in the same procedure
-  (`cfiRestoreWithoutRemember`). CFI register numbers are below `2^16` (`badCfiRegister`) and
+  (`cfiRestoreWithoutRemember`). `.cfi_negate_ra_state` needs `Arch.cfiRaStateReg`
+  (`cfiNegateRaState`), and no other directive names that column (`cfiRaStateRegister`: the
+  signing state is changed only by toggling it). CFI register numbers are below `2^16`
+  (`badCfiRegister`) and
   offsets in `[-2^31, 2^31)`; `.cfi_offset` offsets, and negative `.cfi_def_cfa` and
   `.cfi_def_cfa_offset` offsets, are multiples of `Arch.cfiOffsetAlign` (8 on x86-64;
   `badCfiOffset`). The two cases differ in `as`: an unaligned register save offset is an
@@ -924,11 +942,20 @@ namespace:
   `Jump.tableChecked` and `Jump.table_jumps`; the builtins `Builtin.bswap`, `clz`, `ctz` and
   `trap`, with `Result`, `Terminal`, `trapTerminal`, `Verified.seqTerminal` and
   `Terminal.run_in`; and `Select.gpr`;
-* thread-local access (milestone 20): the static models as resolver-indexed linked fragments,
-  `Link.localExec`, `Link.initialExec` and `Link.staticAccess`, with their postcondition
-  `Link.StaticPost` and the lemmas `localExec_fallsThrough`, `initialExec_fallsThrough`,
-  `localExec_req` and `initialExec_req` (each a `differs:` row: the registers, AArch64's
-  local-exec addend and initial-exec scratch).
+* thread-local access (milestone 20): `Tls.model`, `Tls.access`, `Tls.address` and its
+  `Tls.Access`, with `address_ok`, `access_code`, `clobbersOf` and `model_exec`; the static
+  models as resolver-indexed linked fragments, `Link.localExec`, `Link.initialExec` and
+  `Link.staticAccess`, with their postcondition `Link.StaticPost` and the lemmas
+  `localExec_fallsThrough`, `initialExec_fallsThrough`, `localExec_req` and `initialExec_req`;
+  and the dynamic models' `Link.address_generalDynamic` and `generalDynamic_runs`. Most are
+  `differs:` rows: the registers, AArch64's local-exec addend and its scratch `tmp` for
+  initial-exec, and the dynamic call (x86-64's `__tls_get_addr`, AArch64's descriptor);
+* atomics (milestone 20): the core vocabulary `VerifiedAsm.Atomic.Order` and `RmwOp`, which each
+  instance re-exports; the cells and ghosts `Atomic.Cell`, `CellG`, `CasG` and `CasResult`; the
+  contracts `Atomic.loadV`, `storeV`, `exchangeV`, `fetchOpV`, `casV`, `fenceV`, `load16V` and
+  `store16V`; and the libatomic calls, `Atomic.libCall` over `LibSpec`, `LibOp`, `LibCall`,
+  `Arg` and `setupV`, with the call-boundary theorems `Link.libCall_through`, `load_through`,
+  `store_through`, `exchange_through` and `cas_through` and their callee contracts.
 
 The checked-in **parity table** `tests/parity.txt` lists them. Each row names an entry point
 relative to the architecture namespace (`Frame.function` is `X86Asm.Frame.function` and
@@ -945,7 +972,29 @@ is marked `only ARCH: REASON` (AArch64's `Frame.vaOps` and `Frame.slotAddr`, who
 save area is part of the frame, its frame and call contracts `Frame.EnterContract` …
 `CallCorrectAligned`, each row naming the theorem that proves it, `Select.csel` and
 `Const.movImm`; x86-64's `Varargs.spill`, `Frame.functionWith` and the `rep` forms
-`Block.repCopyProg` and `repSetProg`). A row
+`Block.repCopyProg` and `repSetProg`). Among milestone 20's: AArch64's `Atomic.Path` (the
+baseline, `rcpc` and `lse` code for one request), its one checked constructor `inlineBlock` over
+an `InlineSpec` with `InlineBlock.contract`, its named postconditions (`LoadPost` …
+`Cas16Post`), `CasResultWeak` and `casWeakV` (x86-64's `cmpxchg` never fails spuriously), and
+its exclusive retry loops as `Progressing` values with the rely `FinFail` (`exchangeP`,
+`fetchOpP`, `compareExchangeP` and the 16-byte baseline rows `load16P` …
+`compareExchange16P`), which have no x86-64 counterpart; x86-64's per-operation checked
+constructors (`Atomic.load` … `fence`), its separate 16-byte family (`Cell16`, `Cas16G`,
+`CasResult16`, `cas16V`, `fetch16V`), and its opt-in inline 16-byte constructors (`load16` …
+`fetchOp16`, `inline16 := false` by default) with the 16-byte libatomic calls
+(`load16_through` …), its default 16-byte access; AArch64's 16-byte blocks are always inline.
+Step 20.22's raw-effect rows are all AArch64's. The core's `VerifiedAsm.Writes` (`Writes.Path`,
+`required`, `performed`, `ReachW`) is generic, but only AArch64's umbrella imports it, so its
+rows are `core` rows marked `only aarch64`. The others are the blocks' write claims
+`Atomic.Effects.block_prefix` and `block_exits` over the write matrices (`Mapping.matrix`,
+`matrix16`, `AExit`), with the context and precondition they name (`Effects.Ctx`, `ctxOf`,
+`RowPre`); the corollaries saying which choice leads to which exit (`lseCas_outcome`,
+`weakCas_spurious`, `load16Lse_nil_iff` …) and the per-instruction existence of each branch
+(`RawStep.casW_paths` …); and the calls' quiet steps (`Link.tlsAddrSeq_step`, `libCall_step`,
+`libCallLinked_step`), `tlsDesc_frame`, `VeneerW` and `LibBack.eq_frame`. x86-64 has no
+raw-effect write analysis: its atomic contracts are `Verified` values whose posts give the final
+memory by separation, and its calls push the return address.
+A row
 whose two signatures differ says why (`differs: REASON`) and gives each: `Frame.CalleeSaved`'s
 constructors are each ABI's registers, `Frame.enterVerified` and `Frame.leaveVerified` are
 x86-64's for static frames over its machine and AArch64's for every configuration over the
@@ -960,21 +1009,51 @@ x86-64's `rep` threshold against AArch64's loop threshold, loop label and scratc
 `lzcnt`/`bmi1` feature and a scratch register, and can fail there; the select's condition is
 each architecture's Kraken `CondCode`; and `Block.copy`/`set` return the `Verified` fragment on
 x86-64 but a plain `Fragment` on AArch64 (tied to `copyVerified`/`setVerified` by
-`copy_eq_ok`/`set_eq_ok`). An
+`copy_eq_ok`/`set_eq_ok`). Among milestone 20's: `Atomic.casV`'s success flag is the low
+byte of x86-64's result register (`setcc`) and the whole of AArch64's, 0 or 1; a load, exchange
+or fetch-op merges the old value into x86-64's register (`mergeLow`) and zero-extends it on
+AArch64; x86-64's shared 16-byte store/exchange block `store16V` returns the old pair, while
+AArch64's store promises only the update and its exchange both; `LibSpec.sizeOk` refuses
+`n = 0` and the inline sizes on AArch64 only; `SetupOk` refuses any argument reading an argument
+register on x86-64, and on AArch64 only one written before its code (or its own destination,
+unless a single `add`); `Tls.access` takes AArch64's scratch `tmp`; x86-64's dynamic access
+returns in `%rax` whatever `dst` (`Access.result`); and x86-64's initial-exec access clobbers the
+flags, AArch64's does not (`clobbersOf`). A row whose signatures agree but whose values differ
+carries a comment saying how: `LibSpec.shapeOk` (x86-64's 32-bit displacements, AArch64's
+refusal of a buffer below `sp`), `LibCall.call` (`call sym@PLT`, `bl sym`), `Link.GenericPre`
+and `Tls.Access.clobbers`.
+`Tls.model` has one signature but not one value: under `pic`, without `iePic`, for a name that
+is neither undefined weak nor preemptible, x86-64 chooses local-dynamic and AArch64, whose backend
+emits no local-dynamic sequence, the descriptor (`Tls.model_pic`, an AArch64 row). An
 entry point declared in another namespace on one architecture is named there by a `name@ARCH NAME`
 line of a `differs:` row: x86-64's `Builtin.Terminal` and `Builtin.Result` are AArch64's top-level
 `Terminal` and `Result`.
 
 `scripts/check-parity.py` (CI step "Architecture parity", in both jobs) prints every name with
-`scripts/Parity.lean` (`lake env lean --run`, from the built libraries), in the environment a
+`scripts/Parity.lean` (`lake env lean --run`, from the built libraries), on one line (the
+line breaks the formatter forces in a statement's `have` and `let` bindings become spaces, and
+the rest is rendered at a width it always fits; a declaration is refused if a name it would
+print has a component with a line break, checked on the names and on the text, or if an
+auto-parameter's tactic does not print on one line by itself, its layout being part of its
+meaning). So two declarations that `#check` prints differently (but for whitespace between
+tokens) never share a row's lines; the
+lines do not determine a declaration, though, since the printer hides universe levels, proofs
+past its threshold (`⋯`), bodies, attributes and docstrings (`scripts/Parity.lean`'s header).
+This happens in the environment a
 downstream `module` gets from `public import X86Asm` or `public import AArch64Asm` (imported at
 the exported level, one umbrella at a time). It fails if an architecture's umbrella does not
 export a name its row does not mark specific to the other (a core name must be exported by
-both), if the name is declared in another module than the row's, if a mark is stale (the other
-umbrella exports the name), if a printed signature differs from the table's,
+both, unless its row marks it specific to one), if the name is declared in another module
+than the row's, if a mark is stale (the other umbrella exports the name), if a printed signature
+differs from the table's,
 or if the two differ without a `differs:` reason (or agree despite one). `--self-test` also
-injects such faults into the table and checks that each is caught. A change to an entry point's
-shape therefore changes the table, in the same commit. Later milestones add their rows.
+injects such faults into the table and checks that each is caught, and that `Parity.lean`
+refuses names with line breaks. A change to an entry point's shape therefore changes the table,
+in the same commit. Later milestones add their rows. Milestone 20's cover every public name of
+the atomic and thread-local modules of either umbrella, and of step 20.22's raw-effect write
+modules (`VerifiedAsm.Writes`, `Link.Effects`), but for the categories the table's header
+excludes (proof steps, code builders, equations, symbol and label facts, bit-vector lemmas,
+structure fields, refusal corollaries, samples).
 
 Two tests complement it. The examples of `tests/ModuleUse.lean` use each entry point from a
 downstream `module` on both architectures, by `decide`, `rfl` or applying a contract, so they
@@ -991,7 +1070,20 @@ too, and each proved contract is also given by its theorem (`FunctionContract` b
 milestone 19 on both architectures: `Block.copy`/`set` by `decide`, their verified fragments and
 contracts, the rep forms, `Jump.table`/`tableChecked` and `table_jumps`, the builtins with
 `trapTerminal`, `seqTerminal` and `Terminal.run_in`, `Result`, `Select.gpr`, and AArch64's
-`Select.csel` and `Const.movImm`. The **shape test**,
+`Select.csel` and `Const.movImm`. For milestone 20 they check, on each architecture, the
+differences the atomic and thread-local rows record: x86-64's 16-byte constructors refused
+without `inline16` and AArch64's 16-byte load accepted on both paths; `LibSpec.sizeOk` on
+`n = 0` and an inline size; `loadV`'s `mergeLow` against `setWidth 64`; `casV`'s and the 16-byte
+compare-exchange's flag, the low byte against the whole register; x86-64's `store16V` returning
+the old pair, and AArch64's `Store16Post` and `Exchange16Post` with the values' postconditions
+equal to them; `CasResultWeak`'s spurious failure; `Path.ofFeatures` choosing `ldapr`;
+`exchangeP`'s liveness under `FinFail`; `Tls.model` under `pic` (local-dynamic against the
+descriptor, with `Tls.model_pic`); and `Tls.address`'s local-exec and initial-exec accesses,
+AArch64's clobbering `tmp` and refusing `tmp = dst`, x86-64's clobbering the flags; the
+`pic` accesses (x86-64's local-dynamic call, which declares `__tls_get_addr` and returns in
+`%rax` whatever `dst`; AArch64's descriptor call, into `dst`); x86-64's default 16-byte
+libatomic load; and the shape and alias checks on their reproducers (a buffer below `sp`, a
+displacement of `2^31`, an object in its own argument register). The **shape test**,
 `tests/ParityShape.lean` (library `ParityShape`, in `lake test` and the audit), is one consumer,
 the local macro `parity_consumer ns`, whose body is the same source text for both architectures,
 instantiated as `parity_consumer X86Asm` and `parity_consumer AArch64Asm` in a module that imports
@@ -1001,12 +1093,18 @@ those two umbrellas and nothing else: it checks a `FrameConfig` with one slot an
 `StartOps.clobbers o` and checking that the operands it gets back are the three distinct
 inputs in their positions (`va`, `save`, `cfa` all have type `Addr`, so a swap would otherwise
 elaborate); and it builds a `Block.copy` of 24 bytes between two of its base registers, a
-`Select.gpr` and a two-case `Jump.table` whose cases are landing pads. Only the fragments, the base registers, the scratch, and the select's and
-table's condition, width, registers and mode (whose types differ) are passed in, so a
-difference in an entry point's name, argument types or constructor names, or in the order of
-arguments of different types, fails to elaborate in one instance. A swap of two arguments of the
-same type elaborates: the shape test catches it only where it checks a value, as for
-`StartOps.check` above, and not for `Select.gpr`'s registers, whose result it checks only for
+`Select.gpr` and a two-case `Jump.table` whose cases are landing pads; and, for milestone 20,
+it checks `Atomic.Order.casOk` through each instance's re-export, builds a three-buffer
+`Atomic.LibSpec.compareExchange` (its entry point, its buffers in order, its checks) and the
+call from it, whose specification is the input and whose emitted call (passed in, `call
+sym@PLT` and `bl sym`) follows the setup, splits `Atomic.pair`, and takes `Tls.model` and
+a local-exec `Tls.address` access in a PIE. Only the fragments, the base registers, the
+scratch, and the select's and table's condition, width, registers and mode, the libatomic
+constructor, its expected call and the TLS address function (whose types differ) are passed
+in, so a difference in an entry point's name, argument types or constructor names, or in the
+order of arguments of different types, fails to elaborate in one instance. A swap of two
+arguments of the same type elaborates: the shape test catches it only where it checks a value,
+as for `StartOps.check` above, and not for `Select.gpr`'s registers, whose result it checks only for
 its length.
 
 ## Object output
@@ -1181,7 +1279,7 @@ Each item is an object with exactly one field, naming its kind:
 | `{"zero": n}` | `zero n` |
 | `{"align": k}`, `{"alignAssemblerFill": k}` | `align k .explicit`, `align k .assembler` (the assembler chooses the fill): pad to the next multiple of `2^k` (the boundary; `0` to `2^k - 1` bytes are emitted) |
 | `{"loc": {"file": f, "line": l, "column": c}}` | `loc f l c` (`column` defaults to 0) |
-| `{"cfi": {"op": "startproc" \| "endproc" \| "defCfa" \| "defCfaRegister" \| "defCfaOffset" \| "offset" \| "restore" \| "rememberState" \| "restoreState" \| "adjustCfaOffset" \| "relOffset", "reg": n, "offset": i}}` | `cfi c` (with the fields the directive has; `adjustCfaOffset`'s `offset` is its `delta`) |
+| `{"cfi": {"op": "startproc" \| "endproc" \| "defCfa" \| "defCfaRegister" \| "defCfaOffset" \| "offset" \| "restore" \| "rememberState" \| "restoreState" \| "negateRaState" \| "adjustCfaOffset" \| "relOffset", "reg": n, "offset": i}}` | `cfi c` (with the fields the directive has; `adjustCfaOffset`'s `offset` is its `delta`) |
 | `{"comment": "text"}` | `comment t` (any string; the checker refuses one that is not a printable line) |
 | `{"comm": "l"}` | `comm l` (the checker refuses a name that is not a common symbol, and a second item for one) |
 | `{"int": {"size": n, "value": v}}` | `Item.int n v` (`v` must fit; 1, 2, 4 or 8 bytes) |

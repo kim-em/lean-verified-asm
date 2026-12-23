@@ -233,6 +233,40 @@ theorem performedFrom_sub_required (failed : Bool) (ns : List Node) :
 theorem performed_sub_required (ns : List Node) : ∀ sp ∈ performed ns, sp ∈ required ns :=
   performedFrom_sub_required false ns
 
+/-- After an `exclusive_pass false`, nothing is performed. -/
+theorem performedFrom_true : ∀ ns : List Node, performedFrom true ns = []
+  | [] => rfl
+  | n :: ns => by
+    cases n with
+    | pass b => cases b <;> simpa [performedFrom] using performedFrom_true ns
+    | write sp => simpa [performedFrom] using performedFrom_true ns
+    | choice => simpa [performedFrom] using performedFrom_true ns
+    | read _ => simpa [performedFrom] using performedFrom_true ns
+    | exec => simpa [performedFrom] using performedFrom_true ns
+
+/-- **A path through an `exclusive_pass false` performs nothing**: a write requirement before it
+has a branch after it, and none after it is a write. -/
+theorem performed_of_pass_false {ns : List Node} (h : Node.pass false ∈ ns) :
+    performed ns = [] := by
+  suffices ∀ failed, performedFrom failed ns = [] from this false
+  induction ns with
+  | nil => cases h
+  | cons n ns ih =>
+    intro failed
+    rcases List.mem_cons.mp h with rfl | h'
+    · exact performedFrom_true ns
+    have hl : ∀ sp, lastWrite sp ns = false := fun sp => by
+      simp only [lastWrite, List.all_eq_false]
+      exact ⟨_, h', by simp [Node.isBranch]⟩
+    have ih' := ih h'
+    clear h ih
+    cases n with
+    | pass b => cases b <;> simp [performedFrom, ih']
+    | write sp => simp [performedFrom, hl, ih']
+    | choice => simpa [performedFrom] using ih' failed
+    | read _ => simpa [performedFrom] using ih' failed
+    | exec => simpa [performedFrom] using ih' failed
+
 /-- A list with no write requirement performs nothing. -/
 theorem performed_eq_nil_of_required {ns : List Node} (h : required ns = []) :
     performed ns = [] := by
@@ -304,5 +338,19 @@ theorem ReachW.of_stop {e : Kraken.Executable M.A.Instr M.A.Const}
   induction h with
   | refl => exact ⟨rfl, rfl⟩
   | step _ hns _ ih => exact absurd (ih.2 ▸ hx) hns
+
+/-- **A logged prefix at its first step**: empty, or a first step from `x`, not a stop, then a
+logged prefix from its successor. -/
+theorem ReachW.first {e : Kraken.Executable M.A.Instr M.A.Const}
+    {stop : Kraken.MachineState M.Data → Prop} {x st : Kraken.MachineState M.Data}
+    {log : List Span} (h : ReachW M e stop x log st) :
+    (log = [] ∧ st = x) ∨ ∃ ns x₁ log', ¬ stop x ∧ Path (eff e x) ns (.next x₁) ∧
+      ReachW M e stop x₁ log' st ∧ log = performed ns ++ log' := by
+  induction h with
+  | refl => exact .inl ⟨rfl, rfl⟩
+  | step h₀ hns hp ih =>
+    rcases ih with ⟨rfl, rfl⟩ | ⟨ns₀, x₁, log₀, hx, hp₀, hr, rfl⟩
+    · exact .inr ⟨_, _, [], hns, hp, .refl, by simp⟩
+    · exact .inr ⟨ns₀, x₁, _, hx, hp₀, hr.step hns hp, by simp⟩
 
 end VerifiedAsm

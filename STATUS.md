@@ -2639,7 +2639,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | done, each with its proof: `Block.copy`/`set` (19.4, 19.5: `AArch64Asm.Block.Code` and `AArch64Asm.Block.Spec`, returning a plain `Fragment` where x86-64's return the `Verified` one, tied by `copy_eq_ok`/`set_eq_ok`); `Jump.table`/`tableChecked` (19.7: `AArch64Asm.Jump.Table`, a `br` dispatch in a frame body as `Frame.FnPart.dispatch`, `bti j` landing pads checked by `AArch64Asm.Program.LandingPads`); the builtins `bswap`, `clz`, `ctz`, `trap`, `Select.gpr`/`csel` and the AArch64-only `Const.movImm` (19.2: `AArch64Asm.Builtin`, `Select`, `Const.MovImm`) |
 | Atomics and thread-local storage | `X86Asm.Atomic`, `X86Asm.Tls`, `X86Asm.Link.Tls` | 20 |
-| The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note (`Arch.cetNote`, `PrintOptions.cet`/`shstk`, becoming a generic note spec) | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21 |
+| The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21; the property note is generic (21.1: `VerifiedAsm.Program.Property`, `Arch.featureAndNote`, `AArch64.propertyNote_bytes`) and `.cfi_negate_ra_state` is in the core (21.1: `Arch.cfiRaStateReg`), but `AArch64Asm.print` emits no note yet |
 | The peephole pass (`Flags`, `RInstr`, the observation relation over x86-64's `step1`) | `X86Asm.Peephole` | 22 |
 | The direct object's assembler (layout, relaxation, relocation targets, the `as` fill); mapping symbols; the line program checked against AArch64 `as` | `X86Asm.Elf.Object` | 22 |
 | Inline assembly (the AT&T parser, templates, the clobber check) | `X86Asm.InlineAsm`, `X86Asm.Att` | not assigned in PLAN.md (needs Kraken's AArch64 parser; milestone 15's checker exists) |
@@ -3088,6 +3088,27 @@ this library at `076f3f98` (the milestone-13 split):
   - Tests: `tests/A64FrameTests.lean` (instances of the protected, realigned, dynamic and
     `outPad` layouts; the `many` guard's first local at 53344) and `tests/A64VarargsTests.lean`
     (`twoFp`'s `va_list` at `sp + 16`).
+- **The property note is generic, and `.cfi_negate_ra_state` (milestone 21, step 21.1).**
+  Breaking, with no compatibility path; x86-64's output is byte-identical (every `tests/json`
+  run's assembly and object compared with `main`'s).
+  - New: `VerifiedAsm.Program.Property`. `Property` (`prType`, `mask`) and its 32-byte
+    `NT_GNU_PROPERTY_TYPE_0` note, `payload`, with `words32`, `le32` and `payload_words`;
+    `FeatureAndNote` (a property type and a printer). `Elf.propertyNote p` is the note section
+    the object writer places; `Print.decimal` and `Print.hexWord` (from `AArch64Asm`) render
+    numbers by kernel-reducible definitions.
+  - Changed: `Arch.cetNote` is replaced by `Arch.featureAndNote : Option FeatureAndNote`;
+    `PrintOptions.cet`/`shstk` and `X86Asm.Elf.ObjOptions.cet`/`shstk` by
+    `featureAnd : Option UInt32` (the mask; `X86.cetFeatureAnd cet shstk` gives x86-64's, and
+    `X86Asm.CheckedProgram.featureAnd` the target's). `X86Asm.Elf.cetNote` is replaced by
+    `propertyNotes`. Proved: `X86.propertyNote_bytes` and `AArch64.propertyNote_bytes` (each
+    printer's words are the payload's), `X86.cetNote_text` (the x86-64 lines are the old ones),
+    `propertyNotes_cet` (the old section, field for field), `Print.noteLines_none`, and
+    `AArch64Asm.print_no_note` (AArch64 prints no note yet).
+  - New: `CfiDirective.negateRaState` (JSON `"negateRaState"`), `Arch.cfiRaStateReg` (AArch64:
+    34) and `CfiConvention.raStateReg`, with the checker's `cfiNegateRaState` and
+    `cfiRaStateRegister` and the DWARF writer's `DW_CFA_AARCH64_negate_ra_state` (0x2d, kept in
+    the FDE); `AArch64Asm.Frame.UnwindRow.raSigned` with `step_negate`, `step_negate_negate`
+    and `raSigned_remember`.
 - **The float library's value-type API** (breaking for code that names the library's
   functions; `docs/KRAKEN.md`): Kraken is pinned to `prep/hwfloat-value-types` `ced3a53db`,
   which requires lean-hardware-float at `cc7213acf`. The library's x86 API now takes and returns
@@ -3375,6 +3396,41 @@ this library at `076f3f98` (the milestone-13 split):
   - Tests: `tests/A64AtomicEffectsTests.lean`, the analyzer's and the register check's mutants
     rejected, an empty span overlapping nothing, and the block theorems and the equality-frame
     projection applied.
+  - Which choice leads to which exit: `AArch64Asm.Atomic.Branches`. Every exit and tail claim
+    is for a run that reaches the end. From a mid-block state the analyzer's invariant holds
+    along the rest of the run (`analyze_from`, for a step-closed set; `tail_exit`).
+    `closed_step`, `skip`, `inv_step` and `Inv.exit` take `StepClosed` (`Closed` without the
+    entry; `closed_steps` gives it from `Closed`). New kernel checks in `EffectsCheck`
+    (`rosterLseCasOk_eq`, `roster16LseCasOk_eq`, `rosterWeakOk_eq`, `roster16LoadOk_eq`) give
+    the sets. The Boolean checks `lseCasOk` and `weakSpuriousOk` require that a certificate
+    state reaches the branching instruction (abstract reachability) and that it is the shape's
+    only one of its kind, which `lseCas_unique` and `weakCas_unique` export. `EndsAt` also
+    requires an abstract end among the explored states, so no outcome whose abstract
+    continuations all loop passes. This is not concrete termination: the analyzer forgets
+    comparison results, so a suffix whose concrete runs all loop can still pass, and nothing is
+    said of such a run.
+    - `lseCas_prefix`: every logged prefix of an `lse` compare-exchange's run, narrow or
+      16-byte, that ends at its compare-and-swap has written nothing. `lseCas_outcome` and
+      `lseCas_mismatch`: for a run that goes on to reach the end, that step's raw path decides
+      the exit (a match writes the object only; a mismatch writes the object under write-back
+      and nothing without, then exactly the slot). The exit's monitor, the entry's, is Kraken's
+      model only: Arm permits a mismatching `cas` or `casp` read to clear a reservation held at
+      entry, and the hardware claim is #178's over-approximation relation.
+    - `weakCas_prefix`: a run of the narrow weak compare-exchange without `lse` writes nothing
+      before its store-exclusive (a mismatch's `cmp; b.ne` bypasses it). `weakCas_spurious`:
+      when that step fails, under either `Access` choice, it writes nothing, and for a run that
+      goes on to reach the end the rest writes only the slot and the exit is the spurious one;
+      by the contract, in Kraken's sequential model, the object and the slot both end holding
+      the object's entry value, so when that is the expected value the slot's bytes are as at
+      entry (on hardware another PE may store to the object between the `ldxr` and the `stxr`).
+    - `load16Lse_nil_iff`: a run of the single-`casp` load that reaches the end is its one
+      step, and it writes nothing exactly on the mismatch without write-back, and otherwise the
+      object once.
+    - The macro lemmas for the compare-exchange heads now also say which outcome a step reaches.
+      Tests: the new checks' mutants rejected (a dead compare-and-swap or store-exclusive before
+      the real one, the only one branched over, and an outcome with no abstract exit among
+      them); suffixes that loop concretely but exit abstractly shown accepted, for the `lse`
+      mismatches and the weak failure tail; and the corollaries applied.
 - **The AArch64 atomic blocks' bytes (milestone 20, step 20.20a, A4).** Additive: no existing
   statement changes.
   - New: `AArch64Asm.Atomic.Bytes`, on the pattern of `Link/Tls.lean`'s image premise. The block
@@ -3411,6 +3467,64 @@ this library at `076f3f98` (the milestone-13 split):
     instruction's byte offset is the shape's (`firstFeatureByte_eq`); `roles_eq` and
     `clobbers_eq` (as sets of registers).
   - Tests: `tests/A64AtomicRouteTests.lean`, the selection fixtures.
+- **Architecture parity for the atomics and thread-local storage (milestone 20, step 20.24).**
+  Additive: no proved statement changes.
+  - `tests/parity.txt` gains 324 rows (425 in all; 51 new `differs:` rows, 170 AArch64-only
+    and 79 x86-64-only): the cells, ghosts and named postconditions, the checked constructors,
+    their acceptance characterisations and the accepted blocks' and calls' accessors, the
+    `Verified` and `Progressing` values and the code contracts behind them, the libatomic
+    requests, calls, call-boundary theorems, callee contracts and their link-boundary
+    predicates (`PadOk`, `WideSpan`, `LibCall.unit`), and the rest of `Tls.*` with the dynamic
+    models' contracts, the linked and aligned runs and the call predicates. Every public name
+    of the atomic and TLS modules of either umbrella without a row is in a stated exclusion
+    category: proof steps, code builders, equations, symbol and label facts, bit-vector
+    lemmas, structure fields (recorded by their `ctor` line), refusal corollaries of a listed
+    `_isOk_iff`, samples. The recorded differences
+    include the success flag's width (x86-64's low byte, AArch64's whole register),
+    zero-extension (`mergeLow` against `setWidth 64`), x86-64's opt-in inline 16-byte blocks
+    (`inline16`) against AArch64's always-inline ones, the 16-byte store's result,
+    `LibSpec.sizeOk` (AArch64 alone refuses `n = 0` and the inline sizes), the argument-alias
+    rules (`SetupOk`), AArch64's scratch `tmp`, x86-64's dynamic result in `%rax` whatever
+    `dst`, the initial-exec flags clobber (x86-64 only), and `Tls.model` under `pic`
+    (`Tls.model_pic`). Rows whose signatures agree but whose values differ carry a comment:
+    `LibSpec.shapeOk` (a buffer below `sp`, a displacement of `2^31`), `LibCall.call`,
+    `Link.GenericPre` and `Tls.Access.clobbers`.
+  - `scripts/Parity.lean` prints each signature on one line: the breaks the formatter forces
+    in a statement's `have` and `let` bindings become spaces, and the rest is rendered at a
+    width it always fits. It refuses a declaration if a name it would print has a component
+    with a line break (checked on the names before printing and on the printed text), or if
+    an auto-parameter's tactic does not print on one line by itself (a tactic's layout is
+    part of its meaning). Its header states what this guarantees (two declarations printed
+    differently never share lines) and what it does not (the lines do not determine the
+    declaration). `scripts/check-parity.py --self-test` checks the refusals.
+  - `tests/ModuleUse.lean` checks each recorded difference on both architectures, among them
+    x86-64's default 16-byte libatomic call and the `pic` accesses (`__tls_get_addr`, the
+    descriptor call); `tests/ParityShape.lean`'s consumer takes the libatomic constructor, the
+    call it should emit and the TLS address function, and builds a libatomic compare-exchange
+    (checking the emitted call) and a local-exec access with one source text for both
+    (`docs/ASM.md`, "Architecture parity").
+- **Architecture parity for the raw-effect writes (milestone 20, step 20.24, part 2).** Additive:
+  no proved statement changes.
+  - `tests/parity.txt` gains 87 rows (512 in all), every one AArch64-only: x86-64 exports none of
+    step 20.22's names, and has no raw-effect write analysis (its atomic contracts are `Verified`
+    values whose posts give the final memory by separation; its calls push the return address).
+    The rows: the core's `VerifiedAsm.Writes` (33), the blocks' write claims `block_prefix` and
+    `block_exits` with the context, precondition and write matrices they name (25), the
+    branch corollaries (`lseCas_outcome`, `weakCas_spurious`, `load16Lse_nil_iff` …) with the
+    per-instruction existence lemmas (16), and `Link.Effects`'s quiet steps, `tlsDesc_frame`,
+    `VeneerW` and `LibBack.eq_frame` (13). Every other public name of `Atomic.Effects`,
+    `EffectsCheck`, `Branches`, `RawStep`, `Analysis`, `Lines`, `Macros`, `Link.Effects` and
+    `VerifiedAsm.Writes` is in a stated exclusion category: proof steps, AArch64's proof modules
+    (now with `RawStep`, `Analysis`, `Lines`, `Macros` and `EffectsCheck`), byte lemmas,
+    instances.
+  - `scripts/check-parity.py` takes a `core` row marked `only ARCH`, for a core module only one
+    umbrella imports (`VerifiedAsm.Writes`); a `core` row must name a `VerifiedAsm.*`
+    declaration of a `VerifiedAsm.*` module. The parser refuses a repeated `only`, `differs:`,
+    `type` or `value` line. `--self-test` injects each of these faults.
+  - `tests/ModuleUse.lean` decides the recorded spurious-failure difference on the exits' flags
+    alone: a failure after a match (`Res` 0, Z set) is an exit of a narrow compare-exchange's
+    write matrix exactly when the request is weak and off `lse` (every path, width and pair of
+    orders), and of no 16-byte one.
 - **The framed acceptance proof (milestone 20, step 20.14c).** Additive: no proved statement
   changes; `functionP_correct`'s statement is unchanged.
   - New: `EnterKeeps` (the entry's thread pointer and UNKNOWN bytes, kept by the prologue) and

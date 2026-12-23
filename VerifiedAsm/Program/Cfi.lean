@@ -35,6 +35,12 @@ def CfiDirective.isRelative : CfiDirective → Bool
   | .adjustCfaOffset _ | .relOffset .. => true
   | _ => false
 
+/-- The DWARF registers a directive names as operands (the CFA register of `def_cfa` and
+`def_cfa_register` included). -/
+def CfiDirective.regs : CfiDirective → List Nat
+  | .defCfa r _ | .defCfaRegister r | .offset r _ | .restore r | .relOffset r _ => [r]
+  | _ => []
+
 namespace Cfi
 
 /-- What the assembler tracks of a procedure's CFI: the current CFA offset, and the offsets
