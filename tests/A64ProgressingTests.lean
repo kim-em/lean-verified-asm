@@ -144,7 +144,7 @@ theorem no_movz_without_clobbers [PACFunction] (a : Progressing machine Unit)
     (hp : a.prog = movProg) (hc : a.clobbers = {})
     (hstop : ∀ l g st, a.stop l g st ↔ st.pc = addrIn a.prog l a.prog.length)
     (R : SymbolResolver) (hreq : a.req R) (hpre : a.pre (hp ▸ movLayout) () entry) : False := by
-  obtain ⟨⟨prog, cfi, tlsdescCalls, clobbers⟩, pre, inv, post, stop, req, spec⟩ := a
+  obtain ⟨⟨prog, cfi, tlsdescCalls, _, clobbers⟩, pre, inv, post, stop, req, spec⟩ := a
   dsimp only at hp hc hstop hreq hpre spec
   subst hp hc
   letI := movLayout

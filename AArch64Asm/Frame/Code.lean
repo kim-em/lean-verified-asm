@@ -235,12 +235,20 @@ def stepClobbers : Step → Clobbers
 def piece (c : Code) (w : Clobbers) (d : List CfiDirective := []) : Fragment :=
   { prog := c, cfi := d.map (c.length, ·), clobbers := w }
 
-/-- Fragments one after another, in one pass: each fragment's directives, CFI and TLS-descriptor
-call markers are copied once, the CFI and the markers shifted by the running length, and the
-clobbers are the union (as `++` does,
-without rebuilding the prefix): the registers are pushed onto one array, and the rest of each
-fragment's clobbers (`sp`, NZCV, the monitor, and any field added later) is joined with `∪`. -/
-def concat (l : List Fragment) : Fragment := Id.run do
+theorem foldl_push_toList {α : Type} (b : Array α) (xs : List α) :
+    (xs.foldl Array.push b).toList = b.toList ++ xs := by
+  induction xs generalizing b with
+  | nil => simp
+  | cons x xs ih => simp
+
+/-- The arrays of `concat`, the fragments one after another in one pass: each fragment's
+directives, CFI and TLS-descriptor call markers are copied once, the CFI and the markers shifted
+by the running length, and the clobbers are the union (as `++` does, without rebuilding the
+prefix): the registers are pushed onto one array, and the rest of each fragment's clobbers
+(`sp`, NZCV, the monitor, and any field added later) is joined with `∪`. -/
+def concatArrays (l : List Fragment) :
+    Array Directive × Array (Nat × CfiDirective) × Array (Nat × Kraken.Label) × Array XReg ×
+      Clobbers := Id.run do
   let mut prog : Array Directive := #[]
   let mut cfi : Array (Nat × CfiDirective) := #[]
   let mut tls : Array (Nat × Kraken.Label) := #[]
@@ -253,14 +261,57 @@ def concat (l : List Fragment) : Fragment := Id.run do
     prog := f.prog.foldl Array.push prog
     xregs := f.clobbers.xregs.foldl Array.push xregs
     rest := rest ∪ { f.clobbers with xregs := [] }
-  return { prog := prog.toList, cfi := cfi.toList, tlsdescCalls := tls.toList,
-           clobbers := { rest with xregs := xregs.toList } }
+  return (prog, cfi, tls, xregs, rest)
 
-theorem foldl_push_toList {α : Type} (b : Array α) (xs : List α) :
-    (xs.foldl Array.push b).toList = b.toList ++ xs := by
+theorem foldl_push_map_toList {α β : Type} (g : α → β) (xs : List α) (b : Array β) :
+    (xs.foldl (fun a x => a.push (g x)) b).toList = b.toList ++ xs.map g := by
   induction xs generalizing b with
   | nil => simp
   | cons x xs ih => simp
+
+theorem concat_tls_aux (l : List Fragment) (a : Array Directive)
+    (b : Array (Nat × VerifiedAsm.CfiDirective)) (t : Array (Nat × Kraken.Label))
+    (c : Array XReg) (d : Clobbers) (ht : ∀ m ∈ t.toList, m.1 < a.size) :
+    let r := List.foldl
+      (fun b a =>
+        (List.foldl Array.push b.fst a.prog,
+          List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.fst a.cfi,
+          List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.snd.fst
+            a.tlsdescCalls,
+          List.foldl Array.push b.snd.snd.snd.fst a.clobbers.xregs,
+          b.snd.snd.snd.snd ∪ { a.clobbers with xregs := [] }))
+      (a, b, t, c, d) l
+    ∀ m ∈ r.2.2.1.toList, m.1 < r.1.size := by
+  induction l generalizing a b t c d with
+  | nil => exact ht
+  | cons f l ih =>
+    simp only [List.foldl_cons]
+    apply ih
+    intro m hm
+    rw [foldl_push_map_toList, List.mem_append, List.mem_map] at hm
+    have hs : (f.prog.foldl Array.push a).size = a.size + f.prog.length := by
+      rw [← Array.length_toList, foldl_push_toList]; simp
+    rw [hs]
+    rcases hm with hm | ⟨⟨k, s⟩, hk, rfl⟩
+    · exact Nat.lt_add_right _ (ht m hm)
+    · have := f.tlsdescCalls_lt _ hk
+      simp only at this ⊢
+      omega
+
+/-- `concatArrays`' markers mark its directives. -/
+theorem concatArrays_lt (l : List Fragment) :
+    ∀ m ∈ (concatArrays l).2.2.1.toList, m.1 < (concatArrays l).1.toList.length := by
+  unfold concatArrays
+  simp only [Id.run, List.forIn_pure_yield_eq_foldl, Array.length_toList]
+  exact concat_tls_aux l #[] #[] #[] #[] {} (by simp)
+
+/-- Fragments one after another, in one pass (`concatArrays`). Its markers mark its directives
+(`concatArrays_lt`), as `++`'s do. -/
+def concat (l : List Fragment) : Fragment :=
+  let r := concatArrays l
+  { prog := r.1.toList, cfi := r.2.1.toList, tlsdescCalls := r.2.2.1.toList,
+    tlsdescCalls_lt := concatArrays_lt l, clobbers := { r.2.2.2.2 with xregs := r.2.2.2.1.toList } }
+
 
 theorem concat_aux (l : List Fragment) (a : Array Directive)
     (b : Array (Nat × VerifiedAsm.CfiDirective)) (t : Array (Nat × Kraken.Label))
@@ -294,7 +345,7 @@ theorem concat_aux (l : List Fragment) (a : Array Directive)
 
 /-- **`concat` is `++`** on the code. -/
 theorem concat_prog (l : List Fragment) : (concat l).prog = l.flatMap (·.prog) := by
-  unfold concat
+  unfold concat concatArrays
   simp only [Id.run, List.forIn_pure_yield_eq_foldl]
   exact (concat_aux l #[] #[] #[] #[] {}).1
 
@@ -307,7 +358,7 @@ theorem foldr_union_xregs (l : List Fragment) :
 /-- **`concat`'s clobbers are the union of its parts'**, as `++`'s are. -/
 theorem concat_clobbers (l : List Fragment) :
     (concat l).clobbers = l.foldr (fun f c => f.clobbers ∪ c) {} := by
-  unfold concat
+  unfold concat concatArrays
   simp only [Id.run, List.forIn_pure_yield_eq_foldl]
   obtain ⟨-, h2, h3⟩ := concat_aux l #[] #[] #[] #[] {}
   simp only [pure, bind] at h2 h3 ⊢
@@ -698,23 +749,23 @@ def directiveProblem (cx : Ctx) (br : Bool := false) : Kraken.AArch64.Directive 
         some s!"a branch whose target is not exactly a label of the body: {Print.directive d}"
 
 /-- The first problem of a fragment's CFI and TLS-descriptor call markers, if any. A code part
-carries no CFI directive (see `problem?`). A marker must mark one of the part's own instructions,
-and that instruction must be the descriptor call `blr x1`, as `Emit.descriptorSeq` places it: `as`
-attaches `R_AARCH64_TLSDESC_CALL` to the instruction after `.tlsdesccall`, so a marker on a label
-or past the end of the part would mark whatever instruction comes next, possibly another part's,
-and `Fragment.items` drops one past the end. -/
+carries no CFI directive (see `problem?`). A marker must mark the descriptor call `blr x1`, as
+`Emit.descriptorSeq` places it: `as` attaches `R_AARCH64_TLSDESC_CALL` to the instruction after
+`.tlsdesccall`. It marks one of the part's own directives (`Fragment.tlsdescCalls_lt`), and `++`
+keeps it on that directive (`Fragment.marks_append`). The directives are indexed once, so the
+check is linear in the part's size. -/
 def markProblem (f : Fragment) : Option String :=
-  match f.cfi, f.tlsdescCalls.find? (fun (k, _) => f.prog[k]? != some (Emit.blr .X1)) with
-  | (_, d) :: _, _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
-  | [], some (k, s) =>
-    match f.prog[k]? with
-    | some d =>
+  if let (_, d) :: _ := f.cfi then
+    some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
+  else
+    let p := f.prog.toArray
+    match h : f.tlsdescCalls.find? (fun (k, _) => p[k]? != some (Emit.blr .X1)) with
+    | some (k, s) =>
+      have : k < p.size := by
+        simpa [p] using f.tlsdescCalls_lt _ (List.mem_of_find?_eq_some h)
       some s!"a TLS-descriptor call marker of {s} at position {k}, which marks \
-        {Print.directive d}, not the descriptor call blr x1"
-    | none =>
-      some s!"a TLS-descriptor call marker of {s} at position {k}, which marks no directive of \
-        the part (it has {f.prog.length})"
-  | [], none => none
+        {Print.directive p[k]}, not the descriptor call blr x1"
+    | none => none
 
 /-- The first problem of a part, if any: a directive's (`directiveProblem`), then CFI or a
 TLS-descriptor call marker (`markProblem`). A code part carries no CFI directive: the frame

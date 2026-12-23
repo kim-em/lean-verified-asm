@@ -387,6 +387,7 @@ def weaken (a : Linked M G)
   prog := a.prog
   cfi := a.cfi
   tlsdescCalls := a.tlsdescCalls
+  tlsdescCalls_lt := a.tlsdescCalls_lt
   clobbers := c
   data := a.data
   externs := a.externs
@@ -432,6 +433,7 @@ def seqWith (a b : Linked M G)
   prog := a.prog ++ b.prog
   cfi := (a.toFragment ++ b.toFragment).cfi
   tlsdescCalls := (a.toFragment ++ b.toFragment).tlsdescCalls
+  tlsdescCalls_lt := (a.toFragment ++ b.toFragment).tlsdescCalls_lt
   clobbers := a.clobbers ∪ b.clobbers
   data := a.data ++ b.data
   externs := a.externs ++ b.externs

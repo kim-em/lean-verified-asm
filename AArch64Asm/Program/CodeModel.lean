@@ -766,10 +766,13 @@ structure Marked where
   prog : Code
   /-- `(k, sym)`: `.tlsdesccall sym` just before directive `k`, as in `Fragment.tlsdescCalls`. -/
   tlsdescCalls : List (Nat × Kraken.Label)
+  /-- Every marker marks one of the directives, as in `Fragment.tlsdescCalls_lt`. -/
+  tlsdescCalls_lt : ∀ m ∈ tlsdescCalls, m.1 < prog.length := by simp
 
 /-- The marked code as a fragment that changes `c`. -/
 def Marked.toFragment {C : Type} (m : Marked) (c : C) : Fragment aarch64 C :=
-  { prog := m.prog, tlsdescCalls := m.tlsdescCalls, clobbers := c }
+  { prog := m.prog, tlsdescCalls := m.tlsdescCalls, tlsdescCalls_lt := m.tlsdescCalls_lt,
+    clobbers := c }
 
 /-- The marked code as program items, each marker before its directive, as a fragment emits it
 (`Marked.items_toFragment`). -/
