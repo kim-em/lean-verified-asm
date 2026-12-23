@@ -365,53 +365,49 @@ and `str w`. No proof found a new gap. The known ones were worked around as befo
   the operands' permissions and, with `misaligned := false`, their alignment to the caller
   (`AArch64Asm.Block.Spec`). `start_correct` does not use its `va % 8 = 0` premise.
 - **L4, BTI not enforced.** The jump table's `bti j` landing pads are checked syntactically
-  (`Program.checkLandingPads`) and run as no-ops.
-- **B6 on AArch64, faults are not specifiable.** `brk`'s `.breakpoint` has no next state, so
-  `Builtin.trap` is a plain `Fragment` with no satisfiable fall-through contract
-  (`Builtin.trap_no_fallthrough`), and `Builtin.trapTerminal G` packages the same code as a
-  `Terminal` (`AtBrk`), the value to pass to `Verified.seqTerminal`: its contract says only that
-  the run stops at the `brk`, not what the signal does.
-
-Of the milestone-17 list above, F3 is done here, in this repository (`AArch64Asm.Link.Aligned`,
-`callRule_correct`), and F2 and F4 stand as stated. F1 remains: arguments beyond `x0` are still
-the caller's predicates (`CallRule`'s `Pre` and the callee's `Mres`). F5 waits for milestone 18.
-The one gap the proofs found in composing the contracts, that `CallRule`'s summary did not
-keep a callee out of the caller's body, was in this repository's statements, not in Kraken; decision 29
-closed it there ([`ASM-aarch64.md`](ASM-aarch64.md), "Composing calls into
-`FunctionContract`").
-
-## Kraken gaps met by milestone 21
-
-Milestone 21 (the dynamic stack, stack probes, BTI, PAC return signing and the stack protector)
-needed no new Kraken semantics. The pin moved once during the milestone, after step 21.1
-(`5bca8ea7`, from `385120a3e` to `5e3ca8735`, the reviewed AArch64 API, above), and that move
-added nothing the hardening uses: every instruction the frame code, the dynamic-area blocks and
-the protector emit (`paciasp`, `autiasp`, `retaa`, `bti c`/`j`/`jc`,
-`brk`, `ldr xzr, [sp]`, `subs`/`b.lo`, `stur`/`ldur`, `cbnz`) is in Kraken's AArch64 model. What
-the model leaves out is met in this repository, as follows.
-
-- **L4, BTI not enforced: narrowed, not closed.** The branch-type rule is an in-repo relation
-  (decision 45, Q1 a): `AArch64Asm.Bti` gives each transfer's `BTYPE` (`Bti.btypeOf`: `01` for
-  `br x16`/`br x17`, `10` for `blr`, `11` for any other `br`, `00` for returns and direct
-  branches) and the landing rule `Bti.compat` (`bti c` and `paciasp` for `01`/`10`, `bti j` for
-  `01`/`11`, `bti jc` for all three; `paciasp` with Linux's `SCTLR_EL1.BT0 = 1`). The whole-object
-  check `Bti.btiIssues`, behind the property note's BTI bit, is proved sound against its
-  declarative specification `Bti.BtiSpec` (`btiIssues_sound`), and to pass for programs whose
-  code sections are BTI-padded `Frame.functionWith` functions with `PartsOk` bodies, whose
-  escaping labels are those functions' entries with addend 0, and whose declared cases are
-  defined in code with no reserved prefix (`Frame.btiIssues_functionWith`; `check` gives the
-  last two, `btiIssues_checked`); every padded function starts with a compatible pad
-  (`Frame.functionWith_entry_compat`), and a bounds-checked dispatch lands on its `bti j`
-  (`Jump.dispatch_lands_compatible`). What stays open is L4 itself: `BtiSpec` is not proved
-  over Kraken runs, since a run checks no pad. Its reading on hardware rests on the assumptions
-  BT1–BT4 (`docs/ASM-aarch64.md`, "BTI": indirect transfers target escaping entries, `ld`'s
-  stubs, return-address integrity, no interior entry to a checked dispatch): `check` refuses
-  this program's own direct branches and `adr`s into a dispatch past its first instruction
-  (`CheckedProgram.tables_ok`), and BT3 and BT4 cover returns and other link inputs. Enforcement is
-  tested, on the local QEMU gate only (the hosted runner hides BTI): the hardening harness's
-  BTI claims and the BTI link oracle, each with a padless negative control that must fault.
-  Kraken's PAuth model has no `BTYPE` check at `autiasp` and `retaa` either; the epilogue
-  reaches them in sequence, with `BTYPE = 00`.
+  (`Program.checkLandingPads`) and run as no-ops. - **B6 on AArch64, faults are not
+  specifiable.** `brk`'s `.breakpoint` has no next state, so `Builtin.trap` is a plain
+  `Fragment` with no satisfiable fall-through contract (`Builtin.trap_no_fallthrough`), and
+  `Builtin.trapTerminal G` packages the same code as a `Terminal` (`AtBrk`), the value to pass
+  to `Verified.seqTerminal`: its contract says only that the run stops at the `brk`, not what
+  the signal does.  Of the milestone-17 list above, F3 is done here, in this repository
+  (`AArch64Asm.Link.Aligned`, `callRule_correct`), and F2 and F4 stand as stated. F1 remains:
+  arguments beyond `x0` are still the caller's predicates (`CallRule`'s `Pre` and the callee's
+  `Mres`). F5 waits for milestone 18. The one gap the proofs found in composing the contracts,
+  that `CallRule`'s summary did not keep a callee out of the caller's body, was in this
+  repository's statements, not in Kraken; decision 29 closed it there
+  ([`ASM-aarch64.md`](ASM-aarch64.md), "Composing calls into `FunctionContract`").  ## Kraken
+  gaps met by milestone 21  Milestone 21 (the dynamic stack, stack probes, BTI, PAC return
+  signing and the stack protector) needed no new Kraken semantics. The pin moved once during the
+  milestone, after step 21.1 (`5bca8ea7`, from `385120a3e` to `5e3ca8735`, the reviewed AArch64
+  API, above), and that move added nothing the hardening uses: every instruction the frame code,
+  the dynamic-area blocks and the protector emit (`paciasp`, `autiasp`, `retaa`, `bti
+  c`/`j`/`jc`, `brk`, `ldr xzr, [sp]`, `subs`/`b.lo`, `stur`/`ldur`, `cbnz`) is in Kraken's
+  AArch64 model. What the model leaves out is met in this repository, as follows.  - **L4, BTI
+  not enforced: narrowed, not closed.** The branch-type rule is an in-repo relation (decision
+  45, Q1 a): `AArch64Asm.Bti` gives each transfer's `BTYPE` (`Bti.btypeOf`: `01` for `br
+  x16`/`br x17`, `10` for `blr`, `11` for any other `br`, `00` for returns and direct branches)
+  and the landing rule `Bti.compat` (`bti c` and `paciasp` for `01`/`10`, `bti j` for `01`/`11`,
+  `bti jc` for all three; `paciasp` with Linux's `SCTLR_EL1.BT0 = 1`). The whole-object check
+  `Bti.btiIssues`, behind the property note's BTI bit, is proved sound against its declarative
+  specification `Bti.BtiSpec` (`btiIssues_sound`), and to pass for programs whose code sections
+  are BTI-padded `Frame.functionWith` functions with `PartsOk` bodies, whose escaping labels are
+  those functions' entries with addend 0, and whose declared cases are defined in code with no
+  reserved prefix (`Frame.btiIssues_functionWith`; `check` gives the last two,
+  `btiIssues_checked`); every padded function starts with a compatible pad
+  (`Frame.functionWith_entry_compat`), and a bounds-checked dispatch, in linked code with its
+  table image and symbols resolved and an index in bounds, reaches the instruction after the
+  selected case's label, which is compatible when it is already `bti j`
+  (`Jump.dispatch_lands_compatible`: the pad is a premise, not derived from `--bti`). What stays
+  open is L4 itself: `BtiSpec` is not proved over Kraken runs, since a run checks no pad. Its
+  reading on hardware rests on the assumptions BT1–BT4 (`docs/ASM-aarch64.md`, "BTI": indirect
+  transfers target escaping entries, `ld`'s stubs, return-address integrity, no interior entry
+  to a checked dispatch): `check` refuses this program's own direct branches and `adr`s into a
+  dispatch past its first instruction (`CheckedProgram.tables_ok`), and BT3 and BT4 cover
+  returns and other link inputs. Enforcement is tested, on the local QEMU gate only (the hosted
+  runner hides BTI): the hardening harness's BTI claims and the BTI link oracle, each with a
+  padless negative control that must fault. Kraken's PAuth model has no `BTYPE` check at
+  `autiasp` and `retaa` either; the epilogue reaches them in sequence, with `BTYPE = 00`.
 - **PACM.** Kraken has no `PSTATE.PACM`: its PAuth semantics are those with PACM clear, so
   FEAT_PAuth_LR's second modifier never applies. The signed contracts hold under platform
   assumption A8, that PACM is clear at every signing and authentication, which is not a Lean
@@ -436,15 +432,20 @@ the model leaves out is met in this repository, as follows.
   every signed contract holds for every algorithm; `computePAC` stays opaque, and what a real
   PAC does is the hardening harness's (bit-54 flips).
 - **FPAC.** Kraken's `PAuthLevel` distinguishes `.PAuth` (a failed authentication writes an
-  error code), `.PAuth2` (the PAC is XORed out), `.FPAC` (a failed `aut*` raises `pac_fail`) and
-  `.FPACCombine` (so does a failed `retaa`/`retab`). The contracts cover every level, relying
-  on neither fault: a failed authentication's target is not canonical
+  error code), `.PAuth2` (the PAC is XORed out), `.FPAC` (a failed `aut*`, so `autiasp`,
+  raises `pac_fail`) and `.FPACCombine` (a failed `autiasp` and a failed `retaa`/`retab` both
+  do; under `.FPAC` alone a failed `retaa` does not fault at once). The contracts cover every
+  level, relying on neither fault. `pacEpilogue_integrity` reaches the authenticating
+  instruction; after a failed authentication (`Pac.AuthFails`, under `Pac.ValidRanges`)
+  `pacEpilogue_failed` gives an immediate fault or a target that is not canonical
   (`Pac.failedAuth_not_canonical`, `Pac.failedTarget_not_canonical`, with `bottomPACBit` at most
-  52, which Kraken does not check), and `pacEpilogue_integrity` stops at the authenticating
-  instruction. On hardware without FPAC or FPACCOMBINE the fault comes at the return branch
-  instead (assumption A6), so the theorems give no fault location there. Kraken has no fetch
-  fault: at a non-canonical target a run stutters (`.done`), so a failed return does not
-  continue, but is not a rejection either.
+  52, which Kraken does not check). Kraken does not check canonicality at fetch, so a
+  non-canonical target is not by itself a stop: `pacEpilogue_failed_outside` adds
+  `Pac.CodeCanonical` (the unit's code at canonical addresses) to show the target is no
+  directive's address, where a run stutters (`.done`), so a failed return does not continue in
+  the unit, but is not a rejection either. On hardware without FPAC or FPACCOMBINE the fault
+  comes at the return branch instead (assumption A6), so the theorems give no fault location
+  there.
 - **Also not modelled:** the Guarded Control Stack (the emitted objects never mark GCS),
   page faults (so the guard gap a probe touches is the dynamic-stack harness's, not a proof's:
   the probe coverage theorems bound the touched addresses' spacing), and the glibc guard and

@@ -875,13 +875,17 @@ the scratch registers it is given, plus the ones its specification names.
   - A5: the guard gap below the stack is page-aligned and at least
     1024 + 4096 bytes, the first gap's bound;
   - A6, authentication failure: what a failed authentication does
-    depends on the PAuth level. Kraken raises `pac_fail` at once only at
-    `autiasp` under FEAT_FPAC and at `retaa` under FEAT_FPACCOMBINE. In
-    its other modelled cases the result is a non-canonical target (under
-    the translation-range premises), where Kraken has no fetch fault: the
-    run stutters rather than faulting. Hardware without FPAC faults at
-    the branch through that value instead. A6 is that this branch faults
-    on the platform, which the theorems do not show;
+    depends on the PAuth level. Kraken raises `pac_fail` at once at
+    `autiasp` under FEAT_FPAC or FEAT_FPACCOMBINE, and at `retaa` only
+    under FEAT_FPACCOMBINE. Otherwise `pacEpilogue_failed` gives a
+    non-canonical target (under `Pac.ValidRanges`). Kraken does not
+    check canonicality at fetch, so that alone does not stop a run:
+    ruling out a modelled instruction there also takes the unit's code
+    at canonical addresses (`Pac.CodeCanonical`,
+    `pacEpilogue_failed_outside`), and the run then stutters. Hardware
+    without the immediate fault faults at the branch through that value
+    instead. A6 is that this branch faults on the platform, which the
+    theorems do not show;
   - A7: the resolved `__stack_chk_guard` is readable and constant after
     startup, and the resolved `__stack_chk_fail` does not return;
   - A8: `PSTATE.PACM` is clear at every signing and authentication;
@@ -1467,8 +1471,9 @@ Prove these with it:
   Milestone 21 narrows the gap in this repository with the BTI check's
   soundness against its specification (`btiIssues_sound`), the entry
   pad of every generated function (`functionWith_entry_compat`) and the
-  checked dispatch's landing (`Jump.dispatch_lands_compatible`), under
-  BT1–BT4.
+  checked dispatch's landing on a `bti j` already after the selected
+  case's label, in linked code with the table image resolved
+  (`Jump.dispatch_lands_compatible`), under BT1–BT4.
 - **Range.** Every relocation is representable under the premises stated
   in the range theorem. The checker's code-model rules establish its
   structural premises: which relocation kinds may appear, and in which
@@ -2259,22 +2264,25 @@ its plan; they are done.
       with the key enabled. What authenticating a changed value does is
       A6's (`docs/ASM-aarch64.md`, "The PAC check", lists them all).
     - **PAC completeness is narrowed.** `Pac.Gen.pacIssues_functionWith`
-      proves that generated code passes the check, under two premises
+      proves that code generated with `pacRet` passes the check (unsigned
+      `functionWith` output is not covered), under two premises
       `Frame.function` does not enforce (the full list is
       `docs/ASM-aarch64.md`'s, "The PAC check"). `PacProgram` says that
       code sections are runs of generated functions and lone non-entry
       labels, that no code section is writable, that labels are defined
       once, and (`refs`) that the other sections' items outside verified
       table slots have the check's operand forms. `PacBody` restricts
-      each body's code and dispatch parts at the states the body's typing
-      reaches (not every emitted instruction): no signing, no
-      authentication and no `x29` write, `x30` written only by a call,
-      and no placed store into the record's `x30` cell; it also asks
-      every `adrp` to be paired, the check's operand forms, each reached
-      dispatch `br` to end an exact declared dispatch, and label
-      bindings: no label a body defines is a callable entry or names a
-      symbol without a callable binding. The same is asked of the
-      frame's reserved names (its probe-loop and canary-check labels).
+      each body's code and dispatch parts. At the states the body's
+      typing reaches: no signing, no authentication and no `x29` write,
+      `x30` written only by a call, and no placed store into the
+      record's `x30` cell nor of a still-signed `x30` anywhere. At every
+      instruction of those parts, reached or not: every `adrp` paired,
+      and the check's operand forms. Each reached dispatch `br` ends an
+      exact declared dispatch. And label bindings: no label a body
+      defines is a callable entry or names a symbol without a callable
+      binding. Of the frame's reserved names, an emitted probe-loop label
+      must be no callable entry, and the canary checks' skip labels no
+      callable entry and no name without a callable binding.
       These label facts are premises: `Pac.Ctx.of` computes them from
       the whole `Target` and `Program` (their symbol declarations, the
       sections' items, the table slots and the declared branch targets),
@@ -2288,11 +2296,15 @@ its plan; they are done.
       `function_correct_sp`, for static frames, has two outcomes: a
       return with the canary intact, or the failure call with `sp` at the
       body's. `function_correct_dyn_sp`, for dynamic frames, has three:
-      the return, the failure call, which carries only the caller's
-      predicate `Sk` that the check keeps (it derives no particular `sp`
-      of the live blocks, and no probe guard there), and a trap of the
-      body (`DynTrapAtSP`, with `Tr`). Without a trace-level form, four
-      things are missing for protected frames:
+      the return; the failure call, which keeps `CanaryExit` (aligned
+      `sp`, `x29` at the record, the guard's and the canary's cells), the
+      caller's `K` of the canary's value and the caller's predicate `Sk`
+      that the check keeps, but derives no particular `sp` of the live
+      blocks and no probe guard there; and a trap of the body
+      (`DynTrapAtSP`, with `Tr`). Its body premise asks `FrameInvD`, `Q`
+      and `KeysKept` at an intact exit and `Sk` at a mismatching one.
+      Without a trace-level form, four things are missing for protected
+      frames:
       - the caller's guard at a protected body's own calls;
       - the per-return check of the PAuth state at those calls (for a
         protected body the keys are checked at body entry and at an

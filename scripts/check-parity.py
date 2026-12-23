@@ -35,14 +35,15 @@ Table format: `#` starts a comment line. A row starts with `== NAME`; its lines 
   type@ARCH ... (and ctor@, value@) the same for ARCH alone (in a `differs` row)
   name@ARCH NAME                   ARCH's entry point is NAME, in another namespace than the
                                    row's or by another name (in a `differs` row, whose reason
-                                   says why; its signatures may then agree)
+                                   says why; its signatures may then agree, if the two
+                                   architectures' names differ)
 Each line but `ctor` appears at most once per architecture in a row.
 
 Usage: scripts/check-parity.py [--self-test] [TABLE]
   --self-test: also check that the check fails on injected faults (a mark removed, a type
   changed, a difference not listed, a module or name wrong, a stale mark on either
-  architecture, a stale difference, also behind a `name@ARCH` that repeats the row's name, a
-  mark, a difference or a signature given twice), and
+  architecture, a stale difference, also behind a `name@ARCH` that repeats the row's name or
+  two that agree, a mark, a difference or a signature given twice), and
   that `scripts/Parity.lean` refuses a name with a line break, which its one-line printing
   would lose, wherever its lines would print it.
 """
@@ -254,10 +255,12 @@ def check(rows, decls):
                         f"a `differs:` reason")
         if r.differs and r.only:
             errs.append(f"{where}: `differs:` in an architecture-specific row")
-        # A row naming another entry point on one architecture (`name@ARCH` with a name other
-        # than the row's) differs by that name, so its signatures may agree. A `name@ARCH` that
-        # repeats the row's name changes nothing and does not count.
-        renamed = any(n != r.name for n in r.names.values())
+        # A row whose two architectures' entry points have different names (`name@ARCH`)
+        # differs by those names, so its signatures may agree. What counts is the two effective
+        # names, each `name@ARCH` or else the row's: a `name@ARCH` that repeats the row's name,
+        # or two that give the same name, change nothing.
+        eff = [r.names.get(a, r.name) for a in ARCHS]
+        renamed = eff[0] != eff[1]
         if (r.differs and not renamed and len(actual) == 2
                 and actual["x86_64"] == actual["aarch64"]):
             errs.append(f"{where}: listed as differing, but the two signatures agree: drop "
@@ -306,6 +309,10 @@ def mutations(lines):
     sub("a stale difference", r"^(== Frame\.function\n)", r"\1differs: none\n")
     sub("a stale difference behind a per-architecture name that repeats the row's",
         r"^(== Frame\.function\n)", r"\1differs: none\nname@aarch64 Frame.function\n")
+    sub("a stale difference behind two per-architecture names that agree",
+        r"^== Frame\.function\n",
+        "== Frame.functionAlias\ndiffers: none\nname@x86_64 Frame.function\n"
+        "name@aarch64 Frame.function\n")
     sub("a per-architecture name wrong", r"^name@aarch64 Terminal$", "name@aarch64 Builtin.Terminal")
     sub("a per-architecture name removed", r"^name@aarch64 Terminal\n", "")
     sub("a stale mark on a core row (X86Asm exports the name)",
