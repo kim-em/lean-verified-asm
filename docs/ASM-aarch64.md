@@ -5372,12 +5372,13 @@ Four assumptions carry the rest. They are premises, and nothing here discharges 
   and never in `-shared` links, so BT2 relies on no per-symbol pad but the canonical one
   ("Testing on AArch64").
 * **BT3**, return-address integrity: every return goes to the instruction after a call (`bl`,
-  `blr`). This is a premise for signed functions too. Step 21.8b proves part of it for them: a
-  failed authentication returns to no address of a unit whose code is canonical
-  (`pacEpilogue_failed_outside`, under its platform conditions), so no tampered signed return
-  enters a dispatch; a genuine signature replayed from another call at the same `sp` is not
-  excluded, so BT3 stays an assumption. `Jump.checked_runs` covers a dispatch entered at its first instruction only, and a
-  checked dispatch holds no call (`Bti.dispatch_noCall`), so under BT3 no return enters it past
+  `blr`). This is a premise for signed functions too. Step 21.8b covers only the failed case: a
+  return whose authentication fails reaches no address of a unit whose code is canonical
+  (`pacEpilogue_failed_outside`, under its platform conditions), so it enters no dispatch. When
+  authentication succeeds the theorem says nothing about the destination (a genuine signature
+  replayed from another call at the same `sp` passes), so BT3 stays an explicit assumption for
+  signed returns. `Jump.checked_runs` covers a dispatch entered at its first instruction only,
+  and a checked dispatch holds no call (`Bti.dispatch_noCall`), so under BT3 no return enters it past
   that instruction. A return to a forged address inside a dispatch breaks BT3.
 * **BT4**, no interior entry from the rest of the link: no other link input branches into a
   checked dispatch past its first instruction. `check` refuses this program's own direct
