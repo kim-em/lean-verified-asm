@@ -2274,7 +2274,8 @@ after relaxation, and the positions are those of the program given to `check`:
    code section, and is not weak, nor preemptible under `--pic` (use a local alias). Nor may it
    have a prefix the frame code reserves for its own labels, `.Lprobe` or `.Lssp_ok`
    (`AArch64Asm.Frame.Reserved`), as `Frame.function` already refuses such a function name, body
-   label or dynamic-area label prefix (step 21.9). This is about the declared targets only: no
+   label or dynamic-area label prefix (step 21.9), and any body directive that names such a label
+   (`FnPart.reservedMention`, step 21.11). This is about the declared targets only: no
    declared target or case is a frame code's label, which is what `btiIssues_checked` uses. It
    does not scan direct branch operands in raw assembly, and the frame code itself branches to
    its reserved labels.
@@ -4056,7 +4057,8 @@ scaled range of `ldr`/`str` (`co > 32760`) the canary's address is put in `x16` 
 inline, before the epilogue, so it runs under the body's unwind row. The `b.eq` skips exactly
 the `bl`, to a label of its own just after it: `okLabel name k` for the function's `k`-th exit
 (`.Lssp_ok<k>.name`; the prefix `.Lssp_ok` is reserved, as `.Lprobe` is: `Frame.function`
-refuses it as a function name, a body's label or a call target). The label is 8 bytes on in
+refuses it as a function name or a body's label, and refuses a body directive that names it:
+`FnPart.reservedMention`). The label is 8 bytes on in
 every layout, so branch relaxation ("Branch relaxation") never rewrites the `b.eq`, and it stays
 right when other branches of the section are relaxed (a literal `b.eq #8` would be refused
 there). The `bl` reaches any distance through the linker's veneers. The code is `fnProgSP`
@@ -4098,8 +4100,9 @@ lists of the program's sections and its symbol table, and has three clauses:
    * its procedure, from its `.cfi_startproc` with no procedure bound since, begins with prologue
      items (`proItem`: stores to `[sp, #imm]`, `sub` into `sp` or `x16`, `add x29, sp, …`,
      `and sp, x16, …`, the probe `ldr xzr, [sp]` (8 bytes at offset 0), `movz`/`movk x16`,
-     `cbnz x16` to a probe loop label and the label, `paciasp`/`pacibsp`, all 64-bit, and notes) and then the canary store of the same
-     slot (`storeItems co`), with `co < 2^64`;
+     `cbnz x16` to a probe loop label and the label, `paciasp`/`pacibsp`, the BTI entry pad
+     `bti c` (`Frame.entryPad`, step 21.9), all 64-bit, and notes) and then the canary store of
+     the same slot (`storeItems co`), with `co < 2^64`;
 2. every item of any section that names a reserved skip label (an operand, a literal load's
    label, a data word's expression, a relocation operator's symbol) is that label's `b.eq`,
    followed by `bl __stack_chk_fail` and the label;
@@ -4127,14 +4130,15 @@ and quadratic in the size of a left-nested sum, which a raw `Program` may contai
 
 `protectorIssues_function` (`AArch64Asm.Frame.Proof.ProtectorCheck`) proves that the generated
 code passes. A program whose `__stack_chk_fail` is an imported global function (`FailImport`;
-`Frame.function` declares no symbols) and each of whose sections is a
-sequence of pieces (`ProtPiece`) has no issues. A piece is either a function `Frame.function`
-emits with `FrameConfig.stackProtector` whose body's code parts name no skip label
-(`PartOkFree`), or items with no return that name no skip label, such as data. The `PartOkFree`
-premise is needed because `Frame.function` refuses a body that defines a skip label, branches to
-one or calls one (`FnPart.callProblem`), but not one that takes its address or loads from it
-(`adr x0, .Lssp_ok0.f` passes `Frame.function` and fails the check). A protected frame has no
-dynamic area, so its body has no dynamic-area parts (`dyn_problem`).
+`Frame.functionWith` declares no symbols) and each of whose sections is a sequence of pieces
+(`ProtPiece`) has no issues. A piece is either a function `Frame.functionWith` emits with
+`FrameConfig.stackProtector`, under any `FnOptions` (with or without the BTI entry pad), or
+items with no return that name no skip label, such as data. There is no premise on the body:
+`Frame.functionWith` refuses a body directive that names a label with a reserved prefix, as a
+branch's or a call's target, an address (`adr x0, .Lssp_ok0.f`), a literal load's label or a
+relocation operator's symbol (`FnPart.reservedMention`, `directiveProblem_okFree`), as well as
+one that defines one; a code part has no data words. A protected frame has no dynamic area, so
+its body has no dynamic-area parts (`dyn_problem`).
 
 What the check does not give:
 
@@ -4155,7 +4159,8 @@ What the check does not give:
 `tests/A64ProtectorTests.lean` has a fixture for each accepted form: each protected configuration
 of the frame tests, both shapes, a leaf, a frame pointer, an outgoing area, a canary beyond the
 scaled range and a probe loop. Each is tested with every return form and with bodies that have
-early returns, calls and branches; these bodies name no skip label, so they meet `PartOkFree`.
+early returns, calls and branches, and each again with the BTI entry pad (`bti c` without
+`pacRet`, `paciasp` first with it).
 Each refusal has an example and its reason: no check; a check of a slot the prologue did not
 store; a store after an instruction that is not the prologue's; a return outside a procedure;
 an instruction that is not the epilogue's between the check and the return (a `nop`, an `add`
@@ -4164,8 +4169,9 @@ that does not adjust `sp`, an `add sp` by a register other than `x16`, an `ldr` 
 post-index); an early exit without its `.cfi_restore_state` or its `.cfi_remember_state`; a
 `__stack_chk_fail` that is weak, defined in the object or not declared, also when its only call
 is `bl __stack_chk_fail + 0`;
-a probe other than `ldr xzr, [sp]` before the store; a body's `adr` of a
-skip label; and a data word naming one. The check is not yet wired into `check`,
+a probe other than `ldr xzr, [sp]`, or a pad other than `bti c`, before the store; raw code's
+`adr` of a skip label (in a body, `Frame.function` refuses it, and an `adr` of a `.Lprobe`
+label); and a data word naming one. The check is not yet wired into `check`,
 `--stack-protector` or the driver; that is step 21.12.
 
 The public fragments' clobbers are what they *may* change, a conservative summary: the

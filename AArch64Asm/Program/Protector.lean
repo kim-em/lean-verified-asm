@@ -45,8 +45,9 @@ functions pass it.
      `.cfi_endproc` since) that begins with prologue items (`proItem`: stores to `[sp, #imm]`,
      `sub` into `sp` or `x16`, `add x29, sp, …`, `and sp, x16, …`, the probe `ldr xzr, [sp]`
      (8 bytes at offset 0, `probeInstr`), `movz`/`movk x16`, `cbnz x16` to a probe loop label
-     and the label, `paciasp`/`pacibsp`, all 64-bit, and notes) and then the canary store of the same slot (`StoredIn`: `storeItems co`, the exact
-     code of `canaryStoreProg co`), with `co < 2 ^ 64`;
+     and the label, `paciasp`/`pacibsp`, the BTI entry pad `bti c`, all 64-bit, and notes)
+     and then the canary store of the same slot (`StoredIn`: `storeItems co`, the exact code
+     of `canaryStoreProg co`), with `co < 2 ^ 64`;
 2. *references* (`refs`): in every section, every item that names a reserved skip label `ok`
    (`mentions`: an instruction's or a data word's labels and relocation symbols) is
    a `b.eq ok` directly followed by `bl __stack_chk_fail` and the definition `ok:`;
@@ -185,7 +186,8 @@ def spPost (m : AddrExpr) : Bool :=
 /-- **An operation of a prologue** (64-bit, `proItem`): a store to `[sp, #imm]` (`stp`, `str`,
 with any writeback), `sub` into `sp` or `x16` from `sp` or `x16`, `add x29, sp, …`,
 `and sp, x16, …`, the probe `ldr xzr, [sp]` (`probeInstr`: offset 0, no writeback),
-`movz`/`movk x16`, `cbnz x16` to a probe loop label (`isProbeName`) and `paciasp`/`pacibsp`. -/
+`movz`/`movk x16`, `cbnz x16` to a probe loop label (`isProbeName`), `paciasp`/`pacibsp`, and
+`bti c` (`Frame.entryPad`: the BTI entry pad without `pacRet`). -/
 def proOp {w : RegWidth} : Operation w → Bool
   | .STP _ _ m | .STR _ m => (spIndex m).isSome
   | .SUB_e d s _ => (isSp d || isRegSp .X16 d) && (isSp s || isRegSp .X16 s)
@@ -195,6 +197,7 @@ def proOp {w : RegWidth} : Operation w → Bool
   | .MOVZ d _ _ | .MOVK d _ _ => isRegZr .X16 d
   | .CBNZ r (.label l) => isRegZr .X16 r && isProbeName l
   | .PACISP _ => true
+  | .BTI t => decide (t = some .C)
   | _ => false
 
 /-- **An item of a prologue**: a 64-bit instruction of a prologue's kind (`proOp`), a probe

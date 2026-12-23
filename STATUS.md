@@ -2765,7 +2765,8 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
-- **The stack-protector check (milestone 21, step 21.11).** New modules, nothing breaking:
+- **The stack-protector check (milestone 21, step 21.11).** New modules, and one stricter frame
+  check (below):
   `AArch64Asm.Program.Protector` and `AArch64Asm.Frame.Proof.ProtectorCheck`
   (`docs/ASM-aarch64.md`, "The stack-protector check").
   - `Protector.protectorIssues p` checks the protector's shape: a scan of the returns, linear
@@ -2786,11 +2787,15 @@ this library at `076f3f98` (the milestone-13 split):
     declarative `ProtectorSpec`, and `protectorIssues_eq_nil_iff` proves that the check passes
     exactly when the specification holds (`protectorIssues_sound` is the forward direction).
   - `protectorIssues_function`: a program whose `__stack_chk_fail` is an imported global
-    function and whose
-    sections are sequences of protected functions `Frame.function` emits and of items with no
-    return that name no skip label has no issues, given that no body code part names a skip
-    label (`PartOkFree`). `Frame.function` refuses a definition of a skip label, a branch to one
-    and a call to one, but not its address or a literal load from it.
+    function and whose sections are sequences of protected functions `Frame.functionWith`
+    emits, under any `FnOptions` (with or without 21.9's BTI entry pad), and of items with no
+    return that name no skip label has no issues. There is no premise on the body.
+  - Changed, intentionally, for frames: `Frame.functionWith` (so `Frame.function`) now refuses a
+    body directive that names a label with a reserved prefix, `.Lprobe` or `.Lssp_ok`, in any
+    operand or relocation operator (`FnPart.reservedMention`, in `FnPart.directiveProblem`), not
+    only a definition of one or a call to one. A body that took such a label's address was
+    accepted before and is refused now. No other frame statement changes; their proofs are
+    unchanged. The prologue's items (`proItem`) include the BTI entry pad `bti c`.
   - The specification is about item lists. It does not see a return encoded as bytes or data,
     and it follows no path. The semantic claim, including that the check runs only after the
     store, is 21.7's `function_correct_sp` with assumption A7. An unchanged `sp` between the
@@ -2801,19 +2806,19 @@ this library at `076f3f98` (the milestone-13 split):
     in a left-nested operand expression.
   - Follows the code 21.7 emits, `b.eq ok; bl __stack_chk_fail; ok:` before each epilogue, not
     the plan's `b.ne fail` to a shared failure block.
-  - Not here: the check in `check`, `CheckedProgram` and `--stack-protector` (21.12). The
-    theorem is over `Frame.function`; `Frame.functionWith` (21.9's BTI entry pad) is not in this
-    branch's base, so its form is a rebase item. The check is not part of the parity table, as
-    x86-64's `Hardening.protectorIssues` is not.
+  - Not here: the check in `check`, `CheckedProgram` and `--stack-protector` (21.12). The check
+    is not part of the parity table, as x86-64's `Hardening.protectorIssues` is not.
   - Tests: `tests/A64ProtectorTests.lean` (every protected configuration of the frame tests
-    with every return form and four bodies, plus the call bodies under each code model,
-    accepted; one refusal each, with its reason: no check, a check of a slot the prologue did
+    with every return form and four bodies, plus the call bodies under each code model, each
+    with and without the BTI entry pad, accepted; one refusal each, with its reason: no check, a check of a slot the prologue did
     not store, a store after a non-prologue instruction, a return outside a procedure,
     non-epilogue instructions before the return (including a 32-bit reload, `ldr x0, [sp, #8]`,
     the record's `ldp` without its post-index, and `add sp` by `x0`), an early exit without its
     `.cfi_restore_state` or `.cfi_remember_state`, a `__stack_chk_fail` that is weak, defined
     in the object or undeclared (also with only `bl __stack_chk_fail + 0`), a non-`ldr xzr, [sp]`
-    probe before the store, a body's `adr` of a skip label, a data word naming one).
+    probe or a pad other than `bti c` before the store, raw code's `adr` of a skip label, a
+    data word naming one; and `Frame.function` refusing a body's `adr` of a `.Lssp_ok` or
+    `.Lprobe` label).
 - **The signed entry boundary (milestone 21, step 21.8b).** Earlier statements change only as
   listed here.
   - Changed, intentionally, for signed frames: `NestedAt` and `OwnState` take the row's signing

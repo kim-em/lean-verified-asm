@@ -7,26 +7,31 @@ module
 public import AArch64Asm.Program.Protector
 public import AArch64Asm.Frame.Proof.Protector
 public import AArch64Asm.Frame.Proof.Boundary
+public import AArch64Asm.Frame.Bti
 
 /-!
 # Generated functions pass the stack-protector check: `protectorIssues_function`
 
 Milestone 21, step 21.11. A program whose `__stack_chk_fail` is an imported global function
-(`FailImport`; `Frame.function` declares no symbols) and each of whose sections is a sequence of
-functions `Frame.function` emits with `FrameConfig.stackProtector`, and of items with no return
-that name no reserved skip label (`ProtPiece`), has no `Protector.protectorIssues`, so it meets
-`Protector.ProtectorSpec`. The premise on the functions is what `Frame.function` does not check: that no body code part names a skip label
-(`PartOkFree`). A body may not define one, branch to one or call one (`FnPart.callProblem`), but
-it may take one's address (`adr`) or load from it (a literal `ldr`).
+(`FailImport`; `Frame.functionWith` declares no symbols) and each of whose sections is a
+sequence of functions `Frame.functionWith` emits with `FrameConfig.stackProtector`, under any
+options (with or without 21.9's BTI entry pad), and of items with no return that name no
+reserved skip label (`ProtPiece`), has no `Protector.protectorIssues`, so it meets
+`Protector.ProtectorSpec`. There is no premise on the body: `Frame.functionWith` refuses a body
+directive that names a reserved label (`FnPart.reservedMention`, `directiveProblem_okFree`), as
+well as one that defines one.
 
-The proof follows `Frame.function`'s items (`function_eq`): `name:`, `.cfi_startproc`, the
-signing and the prologue, the canary store of the slot `co = bodyBase + canaryOff`, the body
-(`bodyItems`) and the final exit, then `.cfi_endproc`.
-* The signing and the prologue are prologue items (`head_pro`: `stepProg_pro`, `storesProg_pro`
-  and their CFI, which has no bound, `NoBound`) with no return (`sign_plain`, `enter_plain`).
+The proof follows `Frame.functionWith`'s items (`functionWith_eq`, `AArch64Asm.Frame.Bti`):
+`name:`, `.cfi_startproc`, the entry pad, the signing and the prologue, the canary store of the
+slot `co = bodyBase + canaryOff`, the body (`bodyItems`) and the final exit, then
+`.cfi_endproc`.
+* The entry pad (`bti c` or nothing, `pad_props`), the signing and the prologue are prologue
+  items (`head_pro`: `stepProg_pro`, `storesProg_pro` and their CFI, which has no bound,
+  `NoBound`) with no return (`sign_plain`, `enter_plain`).
 * After the store, the code is `TailOk co`: no procedure bound, and every return an exit checking
   `co` (`Wins`, `Window`). `TailOk` is closed under `++` (`TailOk.append`). A code part has no
-  return (`directiveProblem_noRet`) and no CFI (`markProblem_cfi`). A protected frame has no
+  return (`directiveProblem_noRet`), no CFI (`markProblem_cfi`) and no reserved label
+  (`directiveProblem_okFree`). A protected frame has no
   dynamic-area part (`dyn_problem`). An exit's items are the check, the notes at its end (an
   early exit's `.cfi_remember_state` first, `exitFrag_cfi`, `atItems_eq`), the epilogue's
   directives (`leaveProg_epi`, `retProg_eq`) and notes, the return and the notes after it (an
@@ -1401,34 +1406,7 @@ theorem head_pro (cfg : FrameConfig) (name : String) :
       (enterProg_pro cfg (isProbeName_probeLabel name))
       (noBound_enterFrag (geometry cfg) _) x hx
 
-/-! ## What `Frame.function` emits -/
-
-/-- A loop each of whose steps fails or continues, and continues only at elements satisfying
-`P`, succeeds only when every element satisfies `P`. -/
-theorem forIn_ok {α ε : Type} {P : α → Prop} {g : α → PUnit → Except ε (ForInStep PUnit)}
-    (hg : ∀ a s, (g a s = .ok (.yield s) ∧ P a) ∨ ∃ e, g a s = .error e) :
-    ∀ (xs : List α) {u : PUnit}, forIn xs PUnit.unit g = .ok u → ∀ a ∈ xs, P a
-  | [], _, _, a, ha => by cases ha
-  | x :: xs, u, h, a, ha => by
-    rw [List.forIn_cons] at h
-    rcases hg x PUnit.unit with ⟨hx, hp⟩ | ⟨e, he⟩
-    · rw [hx] at h
-      rcases List.mem_cons.mp ha with rfl | ha
-      · exact hp
-      · exact forIn_ok hg xs h a ha
-    · rw [he] at h; cases h
-
-/-- One part of `Frame.function`'s body fold: the items so far and the number of early exits. -/
-def bodyStep (g : Geometry) (name : String) : Array Item × Nat → FnPart → Array Item × Nat :=
-  fun (acc, n) p => match p with
-    | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
-    | .release _ _ f => (f.items.foldl Array.push acc, n)
-    | .earlyReturn =>
-      ((g.exitFrag (okLabel name n) (last := false)).items.foldl Array.push acc, n + 1)
-
-/-- `Frame.function`'s body items and its number of early exits. -/
-def bodyItems (g : Geometry) (name : String) (parts : List FnPart) : Array Item × Nat :=
-  parts.foldl (bodyStep g name) (#[], 0)
+/-! ## What `Frame.functionWith` emits (`functionWith_eq`, `AArch64Asm.Frame.Bti`) -/
 
 theorem checked_cfg_eq {cfg : FrameConfig} {c : CheckedFrameConfig} (h : cfg.checked = .ok c) :
     c.cfg = cfg := by
@@ -1437,50 +1415,30 @@ theorem checked_cfg_eq {cfg : FrameConfig} {c : CheckedFrameConfig} (h : cfg.che
   · cases h; rfl
   · cases h
 
-/-- **What `Frame.function` emits**: the checks passed (the configuration, every part's
-`problem?` in the body's context), and the items: `name:`, `.cfi_startproc`, the signing, the
-prologue, the canary store, the body (`bodyItems`: each part's items, `exitFrag` for an
-`earlyReturn`), the final exit and `.cfi_endproc`. -/
-theorem function_eq {cfg : FrameConfig} {name : String} {parts : List FnPart} {items : List Item}
-    (hf : Frame.function cfg name parts = .ok items) :
-    ∃ c : CheckedFrameConfig, cfg.checked = .ok c ∧
-      (∀ p ∈ parts, p.problem? (FnPart.Ctx.of cfg name parts) = none) ∧
-      items = [Item.kraken (A := aarch64) (.label name), .cfi .startproc] ++
-        (signFrag cfg.pacRet).items ++ ((geometry cfg).enter (probeLabel name)).items ++
-        (geometry cfg).canaryStore.items ++ (bodyItems (geometry cfg) name parts).1.toList ++
-        ((geometry cfg).exitFrag (okLabel name (bodyItems (geometry cfg) name parts).2)).items ++
-          [.cfi .endproc] := by
-  unfold Frame.function at hf
-  cases hc : cfg.checked with
-  | error e => simp [hc, bind, Except.bind] at hf
-  | ok c =>
-    refine ⟨c, rfl, ?_⟩
-    simp only [hc, bind, Except.bind] at hf
-    generalize hL : (forIn parts PUnit.unit _ : Except String PUnit) = L at hf
-    rcases L with e | u
-    · cases hf
-    refine ⟨forIn_ok (fun p s => ?_) parts hL, ?_⟩
-    · cases h : FnPart.problem? (FnPart.Ctx.of cfg name parts) p
-      · exact .inl ⟨by simp [pure, Except.pure], rfl⟩
-      · exact .inr ⟨_, rfl⟩
-    cases hp : isProbeName name <;> cases ho : isOkName name <;>
-      cases hg : guardCheck c name parts <;>
-      simp only [hp, ho, hg, throw, throwThe, MonadExceptOf.throw, pure, Except.pure,
-        Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at hf
-    split at hf
-    · cases hf
-    · injection hf with hf
-      exact hf.symm
-
 /-! ## The body -/
 
-/-- **A body part names no reserved skip label**: what `Frame.function` does not check of a code
-part (it refuses a definition of a skip label, a branch to one, since the body defines none, and
-a call to one, `FnPart.callProblem`, but not its address or a literal load from it). A
-dynamic-area part is never in a protected function's body. -/
-def PartOkFree : FnPart → Prop
-  | .code f | .dispatch f _ => ∀ d ∈ f.prog, ∀ l ∈ mentions (.kraken d), isOkName l = false
-  | _ => True
+/-- **A directive of a code part names no reserved skip label**: `directiveProblem` refuses a
+mention of a reserved prefix (`reservedMention`), and a definition of one; a code part has no
+data words. -/
+theorem directiveProblem_okFree {cx : FnPart.Ctx} {br : Bool} {d : Directive}
+    (h : FnPart.directiveProblem cx br d = none) :
+    ∀ l ∈ mentions (.kraken d), isOkName l = false := by
+  cases d with
+  | instr i =>
+    cases hr : FnPart.reservedMention (.instr i) with
+    | none =>
+      intro l hl
+      have := List.find?_eq_none.mp hr l hl
+      simp only [FnPart.isReservedName, Bool.or_eq_true, not_or, Bool.not_eq_true] at this
+      exact this.2
+    | some l =>
+      exfalso
+      simp only [FnPart.directiveProblem, hr] at h
+      repeat' split at h
+      all_goals simp at h
+  | label l => intro _ hl; simp [mentions, Directive.usedLabels, Directive.usedSymbols] at hl
+  | byteArray _ => simp [FnPart.directiveProblem] at h
+  | word _ _ => simp [FnPart.directiveProblem] at h
 
 /-- A directive of a code part is not a return. -/
 theorem directiveProblem_noRet {cx : FnPart.Ctx} {br : Bool} {d : Directive}
@@ -1508,15 +1466,14 @@ theorem markProblem_cfi {f : Fragment} (h : FnPart.markProblem f = none) : f.cfi
     | nil => rfl
     | cons e _ => exact absurd hf (hc e.1 e.2 _)
 
-/-- **A code part**: no return, no procedure bound, and no reserved label by `PartOkFree`. -/
+/-- **A code part**: no return, no procedure bound, and no reserved label. -/
 theorem code_ok {cx : FnPart.Ctx} {br : Bool} {f : Fragment} {co : Nat}
-    (h : (f.prog.findSome? (FnPart.directiveProblem cx br)).or (FnPart.markProblem f) = none)
-    (hm : ∀ d ∈ f.prog, ∀ l ∈ mentions (.kraken d), isOkName l = false) :
+    (h : (f.prog.findSome? (FnPart.directiveProblem cx br)).or (FnPart.markProblem f) = none) :
     TailOk co f.items ∧ RefsOk f.items := by
   rw [Option.or_eq_none_iff, List.findSome?_eq_none_iff] at h
   have hc := markProblem_cfi h.2
   obtain ⟨hr, hp, ho⟩ := plain_items (fun d hd => directiveProblem_noRet (h.1 d hd))
-    (by intro q hq; rw [hc] at hq; cases hq) hm
+    (by intro q hq; rw [hc] at hq; cases hq) (fun d hd => directiveProblem_okFree (h.1 d hd))
   exact ⟨tailOk_of_plain hr hp, ho.refsOk⟩
 
 theorem checkDynamic_error {d : DynCtx} (h : d.cfg.dynamic = false) (what : String) :
@@ -1558,8 +1515,7 @@ theorem nil_ok (co : Nat) : TailOk co (#[] : Array Item).toList ∧ RefsOk (#[] 
 after its canary store, and name the skip labels only in their checks. -/
 theorem body_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) (hd : cfg.dynamic = false)
     {name : String} {parts : List FnPart}
-    (hprob : ∀ p ∈ parts, p.problem? (FnPart.Ctx.of cfg name parts) = none)
-    (hm : ∀ p ∈ parts, PartOkFree p) :
+    (hprob : ∀ p ∈ parts, p.problem? (FnPart.Ctx.of cfg name parts) = none) :
     TailOk (cfg.bodyBase + cfg.canaryOff) (bodyItems (geometry cfg) name parts).1.toList ∧
       RefsOk (bodyItems (geometry cfg) name parts).1.toList := by
   suffices H : ∀ ps : List FnPart, (∀ p ∈ ps, p ∈ parts) → ∀ (acc : Array Item) (n : Nat),
@@ -1576,7 +1532,7 @@ theorem body_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) (hd : cfg.d
     have hpp := hps p List.mem_cons_self
     refine ih (fun q hq => hps q (List.mem_cons_of_mem _ hq)) _ _ ?_
     rcases dyn_problem hd (hprob p hpp) with ⟨f, rfl⟩ | ⟨f, ts, rfl⟩ | rfl
-    · have := code_ok (co := cfg.bodyBase + cfg.canaryOff) (hprob _ hpp) (hm _ hpp)
+    · have := code_ok (co := cfg.bodyBase + cfg.canaryOff) (hprob _ hpp)
       simp only [foldl_push_toList]
       exact ⟨h.1.append this.1, h.2.append this.2⟩
     · have hq := hprob _ hpp
@@ -1584,7 +1540,6 @@ theorem body_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) (hd : cfg.d
       split at hq
       · cases hq
       have := code_ok (co := cfg.bodyBase + cfg.canaryOff) (Option.or_eq_none_iff.mp hq).2
-        (hm _ hpp)
       simp only [foldl_push_toList]
       exact ⟨h.1.append this.1, h.2.append this.2⟩
     · obtain ⟨hw, hpr, hrf⟩ := exit_ok hp (isOkName_okLabel name n) false
@@ -1601,13 +1556,29 @@ theorem okFree_of_items {L : List Item} (h : ∀ x ∈ L, mentions x = []) : OkF
   rw [h x hx] at hl
   cases hl
 
-/-- **A protected function `Frame.function` emits meets the specification's item clauses**: every
-return is guarded, and the skip labels are named only by their checks' `b.eq`, given that no
-body part names one (`PartOkFree`). -/
-theorem function_ok {cfg : FrameConfig} {name : String} {parts : List FnPart} {items : List Item}
-    (hf : Frame.function cfg name parts = .ok items) (hp : cfg.stackProtector = true)
-    (hm : ∀ p ∈ parts, PartOkFree p) : RetsOk items ∧ RefsOk items := by
-  obtain ⟨c, hc, hprob, rfl⟩ := function_eq hf
+/-- **The entry pad** (`entryPad`: `bti c` or nothing): no return, no procedure bound, no
+reserved label, and prologue items. -/
+theorem pad_props (opts : FnOptions) (p : Option PacRet) :
+    RetFree (entryPad opts p) ∧ (∀ x ∈ entryPad opts p, procItem x = false) ∧
+      OkFree (entryPad opts p) ∧ ∀ x ∈ entryPad opts p, proItem x = true := by
+  unfold entryPad
+  split
+  · refine ⟨?_, ?_, ?_, ?_⟩ <;> intro x hx <;> simp only [List.mem_singleton] at hx <;> subst hx
+    · rfl
+    · rfl
+    · intro l hl; simp [mentions, Bti.btiC, Directive.usedLabels, Directive.usedSymbols,
+        Instr.usedLabels, Operation.usedLabels, Operation.usedSymbols] at hl
+    · rfl
+  · exact ⟨nofun, nofun, nofun, nofun⟩
+
+/-- **A protected function `Frame.functionWith` emits meets the specification's item clauses**,
+with any options: every return is guarded, and the skip labels are named only by their checks'
+`b.eq`. -/
+theorem function_ok {cfg : FrameConfig} {name : String} {parts : List FnPart} {opts : FnOptions}
+    {items : List Item} (hf : functionWith cfg name parts opts = .ok items)
+    (hp : cfg.stackProtector = true) : RetsOk items ∧ RefsOk items := by
+  obtain ⟨c, hc, hprob, rfl⟩ := functionWith_eq hf
+  simp only [FnPart.Ctx.of, DynCtx.of_g]
   have hv : cfg.valid = true := checked_cfg_eq hc ▸ c.valid
   have hd : cfg.dynamic = false := by
     have := (cfg.check_spec.1 hv).1
@@ -1626,35 +1597,40 @@ theorem function_ok {cfg : FrameConfig} {name : String} {parts : List FnPart} {i
       simp [Geometry.canaryStore, hp]
     rw [this, items_of_nil rfl rfl]
     rfl
+  obtain ⟨hpr, -, hpo, hpp⟩ := pad_props opts cfg.pacRet
   obtain ⟨hsr, -, hso⟩ := sign_plain cfg.pacRet
   obtain ⟨her, -, heo⟩ := enter_plain (geometry cfg) name
-  obtain ⟨hbt, hbr⟩ := body_ok hp hd hprob hm
+  obtain ⟨hbt, hbr⟩ := body_ok hp hd hprob
   obtain ⟨hxw, hxp, hxr⟩ := exit_ok hp (isOkName_okLabel name (bodyItems (geometry cfg) name parts).2)
     true
   rw [hst]
   refine ⟨?_, ?_⟩
-  · have e : [Item.kraken (A := aarch64) (.label name), .cfi .startproc] ++
+  · have e : [Item.kraken (A := aarch64) (.label name), .cfi .startproc] ++ entryPad opts cfg.pacRet ++
         (signFrag cfg.pacRet).items ++ ((geometry cfg).enter (probeLabel name)).items ++
         storeItems (cfg.bodyBase + cfg.canaryOff) ++ (bodyItems (geometry cfg) name parts).1.toList ++
         ((geometry cfg).exitFrag (okLabel name (bodyItems (geometry cfg) name parts).2)).items ++
           [.cfi .endproc] =
-        [Item.kraken (.label name)] ++ .cfi .startproc :: ((signFrag cfg.pacRet).items ++
-          ((geometry cfg).enter (probeLabel name)).items ++
+        [Item.kraken (.label name)] ++ .cfi .startproc :: ((entryPad opts cfg.pacRet ++
+          ((signFrag cfg.pacRet).items ++ ((geometry cfg).enter (probeLabel name)).items)) ++
           storeItems (cfg.bodyBase + cfg.canaryOff)) ++
         (((bodyItems (geometry cfg) name parts).1.toList ++
           ((geometry cfg).exitFrag (okLabel name (bodyItems (geometry cfg) name parts).2)).items) ++
           [.cfi .endproc]) := by simp
     rw [e]
-    refine retsOk_proc hco (fun x hx => ?_) (hsr.append her) (head_pro cfg name) (fun x hx => ?_) ?_
+    refine retsOk_proc hco (fun x hx => ?_) (hpr.append (hsr.append her))
+      (fun x hx => ?_) (fun x hx => ?_) ?_
     · simp only [List.mem_singleton] at hx; subst hx; rfl
+    · rcases List.mem_append.mp hx with hx | hx
+      · exact hpp x hx
+      · exact head_pro cfg name x hx
     · rcases List.mem_append.mp hx with hx | hx
       · exact hbt.1 x hx
       · exact hxp x hx
     · rw [List.append_assoc]
       exact hbt.2.append hxw
-  · refine ((((((okFree_of_items ?_).refsOk.append hso.refsOk).append heo.refsOk).append
-      (okFree_of (canaryStoreProg_okFree _)).refsOk).append hbr).append hxr).append
-      (okFree_of_items ?_).refsOk
+  · refine (((((((okFree_of_items ?_).refsOk.append hpo.refsOk).append hso.refsOk).append
+      heo.refsOk).append (okFree_of (canaryStoreProg_okFree _)).refsOk).append hbr).append
+      hxr).append (okFree_of_items ?_).refsOk
     · intro x hx
       simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
       rcases hx with rfl | rfl <;> rfl
@@ -1669,13 +1645,13 @@ namespace AArch64Asm.Protector
 
 open AArch64Asm.Frame AArch64Asm.Frame.ProtGen
 
-/-- **A piece of a section the stack-protector check accepts**: a function `Frame.function`
-emits with `FrameConfig.stackProtector` whose body parts name no reserved skip label
-(`PartOkFree`), or items with no return that name no skip label (data, or code that does not
-return, such as a function without a frame's epilogue). -/
+/-- **A piece of a section the stack-protector check accepts**: a function `Frame.functionWith`
+emits with `FrameConfig.stackProtector`, under any options, or items with no return that name no
+skip label (data, or code that does not return, such as a function without a frame's
+epilogue). -/
 def ProtPiece (L : List Item) : Prop :=
-  (∃ cfg name parts, Frame.function cfg name parts = .ok L ∧ cfg.stackProtector = true ∧
-    ∀ p ∈ parts, PartOkFree p) ∨ (RetFree L ∧ OkFree L)
+  (∃ cfg name parts opts, functionWith cfg name parts opts = .ok L ∧
+    cfg.stackProtector = true) ∨ (RetFree L ∧ OkFree L)
 
 theorem flatten_ok : ∀ {ls : List (List Item)}, (∀ L ∈ ls, ProtPiece L) →
     RetsOk ls.flatten ∧ RefsOk ls.flatten
@@ -1683,18 +1659,18 @@ theorem flatten_ok : ∀ {ls : List (List Item)}, (∀ L ∈ ls, ProtPiece L) �
   | L :: ls, h => by
     have ih := flatten_ok fun L' hL' => h L' (List.mem_cons_of_mem _ hL')
     have hL : RetsOk L ∧ RefsOk L := by
-      rcases h L List.mem_cons_self with ⟨cfg, name, parts, hf, hp, hm⟩ | ⟨hr, ho⟩
-      · exact function_ok hf hp hm
+      rcases h L List.mem_cons_self with ⟨cfg, name, parts, opts, hf, hp⟩ | ⟨hr, ho⟩
+      · exact function_ok hf hp
       · exact ⟨hr.retsOk, ho.refsOk⟩
     rw [List.flatten_cons]
     exact ⟨hL.1.append ih.1, hL.2.append ih.2⟩
 
 /-- **Generated protected functions pass the stack-protector check** (milestone 21, step 21.11):
 a program each of whose sections is a sequence of pieces the check accepts (`ProtPiece`: in
-particular, functions `Frame.function` emits with `FrameConfig.stackProtector` whose body parts
-name no skip label), and whose `__stack_chk_fail` is an imported global function (`FailImport`),
-has no `protectorIssues`, so it
-meets `ProtectorSpec` (`protectorIssues_eq_nil_iff`). -/
+particular, functions `Frame.functionWith` emits with `FrameConfig.stackProtector`, with or
+without the BTI entry pad), and whose `__stack_chk_fail` is an imported global function
+(`FailImport`), has no `protectorIssues`, so it meets `ProtectorSpec`
+(`protectorIssues_eq_nil_iff`). -/
 theorem protectorIssues_function {p : Program}
     (h : ∀ s ∈ p.sections, ∃ ls : List (List Item), s.items = ls.flatten ∧ ∀ L ∈ ls, ProtPiece L)
     (hn : FailImport p.symbols) :
