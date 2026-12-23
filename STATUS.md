@@ -2698,8 +2698,10 @@ this library at `076f3f98` (the milestone-13 split):
   require `PacReady` (valid ranges, `Pac.Signable ra`, FEAT_PAuth for `retaa`); their runs
   authenticate their own signature with the entry's PAuth state (`Pac.auth_lr`), so they never
   reach a failed authentication, and need no code-placement premise. That premise (the code at
-  canonical addresses) is the chosen form, a contract premise, for 21.8b's
-  `pacEpilogue_integrity`, where the failure is reachable. A claim of execution without a fault
+  canonical addresses, `Pac.CodeCanonical`) stays a contract premise in 21.8b's
+  `pacEpilogue_failed_outside`, where the failure is reachable: canonicity depends on the
+  runtime `bottomPACBit`, which no layout check can know (`Pac.codeCanonical_of_lt` discharges
+  it for a unit below `2 ^ bottomPACBit`). A claim of execution without a fault
   still needs a separate proof that the failure is unreachable: a stutter is `.done`, not a
   rejection.
   The signed contracts hold under platform assumption A8 (PSTATE.PACM clear, built into

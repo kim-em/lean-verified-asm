@@ -491,7 +491,16 @@ Step 21.8a meets these obligations as follows. It relies neither on `pac_fail` n
   of theirs reaches a failed authentication at all; their one successful stop is `pc = ra` after
   it. The premise that the unit's instructions are at canonical addresses belongs to the theorem
   in which a failed authentication is reachable, step 21.8b's `pacEpilogue_integrity` (from an
-  arbitrary restored `x30`), whose successful stops must exclude the failed target.
+  arbitrary record value), whose successful stops must exclude the failed target.
+
+Step 21.8b keeps the code placement a contract premise, `Pac.CodeCanonical pa W` (every address
+of the unit canonical under `pa`), rather than a layout check. Canonicity depends on the runtime
+translation regime, `bottomPACBit` (from `TCR_ELx.TxSZ`), which the layout cannot know: a layout
+check would need an assumed minimum VA size, a premise again. A unit laid out below
+`2 ^ bottomPACBit` meets it (`Pac.codeCanonical_of_lt`). Under it a failed authentication that
+returns a value branches to no address of the unit (`pacEpilogue_failed_outside`), and one that
+faults (`pac_fail`, FPAC or FPACCOMBINE) has no successor (`Pac.autiasp_fail_stuck`,
+`Pac.retaa_fail_stuck`).
 
 ## Refusals
 
