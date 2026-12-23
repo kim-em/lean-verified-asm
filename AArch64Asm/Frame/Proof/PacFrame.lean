@@ -1107,7 +1107,8 @@ theorem storeOk_canary (hpro : cfg.stackProtector = true) (hv : cfg.valid = true
   intro st hst
   simp only [store, isX30, xz, Option.some.injEq] at hst
   subst hst
-  refine ⟨rfl, fun b k r ha hr d hb => ?_⟩
+  intro b k ha d hb
+  refine ⟨rfl, fun r hr => ?_⟩
   unfold canaryMem at ha
   split at ha
   · simp only [addrAt, spAddr, spReg, cnst, Option.map_some, Option.some.injEq,
@@ -1156,7 +1157,7 @@ theorem store_in (hpro : cfg.stackProtector = true) (hv : cfg.valid = true) :
     | some t => obtain ⟨l, -, hl⟩ := h.2.2 t ht; cases hl
   · exact ⟨frameI_of hrec (by unfold canaryMem; split <;> rfl)
       (by unfold canaryMem; split <;> rfl)
-      ⟨rfl, rfl, by unfold canaryMem; split <;> rfl, storeOk_canary hpro hv⟩ rfl
+      (pacOk_mk rfl rfl (by unfold canaryMem; split <;> rfl) (storeOk_canary hpro hv)) rfl
       (fun _ h => by cases h), rfl⟩
   · exact ⟨frameI_plain rfl rfl rfl, rfl⟩
 

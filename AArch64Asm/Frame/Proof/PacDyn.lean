@@ -82,10 +82,10 @@ theorem frameSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
     (hloop : ∀ x, Kraken.Directive.instr x ∈ D → ∀ r l, x = ⟨.W64, .CBNZ r (.label l)⟩ →
       ∀ σ, Body g σ → Body g (counted σ)) :
     SegOk cx ds L off ⟨D, fun _ => Body g⟩ Tn := by
-  refine partSeg_ok hplace hTn hlab fun i x hx => ?_
+  refine partSeg_ok hTn hlab fun i x hx => ?_
   have hm := List.mem_of_getElem? hx
   have hf := hfi x hm
-  refine ⟨hadrp i x hx, hf.sign, hf.auth, hf.keep, ?_⟩
+  refine ⟨adrpPaired_place hplace (hadrp i x hx), hf.sign, hf.auth, hf.keep, ?_⟩
   refine kindB_gen (fun h => by rw [hf.ret] at h; cases h) hf.bl (fun t ht => ?_)
     (fun r l he _ => hloop x hm r l he) (fun h => ?_)
   · obtain ⟨l, rfl, hl⟩ := htg x t hm ht
@@ -315,7 +315,8 @@ theorem storeOk_mark {m : Nat} (hm : m ≤ unscaledMin) (hfp : cfg.fp = true) :
   intro st hst
   simp only [store, isX30, xz, Option.some.injEq] at hst
   subst hst
-  refine ⟨rfl, fun b k r ha hr d hb => ?_⟩
+  intro b k ha d hb
+  refine ⟨rfl, fun r hr => ?_⟩
   simp only [uAddrAt, xs, cnst, Option.map_some, Option.some.injEq, Prod.mk.injEq] at ha
   obtain ⟨rfl, rfl⟩ := ha
   simp only [BaseDepth] at hb
@@ -332,7 +333,7 @@ theorem storeOk_x17 (g : Geometry) :
   intro st hst
   simp only [store, isX30, xz, Option.some.injEq] at hst
   subst hst
-  refine ⟨rfl, fun b k r ha _ d hb => ?_⟩
+  intro b k ha d hb
   simp only [x17Addr, addrAt, cnst, xs, Option.map_some, Option.some.injEq, Prod.mk.injEq] at ha
   obtain ⟨rfl, -⟩ := ha
   exact hb.elim
@@ -358,13 +359,13 @@ theorem mark_in (hd : cfg.dynamic = true) {m : Nat} :
   · split at hx
     · rename_i hm
       simp only [List.mem_singleton] at hx; cases hx
-      exact ⟨frameI_of hrec rfl rfl ⟨rfl, rfl, rfl, storeOk_mark hm (fp_of_dynamic hd)⟩ rfl
+      exact ⟨frameI_of hrec rfl rfl (pacOk_mk rfl rfl rfl (storeOk_mark hm (fp_of_dynamic hd))) rfl
         (fun _ h => by cases h), rfl, fun t ht => by simp [FnPart.branchTarget?] at ht⟩
     · simp only [List.mem_append, List.mem_singleton] at hx
       rcases hx with hx | hx
       · exact fpBelowX17_in hx
       · cases hx
-        exact ⟨frameI_of hrec rfl rfl ⟨rfl, rfl, rfl, storeOk_x17 _⟩ rfl (fun _ h => by cases h),
+        exact ⟨frameI_of hrec rfl rfl (pacOk_mk rfl rfl rfl (storeOk_x17 _)) rfl (fun _ h => by cases h),
           rfl, fun t ht => by simp [FnPart.branchTarget?] at ht⟩
 
 /-- **A release's instructions.** -/

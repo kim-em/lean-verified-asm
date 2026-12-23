@@ -15,8 +15,10 @@ typing of the whole entry (`tyAt`) is the segments' one after another, and it is
 real obligations met (`segs_valid`, the premises of `Pac.entryIssues_nil`) when each segment's
 directives meet theirs (`SegOk`), where the state after a segment's last directive must be of
 the next segment's first typing. The probe loops' back edges read the state three directives
-before them (`Pac.flowAtF`'s `.loop`): no segment starts inside a loop (`LoopFree`), so a loop
-lies in one segment (`loop_local`).
+before them (`Pac.flowAtF`'s `.loop`): a loop's head in a segment is followed by the rest of the
+loop there (`LoopFree`), and no segment starting with the loop's `sub sp, sp, #1, lsl #12`
+follows a label (`segs_valid`'s seam premise; a straight prologue may start with that `sub`), so
+a loop lies in one segment (`loop_local`).
 
 The segments the frame code uses: the function's label (`labelSeg_ok`), straight code from the
 states of a predicate (`straightSeg_ok`, the prologue and the epilogues), code whose states all
@@ -60,16 +62,15 @@ def Seg.after (s : Seg) (Tn : St → Prop) (i : Nat) : St → Prop :=
 /-- `sub sp, sp, #1, lsl #12`, the probe loop's first instruction. -/
 def subsp1 : Directive := Frame.subImm Frame.spReg Frame.spReg 1 true
 
-/-- **No loop starts in another segment**: the segment does not start with a probe loop's first
-instruction, and a loop's head (`l: sub sp, sp, #1, lsl #12`) is followed by the rest of the loop
-in the segment. -/
+/-- **No loop leaves the segment**: a loop's head in it (`l: sub sp, sp, #1, lsl #12`) is followed
+by the rest of the loop in it. (A head split between segments, a label ending one and the
+`sub` starting the next, is `segs_valid`'s seam premise.) -/
 def LoopFree (D : List Directive) : Prop :=
-  D[0]? ≠ some subsp1 ∧
-    ∀ i l, D[i + 1]? = some subsp1 → D[i]? = some (.label l) → i + 4 < D.length
+  ∀ i l, D[i + 1]? = some subsp1 → D[i]? = some (.label l) → i + 4 < D.length
 
 /-- A segment of no probe loop's instruction is loop-free. -/
-theorem loopFree_of {D : List Directive} (h : subsp1 ∉ D) : LoopFree D := by
-  refine ⟨fun h0 => h (List.mem_of_getElem? h0), fun i l h1 _ => absurd (List.mem_of_getElem? h1) h⟩
+theorem loopFree_of {D : List Directive} (h : subsp1 ∉ D) : LoopFree D :=
+  fun _ _ h1 _ => absurd (List.mem_of_getElem? h1) h
 
 /-- **A segment's obligations**, at the offset `off` of the entry `ds`, with `Tn` the next
 segment's first typing and `L` the label typing: the real obligations of each directive from
@@ -154,7 +155,9 @@ theorem loopAt_spec {ds : Array Directive} {j : Nat} {l : Kraken.Label}
   exact ⟨h.1.1.1.1, h.1.1.1.2, h.1.1.2⟩
 
 /-- **A probe loop lies in one segment**: its back edge is at least four directives into it. -/
-theorem loop_local {ss : List Seg} (hlf : ∀ s ∈ ss, LoopFree s.D) {pre post : List Seg} {s : Seg}
+theorem loop_local {ss : List Seg} (hlf : ∀ s ∈ ss, LoopFree s.D)
+    (hseam : ∀ pre s post, ss = pre ++ s :: post → s.D[0]? = some subsp1 →
+      ∀ l, (segDirs pre).getLast? ≠ some (.label l)) {pre post : List Seg} {s : Seg}
     {i : Nat} (he : ss = pre ++ s :: post) (hi : i < s.D.length) {l : Kraken.Label}
     (h : loopAt (segDirs ss).toArray ((segDirs pre).length + i) l = true) : 4 ≤ i := by
   obtain ⟨h4, hlab, hsub⟩ := loopAt_spec h
@@ -169,11 +172,15 @@ theorem loop_local {ss : List Seg} (hlf : ∀ s ∈ ss, LoopFree s.D) {pre post 
   rcases i' with _ | i''
   · rw [hj', Nat.add_zero, show (segDirs pre').length = (segDirs pre').length + 0 from rfl,
       hget 0 hi'] at hsub
-    exact absurd hsub hlf'.1
+    refine absurd ?_ (hseam pre' s' post' he' hsub l)
+    have hl4 : (segDirs pre).length + i - 4 = (segDirs pre').length - 1 := by omega
+    rw [hl4, List.getElem?_toArray, he', segDirs_append,
+      List.getElem?_append_left (by omega)] at hlab
+    rw [List.getLast?_eq_getElem?]; exact hlab
   · rw [hj', hget _ hi'] at hsub
     have hl4 : (segDirs pre).length + i - 4 = (segDirs pre').length + i'' := by omega
     rw [hl4, hget _ (by omega)] at hlab
-    have := hlf'.2 i'' l hsub hlab
+    have := hlf' i'' l hsub hlab
     obtain ⟨rfl, rfl, -, rfl⟩ := locate_unique (he.symm.trans he')
       (show (segDirs pre).length + i = (segDirs pre').length + (i'' + 4) by omega) hi this
     omega
@@ -186,7 +193,9 @@ theorem segs_valid (cx : Ctx) (ss : List Seg) (L : Kraken.Label → St → Prop)
     (hjoin : ∀ l a b, Ok (L l) a → Ok (L l) b → Ok (L l) (join a b))
     (hseg : ∀ pre s post, ss = pre ++ s :: post →
       SegOk cx (segDirs ss).toArray L (segDirs pre).length s (tyAt post 0))
-    (hlf : ∀ s ∈ ss, LoopFree s.D) :
+    (hlf : ∀ s ∈ ss, LoopFree s.D)
+    (hseam : ∀ pre s post, ss = pre ++ s :: post → s.D[0]? = some subsp1 →
+      ∀ l, (segDirs pre).getLast? ≠ some (.label l)) :
     Typing.Valid cx (segDirs ss).toArray ⟨tyAt ss, L⟩ ∧
       (∀ j (h : j < (segDirs ss).toArray.size) σ, Ok (tyAt ss j) σ →
         RealOk cx (hereOf (segDirs ss).toArray) (segDirs ss).toArray j σ
@@ -213,7 +222,7 @@ theorem segs_valid (cx : Ctx) (ss : List Seg) (L : Kraken.Label → St → Prop)
     change Ok (tyAt ss _) _
     rw [hd, hT']
     refine (hseg pre s post he).step i hi Hf C hL (hT ▸ hC _ (Nat.le_refl _)) fun l hl => ?_
-    have h4 := loop_local hlf he hi hl
+    have h4 := loop_local hlf hseam he hi hl
     refine ⟨h4, ?_⟩
     have := hC ((segDirs pre).length + i - 3) (by omega)
     change Ok (tyAt ss _) _ at this

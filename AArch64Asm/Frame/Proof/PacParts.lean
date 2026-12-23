@@ -222,25 +222,25 @@ theorem kindB_of_problem {cx : Ctx} {ds : Array Directive} {L : Kraken.Label →
 /-! ## Body segments -/
 
 /-- **A part of the body** as a segment of the body's states: its labels the function's own, its
-instructions' `adrp`s completed in it, keeping the body's states and branching to its labels. -/
+instructions' `adrp`s completed by the next directive of the whole entry (which may be the next
+part's first), keeping the body's states and branching to its labels. -/
 theorem partSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
     {g : Geometry} {off : Nat} {D : List Directive} {Tn : St → Prop}
-    (hplace : ∀ k (h : k < D.length), ds[off + k]? = some D[k])
     (hTn : ∀ σ, Body g σ → Tn σ)
     (hlab : ∀ l, Kraken.Directive.label l ∈ D → Inner cx ds L g l)
     (hins : ∀ (i : Nat) x, D[i]? = some (Kraken.Directive.instr x) →
-      adrpPaired D.toArray i x = true ∧ isSign x = false ∧ authKey x = none ∧
+      adrpPaired ds (off + i) x = true ∧ isSign x = false ∧ authKey x = none ∧
       (∀ σ, Body g σ → Body g (next σ x)) ∧
       KindB cx (hereOf ds) (Body g) L (kind cx (hereOf ds) ds (off + i) x)) :
     SegOk cx ds L off ⟨D, fun _ => Body g⟩ Tn :=
   bodySeg_ok (fun _ h => h.ph) hTn
     (fun _ l h => let hI := hlab l (List.mem_of_getElem? h)
       ⟨hI.entry, fun σ => (hI.typ σ).1, fun σ => (hI.typ σ).2⟩)
-    (fun i x h => let ⟨a, b, c, d, e⟩ := hins i x h; ⟨adrpPaired_place hplace a, b, c, d, e⟩)
+    (fun i x h => hins i x h)
 
 theorem pacOk_of {g : Geometry} {x : Instr} (hs : isSign x = false) (ha : authKey x = none)
     (hf : fpFromSp x = false) (hst : store x = none) : PacOk g x :=
-  ⟨hs, ha, hf, fun st h => by rw [hst] at h; cases h⟩
+  pacOk_mk hs ha hf fun st h => by rw [hst] at h; cases h
 
 /-- **A code part's instruction**, under `Frame.function`'s checks and `PacOk`, keeps the body's
 states and branches to its labels. -/

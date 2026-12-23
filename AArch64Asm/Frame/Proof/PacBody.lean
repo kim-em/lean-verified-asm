@@ -18,9 +18,10 @@ is closed under joins (`body_join`, so it types the body's labels), under the pr
 in a dynamic frame (`body_counted`), and under every instruction the body may hold
 (`body_next`): one that writes neither `sp` nor a register the frame keeps (`Frame.FnPart.keeps`,
 what `Frame.function` checks), and that meets `PacOk`, the premise on the user's body code: no
-signing or authentication, no `add`/`sub x29, sp` (which would place `x29` where the check could
-read the record through it), and no store of `x30` or into the record's `x30` cell at an address
-the check places (`StoreOk`).
+signing or authentication, no write of `x29` the check would place (`add`/`sub x29, sp` by an
+amount it knows, which would let it read the record through `x29`), and, at every address the
+check places, no store of `x30` and none into the record's `x30` cell (`StoreOk`; a store it
+cannot place leaves its save cell as it is).
 -/
 
 @[expose] public section
@@ -56,12 +57,12 @@ def BaseDepth (g : Geometry) : XRegOrSp → Int → Prop
   | .reg .X29, d => g.fpToCfa.map (Int.ofNat ·) = some d
   | _, _ => False
 
-/-- **A store the body may make**: not of `x30`, and missing the record's `x30` cell at every
-address the check could place it (from `sp` or `x29` at their body depths). -/
+/-- **A store the body may make**: at every address the check could place it (from `sp` or
+`x29` at their body depths), not of `x30` and missing the record's `x30` cell. A store the check
+cannot place (through another base) is unrestricted: it leaves the check's save cell. -/
 def StoreOk (g : Geometry) (i : Instr) : Prop :=
-  ∀ st, store i = some st → st.lr = none ∧
-    ∀ b k r, st.addr = some (b, k) → g.recordFromE = some r → ∀ d, BaseDepth g b d →
-      overlaps (d - k) st.bytes ((r : Int) - 8) = false
+  ∀ st, store i = some st → ∀ b k, st.addr = some (b, k) → ∀ d, BaseDepth g b d →
+    st.lr = none ∧ ∀ r, g.recordFromE = some r → overlaps (d - k) st.bytes ((r : Int) - 8) = false
 
 /-- `add x29, sp, …` or `sub x29, sp, …`: `x29` moved to a place the check knows. -/
 def fpFromSp : Instr → Bool
@@ -70,11 +71,13 @@ def fpFromSp : Instr → Bool
   | _ => false
 
 /-- **What the PAC check needs of a body instruction**, beyond `Frame.function`'s checks: no
-signing or authentication, no `add`/`sub x29, sp`, and its stores `StoreOk`. -/
+signing or authentication, no write of `x29` the check places from a body state (`fpAfter`: an
+`add`/`sub x29, sp` by an amount it knows; `Frame.function` allows writing `x29` only without a
+frame pointer), and its stores `StoreOk`. -/
 structure PacOk (g : Geometry) (i : Instr) : Prop where
   sign : isSign i = false
   auth : authKey i = none
-  fp : fpFromSp i = false
+  fp : ∀ σ, Body g σ → fpAfter σ i = none
   store : StoreOk g i
 
 /-! ## Closure -/
@@ -82,6 +85,11 @@ structure PacOk (g : Geometry) (i : Instr) : Prop where
 theorem fpAfter_none {σ : St} {i : Instr} (h : fpFromSp i = false) : fpAfter σ i = none := by
   unfold fpAfter
   split <;> simp_all [fpFromSp]
+
+/-- `PacOk` with no `add`/`sub x29, sp` at all. -/
+theorem pacOk_mk {g : Geometry} {i : Instr} (hs : isSign i = false) (ha : authKey i = none)
+    (hf : fpFromSp i = false) (hst : StoreOk g i) : PacOk g i :=
+  ⟨hs, ha, fun _ _ => fpAfter_none hf, hst⟩
 
 theorem lrAfter_cases {σ : St} {i : Instr} (hs : isSign i = false) (ha : authKey i = none)
     (hc : σ.copy = none) :
@@ -113,16 +121,39 @@ theorem spOk_some {g : Geometry} {sp : Option Int} {d : Int} (h : SpOk g sp) (hd
     BaseDepth g .SP d := by
   subst hd; exact h
 
+/-- A store the check places is at a base the body's depths allow. -/
+theorem depthOf_body {g : Geometry} {σ : St} (hb : Body g σ) {o : Option (XRegOrSp × Int)}
+    {a : Int} (h : depthOf σ o = some a) :
+    ∃ b k d, o = some (b, k) ∧ BaseDepth g b d ∧ a = d - k := by
+  unfold depthOf at h
+  split at h
+  · rename_i k
+    rcases hsp : σ.sp with _ | d
+    · rw [hsp] at h; cases h
+    · rw [hsp] at h
+      simp only [Option.map_some, Option.some.injEq] at h
+      exact ⟨_, k, d, rfl, spOk_some hb.sp hsp, h.symm⟩
+  · rename_i k
+    rcases hfp : σ.fp with _ | f
+    · rw [hfp] at h; cases h
+    · rw [hfp] at h
+      simp only [Option.map_some, Option.some.injEq] at h
+      refine ⟨_, k, f, rfl, ?_, h.symm⟩
+      show g.fpToCfa.map (Int.ofNat ·) = some f
+      rw [← hb.fp, hfp]
+  · cases h
+
 theorem storeSlot_body {g : Geometry} {σ : St} {i : Instr} {st : Store} (hb : Body g σ)
     (hst : StoreOk g i) (hs : store i = some st) : storeSlot σ st = σ.slot := by
-  obtain ⟨hlr, hno⟩ := hst st hs
   unfold storeSlot
   split
   · rfl
   · rename_i a hdep
+    obtain ⟨b, k, d, ha, hbd, rfl⟩ := depthOf_body hb hdep
+    obtain ⟨hlr, hno⟩ := hst st hs b k ha d hbd
     rw [hlr]
     simp only
-    rcases hsl : σ.slot with _ | ⟨s, k⟩
+    rcases hsl : σ.slot with _ | ⟨s, k'⟩
     · rfl
     · simp only
       have hr := hb.slot
@@ -132,31 +163,7 @@ theorem storeSlot_body {g : Geometry} {σ : St} {i : Instr} {st : Store} (hb : B
       · rw [hrec] at hr
         simp only [Option.map] at hr
         obtain ⟨rfl, rfl⟩ := hr
-        rcases ha : st.addr with _ | ⟨b, k⟩
-        · rw [ha] at hdep; cases hdep
-        · rw [ha] at hdep
-          unfold depthOf at hdep
-          split at hdep
-          · rename_i k' hk
-            cases hk
-            rcases hsp : σ.sp with _ | d
-            · rw [hsp] at hdep; cases hdep
-            · rw [hsp] at hdep
-              simp only [Option.map_some, Option.some.injEq] at hdep
-              subst hdep
-              rw [hno .SP k r ha hrec d (spOk_some hb.sp hsp)]; rfl
-          · rename_i k' hk
-            cases hk
-            rcases hfp : σ.fp with _ | f
-            · rw [hfp] at hdep; cases hdep
-            · rw [hfp] at hdep
-              simp only [Option.map_some, Option.some.injEq] at hdep
-              subst hdep
-              have : BaseDepth g (.reg .X29) f := by
-                show g.fpToCfa.map (Int.ofNat ·) = some f
-                rw [← hb.fp, hfp]
-              rw [hno _ k r ha hrec f this]; rfl
-          · cases hdep
+        rw [hno r hrec]; rfl
 
 /-- **An instruction keeps the body's states** when the `sp` it leaves is one of the body's, it
 writes `x29` only without a frame pointer and `x30` only with a record, and it meets `PacOk`. -/
@@ -170,7 +177,7 @@ theorem body_next' {g : Geometry} {σ : St} {i : Instr} (hb : Body g σ)
   refine ⟨hsp, ?_, ?_, ?_, ?_, ?_⟩
   · simp only [next]
     split
-    · rename_i h; rw [fpAfter_none hok.fp, h29 h]; rfl
+    · rename_i h; rw [hok.fp σ hb, h29 h]; rfl
     · exact hb.fp
   · simp only [next]
     split
@@ -205,14 +212,15 @@ theorem body_plain {g : Geometry} {σ : St} {i : Instr} (hb : Body g σ)
     (hp : plainB (.instr i) = true) : Body g (next σ i) := by
   simp only [plainB, Bool.and_eq_true, Bool.not_eq_true', Option.isNone_iff_eq_none] at hp
   obtain ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ := hp
-  refine body_next hb h1 (fun h => by rw [h2] at h; cases h) (fun h => by rw [h3] at h; cases h)
-    ⟨h5, h6, ?_, fun st hs => by rw [h4] at hs; cases hs⟩
-  rcases i with ⟨w, op⟩
-  unfold fpFromSp
-  split
-  all_goals (try rfl)
-  all_goals (rename_i hm; cases hm; simp only [decide_eq_false_iff_not]; intro hd; subst hd
-             simp [Writes.ofInstr, Writes.ofOp, Writes.ofSp, xreg_beq] at h2)
+  have hf : fpFromSp i = false := by
+    rcases i with ⟨w, op⟩
+    unfold fpFromSp
+    split
+    all_goals (try rfl)
+    all_goals (rename_i hm; cases hm; simp only [decide_eq_false_iff_not]; intro hd; subst hd
+               simp [Writes.ofInstr, Writes.ofOp, Writes.ofSp, xreg_beq] at h2)
+  exact body_next hb h1 (fun h => by rw [h2] at h; cases h) (fun h => by rw [h3] at h; cases h)
+    (pacOk_mk h5 h6 hf fun st hs => by rw [h4] at hs; cases hs)
 
 /-- **The body's states are closed under joins.** -/
 theorem body_join {g : Geometry} {a b : Option St} (ha : Ok (Body g) a) (hb : Ok (Body g) b) :
