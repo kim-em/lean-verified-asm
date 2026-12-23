@@ -28,7 +28,9 @@ code section entry, whatever its directives:
   directive and on each label's state, closed under the label joins and preserved by every
   directive's transfer, holds of the certificate. `entryIssues_nil` is the resulting
   completeness criterion for a code section entry: a valid typing under which every directive's
-  real obligations hold, nothing falls off the end and no alignment pads the window.
+  real obligations hold, the section has no data, nothing falls off the end, and no alignment
+  pads the authentication window (an alignment is allowed where the typed states are not
+  authenticated, as the check's own `entryIssues` asks).
 
 The completeness proof for the code `Frame.functionWith` emits builds on them (step 21.10b).
 -/
@@ -920,16 +922,51 @@ theorem dirIssues_nil (cx : Ctx) (ds : Array Directive) (j : Nat) (hj : j < ds.s
   | byteArray _ => simp [dirIssues, need, flowAtF] at hstep ⊢; simp [hstep, le_refl]
   | word _ _ => simp [dirIssues, need, flowAtF] at hstep ⊢; simp [hstep, le_refl]
 
+/-- The directives among items. -/
+def krakenCount : List Item → Nat
+  | [] => 0
+  | .kraken _ :: r => krakenCount r + 1
+  | _ :: r => krakenCount r
+
+theorem codePads_go_le : ∀ (n : Nat) (l : List (Item × Nat)) (jk : Nat × Nat),
+    jk ∈ codePads.go n l → jk.1 ≤ n + krakenCount (l.map Prod.fst)
+  | _, [], _, h => by simp [codePads.go] at h
+  | n, (it, k) :: r, jk, h => by
+    cases it with
+    | kraken d =>
+      have := codePads_go_le (n + 1) r jk h
+      simp only [List.map_cons, krakenCount]; omega
+    | align a b =>
+      simp only [codePads.go, List.mem_cons] at h
+      rcases h with rfl | h
+      · simp
+      · have := codePads_go_le n r jk h; simpa [krakenCount] using this
+    | _ => have := codePads_go_le n r jk h; simpa [krakenCount] using this
+
+theorem krakenCount_eq : ∀ items : List Item, krakenCount items = (codeDirs items).size
+  | [] => rfl
+  | it :: r => by
+    have := krakenCount_eq r
+    cases it <;> simp_all [krakenCount, codeDirs]
+
+/-- An alignment pads before a directive or at the end. -/
+theorem codePads_le (items : List Item) : ∀ jk ∈ codePads items, jk.1 ≤ (codeDirs items).size := by
+  intro jk h
+  have := codePads_go_le 0 items.zipIdx jk h
+  rw [List.zipIdx_map_fst, krakenCount_eq] at this
+  omega
+
 /-- **The completeness criterion for a code section entry**: a valid typing under which every
-directive's real obligations hold, no data, nothing reaching the end, and no alignment,
-gives no issue. -/
+directive's real obligations hold, no data, nothing reaching the end, and no alignment where a
+typed state is authenticated (in the window between the authentication and the return), gives
+no issue. -/
 theorem entryIssues_nil (cx : Ctx) (si : Nat) (s : Section) (ty : Typing)
     (hv : ty.Valid cx (codeDirs s.items))
     (hreal : ∀ j (h : j < (codeDirs s.items).size) (σ : Option St), Ok (ty.T j) σ →
       RealOk cx (hereOf (codeDirs s.items)) (codeDirs s.items) j σ (codeDirs s.items)[j])
     (hend : ∀ x, ty.T (codeDirs s.items).size x → False)
     (hdata : ∀ it ∈ s.items, execData it = false)
-    (hpads : codePads s.items = []) :
+    (hpads : ∀ jk ∈ codePads s.items, ∀ σ, Ok (ty.T jk.1) σ → Authed σ = false) :
     entryIssues cx si s = [] := by
   have ht := (certOf_typed hv).2
   have hstart := (certOf_step cx (codeDirs s.items)).1
@@ -942,7 +979,9 @@ theorem entryIssues_nil (cx : Ctx) (si : Nat) (s : Section) (ty : Typing)
     rw [Array.getElem?_eq_getElem hj']
     simp only [List.map_eq_nil_iff]
     exact dirIssues_nil cx _ j hj' (hreal j hj' _ (ht j (by omega)))
-  · rw [hpads] at hjk; cases hjk
+  · have hle := codePads_le s.items jk hjk
+    have := hpads jk hjk _ (ht jk.1 hle)
+    simp [need, this]
   · have := ht _ (Nat.le_refl _)
     rcases h : (certOf cx (codeDirs s.items)).C (codeDirs s.items).size with _ | x
     · simp [need]
