@@ -73,7 +73,10 @@
 #      x29 - 16 (moveslot-d: its layout passes, gap reported, and exactly its guard check fails,
 #      the word read from x29 - 8 not the guard), and with its block freed (sp reset to the body
 #      base) after the probe and before the copy (freeblock-d: exactly its G + 1 copies fail, each
-#      run with sp off the block); each run must exit 1 with exactly those failures, the other
+#      run with sp off the block), and with sp moved for the first byte of its copy only
+#      (earlysp-d: exactly its G copies of 1..G bytes fail, each by the OR of its per-byte sp
+#      differences alone, the sample before the copy and sp_copied's sp both the block); each
+#      run must exit 1 with exactly those failures, the other
 #      functions passing. Every copy, in every function, must run with sp where the probe saw it
 #      (the block in sp_copy_d, the buffer in the static frames).
 #   6. Unwinding through signed frames (libgcc, as's CFI): the dynamic-stack harness's
@@ -444,7 +447,7 @@ for cm in "${models[@]}"; do
     else static_fail 5 "building the $cm stack-smashing program ($own)"; fi
   done
   # Claim 5's negative controls, with glibc's handler.
-  for k in nocheck-d moveslot-d freeblock-d; do
+  for k in nocheck-d moveslot-d freeblock-d earlysp-d; do
     python3 -I "$dir/control.py" "$g/prot-$cm.s" "$k" > "$g/prot-$cm-$k.s" &&
       as --fatal-warnings -o "$g/prot-$cm-$k.o" "$g/prot-$cm-$k.s" &&
       prog "$cm" "$o-sp-$k" "$dir/sp_driver.c" -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer \
@@ -571,9 +574,12 @@ for p in "${profiles[@]}"; do
     # returns normally, status 0, and the 64-byte one is not killed by glibc's abort); exactly
     # its guard check, its layout passing and the word read from the slot not the guard
     # (moveslot-d, whose copies are then skipped); or exactly its G + 1 copies, each run with
-    # sp back at the body base (freeblock-d: the block freed after the probe). sp_copy_s and
+    # sp back at the body base (freeblock-d: the block freed after the probe); or exactly its
+    # G copies of 1..G bytes, by the OR of the per-byte sp differences alone, the sample before
+    # the copy and sp_copied's sp both the block (earlysp-d: sp moved for the first byte only;
+    # the copy of 0 bytes has no byte to copy). sp_copy_s and
     # sp_copy_f pass, with their 2 G + 6 checks.
-    for k in nocheck-d moveslot-d freeblock-d; do
+    for k in nocheck-d moveslot-d freeblock-d earlysp-d; do
       [ -n "${built[sp-$k,$cm]:-}" ] || continue
       run "$p" "$o-sp-$k"
       line=$(tail -n 1 "$tmp/out")
@@ -608,6 +614,21 @@ FAIL: sp_copy_d(len=64): child not killed by glibc's stack-smashing abort"
           wantf=$(for ((l = 0; l <= ${gd:-0}; l++)); do echo "FAIL: sp_copy_d(len=$l): sp moved"; done)
           wantl="sp: $want checks, $((${gd:-0} + 1)) failures"
           what="$((${gd:-0} + 1)) copies (run with sp off the block)" ;;
+        earlysp-d)
+          [ -n "$gd" ] && want=$((want + 2 * gd + 6))
+          re='^FAIL: sp_copy_d\(len=([0-9]+)\): the copy ran with sp (0x[0-9a-f]+) \(bytes copied with sp off it by OR (0x[0-9a-f]+)\) and sp_copied was called with (0x[0-9a-f]+), not the block (0x[0-9a-f]+)$'
+          norm=""
+          while IFS= read -r fl; do
+            if [[ $fl =~ $re ]] && [ "${BASH_REMATCH[2]}" = "${BASH_REMATCH[5]}" ] &&
+              [ "${BASH_REMATCH[4]}" = "${BASH_REMATCH[5]}" ]; then
+              norm+="FAIL: sp_copy_d(len=${BASH_REMATCH[1]}): bytes copied off the block"$'\n'
+            else norm+="$fl"$'\n'; fi
+          done <<< "$fails"
+          fails=${norm%$'\n'}
+          wantf=$(for ((l = 1; l <= ${gd:-0}; l++)); do
+            echo "FAIL: sp_copy_d(len=$l): bytes copied off the block"; done)
+          wantl="sp: $want checks, ${gd:-0} failures"
+          what="${gd:-0} copies of 1..G bytes (the first byte copied with sp off the block)" ;;
       esac
       # All keep sp_copy_d's layout (its gap reported, 32 <= G < 48).
       if [ $ok = 1 ] && [ $st -eq 1 ] && [ $ng = 2 ] && [ -n "$gd" ] && [ "$gd" -ge 32 ] &&

@@ -26,8 +26,9 @@ BTI and PAC checks justify), for `tests/aarch64/hardening/run.sh` (milestone 21,
   the canary at `x29 - 8`), which pass their 32-byte buffer slot's address, the canary slot's
   value and address, and the block's address (`sp_copy_d`; 0 otherwise) to
   `sp_observe(buf, canary, canary_addr, block)`, copy `len` bytes from `src` into the buffer,
-  sampling `sp` at each byte, pass the last sample to `sp_copied(sp_at_copy)` (whose own entry
-  `sp` the driver also records), and return the buffer's first 8 bytes.
+  sampling `sp` before the copy and comparing it at each byte, pass the sample and the OR of
+  every byte's difference to `sp_copied(sp_at_copy, diff)` (whose own entry `sp` the driver also
+  records), and return the buffer's first 8 bytes.
 
 The functions of a set with prefix `p`:
 
@@ -166,15 +167,19 @@ def copyFn (t : Target) (name : String) (cfg : FrameConfig) : Except String (Lis
     ([code [mov .X19 .X0, mov .X20 .X1]] ++ alloc ++
      [code ([bufInto .X0] ++ canary),
      callC t.codeModel "sp_observe",
-     -- The copy, with `sp` sampled into `x13` in every byte's iteration (and before the loop,
-     -- for a copy of 0 bytes), passed to `sp_copied` after it.
+     -- The copy, with `sp` sampled into `x13` before the loop and compared at every byte's
+     -- iteration: `x14` accumulates (ORs) `sp XOR x13` of each, so it is 0 only if every byte
+     -- was copied with `sp` at the first sample. `sp_copied(x13, x14)` after it.
      code [bufInto .X9, mov .X10 .X19, mov .X11 .X20, addImm (xs .X13) spReg 0,
+       ins (.MOVZ (xr .X14) (.int64 0) .LSL0),
        ins (.CBZ (xr .X11) (.label s!"{L}_d")), .label s!"{L}_l",
        ins (.LDRB (wr .X12) (at0 .X10)), ins (.STRB (wr .X12) (at0 .X9)),
-       addImm (xs .X13) spReg 0,
+       addImm (xs .X15) spReg 0,
+       ins (.EOR_s (xr .X15) (xr .X15) { reg := xr .X13, amount := 0, shift := .LSL }),
+       ins (.ORR_s (xr .X14) (xr .X14) { reg := xr .X15, amount := 0, shift := .LSL }),
        addImm (xs .X9) (xs .X9) 1, addImm (xs .X10) (xs .X10) 1,
        ins (.SUBS_e (xr .X11) (xs .X11) (imm12 1)), ins (.B_cond .NE (.label s!"{L}_l")),
-       .label s!"{L}_d", mov .X0 .X13],
+       .label s!"{L}_d", mov .X0 .X13, mov .X1 .X14],
      callC t.codeModel "sp_copied",
      code [bufInto .X9, Emit.ldr .X0 .X9 (.int64 0)]])
 

@@ -43,7 +43,11 @@
  * live and sp below it, in a dynamic frame) flips a bit of the canary, and the exercised
  * epilogue's check must then call __stack_chk_fail, which this driver defines (the link
  * resolves the functions' calls to it): in smash mode it records the call and jumps back out of
- * the case; otherwise a call is a failure, which abandons the run. With --ra-control (run.sh's
+ * the case; otherwise a call is a failure, which abandons the run. Its entry stub records sp
+ * before any prologue of the driver's, which must be where the exercised epilogue has it: in a
+ * dynamic frame with the block still live (the early return, or the last one of an alloca
+ * frame), the recorded block's address - dynout; otherwise (a released block, or a static
+ * frame) the body's sp, as at the protector trap. With --ra-control (run.sh's
  * RA-state control, whose frames.s has no .cfi_negate_ra_state), before the first signed case that traps or calls
  * whose signed return address differs from the unsigned one in this process (computed with
  * the same modifier, by a call of frames_noop from the same place), the driver prints
@@ -89,6 +93,8 @@ struct frames_case {
                            epilogue (the block's address recorded at its placement); or -1 */
   long probe;           /* a block of a page or more: the first page probe's address is
                            entry sp - probe (the page it is in must fault on it); or -1 */
+  int released;         /* dynamic: 1 if the block is released before the last return (sp the
+                           body base again), 0 if it is live there (alloca); or -1 */
 };
 #include "frames_cases.h"
 
@@ -124,6 +130,8 @@ static sigjmp_buf dyn_jmp; /* a failed dynamic-block check, or a call of __stack
                               outside a smash run, abandons the run (run_case) */
 static int ra_control, ra_announced;
 static uint64_t dyn_block; /* the block's address, recorded at the placement trap (0: none) */
+static uint64_t body_sp;   /* sp at the protector trap (0: none) */
+static int cur_early;      /* the run takes the early return */
 static uintptr_t probe_page; /* the page the first probe must fault on (0: not armed) */
 static int probe_hits;     /* faults of a page probe on it */
 static volatile int in_unwind; /* inside _Unwind_Backtrace: a fault there is an unwinding one */
@@ -289,6 +297,7 @@ static void on_trap(int sig, siginfo_t *info, void *uctx) {
   } else if (sig == SIGTRAP && insn == (0xd4200000u | (0x7a3 << 5)) &&
              frames_cases[cur_case].canary >= 0) {
     event('P');
+    body_sp = uc->uc_mcontext.sp;
     check_unwind("the protector trap");
     uint64_t *canary = (uint64_t *)(uintptr_t)(uc->uc_mcontext.sp + frames_cases[cur_case].canary);
     int dyn = frames_cases[cur_case].dynout >= 0;
@@ -369,9 +378,39 @@ static uint64_t pacia(uint64_t value, uint64_t modifier) {
   return x17;
 }
 
-/* The stack protector's failure handler, for the generated functions. */
-void __stack_chk_fail(void) {
+/* The stack protector's failure handler, for the generated functions: an entry stub stores
+   its sp (the caller's at the call, before any prologue) in chk_sp, then frames_chk_fail. */
+HIDDEN uint64_t chk_sp;
+__asm__(".text\n"
+        "\t.globl __stack_chk_fail\n"
+        "\t.type __stack_chk_fail, %function\n"
+        "\t.p2align 2\n"
+        "__stack_chk_fail:\n"
+        "\thint #34\n"
+        "\tmov x16, sp\n"
+        "\tadrp x17, chk_sp\n"
+        "\tstr x16, [x17, :lo12:chk_sp]\n"
+        "\tb frames_chk_fail\n"
+        "\t.size __stack_chk_fail, .-__stack_chk_fail\n"
+        "\t.previous\n");
+
+HIDDEN void frames_chk_fail(void) {
   chk_calls++;
+  /* sp where the exercised epilogue has it: below the live block (the early return, or the
+     last return of an alloca frame), or the body's sp (a released block, or a static frame). */
+  const struct frames_case *c = &frames_cases[cur_case];
+  int live = c->dynout >= 0 && (cur_early || c->released == 0);
+  uint64_t want = live ? dyn_block - (uint64_t)c->dynout : body_sp;
+  if ((live ? dyn_block : body_sp) == 0 || chk_sp != want) {
+    if (live)
+      printf("case %d%s: __stack_chk_fail called with sp %#lx, not the live block's %#lx - %ld\n",
+             cur_case, cur_mode, (unsigned long)chk_sp, (unsigned long)dyn_block, c->dynout);
+    else
+      printf("case %d%s: __stack_chk_fail called with sp %#lx, not the body's %#lx (at the "
+             "protector trap)\n", cur_case, cur_mode, (unsigned long)chk_sp,
+             (unsigned long)body_sp);
+    failures++;
+  }
   if (smash) siglongjmp(chk_jmp, 1);
   printf("case %d%s: __stack_chk_fail called outside a smash run\n", cur_case, cur_mode);
   failures++;
@@ -409,7 +448,8 @@ static __attribute__((noinline)) void run_case(int i, int early, uint64_t *out) 
   }
   n_events = 0;
   memset(events, 0, sizeof events);
-  dyn_block = 0;
+  dyn_block = body_sp = chk_sp = 0;
+  cur_early = early;
   long page = sysconf(_SC_PAGESIZE);
   if (frames_cases[i].canary >= 0) clear_stack(frames_cases[i].need + 1024);
   if (frames_cases[i].probe >= 0) {

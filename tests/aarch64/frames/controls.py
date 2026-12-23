@@ -35,13 +35,22 @@ KIND (FORMS is a64-frames-gen's frames_forms.txt, which says which functions hav
             the driver having cleared the stack), the run must finish, and check_cfi.py --forms
             must report each such function's store not at x29 - 8, and the comparison not of a
             load from there at every one of its returns (FORMS' `returns`);
+  relfail   in every protected dynamic function, its block released before each check's
+            failure call: `sub sp, x29, #A_b` (the body base, A_b from the function's line in
+            frames_cases.h, next to FORMS) after each `ldur x17, [x29, #-8]` (the check's
+            comparison and branch unchanged, and the epilogue's `add sp, x29, #0` after it):
+            exactly the smash runs whose path has the block live at the failure call (the early
+            return; the last return when FORMS' `released=0`, an alloca frame) must fail, by
+            `__stack_chk_fail called with sp ..., not the live block's ...` alone, and nothing
+            else (a released block's sp is the body base already); check_cfi.py reports nothing
+            (the CFA is from x29, and the check's form is kept);
   nobti     every `bti c` removed: check_cfi.py --forms must report every function asked to be
             BTI-padded without signing (no run: BTI is not enforced here);
   nopair    in every function signed by `autiasp; ret`, the `paciasp`, the `autiasp`s and their
             `.cfi_negate_ra_state`s removed together (consistent CFI, and the run still returns):
             check_cfi.py --forms must report every such function's missing paciasp and autiasp.
-No other function may be reported, by the run or by check_cfi.py. A noalloc, nocheck or
-moveslot run must finish (its `frames: N cases` line), and no run may exit 0 or time out (124).
+No other function may be reported, by the run or by check_cfi.py. A noalloc, nocheck, moveslot
+or relfail run must finish (its `frames: N cases` line), and no run may exit 0 or time out (124).
 """
 import re
 import sys
@@ -59,11 +68,21 @@ def read_forms(path):
 def has(kind, f):
     return {"noalloc": f["dynamic"] == 1, "nocheck": f["protector"] == 1,
             "moveslot": f["protector"] == 1 and f["dynamic"] == 1,
+            "relfail": f["protector"] == 1 and f["dynamic"] == 1 and
+            (f["early"] == 1 or f["released"] == 0),
             "nobti": f["bti"] == 1 and f["pac"] == 0, "nopair": f["pac"] == 1,
             "ra": f["pac"] != 0}[kind]
 
 
-def mutate(kind, forms, src):
+def body_bases(forms_path):
+    """Each function's A_b (its body base is x29 - A_b), from frames_cases.h's comments."""
+    import os
+    hdr = open(os.path.join(os.path.dirname(forms_path), "frames_cases.h")).read()
+    return {m.group(1): int(m.group(2))
+            for m in re.finditer(r"^/\* (gen_f\d+): .* A_b=(\d+) ", hdr, re.M)}
+
+
+def mutate(kind, forms, src, abody=None):
     out, fn, skip, drop_next = [], None, False, False
     for line in src.splitlines(keepends=True):
         m = re.match(r"^(gen_f\d+):$", line)
@@ -85,6 +104,9 @@ def mutate(kind, forms, src):
         elif kind == "moveslot" and f is not None and has(kind, f) and \
                 line in ("\tstur x17, [x29, #-8]\n", "\tldur x17, [x29, #-8]\n"):
             line = line.replace("#-8]", "#-16]")
+        elif kind == "relfail" and f is not None and f["protector"] == 1 and \
+                f["dynamic"] == 1 and line == "\tldur x17, [x29, #-8]\n":
+            line += f"\tsub sp, x29, #{abody[fn]}\n"
         elif kind == "nobti" and line == "\tbti c\n":
             continue
         elif kind == "nopair" and f is not None and f["pac"] == 1 and \
@@ -102,6 +124,7 @@ FORM_ERRORS = {
     "moveslot": [r"form: protected dynamic, but 0 canary stores at x29 - 8",
                  r"form: protected dynamic, but the guard comparison of the check of the "
                  r"return at \+0x[0-9a-f]+ does not compare the canary loaded from x29 - 8"],
+    "relfail": [],
     "nobti": [r"form: BTI-padded but the first instruction is not bti c"],
     "nopair": [r"form: signed \(pac=1\) but the first instruction is not paciasp",
                r"form: a return \(ret\) at \+0x[0-9a-f]+ not by autiasp; ret"],
@@ -169,7 +192,7 @@ def expect(kind, forms, run_log, cfi_log, status):
     if not want:
         errs.append(f"no function has the feature {kind} takes out")
     expect_static(kind, want, cfi_log, errs, forms)
-    if kind not in ("noalloc", "nocheck", "moveslot", "ra"):
+    if kind not in ("noalloc", "nocheck", "moveslot", "relfail", "ra"):
         return errs, len(want)
     text = open(run_log).read()
     lines = case_lines(text)
@@ -221,6 +244,20 @@ def expect(kind, forms, run_log, cfi_log, status):
                     errs.append(f"the run{md} of {n} ({len(rs)} found) does not fail first at its "
                                 f"protector trap's canary: {first or 'no failure'}")
             ps = []
+        elif kind == "relfail":
+            # Exactly the smash runs with the block live at the failure call, each once, by
+            # the handler's sp alone.
+            modes = (["smash"] if f["released"] == 0 else []) + \
+                (["smash, early return"] if f["early"] else [])
+            ps = [rf"^case {i}{MODE} \({md}\): __stack_chk_fail called with sp 0x[0-9a-f]+, "
+                  r"not the live block's 0x[0-9a-f]+ - \d+$" for md in modes]
+            bad = [x for x in got if not any(re.search(p, x) for p in ps)]
+            if bad:
+                errs.append(f"the run fails {n} otherwise: {bad[0]}")
+            for p in ps:
+                if sum(1 for x in got if re.search(p, x)) != 1:
+                    errs.append(f"the run does not fail {n} exactly once with /{p}/")
+            ps = []
         else:
             modes = ["smash", "smash, early return"] if f.get("early") else ["smash"]
             ps = [rf"^case {i}{MODE} \({md}\): __stack_chk_fail called 0 times" for md in modes]
@@ -238,7 +275,8 @@ def expect(kind, forms, run_log, cfi_log, status):
 def main(argv):
     if len(argv) == 5 and argv[0] == "mutate":
         with open(argv[4], "w") as f:
-            f.write(mutate(argv[1], read_forms(argv[2]), open(argv[3]).read()))
+            f.write(mutate(argv[1], read_forms(argv[2]), open(argv[3]).read(),
+                           body_bases(argv[2]) if argv[1] == "relfail" else None))
         return 0
     if len(argv) == 6 and argv[0] == "expect":
         errs, n = expect(argv[1], read_forms(argv[2]), argv[3], argv[4], int(argv[5]))
