@@ -110,19 +110,23 @@ sequence under the premises below: on every path from a callable entry that does
 at a trap or at `bl __stack_chk_fail` (A7), `paciasp`/`pacibsp` runs on `x30` at the entry `sp`
 before any branch, and every exit returns through, or tail-calls with, the result of an
 `autiasp`/`autibsp` or `retaa`/`retab` with the signing key at the entry `sp`, applied to the
-signed value itself or to what the function reloaded from its save cell. That these
+signed value itself or to what the function reloaded from its save cell. "Every exit" means the
+returns and tail transfers the check models; unwinding out of a call (past its continuation and
+the function's epilogue) and other nonlocal exits are not covered. That these
 instructions actually sign and authenticate needs more: FEAT_PAuth, and the key enabled
-(SCTLR_EL1.EnIA or EnIB). Without FEAT_PAuth the separate forms are `nop`s and `retaa`/`retab`
-is UNDEFINED; with the key disabled they sign and authenticate nothing (`Frame.Pac`). A3 keeps
-the configuration; it does not say the key was enabled. The claim needs no premise about stores the
-trace cannot place, as long as they do not change the code that runs (P0): such a store may change
-the save cell, and then the authentication is applied to whatever it holds. What an authentication
-of a changed value does is A6's, not this check's: Kraken faults at the authenticating instruction
-(FEAT_FPAC, FEAT_FPACCOMBINE), other hardware returns a non-canonical value that faults at the
-branch through it (after a tail call, possibly once the callee has run), and a value validly signed
-with the same key and modifier elsewhere (a replay) authenticates. The overlap test that forgets the
-save cell compares integer addresses derived from `E`; an aliasing it misses (data top-byte-ignore)
-is such a store too, so it needs no address premise either. The premises:
+(the selected key's effective enable for the execution regime: SCTLR_EL1.EnIA or EnIB at EL1 or
+a non-VHE EL0, SCTLR_EL2's at EL0 under a VHE host). Without FEAT_PAuth the separate forms are
+`nop`s and `retaa`/`retab` is UNDEFINED; with the key disabled they sign and authenticate nothing
+(`Frame.Pac`). A3 keeps the configuration; it does not say the key was enabled. The claim needs no
+premise about stores the trace cannot place, as long as they do not change the code that runs (P0):
+such a store may change the save cell, and then the authentication is applied to whatever it holds.
+What an authentication of a changed value does is A6's, not this check's: Kraken faults at the
+authenticating instruction (FEAT_FPAC, FEAT_FPACCOMBINE), other hardware returns a non-canonical
+value that faults at the branch through it (after a tail call, possibly once the callee has run),
+and a value validly signed with the same key and modifier elsewhere (a replay) authenticates. The
+overlap test that forgets the save cell compares integer addresses derived from `E`; an aliasing it
+misses (data top-byte-ignore) is such a store too, so it needs no address premise either. The
+premises:
 * **P0, code image**: the instructions that run are the checked items, as linked and loaded,
   for every fetch: the check refuses writable executable sections (`noWx`), but nothing it sees
   stops another link input, the loader or a later `mprotect` from changing the code;

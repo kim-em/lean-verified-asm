@@ -4753,9 +4753,12 @@ below: on every path from a callable entry that does not first end at a trap or 
 `bl __stack_chk_fail` (A7), `paciasp` or `pacibsp` runs on `x30` at the entry `sp` before any
 branch, and every exit returns through, or tail-calls with, the result of an `autiasp`/`autibsp`
 or `retaa`/`retab` with the signing key at the entry `sp`, applied to the signed value itself or
-to what the function reloaded from its save cell. That these instructions actually sign and
-authenticate also needs FEAT_PAuth and the key enabled (SCTLR_EL1.EnIA or EnIB): without
-FEAT_PAuth the separate forms are `nop`s and `retaa`/`retab` is UNDEFINED, and with the key
+to what the function reloaded from its save cell. "Every exit" means the returns and tail
+transfers the check models: unwinding out of a call (past its continuation and the function's
+epilogue) and other nonlocal exits are not covered. That these instructions actually sign and
+authenticate also needs FEAT_PAuth and the selected key's effective enable for the execution
+regime (SCTLR_EL1.EnIA or EnIB at EL1 or a non-VHE EL0, SCTLR_EL2's at EL0 under a VHE host):
+without FEAT_PAuth the separate forms are `nop`s and `retaa`/`retab` is UNDEFINED, and with the key
 disabled they sign and authenticate nothing; A3 keeps the configuration but does not say the key
 was enabled. The claim needs no premise about stores the trace cannot place, as long as they do
 not change the code that runs (P0): such a store may change the save cell, and the

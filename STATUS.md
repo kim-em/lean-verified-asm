@@ -2740,13 +2740,16 @@ this library at `076f3f98` (the milestone-13 split):
   `Pac.pacIssues` (`AArch64Asm.Program.Pac`) traces the incoming return address over every
   code section entry and is proved sound, one way, against its declarative rules
   (`pacIssues_sound : pacIssues t p = [] → PacSpec t p`); it is conservative and may refuse valid
-  code. `PacSpec` is not proved against runs. Its hardware reading (every exit authenticates,
+  code. `PacSpec` is not proved against runs. Its hardware reading (every exit the check models,
+  returns and tail transfers, not unwinding or other nonlocal exits, authenticates,
   with the signing key at the entry `sp`, the signed value or what the function reloaded from
   its save cell, the cell it last stored a signed value in: provenance, not contents) is about
   the instruction sequence; that signing and authentication actually happen also needs
-  FEAT_PAuth and the key enabled. It needs no premise about stores the trace cannot place that
+  FEAT_PAuth and the selected key's effective enable for the execution regime (`SCTLR_EL2`'s at
+  EL0 under a VHE host). It needs no premise about stores the trace cannot place that
   leave the code unchanged: what authenticating a
-  changed value does is A6's (a fault at the authentication under FPAC, at the branch otherwise,
+  changed value does is A6's (a fault at `autiasp`/`autibsp` under FEAT_FPAC and at
+  `retaa`/`retab` only under FEAT_FPACCOMBINE, at the branch otherwise,
   and a same-key, same-modifier replay authenticating). It rests on P0 (the code that runs is
   the checked items, at every fetch; the check refuses writable executable sections), P1 (control
   enters only at callable entries, call returns and recognized dispatch cases; callees keep `sp` and
@@ -2780,7 +2783,9 @@ this library at `076f3f98` (the milestone-13 split):
   missing the record's `x30` cell, and the checker's operand forms: no code label plus an addend
   or `.`-relative address outside a direct branch, no literal `adr`/`adrp` displacement, every
   `adrp` completed by the next instruction in the same register, no data, no `.align` after the
-  authentication); `tests/A64PacCheckTests.lean` runs the check on every shape
+  authentication; and the supported entry and dispatch shapes: no `adr` of a local body label,
+  which would make it a callable entry, and only bounds-checked tables, the dispatches
+  `dispatchCases` recognizes); `tests/A64PacCheckTests.lean` runs the check on every shape
   instead. Nothing calls the check until 21.12 sets the PAC bit from it.
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
   gate is open (see "Waiting on").
