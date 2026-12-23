@@ -82,6 +82,7 @@ public import AArch64Asm.Jump.Table
 public import AArch64Asm.Jump.Bti
 public import AArch64Asm.Program.LandingPads
 public import AArch64Asm.Program.Pac
+public import AArch64Asm.Program.PacFix
 public import AArch64Asm.Feasibility.ConstPool
 public import AArch64Asm.Feasibility.JumpTable
 public import AArch64Asm.Program.AArch64
