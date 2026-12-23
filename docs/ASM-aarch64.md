@@ -508,10 +508,13 @@ The hardware reading of these theorems holds on platforms where the return's che
 model are off or met: PSTATE.PACM clear (A8), so FEAT_PAuth_LR's second modifier is unused; the
 PAuth instructions not trapped to EL2 or EL3 (`HCR_EL2.API` and `SCR_EL3.API` set, which Kraken
 assumes: with key A enabled, `HCR_EL2.API = 0` in a non-host EL0 guest traps `autiasp` and `retaa`
-before they authenticate); and FEAT_GCS off, or its check met. With the Guarded Control Stack on,
-`ret` and `retaa` also fault when their target is not the GCS's top entry, so a tampered target
-faults there even when the authentication succeeds; Kraken models no GCS. The emitted objects never
-mark GCS (the property note's GCS bit is clear).
+before they authenticate); entry to `autiasp` and `retaa` that passes the BTI check (on a guarded
+page with `PSTATE.BTYPE` nonzero they take a Branch Target exception before authenticating, and
+Kraken's PAuth model leaves the BTYPE checks out; the epilogue reaches them in sequence, with `BTYPE
+= 0`); and FEAT_GCS off, or its check met. With the Guarded Control Stack on, `ret` and `retaa` also
+fault when their target is not the GCS's top entry, so a tampered target faults there even when the
+authentication succeeds; Kraken models no GCS. The emitted objects never mark GCS (the property
+note's GCS bit is clear).
 
 ## Refusals
 
@@ -4625,7 +4628,9 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   (`AArch64Asm.Frame.Proof.Boundary`) proves from the trace decomposition with its frame states that
   every such state of a function `Frame.function` emits with a stack and no stack protector is the
   return or a `NestedAt` boundary at a CIE-row address;
-  `FnStates.staysOut` discharges a recursive call's `StaysOut`, and `FnStates.within` keeps the
+  `FnStates.staysOut` discharges the `StaysOut` part of a recursive call's `EntersValidCalleeP`,
+  given a body invariant `Jb` that excludes states at the callee's entry `sp` (the acceptance
+  proof's `pr_calleeAt` supplies it), and `FnStates.within` keeps the
   callee's `sp` at or below its entry's and its memory frame at every state
   (`tests/A64CallAlignedTests.lean`: `recSCfg`, `autiasp; ret`, with and without FEAT_PAuth;
   `recRCfg`, `retaa`, only with it, as `PacReady` excludes `retaa` without FEAT_PAuth; and the

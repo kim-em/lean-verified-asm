@@ -53,6 +53,12 @@ return's checks Kraken does not model are off or met:
   before they sign or authenticate. Kraken's PAuth model assumes both bits set (no such trap), so
   the theorems say nothing of a trapped instruction; on a platform that traps them and emulates
   or refuses them, the hardware reading does not apply;
+* **BTI-compatible entry to the authenticating instruction**: on a guarded page (FEAT_BTI,
+  `GP` set) with `PSTATE.BTYPE` nonzero, `autiasp` or `retaa` takes a Branch Target exception
+  before it authenticates. Kraken's PAuth model leaves the BTYPE checks out, so the theorems say
+  nothing of that exception. The epilogue's own control flow reaches the instruction in sequence,
+  with `BTYPE = 0`; a run that branches to it indirectly on a guarded page is outside these
+  theorems' hardware reading;
 * **FEAT_GCS disabled, or its check met**: with the Guarded Control Stack enabled, `ret` and
   `retaa` also compare their target with the GCS's top entry and fault on a mismatch, so a
   tampered target faults there even when the authentication succeeds. Kraken models no GCS, so
@@ -371,12 +377,12 @@ state `pa`; and there, with `combined` `retaa`'s (`Pac.AuthOutcome`), exactly on
   the same exactly when `branchAddr a = a`.
 
 The run notion is `exitRetAt`'s (`Guarantee` over raw runs) up to the authenticating instruction,
-and explicit determined steps after it: a `Guarantee` cannot reach a `pac_fail` (it is a
-rejection), and the target `v` chooses may be any address, inside the epilogue too, so a stop at
-it would not be a first stop. As hardware behaviour, this is claimed with PSTATE.PACM clear (A8:
-FEAT_PAuth_LR's second modifier unused), no EL2 or EL3 trap of the PAuth instructions
-(`HCR_EL2.API`, `SCR_EL3.API`) and FEAT_GCS off or its return check met (Kraken models
-no GCS; see the module docstring).
+and explicit determined steps after it: a `Guarantee` cannot reach a `pac_fail` (it is a rejection),
+and the target `v` chooses may be any address, inside the epilogue too, so a stop at it would not be
+a first stop. As hardware behaviour, this is claimed with PSTATE.PACM clear (A8: FEAT_PAuth_LR's
+second modifier unused), no EL2 or EL3 trap of the PAuth instructions (`HCR_EL2.API`,
+`SCR_EL3.API`), BTI-compatible entry to `autiasp`/`retaa` (`PSTATE.BTYPE`) and FEAT_GCS off or its
+return check met (Kraken models no GCS; see the module docstring).
 
 **Two entry points.** This theorem starts before `leave c` and needs `FrameInv`, which the
 frame's own run supplies. A caller holding only a restored state at the authenticating
@@ -404,18 +410,17 @@ theorem pacEpilogue_integrity [PACFunction] (c : CheckedFrameConfig) (Rs : Symbo
         ⟨hal, hsa, hmem, hag, hag.2.2.2.2.2.1.trans hpa,
           Pac.authOutcome_of Rs hk hsa (hag.2.2.2.2.2.1.trans hpa) hal.2.2.1 hal.1⟩
 
-/-- **A failed authentication does not return into canonical code** (`pacEpilogue_integrity`):
-with valid translation parameters and a failed authentication of `v` (`Pac.AuthFails`), the run
-stops first at the authenticating instruction, and there either it faults (`pac_fail`; FEAT_FPAC
-at `autiasp`, FEAT_FPACCOMBINE at `retaa`: no step follows) or the return branches (`Pac.AuthRet`)
-to a target that is not canonical (`Pac.failedAuth_not_canonical`,
-`Pac.failedTarget_not_canonical`), and so is the hardware's target `branchAddr a`
-(`Pac.hwTarget`, what plain `ret` branches to under instruction TBI;
-`Pac.hwTarget_not_canonical`), so each differs from every canonical address: from the return
-address of every `Pac.Signable` caller and every address of a unit whose code is canonical
-(`pacEpilogue_failed_outside`). Non-FPAC hardware faults at that branch. The hardware reading
-assumes PSTATE.PACM clear (A8), no EL2 or EL3 trap of the PAuth instructions and FEAT_GCS off
-or its check met (the module docstring). -/
+/-- **A failed authentication does not return into canonical code** (`pacEpilogue_integrity`): with
+valid translation parameters and a failed authentication of `v` (`Pac.AuthFails`), the run stops
+first at the authenticating instruction, and there either it faults (`pac_fail`; FEAT_FPAC at
+`autiasp`, FEAT_FPACCOMBINE at `retaa`: no step follows) or the return branches (`Pac.AuthRet`) to a
+target that is not canonical (`Pac.failedAuth_not_canonical`, `Pac.failedTarget_not_canonical`), and
+so is the hardware's target `branchAddr a` (`Pac.hwTarget`, what plain `ret` branches to under
+instruction TBI; `Pac.hwTarget_not_canonical`), so each differs from every canonical address: from
+the return address of every `Pac.Signable` caller and every address of a unit whose code is
+canonical (`pacEpilogue_failed_outside`). Non-FPAC hardware faults at that branch. The hardware
+reading assumes PSTATE.PACM clear (A8), no EL2 or EL3 trap of the PAuth instructions, BTI-compatible
+entry to `autiasp`/`retaa` and FEAT_GCS off or its check met (the module docstring). -/
 theorem pacEpilogue_failed [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
@@ -441,13 +446,13 @@ theorem pacEpilogue_failed [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolRe
       · exact .inr ⟨a, hr, Pac.authTarget_not_canonical hv hf ha,
           Pac.hwTarget_not_canonical (m := m) hv hf ha⟩
 
-/-- **A failed authentication never returns into the unit** when its code is at canonical
-addresses (`Pac.CodeCanonical`, the contract premise; `Pac.codeCanonical_of_lt` discharges it for
-a unit below `2 ^ bottomPACBit`): `pacEpilogue_failed`, with the target differing from every
-address of `W`, and so does the hardware's target (`Pac.hwTarget`). This theorem, not
-`pacEpilogue_integrity`, takes the canonical-code premise. The
-hardware reading assumes PSTATE.PACM clear (A8), no EL2 or EL3 trap of the PAuth instructions
-and FEAT_GCS off or its check met. -/
+/-- **A failed authentication never returns into the unit** when its code is at canonical addresses
+(`Pac.CodeCanonical`, the contract premise; `Pac.codeCanonical_of_lt` discharges it for a unit below
+`2 ^ bottomPACBit`): `pacEpilogue_failed`, with the target differing from every address of `W`, and
+so does the hardware's target (`Pac.hwTarget`). This theorem, not `pacEpilogue_integrity`, takes the
+canonical-code premise. The hardware reading assumes PSTATE.PACM clear (A8), no EL2 or EL3 trap of
+the PAuth instructions, BTI-compatible entry to `autiasp`/`retaa` and FEAT_GCS off or its check met.
+-/
 theorem pacEpilogue_failed_outside [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
@@ -472,15 +477,15 @@ theorem pacEpilogue_failed_outside [PACFunction] (c : CheckedFrameConfig) (Rs : 
       · exact .inr ⟨a, hr, fun k hk => ⟨Pac.authTarget_ne_addrOf hv hf ha hW hk,
           Pac.hwTarget_ne_addrOf (m := m) hv hf ha hW hk⟩⟩
 
-/-- **The genuine signature returns to `ra`** (`pacEpilogue_integrity`): with `v` the
-link-register value of a `Pac.Signable` `ra` for the entry `t` with FEAT_PAuth
-(`t.pauth = some pa`) and valid translation parameters, the authentication gives `ra`
-(`Pac.auth_lr`) and the return branches to `ra` (`Pac.AuthRet`, `Pac.authTarget pa m ra = ra`).
-On hardware, with PSTATE.PACM clear (A8), no EL2 or EL3 trap of the PAuth instructions
-(`HCR_EL2.API`, `SCR_EL3.API` set: a trap would stop `autiasp` or `retaa` before it
-authenticates) and FEAT_GCS off or its check met (a GCS whose top entry is not `ra` would fault
-the return); the hardware's target `branchAddr ra` is `ra` too,
-`ra` being signable (`Pac.branchAddr_signable`). -/
+/-- **The genuine signature returns to `ra`** (`pacEpilogue_integrity`): with `v` the link-register
+value of a `Pac.Signable` `ra` for the entry `t` with FEAT_PAuth (`t.pauth = some pa`) and valid
+translation parameters, the authentication gives `ra` (`Pac.auth_lr`) and the return branches to
+`ra` (`Pac.AuthRet`, `Pac.authTarget pa m ra = ra`). On hardware, with PSTATE.PACM clear (A8), no
+EL2 or EL3 trap of the PAuth instructions (`HCR_EL2.API`, `SCR_EL3.API` set: a trap would stop
+`autiasp` or `retaa` before it authenticates), BTI-compatible entry to `autiasp`/`retaa` (a Branch
+Target exception would too) and FEAT_GCS off or its check met (a GCS whose top entry is not `ra`
+would fault the return); the hardware's target `branchAddr ra` is `ra` too, `ra` being signable
+(`Pac.branchAddr_signable`). -/
 theorem pacEpilogue_genuine [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)

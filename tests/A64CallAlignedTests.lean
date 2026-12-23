@@ -638,8 +638,9 @@ def runFrom (X : Executable) (st : MachineState) : Except String (Array MachineS
   throw "out of fuel"
 
 /-- The signed functions' runs from `x0`, in the PAuth state `pa`: without FEAT_PAuth (`none`:
-`paciasp` and `autiasp` are `nop`s) or with key A 1 enabled (`pauthKey 1`, which `retaa`
-needs). -/
+`paciasp` and `autiasp` are `nop`s) or with key A 1 enabled (`pauthKey 1`). `retaa` needs
+FEAT_PAuth (`PacReady`), not an enabled key: with key A disabled it branches without
+authenticating. `recRTrace` chooses an enabled key for the fixture. -/
 def recSTrace (pa : Option PAuth) (x0 : UInt64) : Except String (Array MachineState) :=
   runFrom recSX ⟨{ (recInit x0).data with pauth := pa }, recSX.addrOf 0⟩
 def recRTrace (x0 : UInt64) : Except String (Array MachineState) :=

@@ -644,7 +644,9 @@ def cieCode (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Kraken.La
 /-- **The function's signed-row code**: whether `pc` is the address of one of its instructions
 whose row has the return address signed (`signedIdx`, `RA_SIGN_STATE = 1`). Distinct
 instructions have distinct addresses, so at an instruction's address it is that instruction's
-row's bit. Without `pacRet` it is `false` everywhere. -/
+row's bit. Without `pacRet` it is `false` everywhere for a body `Frame.function` accepted
+(`signedCode_false` with `signedIdx_nil`): it reads the CFI of `parts` as given, so a fragment
+carrying `.cfi_negate_ra_state`, which `Frame.function` refuses, can give a signed row. -/
 def signedCode (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Kraken.Layout W]
     (start : Nat) (pc : Int64) : Bool :=
   decide (atIdx W start (signedIdx c parts) pc)
@@ -946,7 +948,7 @@ the `blr`'s included, where its
   epilogue's return instructions after the epilogue restored `sp`, `x30`, `x29` and the saved
   registers (`FnStates.boundary`, in `AArch64Asm.Frame.Proof.Boundary`, and
   `FnStates.staysOut`, which discharges a recursive call's `StaysOut` from the callee's
-  contract);
+  trace decomposition, given a body invariant that excludes states at the callee's entry `sp`);
 * **the body premise**: from every state in `FrameInv` with the arguments as on entry
   (`SameArgs`, which the prologue guarantees) and the entry's PAuth state, at the body's
   start, every guarded aligned run
@@ -990,7 +992,8 @@ There its row is the CIE row with the return address signed, and `OwnState` exem
 `x30` is the continuation signed with key A and the call site's `sp` (`NestedAt`), which is what
 `paciasp` left. So a signed recursive call's `EntersValidCallee` holds as an unsigned one's: from
 the callee's trace-level contract (`FunctionContractP`, with its trace decomposition), by
-`FnStates.staysOut` (with `FnStates.within` for the callee's `sp` and frame;
+`FnStates.staysOut`, given a body invariant `Jb` excluding states at the callee's entry `sp`
+(with `FnStates.within` for the callee's `sp` and frame;
 `tests/A64PacRecursionTests.lean` proves a signed recursive function so). Without `pacRet` no
 row is signed (`signedCode` is `false`), and `OwnState` is the unsigned boundary.
 

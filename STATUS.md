@@ -2719,7 +2719,8 @@ this library at `076f3f98` (the milestone-13 split):
   `Frame.function` emits with a stack and no protector: `Frame.function` checks the rows, in one
   linear pass, `boundaryRows`, read back by `function_boundaryRows`; it refuses none of the
   functions the other checks accept in the tests, which is not proved) discharge a recursive call's
-  `StaysOut` from the callee's trace contract, and `FnStates.within` its `sp` bound and kept frame
+  `StaysOut` from the callee's trace contract, given a body invariant excluding states at the
+  callee's entry `sp`, and `FnStates.within` its `sp` bound and kept frame
   (they classify the rows and prove `NestedAt`'s register equality, not recovery); a signed
   recursive function is proved at every depth, FEAT_PAuth present and absent
   (`tests/A64PacRecursionTests.lean`,
@@ -2728,8 +2729,9 @@ this library at `076f3f98` (the milestone-13 split):
   authenticating instruction or returns to the authenticated value (`pacEpilogue_integrity`,
   `AArch64Asm.Frame.Proof.PacIntegrity`); as hardware behaviour, with PSTATE.PACM clear (A8:
   FEAT_PAuth_LR's second modifier unused), no EL2 or EL3 trap of the PAuth instructions
-  (`HCR_EL2.API` and `SCR_EL3.API` set, as Kraken assumes) and FEAT_GCS off or its return check met
-  (Kraken models no GCS).
+  (`HCR_EL2.API` and `SCR_EL3.API` set, as Kraken assumes), entry to `autiasp`/`retaa` that passes
+  the BTI check (Kraken's PAuth model has no BTYPE check; the epilogue reaches them in sequence)
+  and FEAT_GCS off or its return check met (Kraken models no GCS).
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
   gate is open (see "Waiting on").
 - **The tour page** (`site/Tour.lean`, a Verso document in its own Lake package `site/`, so

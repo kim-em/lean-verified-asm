@@ -489,7 +489,9 @@ def cieIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
 
 /-- **The instructions of `fnProg c name parts` whose row has the return address signed**
 (`raSigned`, AADWARF64's `RA_SIGN_STATE`): with `pacRet`, every instruction from the one after
-`paciasp` up to each epilogue's `autiasp` (included) or `retaa`. Without `pacRet`, none. -/
+`paciasp` up to each epilogue's `autiasp` (included) or `retaa`. Without `pacRet`, none for a
+body `Frame.function` accepted (`signedIdx_nil`): the rows are read from `parts` as given, and a
+fragment's `.cfi_negate_ra_state`, which `Frame.function` refuses, would sign one. -/
 def signedIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
   idxWhere c parts (·.raSigned)
 
