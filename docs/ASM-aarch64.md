@@ -4041,9 +4041,12 @@ syntactic obligations (`FnPart.ok`):
   generated epilogue starts from the body row `Geometry` predicts. (Body CFI that moved the CFA,
   such as `.cfi_def_cfa_register 29` after copying `sp` to `x29` in a frame without a frame
   pointer, would be right in the body but wrong after the epilogue reloads `x29`.)
-* every TLS-descriptor call marker of a part (`Fragment.tlsdescCalls`, `(k, s)`) marks one of
-  its directives, `k` below the part's length (`FnPart.markProblem`): `Fragment.items` would
-  drop a marker past the end, and one at the end would mark no directive of the part;
+* every TLS-descriptor call marker of a part (`Fragment.tlsdescCalls`, `(k, s)`) marks the
+  descriptor call `blr x1` (`FnPart.markProblem`), as `Emit.descriptorSeq` places it: `as`
+  attaches `R_AARCH64_TLSDESC_CALL` to the instruction after `.tlsdesccall`. A fragment's
+  markers mark its own directives by construction (`Fragment.tlsdescCalls_lt`: `k` is below
+  its length, as `Frame.concat`'s are too), and `++` keeps each on its directive
+  (`Fragment.marks_append`), so a marker cannot come to mark another part's instruction;
 * in a leaf configuration, no call (`isCall`: `bl`, `blr` and the TLS descriptor call), so no
   `CodeModel.call` sequence either;
 * a direct call `bl` targets exactly a label (no addend, literal or `.`-relative displacement)

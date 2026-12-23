@@ -137,23 +137,23 @@ def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except 
     else none
 
 /-- The first problem of a fragment's CFI and TLS-descriptor call markers, if any. A code part
-carries no CFI directive (see `problem?`). A marker must mark one of the part's own instructions,
-and that instruction must be the descriptor call `blr x1`, as `Emit.descriptorSeq` places it: `as`
-attaches `R_AARCH64_TLSDESC_CALL` to the instruction after `.tlsdesccall`, so a marker on a label
-or past the end of the part would mark whatever instruction comes next, possibly another part's,
-and `Fragment.items` drops one past the end. -/
+carries no CFI directive (see `problem?`). A marker must mark the descriptor call `blr x1`, as
+`Emit.descriptorSeq` places it: `as` attaches `R_AARCH64_TLSDESC_CALL` to the instruction after
+`.tlsdesccall`. It marks one of the part's own directives (`Fragment.tlsdescCalls_lt`), and `++`
+keeps it on that directive (`Fragment.marks_append`). The directives are indexed once, so the
+check is linear in the part's size. -/
 def markProblem (f : Fragment) : Option String :=
-  match f.cfi, f.tlsdescCalls.find? (fun (k, _) => f.prog[k]? != some (Emit.blr .X1)) with
-  | (_, d) :: _, _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
-  | [], some (k, s) =>
-    match f.prog[k]? with
-    | some d =>
+  if let (_, d) :: _ := f.cfi then
+    some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
+  else
+    let p := f.prog.toArray
+    match h : f.tlsdescCalls.find? (fun (k, _) => p[k]? != some (Emit.blr .X1)) with
+    | some (k, s) =>
+      have : k < p.size := by
+        simpa [p] using f.tlsdescCalls_lt _ (List.mem_of_find?_eq_some h)
       some s!"a TLS-descriptor call marker of {s} at position {k}, which marks \
-        {Print.directive d}, not the descriptor call blr x1"
-    | none =>
-      some s!"a TLS-descriptor call marker of {s} at position {k}, which marks no directive of \
-        the part (it has {f.prog.length})"
-  | [], none => none
+        {Print.directive p[k]}, not the descriptor call blr x1"
+    | none => none
 
 /-- The first problem of a part, if any: a directive's (`directiveProblem`), then CFI or a
 TLS-descriptor call marker (`markProblem`). A code part carries no CFI directive: the frame

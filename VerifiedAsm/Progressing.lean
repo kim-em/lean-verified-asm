@@ -326,6 +326,7 @@ def seq (a b : Progressing M G)
   prog := a.prog ++ b.prog
   cfi := (a.toFragment ++ b.toFragment).cfi
   tlsdescCalls := (a.toFragment ++ b.toFragment).tlsdescCalls
+  tlsdescCalls_lt := (a.toFragment ++ b.toFragment).tlsdescCalls_lt
   clobbers := a.clobbers ∪ b.clobbers
   pre l g := a.pre (layoutLeft l) g
   inv l g := seqInv a b l g
@@ -407,6 +408,7 @@ def weaken (a : Progressing M G) (pre : WellFormedLayout a.prog → G → M.Data
   prog := a.prog
   cfi := a.cfi
   tlsdescCalls := a.tlsdescCalls
+  tlsdescCalls_lt := a.tlsdescCalls_lt
   clobbers := c
   pre := pre
   inv := inv

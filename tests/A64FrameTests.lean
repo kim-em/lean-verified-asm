@@ -1228,7 +1228,7 @@ def leaveWith (cfg : FrameConfig) (m : List (Nat × CfiDirective) → List (Nat 
 -- The realignment is evaluated: `realignedPage`'s mask `-4096` passes, and `-32` (which still
 -- assembles) is caught, as is a wrong source offset.
 def withAnd (f : AArch64Asm.Fragment) (g : Kraken.AArch64.Directive → Kraken.AArch64.Directive) :
-    AArch64Asm.Fragment := { f with prog := f.prog.map g }
+    AArch64Asm.Fragment := f.mapProg g
 def realignOk (cfg : FrameConfig) (g : Kraken.AArch64.Directive → Kraken.AArch64.Directive) :
     Bool := (enterProblems cfg (withAnd (Frame.enter (ck cfg)) g)) matches .ok _
 #guard realignOk realignedPage id
@@ -1274,19 +1274,43 @@ def fpCopy : Frame.FnPart := .code fpCopyFrag
 
 /-! ### TLS-descriptor call markers -/
 
--- Codex's example: a marker past the end of an empty leaf part, which `Fragment.items` would
--- drop, is refused, with the reason; so is one at the end of a part, marking no directive.
-#guard match Frame.function { leaf := true } "f" [.code { prog := [], tlsdescCalls := [(1, "t")] }]
-    with
-  | .error e => e == "Frame.function f: a TLS-descriptor call marker of t at position 1, " ++
-      "which marks no directive of the part (it has 0)"
-  | .ok _ => false
-#guard refused callerLocal [.code { prog := [nop], tlsdescCalls := [(1, "t")] }]
-/-- A dispatch part (`br x9`) to `.La`, with the markers `t`, and the part defining `.La`. -/
-def brMarked (t : List (Nat × Kraken.Label)) : List Frame.FnPart :=
-  [.dispatch { prog := [ins (.BR (xr .X9))], tlsdescCalls := t } [".La"],
+-- A marker past the end of a part, or at its end, cannot be built (`Fragment.tlsdescCalls_lt`):
+-- it would mark whatever directive comes next. Codex's examples (review round 4: past the end of
+-- an empty part; review round 5: `[nop]` with a marker at 2, which `Frame.concat` or `++` with
+-- `[nop, blr x1]` would have put on that part's `blr x1`).
+example : ¬∃ f : AArch64Asm.Fragment, f.prog = [] ∧ f.tlsdescCalls = [(1, "t")] := by
+  rintro ⟨f, hp, ht⟩
+  have := f.tlsdescCalls_lt (1, "t") (by simp [ht])
+  simp [hp] at this
+example : ¬∃ f : AArch64Asm.Fragment, f.prog = [nop] ∧ f.tlsdescCalls = [(2, "tv")] := by
+  rintro ⟨f, hp, ht⟩
+  have := f.tlsdescCalls_lt (2, "tv") (by simp [ht])
+  simp [hp] at this
+example : ¬∃ f : AArch64Asm.Fragment, f.prog = [nop] ∧ f.tlsdescCalls = [(1, "t")] := by
+  rintro ⟨f, hp, ht⟩
+  have := f.tlsdescCalls_lt (1, "t") (by simp [ht])
+  simp [hp] at this
+-- `++` and `Frame.concat` keep each marker on its own directive (`Fragment.marks_append`), so a
+-- marker on `a`'s `nop` still marks the `nop` after `b`'s `blr x1` is appended, and is refused.
+example (a b : AArch64Asm.Fragment) : (a ++ b).marks = a.marks ++ b.marks :=
+  VerifiedAsm.Fragment.marks_append a b
+/-- Codex's `a` with its marker on its own `nop`, and `b`. -/
+def staleA : AArch64Asm.Fragment := { prog := [nop], tlsdescCalls := [(0, "tv")] }
+def staleB : AArch64Asm.Fragment := { prog := [nop, Emit.blr .X1] }
+#guard (staleA ++ staleB).tlsdescCalls == [(0, "tv")] &&
+  (Frame.concat [staleA, staleB]).tlsdescCalls == [(0, "tv")]
+#guard refused callerLocal [.code (Frame.concat [staleA, staleB])] &&
+  refused callerLocal [.code (staleA ++ staleB)] &&
+  refused callerLocal [.code staleA, .code staleB]
+-- A part of 16000 descriptor calls is checked in one pass over its directives (review round 5:
+-- the lookup of each marker's directive walked the list).
+#guard (Frame.FnPart.markProblem
+  (Frame.concat (List.replicate 16000 ((Emit.descriptorSeq "tv" .X7).toFragment {})))).isNone
+/-- A dispatch part (`br x9`) to `.La`, with a marker on its `br`, and the part defining `.La`. -/
+def brMarked : List Frame.FnPart :=
+  [.dispatch { prog := [ins (.BR (xr .X9))], tlsdescCalls := [(0, "t")] } [".La"],
    .code { prog := [.label ".La", nop] }]
-#guard refused callerLocal (brMarked [(1, "t")]) && refused callerLocal (brMarked [(0, "t")])
+#guard refused callerLocal brMarked
 -- A marker must mark the descriptor call `blr x1`: not another instruction, not another `blr`,
 -- and not a label, after which `as` would attach it to the next instruction, here the next part's
 -- `blr x1` (Codex's example on #205, with a code part in place of the dynamic-area part).
@@ -1413,9 +1437,9 @@ def framesProgram : AArch64Asm.Program :=
     let body := if cfg.leaf then leafBody else callerBody .nonPic
     -- Each function's labels made its own.
     let body := body.map fun
-      | .code f => Frame.FnPart.code { f with prog := f.prog.map (rename i) }
+      | .code f => Frame.FnPart.code (f.mapProg (rename i))
       | .earlyReturn => .earlyReturn
-      | .dispatch f ts => .dispatch { f with prog := f.prog.map (rename i) }
+      | .dispatch f ts => .dispatch (f.mapProg (rename i))
           (ts.map fun l => if Names.isLocalLabel l then s!"{l}_{i}" else l)
       | p => p
     match Frame.function cfg name body with

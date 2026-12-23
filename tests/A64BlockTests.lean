@@ -582,7 +582,7 @@ def widen (d : Directive) : Directive :=
   else d
 
 def widenCopy (a : CopyArgs) : Except String Fragment :=
-  (copy a).map fun f => { f with prog := f.prog.map widen }
+  (copy a).map fun f => f.mapProg widen
 
 def widenRuns (a : CopyArgs) : Bool :=
   match widenCopy a, copy a with

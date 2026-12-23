@@ -298,6 +298,7 @@ def seq (a b : Verified M G) (h : a.Chains b) : Verified M G where
   prog := a.prog ++ b.prog
   cfi := (a.toFragment ++ b.toFragment).cfi
   tlsdescCalls := (a.toFragment ++ b.toFragment).tlsdescCalls
+  tlsdescCalls_lt := (a.toFragment ++ b.toFragment).tlsdescCalls_lt
   clobbers := a.clobbers ∪ b.clobbers
   pre l g s := a.pre (layoutLeft l) g s
   post l g s s'' := ∃ s', a.post (layoutLeft l) g s s' ∧ M.Agree a.clobbers s s' ∧
@@ -333,6 +334,7 @@ def weaken (a : Verified M G) (pre : WellFormedLayout a.prog → G → M.Data �
   prog := a.prog
   cfi := a.cfi
   tlsdescCalls := a.tlsdescCalls
+  tlsdescCalls_lt := a.tlsdescCalls_lt
   clobbers := c
   pre := pre
   post := post
