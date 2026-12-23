@@ -76,7 +76,8 @@ The rest is the assumptions (`docs/ASM-aarch64.md`, *BTI*), each a premise, none
 * **BT1**: every other indirect transfer, of this object's code or another's, targets an
   escaping address, and other code reaches it only by `blr` or `br x16`/`br x17` (GCC's
   convention); so a computed address such as `add x16, x0, #4; br x16` breaks BT1, not the spec;
-* **BT2**: `ld`'s own stubs: the PLT header's pad, a far branch's `bti c` veneer, and the
+* **BT2**: `ld`'s own stubs: the PLT header's pad, a `bti c` veneer for a far branch to a
+  padless target in the same link unit (not an `SHN_ABS` symbol, the ABI's exception), and the
   per-symbol PLT entries, which are reached only by direct branches except a canonical PLT
   entry (`Target.assumeCanonicalPlt`), whose address is the function's: such an entry is reached
   indirectly and needs a compatible pad, `ld`'s BTI PLT (`-z force-bti`);
@@ -208,21 +209,25 @@ def IsTableSlot (t : Target) (p : Program) (pos : Layout.ItemPos) : Prop :=
     ∃ k pl c, slots[k]? = some pl ∧ d.cases[k]? = some c ∧
       Interface.slotOk (Layout.finalLayout p) o k c pl = true ∧ pl.2.1 = pos
 
+/-- The verified slots of the tables `ds` at the layout `L` and table index `ix`. -/
+def slotsAt (ds : List JumpTableDecl) (L : Layout.Layout) (ix : Interface.TableIndex) :
+    List Layout.ItemPos :=
+  ds.flatMap fun d => match Interface.tableSlots ix L d with
+    | some (o, slots) => (slots.zip d.cases).zipIdx.filterMap fun ((pl, c), k) =>
+        if Interface.slotOk L o k c pl then some pl.2.1 else none
+    | none => []
+
 /-- The verified table slots (`IsTableSlot`, `mem_tableSlotList`), read off the declared slots
 only: no layout is computed for a program without a declared bounds-checked table. -/
 def tableSlotList (t : Target) (p : Program) : List Layout.ItemPos :=
   let ds := t.jumpTables.filter (·.dflt.isSome)
   if ds.isEmpty then [] else
     let L := Layout.finalLayout p
-    let ix := Interface.tableIndex p L (Layout.relaxedAt (Layout.relaxFlags p))
-    ds.flatMap fun d => match Interface.tableSlots ix L d with
-      | some (o, slots) => (slots.zip d.cases).zipIdx.filterMap fun ((pl, c), k) =>
-          if Interface.slotOk L o k c pl then some pl.2.1 else none
-      | none => []
+    slotsAt ds L (Interface.tableIndex p L (Layout.relaxedAt (Layout.relaxFlags p)))
 
 theorem mem_tableSlotList {t : Target} {p : Program} {pos : Layout.ItemPos} :
     pos ∈ tableSlotList t p ↔ IsTableSlot t p pos := by
-  unfold tableSlotList IsTableSlot
+  unfold tableSlotList IsTableSlot slotsAt
   dsimp only
   split
   · rename_i he
@@ -352,12 +357,15 @@ def veneerItem : Item → Bool
 /-- Whether the program has a `br x16` or `br x17`, the only `br`s whose dispatch sites matter. -/
 def hasVeneerBr (p : Program) : Bool := p.sections.any fun s => s.items.any veneerItem
 
+/-- The dispatch sites' `br` positions in the table index `ix`. -/
+def sitesAt (ix : Interface.TableIndex) : List Layout.ItemPos :=
+  (Interface.dispatchSites ix.occ).map (·.brPos)
+
 /-- The dispatch sites' `br` positions (`IsSiteBr`, `mem_siteBrList`), computed only for a
 program with a `br x16` or `br x17`. -/
 def siteBrList (p : Program) : List Layout.ItemPos :=
   if hasVeneerBr p then
-    (Interface.dispatchSites (Interface.tableIndex p (Layout.finalLayout p)
-      (Layout.relaxedAt (Layout.relaxFlags p))).occ).map (·.brPos)
+    sitesAt (Interface.tableIndex p (Layout.finalLayout p) (Layout.relaxedAt (Layout.relaxFlags p)))
   else []
 
 theorem mem_siteBrList {p : Program} {si ii : Nat} {s : Section} {i : Instr}
@@ -366,7 +374,7 @@ theorem mem_siteBrList {p : Program} {si ii : Nat} {s : Section} {i : Instr}
   have hh : hasVeneerBr p = true := by
     simp only [hasVeneerBr, List.any_eq_true]
     exact ⟨s, List.mem_of_getElem? hs, _, List.mem_of_getElem? hi, hv⟩
-  simp only [siteBrList, hh, ↓reduceIte, List.mem_map, IsSiteBr]
+  simp only [siteBrList, sitesAt, hh, ↓reduceIte, List.mem_map, IsSiteBr]
 
 /-- A call: `bl` or `blr`, whose return address is the instruction after it. -/
 def isCall : Instr → Bool
@@ -444,12 +452,35 @@ structure Ctx where
 def dispatchWindows (t : Target) : List (List (Option Directive)) :=
   (t.jumpTables.filter (·.dflt.isSome)).map (·.dispatch.map some)
 
+/-- **The verified slots and the dispatch sites, from one layout**: `tableSlotList` and
+`siteBrList` (`scanLists_eq`), with the relaxation flags, the layout and the table index
+computed once when either is needed, and not at all when neither is. -/
+def scanLists (t : Target) (p : Program) : List Layout.ItemPos × List Layout.ItemPos :=
+  let ds := t.jumpTables.filter (·.dflt.isSome)
+  let v := hasVeneerBr p
+  if ds.isEmpty && !v then ([], []) else
+    let F := Layout.relaxFlags p
+    let L := Layout.layoutWith p F
+    let ix := Interface.tableIndex p L (Layout.relaxedAt F)
+    (if ds.isEmpty then [] else slotsAt ds L ix, if v then sitesAt ix else [])
+
+theorem scanLists_eq (t : Target) (p : Program) :
+    scanLists t p = (tableSlotList t p, siteBrList p) := by
+  unfold scanLists tableSlotList siteBrList
+  cases he : (t.jumpTables.filter (·.dflt.isSome)).isEmpty
+  · simp only [he, Bool.false_and, Bool.false_eq_true, ↓reduceIte, Layout.finalLayout]
+  · cases hv : hasVeneerBr p
+    · simp only [he, Bool.not_false, Bool.and_self, Bool.false_eq_true, ↓reduceIte]
+    · simp only [he, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
+        Layout.finalLayout]
+
 def Ctx.of (t : Target) (p : Program) : Ctx :=
-  let S : Std.HashSet Layout.ItemPos := .ofList (tableSlotList t p)
+  let sc := scanLists t p
+  let S : Std.HashSet Layout.ItemPos := .ofList sc.1
   let e := escList t S p
   { esc := .ofList (e.map (·.1)), bad := .ofList ((e.filter (!·.2)).map (·.1)),
     cases := .ofList (checkedCases t), windows := dispatchWindows t,
-    sites := .ofList (siteBrList p) }
+    sites := .ofList sc.2 }
 
 /-- Whether index `ii` of `a` ends one of the dispatches `ws`. -/
 def windowEnds (ws : List (List (Option Directive))) (a : Array Item) (ii : Nat) : Bool :=
@@ -501,10 +532,11 @@ def codeLabels (p : Program) : List Kraken.Label :=
 /-- **The BTI check** (`BtiSpec`): the issues of every code section entry (`sectionIssues`),
 and every declared bounds-checked table's case not defined in code. Given the program's layout,
 linear in the program but for the dispatch windows (each `br` is compared with each declared
-dispatch): each entry's landings are computed once (`landings`), and the verified slots read
-once (`tableSlotList`). The layout itself is not counted: when a bounds-checked table is
-declared, `tableSlotList` computes `Layout.finalLayout`, whose relaxation fixpoint
-(`Layout.fixFlags`) may lay the program out again in each round. -/
+dispatch): each entry's landings are computed once (`landings`), and the verified slots and
+dispatch sites read once (`scanLists`). The layout itself is not counted: when a bounds-checked
+table is declared or the program has a `br x16`/`br x17`, `scanLists` computes the final layout
+once, whose relaxation fixpoint (`Layout.fixFlags`) may lay the program out again in each
+round. -/
 def btiIssues (t : Target) (p : Program) : List (Pos × String) :=
   let cx := Ctx.of t p
   let defined : Std.HashSet Kraken.Label := .ofList (codeLabels p)
@@ -567,14 +599,14 @@ theorem slots_contains (t : Target) (p : Program) (pos : Layout.ItemPos) :
 
 theorem esc_contains {t : Target} {p : Program} {l : Kraken.Label} :
     (Ctx.of t p).esc.contains l = true ↔ ∃ z, EscRef t p l z := by
-  simp only [Ctx.of, contains_ofList_iff, List.mem_map]
+  simp only [Ctx.of, scanLists_eq, contains_ofList_iff, List.mem_map]
   constructor
   · rintro ⟨⟨l', z⟩, h, rfl⟩; exact ⟨z, (mem_escList (slots_contains t p)).mp h⟩
   · rintro ⟨z, h⟩; exact ⟨_, (mem_escList (slots_contains t p)).mpr h, rfl⟩
 
 theorem bad_contains {t : Target} {p : Program} {l : Kraken.Label} :
     (Ctx.of t p).bad.contains l = true ↔ EscRef t p l false := by
-  simp only [Ctx.of, contains_ofList_iff, List.mem_map, List.mem_filter]
+  simp only [Ctx.of, scanLists_eq, contains_ofList_iff, List.mem_map, List.mem_filter]
   constructor
   · rintro ⟨⟨l', z⟩, ⟨h, hz⟩, rfl⟩
     cases z
@@ -599,7 +631,7 @@ def ItemOk (t : Target) (p : Program) (si : Nat) (items : List Item) (ii : Nat) 
 
 theorem sites_contains {t : Target} {p : Program} {pos : Layout.ItemPos} :
     (Ctx.of t p).sites.contains pos = true ↔ pos ∈ siteBrList p := by
-  simp only [Ctx.of]
+  simp only [Ctx.of, scanLists_eq]
   rw [Std.HashSet.contains_ofList, List.contains_iff_mem]
 
 theorem itemIssues_eq_nil_iff (t : Target) (p : Program) (si : Nat) (items : List Item)

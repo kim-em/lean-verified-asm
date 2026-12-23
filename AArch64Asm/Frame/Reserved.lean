@@ -10,9 +10,11 @@ module
 The frame code (`AArch64Asm.Frame.Code`) defines labels with two prefixes of its own: the
 prologue's probe loop (`probePrefix`, `.Lprobe`) and the stack protector's skip labels
 (`okPrefix`, `.Lssp_ok`). `Frame.function` refuses a function name, a body label or a
-dynamic-area label prefix with either, and `check` refuses an indirect branch target or a
-declared jump-table case with either (`Interface.branchTargetErrors`), so no branch of the
-program's own reaches the frame code's labels. This module is below both, so both read the same
+dynamic-area label prefix with either, and `check` refuses a declared indirect branch target
+(`Target.branchTargets`) or a declared jump-table case or default with either
+(`Interface.branchTargetErrors`). That is the guarantee: no declared target is a frame code's
+label. Direct branches are not checked, and the frame code itself branches to its reserved
+labels (the probe loop, `Frame.loopProg`). This module is below both, so both read the same
 prefixes.
 -/
 

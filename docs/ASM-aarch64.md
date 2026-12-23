@@ -4672,8 +4672,10 @@ program's layout, the check is linear in the program but for the dispatch window
 compared with each declared dispatch): each entry's landings are computed in one pass
 (`Bti.landings`), so labels that share a pad do not each scan to it, and the verified slots are
 read once (`Bti.tableSlotList`, `mem_tableSlotList`) and looked up by position. The layout is
-not counted: with a bounds-checked table declared, `tableSlotList` computes
-`Layout.finalLayout`, whose relaxation fixpoint may lay the program out again in each round.
+not counted. With a bounds-checked table declared, or a `br x16`/`br x17` in the program (whose
+dispatch sites need it, `Bti.siteBrList`), the check computes the final layout once and shares
+it between the two scans (`Bti.scanLists`). Its relaxation fixpoint may lay the program out
+again in each round.
 
 **Generated programs pass** (`btiIssues_functionWith`, in `AArch64Asm.Frame.Proof.Bti`). Take
 a program whose code section entries are sequences of `functionWith … { bti := true }` functions
@@ -4731,8 +4733,10 @@ Four assumptions carry the rest. They are premises, and nothing here discharges 
 * **BT1**: every other indirect transfer, this object's or another's, targets an escaping
   address, and other code reaches it only by `blr` or `br x16`/`br x17` (GCC's convention). A
   computed address such as `add x16, x0, #4; br x16` breaks BT1, not the spec.
-* **BT2**: `ld`'s own stubs. The PLT header has a pad, and a far branch to a padless target goes
-  through a `bti c` veneer. Per-symbol PLT entries are reached only by direct branches, except
+* **BT2**: `ld`'s own stubs. The PLT header has a pad, and a far branch to a padless target in
+  the same link unit goes through a `bti c` veneer. A target outside it, or an `SHN_ABS` symbol
+  (the ABI's exception), is not covered: a BTI-marked link is no evidence that its veneer is
+  padded. Per-symbol PLT entries are reached only by direct branches, except
   canonical PLT entries (*Canonical PLT entries*, `assumeCanonicalPlt`): there the entry's
   address is the function's, which other code calls indirectly, so each such entry needs a
   compatible pad. `ld` gives one in its BTI PLT (`-z force-bti`, or every input marked BTI).

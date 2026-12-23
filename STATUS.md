@@ -2713,10 +2713,18 @@ this library at `076f3f98` (the milestone-13 split):
   `sp` for the caller's), so a signed recursive function is not yet covered by them: 21.8b.
 - **Step 21.9's deferrals.** `Bti.BtiSpec`'s soundness over runs is not a theorem (Kraken checks
   no landing pad, gap L4); it rests on assumptions BT1 (indirect transfers target escaping
-  entries), BT2 (`ld`'s stubs, a canonical PLT entry with a compatible pad), BT3 (return-address
+  entries), BT2 (`ld`'s stubs: a veneer only for a padless target in the same link unit, not an
+  `SHN_ABS` symbol, and a canonical PLT entry with a compatible pad), BT3 (return-address
   integrity, a premise for signed functions too until 21.8b) and BT4 (no other link input
   branches into a checked dispatch past its first instruction), and enforced runs are the
-  hardening harness's (21.14, local QEMU gate).
+  hardening harness's (21.14, local QEMU gate). Separately, the checked dispatch's run
+  (`Jump.checked_runs`) is not derived from `check`: `CheckedProgram.tables_ok` establishes the
+  program's items (the dispatch's layout, the slots, the read-only section, no branch of the
+  program inside), not that the linked code is those items, that the symbols resolve to their
+  layout addresses, or that the runtime table image is the assembled one. The plan's
+  discharge of these linked-table premises from the checker's layout facts waits on a bridge
+  from a checked program to its linked `Code`, which does not exist yet (`tables_ok`'s *not
+  guaranteed* list).
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
   gate is open (see "Waiting on").
 - **The tour page** (`site/Tour.lean`, a Verso document in its own Lake package `site/`, so
