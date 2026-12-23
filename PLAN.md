@@ -585,7 +585,9 @@ alias for the word, not necessarily the one a caller had in mind
     indirectly has a compatible landing instruction (`bti c`/`bti jc`
     or `paciasp` at every function entry that escapes, `bti j` at every
     jump-table target); PAC, that every function in every executable
-    section signs its return address and every exit uses it only after
+    section signs its return address (a path that first ends at a trap
+    or a call that does not return, such as `__stack_chk_fail`'s, need
+    not) and every exit uses it only after
     authenticating it with the signing key and the same modifier (the
     `sp` at signing). The check traces the incoming return address
     through its saves and restores, tracking `sp`, to each exit. What
@@ -597,9 +599,10 @@ alias for the word, not necessarily the one a caller had in mind
     must branch through the authenticated value; a `retaa`/`retab` must
     find the signed value in `x30` with `sp` equal to the signing `sp`,
     since the instruction itself authenticates; and a tail call must
-    leave the authenticated incoming return address in `x30`, as
-    AAPCS64 requires a tail call to forward it, whatever register it branches through (`br x16` to the
-    callee is fine). Transfers are classified by their successors, not
+    leave the authentication's result in `x30` (the incoming return
+    address, unless a write changed the cell), as AAPCS64 requires a
+    tail call to forward it, whatever register it branches through
+    (`br x16` to the callee is fine). Transfers are classified by their successors, not
     by opcode. A `bl`/`blr` is an ordinary call: the check follows its
     continuation and doesn't treat it as an exit. Every other transfer
     that leaves the current invocation (a `b` or `br` to another

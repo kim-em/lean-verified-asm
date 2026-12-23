@@ -317,8 +317,34 @@ def wordProg : AArch64Asm.Program :=
 -- A branch the trace cannot follow: to another section's label that is no entry.
 #guard (Pac.pacIssues {} { sections := [{ name := .text, items := [lb "f", paci, bI ".Lo"] },
     { name := .text, items := [lb ".Lo", auti, ret] }], symbols := [fnSym "f"] }).map (·.2) ==
-  ["a branch the trace cannot follow (to another section's label that is no entry, or not to a \
-    label)"]
+  [Pac.destMsg]
+-- A bare `adrp` leaves a page base, no label's address: refused unless the next instruction
+-- completes it in the same register (`add :lo12:`, a load from `:lo12:` or `:got_lo12:`).
+#guard why [lb "f", paci, adrpI (.label "ext"), auti, ret, lb ".Lend"] == [Pac.adrpMsg]
+#guard why [lb "f", paci, adrpI (.label "ext"),
+  ins (.ADD_e (.low (.reg .X17) .W64) x16s (.imm ⟨.lo12 (.label "ext"), .S0⟩)), auti, ret,
+  lb ".Lend"] == [Pac.adrpMsg]
+#guard why [lb "f", paci, adrpI (.label "ext"),
+  ins (.LDR (xz .X16) (.addr ⟨x16s, .imm ⟨.lo12 (.label "ext"), none⟩⟩)), auti, ret,
+  lb ".Lend"] == []
+#guard why [lb "f", paci, adrpI (.label "ext"),
+  ins (.LDR (xz .X16) (.addr ⟨x16s, .imm ⟨.lo12 (.label "other"), none⟩⟩)), auti, ret,
+  lb ".Lend"] == [Pac.adrpMsg]
+-- A recognized tail call needs a callable binding: not a data label, not an undefined weak name.
+def dataTail : AArch64Asm.Program :=
+  ⟨[⟨.text, [lb "f", paci, auti, ins (.ADR (xz .X16) (.label "d")), ins (.BR (xz .X16)),
+      lb ".Lend"]⟩, ⟨.data, [lb "d", dir (.word 8 (.int64 0))]⟩], [fnSym "f"], []⟩
+#guard (Pac.pacIssues {} dataTail).map (·.2) == [Pac.destMsg]
+def weakSym : Symbol := { name := "w", binding := .weak }
+def weakTail : AArch64Asm.Program :=
+  ⟨[⟨.text, [lb "f", paci, push, blI "g", pop, auti, adrpI (.got_entry GotEntry.got "w"),
+      ins (.LDR (xz .X16) (.addr ⟨x16s, .imm ⟨.got_entry_lo12 GotEntry.got "w", none⟩⟩)),
+      ins (.BR (xz .X16)), lb ".Lend"]⟩], [fnSym "f", weakSym], []⟩
+#guard (Pac.pacIssues {} weakTail).map (·.2) == [Pac.destMsg]
+#guard why [lb "f", paci, auti, bI "w", lb ".Lend"] == []
+-- Alignment padding runs as no-ops: none after the authentication.
+#guard why [lb "f", paci, auti, .align 2 .explicit, ret, lb ".Lend"] == [win "alignment padding"]
+#guard why [lb "f", .align 2 .explicit, paci, auti, ret, lb ".Lend"] == []
 -- Data in code, and the PACM hint (`hint #39`) as a data word.
 #guard why [lb "f", paci, dir (.word 4 (.int64 0x1234)), auti, ret, lb ".Lend"] ==
   ["data in an executable section: the trace cannot show it is never executed"]

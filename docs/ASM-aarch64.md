@@ -4695,13 +4695,17 @@ rules:
   declared branch target) starts at `St.entry`, and every successor of a reachable point is
   covered by its state (`le`); nothing reaches a section entry's first directive except through a
   label, and nothing falls off its end;
-* **code addresses escape only as labels** (`PacSpec.refs`): no instruction but a direct branch
-  forms a `.`-relative address or a code label plus an addend, no `adr`/`adrp` takes a literal
-  displacement, and no data word a code label plus an addend, table slots aside. This covers the
-  addresses the program's constants form, not one computed by register arithmetic or loaded from
-  memory and then branched to (P1);
-* **signing first**: in the phase before the signing only straight-line code (no label, call, branch or
-  loop), so a function that only loops is refused; a trap may still end the path;
+* **operand forms** (`PacSpec.refs`): no instruction but a direct branch forms a `.`-relative
+  address or a code label plus an addend, no `adr`/`adrp` takes a literal displacement, and no
+  data word a code label plus an addend, table slots aside; the labels operands name are
+  collected as callable entries. `refs` checks these forms and collects these names; that every
+  indirect target the trace does not resolve is an entry is P1;
+* **`adrp` pairs**: an `adrp` must be completed by the next instruction in the same register
+  (`add :lo12:`, or a load from `:lo12:` or `:got_lo12:` of the same label), so the page base it
+  leaves, which is no label's address, is never read;
+* **signing first**: in the phase before the signing only straight-line code (no label, call,
+  branch or loop), so a function that only loops is refused; a trap or `bl __stack_chk_fail` may
+  still end the path, unsigned;
 * **the key**: `paciasp` or `pacibsp` needs `x30` as it came and `sp = E`, and the state records
   its key; `autiasp`/`autibsp` and `retaa`/`retab` need the value signed with their own key and
   `sp = E`, so mixed keys are refused. (`Frame.function` signs with key A only; a hand-written
@@ -4711,7 +4715,8 @@ rules:
   `x29` are followed through constant `add`/`sub` (of an immediate, or of `x16, uxtx` with `x16`
   known), writebacks and `add x29, sp, #k`/`add sp, x29, #k`; a store at an address the trace
   places (`[sp, #k]`, `[x29, #k]` with the register known) of the signed `x30` makes its cell the
-  save cell, any other placed store over it forgets it, and a reload from it is the signed value;
+  save cell, any other placed store over it forgets it, and a reload from it carries the signed
+  value's provenance (the bytes may differ after a store the trace cannot place);
   `mov xN, x30` (`orr xN, xzr, x30` or `add xN, x30, #0`) of the authenticated value makes `xN`
   hold it until `xN` is written or a call, and `mov x30, xN` moves it back; a call clobbers `x30`
   and `x16` and keeps `sp`, `x29` and the save cell;
@@ -4727,21 +4732,23 @@ rules:
   to an address formed just before it (`adr`; `adrp` and `add :lo12:`; a GOT load). A `br` ending
   a declared bounds-checked table's whole dispatch (`JumpTableDecl.dispatch`) goes to the table's
   cases; `bl` to a plain label and `blr` are calls, followed. Any other transfer (a `br` the trace
-  cannot resolve, a `bl` to no plain label, a branch to another section entry's label that is no
-  callable entry, or to no label) is refused where reachable;
+  cannot resolve, a `bl` to no plain label, a branch or resolved `br` to a label of no executable
+  section or to a name the symbol table declares undefined weak, a branch to another section
+  entry's label that is no callable entry, or to no label) is refused where reachable;
 * **after the authentication, an allowlist**: from an authentication to the exit, whatever `x30`
   then holds, only register moves, the exit, and the target setup of a recognized tail call (the
   `adr`, `adrp`/`add` or GOT `adrp`/`ldr` resolved for the `br` that follows); no label, call,
-  conditional branch or branch inside the function;
+  conditional branch, branch inside the function, or alignment (its padding runs as no-ops);
 * **terminal**: `brk`, `udf`, and `bl __stack_chk_fail` when the program does not define it (A7);
 * **no data in code** (`execData`: bytes, data words, nonzero fill), the PACM hint's word or bytes
   with their own reason (A8, F2); **labels defined once** (the probe loop's back edge relies on
   it).
 
 **What a certificate says about hardware.** `PacSpec` is about the program's items; it is not
-proved against Kraken runs. Read against hardware: on every path from a callable entry, `x30` is
-signed by `paciasp` or `pacibsp` at the entry `sp` before any branch, and every exit returns
-through, or tail-calls with, the result of an `autiasp`/`autibsp` or `retaa`/`retab` with the
+proved against Kraken runs. Read against hardware: on every path from a callable entry that does
+not first end at a trap or at `bl __stack_chk_fail` (A7), `x30` is signed by `paciasp` or
+`pacibsp` at the entry `sp` before any branch, and every exit returns through, or tail-calls
+with, the result of an `autiasp`/`autibsp` or `retaa`/`retab` with the
 signing key at the entry `sp`, applied to the signed value itself or to what the function
 reloaded from its save cell. This needs no premise about stores the trace cannot place: such a
 store may change the save cell, and the authentication is then applied to whatever it holds, which
@@ -4754,18 +4761,21 @@ alias it misses (data top-byte-ignore) is such a store too. The premises:
 
 * **P1, entry**: control enters the program's code only at callable entries, at the
   instruction after a call (its return), and at a recognized dispatch's cases from that
-  dispatch's `br`; a callee returns with `sp` and `x29` as they were (AAPCS64). For addresses
-  the program's constants form, `PacSpec.refs` reduces this to the coverage rule; for one formed
-  by register arithmetic or loaded from memory (a `blr`'s, a function pointer's) it is a premise
-  on the code that forms it, which `refs` does not check;
+  dispatch's `br`; a callee returns with `sp` and `x29` as they were (AAPCS64). This is a
+  premise for every indirect target the trace does not resolve (a `blr`'s, a function
+  pointer's, any address formed by register arithmetic or loaded from memory): `refs` only
+  checks operand forms and collects the labels they name;
 * **P3, checked dispatches**: `check`'s table check establishes the program's items
   (`CheckedProgram.tables_ok`); its remaining premises are this check's too: the linked code is
   those items, control enters a dispatch only at its first instruction (no other link input
   branches into it past that, as 21.9's BT4), and the table's loaded image is the assembled one,
   read-only at run time;
 * **P4**: `sp` moves by the amounts the trace computes (the stack does not wrap);
-* **P5, filled GOT**: a GOT tail call's slot holds its symbol's resolved address when the `ldr`
-  reads it (`LinkModel.GotFilled`, as `Frame`'s call proofs assume);
+* **P5, external tail targets**: a name the program does not define that a tail call reaches has
+  a present, callable binding at run time (the check refuses a name the symbol table declares
+  undefined weak, but cannot see one it does not list), and a GOT tail call's slot holds that
+  binding's address when the `ldr` reads it (`LinkModel.GotFilled`, as `Frame`'s call proofs
+  assume);
 * **A7** (`__stack_chk_fail` does not return), and traps (`brk`, `udf`) do not resume;
 * **A8**: PSTATE.PACM is clear at every signing and authentication: the code never sets it (the
   check refuses the hint, its only setter in the instruction stream), and the platform does not

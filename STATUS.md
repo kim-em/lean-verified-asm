@@ -2747,20 +2747,24 @@ this library at `076f3f98` (the milestone-13 split):
   changed value does is A6's (a fault at the authentication under FPAC, at the branch otherwise,
   and a same-key, same-modifier replay authenticating). It rests on P1 (control enters only at
   callable entries, call returns and recognized dispatch cases; callees keep `sp` and `x29`;
-  `PacSpec.refs` covers it only for addresses the program's constants form, not those formed by
-  register arithmetic or loaded from memory), P3
+  a premise for every indirect target the trace does not resolve: `PacSpec.refs` only checks
+  operand forms and collects the labels they name), P3
   (`check`'s table check, plus its remaining premises: the linked code is the items, entry to a
-  dispatch only at its start, the loaded table image read-only), P4 (no stack wrap), P5 (a GOT
-  tail call's slot filled when loaded: `LinkModel.GotFilled`), A7, traps
+  dispatch only at its start, the loaded table image read-only), P4 (no stack wrap), P5 (an external
+  tail target has a present, callable binding, and a GOT tail call's slot is filled when loaded:
+  `LinkModel.GotFilled`), A7, traps
   terminal, and A8 (PACM clear at each signing and authentication: finding F2, Kraken has no
   `hint` instruction and the decoder decodes `hint #39` as nothing, so the hint can only be data,
   which the check refuses in code; and no PACM injected on exception return). Key B is accepted
   with the key tracked (mixed keys refused), `ret xN` through a register a move put the
   authenticated value in, and `br` only to a checked table's cases or to an address formed just
-  before it; code addresses escape only as labels (literal `adr`/`adrp` displacements refused).
+  before it, to a code label or a name not declared undefined weak; code addresses escape only
+  as labels (literal `adr`/`adrp` displacements and an `adrp` not completed by the next
+  instruction refused).
   The signing and authentication phase is tracked apart from `x30`, so overwriting `x30` drops
   no obligation, and after an authentication only an allowlist runs (moves, the exit, a
-  recognized tail call's target setup).
+  recognized tail call's target setup; no alignment padding). The signing claim excludes paths
+  that first end at a trap or `bl __stack_chk_fail`.
   **Deferred to step 21.10b:** `pacIssues_functionWith`, that every program `Frame.function`
   emits with `pacRet` passes. It needs the fixpoint's convergence within its fuel (the label
   states only grow, but the transfer is not monotone: a store the trace cannot place keeps the
