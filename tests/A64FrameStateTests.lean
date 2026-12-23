@@ -294,7 +294,7 @@ theorem ex_states [PACFunction] (off : Int64) [l : WellFormedLayout (exUnit off)
       M.resolver X e R R ra (fun _ _ => True) t I (fun _ _ => True) := by
   intro hU X
   have h := (ex_contractP off M null T e R ra t h4 hnull hval hsite hT hroom hcall hra).2
-  have hs := fun I => @FnSegments.states exCfg exParts [] (exFl off) helper (castLayout hU l)
+  have hs := fun I => @FnSegments.states _ exCfg exParts [] (exFl off) helper (castLayout hU l)
     M.resolver e R R ra (fun _ _ => True) t I (fun _ _ => True) "ex_fn" (exParts_linked off)
     (by have : (geometry exCfg.cfg).N + exCfg.cfg.realignMax = 16 := rfl; omega) hcall
   simp only [toExecutable_cast hU l] at hs
@@ -524,7 +524,7 @@ theorem twoVa_pro [PACFunction] (Rs : SymbolResolver) {W : Code} [WellFormedLayo
     (hroom : (geometry twoVaC.cfg).N + twoVaC.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed twoVaC.cfg e t) R ra t) {tr : List (MachineState × List Bool)}
     {u : MachineState}
-    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hr : Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + 9)) ⟨t, W.toExecutable.addrOf i⟩ tr u) :
     let E := t.regs.SP.toBitVec
     u.pc = W.toExecutable.addrOf (i + tr.length) ∧
@@ -629,7 +629,7 @@ theorem realVa_ghosts :
 
 /-- **`realVa`'s prologue at every state**: `sp = E` at the entry, `E − 80` after the push and
 until the `and`, and the realigned body's `B` after it, at its probe and at its end. -/
-theorem realVa_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
+theorem realVa_pro [PACFunction] (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
     (hW : CodeAt W i (enter realVaC).prog) {e : Nat} {R : Mem 64 → Prop} {ra : Int64}
     {t : MachineData}
     (hroom : (geometry realVaC.cfg).N + realVaC.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
@@ -764,13 +764,14 @@ theorem twoLoop_ghosts : enterSteps twoLoopC = 70 ∧ (enter twoLoopC).prog.leng
 /-- **`twoLoop`'s prologue at every state**: after `n` executed steps it is at `twoLoopPc n`
 with `sp = E − twoLoopDepth n`: in iteration `j < 16`, at the head with `sp = E − 32 − 4096 j`,
 and after its `sub` `E − 32 − 4096 (j + 1)`; then `E − 0x10250` after the last `sub`. -/
-theorem twoLoop_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {lbl : Kraken.Label}
+theorem twoLoop_pro [PACFunction] (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
+    {lbl : Kraken.Label}
     {i : Nat} (hW : CodeAt W i (enter twoLoopC lbl).prog) {e : Nat} {R : Mem 64 → Prop}
     {ra : Int64} {t : MachineData}
     (hroom : (geometry twoLoopC.cfg).N + twoLoopC.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed twoLoopC.cfg e t) R ra t)
     {tr : List (MachineState × List Bool)} {u : MachineState}
-    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hr : Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + 11)) ⟨t, W.toExecutable.addrOf i⟩ tr u) :
     tr.length ≤ 70 ∧ u.pc = W.toExecutable.addrOf (i + twoLoopPc tr.length) ∧
       u.data.regs.SP.toBitVec = below t.regs.SP.toBitVec (twoLoopDepth tr.length) := by

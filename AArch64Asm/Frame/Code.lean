@@ -389,26 +389,29 @@ theorem concat_clobbers (l : List Fragment) :
   simp [Union.union]
 
 theorem concat_shape_aux : ∀ (l l' : List Fragment) (a a' : Array Directive)
-    (b : Array (Nat × VerifiedAsm.CfiDirective)) (c c' : Array XReg) (d d' : Clobbers),
+    (b : Array (Nat × VerifiedAsm.CfiDirective)) (t t' : Array (Nat × Kraken.Label))
+    (c c' : Array XReg) (d d' : Clobbers),
     l.map (fun f => (f.prog.length, f.cfi)) = l'.map (fun f => (f.prog.length, f.cfi)) →
     a.size = a'.size →
-    let F := fun (b : Array Directive × Array (Nat × VerifiedAsm.CfiDirective) × Array XReg ×
-        Clobbers) (a : Fragment) =>
+    let F := fun (b : Array Directive × Array (Nat × VerifiedAsm.CfiDirective) ×
+        Array (Nat × Kraken.Label) × Array XReg × Clobbers) (a : Fragment) =>
       (List.foldl Array.push b.fst a.prog,
         List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.fst a.cfi,
-        List.foldl Array.push b.snd.snd.fst a.clobbers.xregs,
-        b.snd.snd.snd ∪ { a.clobbers with xregs := [] })
-    (List.foldl F (a, b, c, d) l).1.size = (List.foldl F (a', b, c', d') l').1.size ∧
-      (List.foldl F (a, b, c, d) l).2.1 = (List.foldl F (a', b, c', d') l').2.1
-  | [], [], _, _, _, _, _, _, _, _, ha => ⟨ha, rfl⟩
-  | [], _ :: _, _, _, _, _, _, _, _, h, _ | _ :: _, [], _, _, _, _, _, _, _, h, _ => by
+        List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.snd.fst a.tlsdescCalls,
+        List.foldl Array.push b.snd.snd.snd.fst a.clobbers.xregs,
+        b.snd.snd.snd.snd ∪ { a.clobbers with xregs := [] })
+    (List.foldl F (a, b, t, c, d) l).1.size = (List.foldl F (a', b, t', c', d') l').1.size ∧
+      (List.foldl F (a, b, t, c, d) l).2.1 = (List.foldl F (a', b, t', c', d') l').2.1
+  | [], [], _, _, _, _, _, _, _, _, _, _, ha => ⟨ha, rfl⟩
+  | [], _ :: _, _, _, _, _, _, _, _, _, _, h, _
+  | _ :: _, [], _, _, _, _, _, _, _, _, _, h, _ => by
     simp at h
-  | f :: l, f' :: l', a, a', b, c, c', d, d', h, ha => by
+  | f :: l, f' :: l', a, a', b, t, t', c, c', d, d', h, ha => by
     simp only [List.map_cons, List.cons.injEq, Prod.mk.injEq] at h
     obtain ⟨⟨hl, hc⟩, h⟩ := h
     simp only [List.foldl_cons]
     rw [hc, ha]
-    refine concat_shape_aux l l' _ _ _ _ _ _ _ h ?_
+    refine concat_shape_aux l l' _ _ _ _ _ _ _ _ _ h ?_
     rw [← Array.length_toList, ← Array.length_toList, foldl_push_toList, foldl_push_toList]
     simp [hl, ha]
 
@@ -418,7 +421,7 @@ theorem concat_shape {l l' : List Fragment}
     (concat l).prog.length = (concat l').prog.length ∧ (concat l).cfi = (concat l').cfi := by
   unfold concat
   simp only [Id.run, List.forIn_pure_yield_eq_foldl]
-  obtain ⟨h1, h2⟩ := concat_shape_aux l l' #[] #[] #[] #[] #[] {} {} h rfl
+  obtain ⟨h1, h2⟩ := concat_shape_aux l l' #[] #[] #[] #[] #[] #[] #[] {} {} h rfl
   simp only [pure, bind] at h1 h2 ⊢
   exact ⟨by simpa using h1, by rw [h2]⟩
 

@@ -363,7 +363,7 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
       (geometry exCfg.cfg).N + exCfg.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat := by
     have : (geometry exCfg.cfg).N + exCfg.cfg.realignMax = 16 := rfl
     omega
-  have hro := @ReturnsOnce.of_frame exCfg exParts [] (exFl off) helper (castLayout hU l)
+  have hro := @ReturnsOnce.of_frame _ exCfg exParts [] (exFl off) helper (castLayout hU l)
     M.resolver e R ra t "ex_fn" R hroom' hcall (exParts_linked off) (by decide)
     (fun n hn => by
       rw [toExecutable_cast hU l, List.length_nil, Nat.zero_add]

@@ -45,9 +45,10 @@ namespace AArch64Asm.Frame
 /-- **The epilogue of a dynamic frame** (`leave_dyn_spec`): `LeaveContract` from `FrameInvD`,
 whatever its locals, outgoing area and ghost: the epilogue runs to its end in `AfterLeave` with
 the rest `R`, aligned, only its clobbers changed and memory unchanged (`atExit_dyn`). -/
-theorem leave_dyn_spec (c : CheckedFrameConfig) [WellFormedLayout (leave c).prog] (e : Nat)
-    (L Out R : Mem 64 → Prop) (ra : Int64) (gh : DynGhost) (t : MachineData) :
-    Kraken.FragmentSpec alignedStep (leave c).prog (FrameInvD c.cfg e L Out R ra gh t)
+theorem leave_dyn_spec [PACFunction] (c : CheckedFrameConfig) [WellFormedLayout (leave c).prog]
+    (e : Nat) (L Out R : Mem 64 → Prop) (ra : Int64) (gh : DynGhost) (t : MachineData) :
+    Kraken.FragmentSpec (alignedStep SymbolResolver.empty) (leave c).prog
+      (FrameInvD c.cfg e L Out R ra gh t)
       (fun s s' => AfterLeave c.cfg e R ra t s' ∧ SpAligned s' ∧
         (leave c).clobbers.Agree s s' ∧ memory s' = memory s) :=
   fragmentSpec_of_run fun _ hs =>
@@ -55,8 +56,8 @@ theorem leave_dyn_spec (c : CheckedFrameConfig) [WellFormedLayout (leave c).prog
 
 /-- `Frame.leave` from `FrameInvD` (`leave_dyn_spec`), over the aligned machine, for every
 locals, outgoing area and ghost: `leaveVerified` with a dynamic frame's precondition. -/
-def leaveDynVerified (c : CheckedFrameConfig) :
-    VerifiedAsm.Verified alignedMachine FrameGhost where
+def leaveDynVerified [PACFunction] (c : CheckedFrameConfig) :
+    VerifiedAsm.Verified (alignedMachine SymbolResolver.empty) FrameGhost where
   toFragment := leave c
   pre _ g s := ∃ L Out gh, FrameInvD c.cfg g.e L Out g.R g.ra gh g.entry s
   post _ g s s' := AfterLeave c.cfg g.e g.R g.ra g.entry s' ∧ SpAligned s' ∧ memory s' = memory s
@@ -68,7 +69,7 @@ def leaveDynVerified (c : CheckedFrameConfig) :
 
 /-- **The epilogue of a dynamic frame over the raw machine** (without `ret`): `leaveDynVerified`,
 with `sp` aligned in every state. -/
-def leaveDynProgressing (c : CheckedFrameConfig) : Progressing machine FrameGhost :=
+def leaveDynProgressing [PACFunction] (c : CheckedFrameConfig) : Progressing machine FrameGhost :=
   ofAligned (leaveDynVerified c) (resolverFree_of_resolverFreeB (leave_resolverFree c))
     fun _ _ _ _ h => h.2.1
 
@@ -202,7 +203,7 @@ theorem DynTrapAt.brk_at {c : CheckedFrameConfig} {parts : List FnPart} {name : 
 (`enter_correct`), the body premise to an exit in `FrameInvD` or a trap, and at an exit the
 epilogue from `FrameInvD` (`leave_dyn_spec`) and its `ret`. As in `function_correct`, the
 premises on `Frame.function`, `ValidEntry` and the body invariant are not read. -/
-theorem function_correct_dyn (c : CheckedFrameConfig) (parts : List FnPart) :
+theorem function_correct_dyn [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) :
     FunctionContractD c parts := by
   intro before fl after _ Rs e R R' ra Q Tr d t name ValidEntry W X base isExit atExit trapped
     trappedTr inBody own targets I _hdyn _hsp _hok hlink _hvalid hd hQ hroom hbody hcall
@@ -250,33 +251,33 @@ theorem function_correct_dyn (c : CheckedFrameConfig) (parts : List FnPart) :
 
 /-- **A `brk` rejects**: the effect of the step at a `brk`, linked against any resolver, is the
 breakpoint exception, a rejection. -/
-theorem rejects_at_brk (R : SymbolResolver) {W : Code} [WellFormedLayout W] {k : Nat}
+theorem rejects_at_brk [PACFunction] (R : SymbolResolver) {W : Code} [WellFormedLayout W] {k : Nat}
     (hk : W[k]? = some trapInstr) (s : MachineData) :
-    ResolvesTo (EffectMachine.eff (M := machine) (Executable.withResolver W.toExecutable R)
+    ResolvesTo (EffectMachine.eff (M := machine) R W.toExecutable
       ⟨s, W.toExecutable.addrOf k⟩) [] .reject := by
-  show ResolvesTo (effOf _ _) _ _
-  rw [effOf_at_withResolver R hk (size_pos_of_instr hk) s]
+  show ResolvesTo (effOf _ _ _) _ _
+  rw [effOf_at R hk (size_pos_of_instr hk) s]
   exact .exec (.reject trivial)
 
 /-- **An epilogue and its `ret` in a unit, with an invariant of the epilogue's states**:
 `exitAt_of`, with `P` at every state of the epilogue's run (`hL`) and `Pd` of the return's data
 (`hPd`: the `ret` changes only `pc`). -/
-theorem exitAt_of_inv (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+theorem exitAt_of_inv [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
     (hk : W[i + (leave c).prog.length]? = some retInstr) {e : Nat} {R' : Mem 64 → Prop}
     {ra : Int64} {t s : MachineData} {P : MachineState → Prop} {Pd : MachineData → Prop}
-    (hL : Guarantee machine (Executable.withResolver W.toExecutable Rs)
+    (hL : Guarantee machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (leave c).prog.length))
       (fun st => SpAligned st.data ∧ P st)
       (fun st => AfterLeave c.cfg e R' ra t st.data ∧ SpAligned st.data ∧
         memory st.data = memory s ∧ (leave c).clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩)
-    (hno : ∀ tr u, VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hno : ∀ tr u, VerifiedAsm.Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (leave c).prog.length))
       ⟨s, W.toExecutable.addrOf i⟩ tr u → ¬Returned ra t.regs.SP.toBitVec u)
     (hPd : ∀ m, P m → Pd m.data) :
-    Guarantee machine (Executable.withResolver W.toExecutable Rs) (Returned ra t.regs.SP.toBitVec)
+    Guarantee machine Rs W.toExecutable (Returned ra t.regs.SP.toBitVec)
       (fun st => SpAligned st.data ∧
         ((P st ∧ ∃ n ≤ (leave c).prog.length, st.pc = W.toExecutable.addrOf (i + n)) ∨
           (Returned ra t.regs.SP.toBitVec st ∧ Pd st.data)))
@@ -297,7 +298,7 @@ theorem exitAt_of_inv (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
     simp only at hm
     subst hm
     refine Guarantee.ofAlways (T := fun st P => ¬Returned ra t.regs.SP.toBitVec st ∧
-      machine.step (Executable.withResolver W.toExecutable Rs) st P) (fun _ _ h => h) ?_
+      @step1 _ Rs W.toExecutable st P) (fun _ _ h => h) ?_
     refine .step _ (· = ⟨md, Int64.ofBitVec (md.regs.getRegOrZr (xz .X30))⟩)
       ⟨⟨hsa, hP, .inl rfl⟩, hnr, ret_step1 Rs hk md⟩ fun _ h => ?_
     subst h
@@ -315,15 +316,15 @@ theorem exitAt_of_inv (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
 /-- **An epilogue of a dynamic frame and its `ret` in a unit**: `exitAt`, from `FrameInvD`, with
 memory as at the exit state `s` at every state (the epilogue loads: `leave_keepsMem_dyn`), and
 the exit's own address only at `s`. -/
-theorem exitAtD (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
-    {i : Nat} {lv : WellFormedLayout (leave c).prog}
+theorem exitAtD [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
     (hk : W[i + (leave c).prog.length]? = some retInstr) {e : Nat} {R' : Mem 64 → Prop}
     {ra : Int64} {t s : MachineData} (hs : ∃ L Out gh, FrameInvD c.cfg e L Out R' ra gh t s)
-    (hno : ∀ tr u, VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hno : ∀ tr u, VerifiedAsm.Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (leave c).prog.length))
       ⟨s, W.toExecutable.addrOf i⟩ tr u → ¬Returned ra t.regs.SP.toBitVec u) :
-    Guarantee machine (Executable.withResolver W.toExecutable Rs) (Returned ra t.regs.SP.toBitVec)
+    Guarantee machine Rs W.toExecutable (Returned ra t.regs.SP.toBitVec)
       (fun st => SpAligned st.data ∧ st.data.dmem = s.dmem ∧
         ((∃ n ≤ (leave c).prog.length, st.pc = W.toExecutable.addrOf (i + n) ∧
             (n = 0 → st.data = s)) ∨
@@ -333,13 +334,13 @@ theorem exitAtD (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellF
         (leave c).clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ := by
   have hd : c.cfg.dynamic = true := by obtain ⟨_, _, _, h⟩ := hs; exact h.1
-  have hL : Guarantee machine (Executable.withResolver W.toExecutable Rs)
+  have hL : Guarantee machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (leave c).prog.length))
       (fun st => SpAligned st.data)
       (fun st => AfterLeave c.cfg e R' ra t st.data ∧ SpAligned st.data ∧
         memory st.data = memory s ∧ (leave c).clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ := ((Progressing.«at» (leaveDynProgressing c)
-    (by exact leave_closed c)
+    (by exact leave_closed (R := Rs) c)
     (R := Rs) trivial hsub ⟨e, R', ra, t⟩ s hs).congrStop (atEnd_sub hsub)).weaken
       (fun _ h => h) fun _ _ ⟨⟨_, hal, hsa, hm⟩, hag⟩ => ⟨hal, hsa, hm, hag⟩
   have hL' := hL.strengthen (P := fun (st : MachineState) => st.data.dmem = s.dmem ∧
@@ -365,12 +366,13 @@ stated in `AArch64Asm.Frame.DynFunction`), for every checked configuration and e
 `FrameInvD` (`exitAtD`) and the traps of the body as a second stop. The prologue's and the
 epilogue's states before their stops are not traps: there no step is rejected
 (`Safe.no_reject`), and at a trap the step is (`rejects_at_brk`). -/
-theorem functionP_correct_dyn (c : CheckedFrameConfig) (parts : List FnPart) :
+theorem functionP_correct_dyn [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) :
     FunctionContractPD c parts := by
   intro before fl after _ Rs e R R' ra Q Tr d t name ValidEntry Jb W X base E isExit atExit
     trapped trappedTr inBody own targets I bodyStop _hdyn _hsp _hok hlink _hvalid hd hQ hroom hro
     hbody hcall
-  have hrej : ∀ st, trapped st → ResolvesTo (EffectMachine.eff (M := machine) X st) [] .reject := by
+  have hrej : ∀ st, trapped st → ResolvesTo (EffectMachine.eff (M := machine) Rs X st)
+    [] .reject := by
     rintro ⟨md, pc⟩ ⟨i, hi, hpc⟩
     simp only at hpc
     subst hpc
@@ -405,7 +407,7 @@ theorem functionP_correct_dyn (c : CheckedFrameConfig) (parts : List FnPart) :
       exact ⟨h.2.2.1, h.2.2.2.2.1⟩).withPost
   -- The epilogue at each exit, from `FrameInvD`: before the return, not a trap.
   have hX : ∀ j ∈ exits c parts, ∀ s, (∃ L Out gh, FrameInvD c.cfg e L Out R' ra gh t s) →
-      Q t s → Guarantee machine X S (EpiStateD c W before.length j ra E s) Post
+      Q t s → Guarantee machine Rs X S (EpiStateD c W before.length j ra E s) Post
         ⟨s, W.toExecutable.addrOf (base + j)⟩ := by
     intro j hj s hs hq
     obtain ⟨A, C, hW, hA⟩ := exit_split (before := before) (after := after)
@@ -425,7 +427,7 @@ theorem functionP_correct_dyn (c : CheckedFrameConfig) (parts : List FnPart) :
     exact .inl ⟨hr, hsa, ⟨hsp, hsaved, hm⟩, hQ _ _ (Clobbers.agreeOn_of_agree hd hag) hmem hq⟩
   -- The body, then the epilogue at its first exit; a trap ends the run.
   have hBE : ∀ s, FrameInv c.cfg e R ra t s → SameArgs t s → EnterKeeps t s →
-      Guarantee machine X S Inv Post ⟨s, W.toExecutable.addrOf base⟩ := by
+      Guarantee machine Rs X S Inv Post ⟨s, W.toExecutable.addrOf base⟩ := by
     intro s hs ha hk
     refine (Guarantee.seq (hbody s hs ha hk) (S₂ := S) (J := fun _ u => Inv u)
       (Q₂ := fun _ u => Post u) ?_ fun _ _ h hS => h (hS.elim (fun h => .inr (.inl h))
@@ -481,7 +483,7 @@ theorem bodySp_lt {cfg : FrameConfig} {E : BitVec 64} (hN : 0 < (geometry cfg).N
 (`ReturnsOnceD`, a premise of `FunctionContractPD`): `ReturnsOnce.of_frame`'s conditions. An
 exit state's `sp` is the dynamic area's bottom `C`, at or below the body's `B`, below the
 entry's `E`, so it is not the return whatever its address. -/
-theorem ReturnsOnceD.of_frame (c : CheckedFrameConfig) (parts : List FnPart)
+theorem ReturnsOnceD.of_frame [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart)
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))] (Rs : SymbolResolver)
     (e : Nat) (R' : Mem 64 → Prop) (ra : Int64) (t : MachineData) {name : String}
     {R : Mem 64 → Prop}
@@ -494,7 +496,7 @@ theorem ReturnsOnceD.of_frame (c : CheckedFrameConfig) (parts : List FnPart)
       ra ≠ (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter c).prog.length + j + n)) :
     ReturnsOnceD c parts (before ++ (fl ++ after)) before.length
-      (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) e R' ra t := by
+      Rs (before ++ (fl ++ after)).toExecutable e R' ra t := by
   obtain ⟨hpro', -⟩ := ReturnsOnce.of_frame c parts Rs e R' ra t hroom hcall hlink hN hpro hepi
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
   refine ⟨hpro', fun j hj s hs tr u hr hret => ?_⟩
@@ -523,12 +525,12 @@ out of the own states with `x29 = F` but for the call sequence's own, `Q`, or th
 `Stop`), has `BodyInvD` at every state, given `BodyInvD` at the own states in `Q` and from the
 run's end on (`hk`). A state of the body-row code with `x29 = F` is an own state (`hIn`), so
 it is the return, excluded before `Halt`, or in `Q`. -/
-theorem bodyInvD_of_staysOut {cfg : FrameConfig} {e : Nat} {ra : Int64} {t : MachineData}
-    {X : Executable} {InBody ValidEntry : Int64 → Prop}
+theorem bodyInvD_of_staysOut [PACFunction] {cfg : FrameConfig} {e : Nat} {ra : Int64}
+    {t : MachineData} {R : SymbolResolver} {X : Executable} {InBody ValidEntry : Int64 → Prop}
     {OwnF : MachineData → Int64 → MachineState → Prop} {Targets : Int64 → Int64 → Prop}
     {Own J Q Halt Stop : MachineState → Prop} {ret : Int64} {C : BitVec 64}
     {post post' : MachineState → Prop} {init : MachineState}
-    (h : Always J (gstepUntil alignedMachine SpAligned X Halt) post init)
+    (h : Always J (gstepUntil (alignedMachine R) SpAligned X Halt) post init)
     (hIn : ∀ u, InBody u.pc → Own u)
     (hJ : ∀ u, J u → UnwindCells cfg ra t u.data ∧
       (u.data.regs.X29.toBitVec = dynFp cfg t.regs.SP.toBitVec → Own u →
@@ -536,12 +538,12 @@ theorem bodyInvD_of_staysOut {cfg : FrameConfig} {e : Nat} {ra : Int64} {t : Mac
     (hRet : ∀ u, Returned ret C u → Halt u)
     (hStop : ∀ u, Stop u → Halt u)
     (hQ : ∀ u, UnwindCells cfg ra t u.data → Q u →
-      BodyInvD cfg e ra t X InBody OwnF ValidEntry Targets u)
+      BodyInvD cfg e ra t R X InBody OwnF ValidEntry Targets u)
     (hk : ∀ u, J u → post u →
-      Always (BodyInvD cfg e ra t X InBody OwnF ValidEntry Targets)
-        (gstepUntil alignedMachine SpAligned X Stop) post' u) :
-    Always (BodyInvD cfg e ra t X InBody OwnF ValidEntry Targets)
-      (gstepUntil alignedMachine SpAligned X Stop) post' init := by
+      Always (BodyInvD cfg e ra t R X InBody OwnF ValidEntry Targets)
+        (gstepUntil (alignedMachine R) SpAligned X Stop) post' u) :
+    Always (BodyInvD cfg e ra t R X InBody OwnF ValidEntry Targets)
+      (gstepUntil (alignedMachine R) SpAligned X Stop) post' init := by
   induction h with
   | done u hp => exact hk u hp.1 hp.2
   | step u mid hs _ ih =>

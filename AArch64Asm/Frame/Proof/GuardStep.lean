@@ -99,7 +99,7 @@ theorem sp {w : RegWidth} (d : RegOrSp w) (v : w.type) (a : Reg64s) :
   · exact ⟨fun _ => X29_setRegOrSp a _ rfl v, fun h => by simp [Writes.ofSp] at h⟩
 
 /-- An address's writeback (a pre- or post-indexed access writes its base). -/
-theorem addr [Kraken.Labels] [SymbolResolver] (m : AddrExpr) (s : MachineData)
+theorem addr [Kraken.Labels] [PACFunction] [SymbolResolver] (m : AddrExpr) (s : MachineData)
     (q : Std.Rco Int64) : RegsFrame (Writes.ofAddr m) s.regs (m.eval s q).2.regs := by
   rcases m with ⟨b, ⟨⟨_, _ | _⟩⟩ | _⟩
   · exact of_eq rfl
@@ -107,7 +107,7 @@ theorem addr [Kraken.Labels] [SymbolResolver] (m : AddrExpr) (s : MachineData)
   · exact of_eq rfl
 
 /-- A literal's or an address's writeback. -/
-theorem addrOrLit [Kraken.Labels] [SymbolResolver] (m : AddrExpr) (s : MachineData)
+theorem addrOrLit [Kraken.Labels] [PACFunction] [SymbolResolver] (m : AddrExpr) (s : MachineData)
     (q : Std.Rco Int64) : RegsFrame (Writes.ofAddrOrLit (.addr m)) s.regs (m.eval s q).2.regs :=
   addr m s q
 
@@ -119,13 +119,14 @@ namespace Nexts
 
 variable {P : MachineState → Prop}
 
-theorem pass {k : Bool → Effects} (h : ∀ b, Nexts P (k b)) : Nexts P (.exclusive_pass k) :=
+theorem pass [PACFunction] {k : Bool → Effects} (h : ∀ b, Nexts P (k b)) : Nexts P
+    (.exclusive_pass k) :=
   fun ls st hr => by
     cases hr with
     | pass b hr => exact h b _ st hr
 
 /-- **A store keeps the registers**: it changes memory only. -/
-theorem store_regs {s : MachineData} {addr : BitVec 64} {w : MemWidth} {v : w.type}
+theorem store_regs [PACFunction] {s : MachineData} {addr : BitVec 64} {w : MemWidth} {v : w.type}
     {ret : MachineData → Effects} (h : ∀ s', s'.regs = s.regs → Nexts P (ret s')) :
     Nexts P (s.store addr v ret) := by
   unfold MachineData.store
@@ -136,8 +137,8 @@ theorem store_regs {s : MachineData} {addr : BitVec 64} {w : MemWidth} {v : w.ty
     · exact h _ rfl
     · exact deviceView fun _ => reject (by simp [IsReject])
 
-theorem baseCheckSPAlignment {m : BaseAddrExpr} {s : MachineData} {ok : Unit → Effects}
-    (h : Nexts P (ok ())) : Nexts P (m.checkSPAlignment s ok) := by
+theorem baseCheckSPAlignment [PACFunction] {m : BaseAddrExpr} {s : MachineData}
+    {ok : Unit → Effects} (h : Nexts P (ok ())) : Nexts P (m.checkSPAlignment s ok) := by
   unfold BaseAddrExpr.checkSPAlignment
   split
   · split
@@ -145,40 +146,41 @@ theorem baseCheckSPAlignment {m : BaseAddrExpr} {s : MachineData} {ok : Unit →
     · exact h
   · exact h
 
-theorem checkAlignment {a : BitVec 64} {n : Nat} {ok : Unit → Effects} (h : Nexts P (ok ())) :
+theorem checkAlignment [PACFunction] {a : BitVec 64} {n : Nat} {ok : Unit → Effects}
+    (h : Nexts P (ok ())) :
     Nexts P (Kraken.AArch64.checkAlignment a n ok) := by
   unfold Kraken.AArch64.checkAlignment
   split
   · exact reject (by simp [IsReject])
   · exact h
 
-theorem baseLoad {m : BaseAddrExpr} {s : MachineData} {w : MemWidth}
+theorem baseLoad [PACFunction] {m : BaseAddrExpr} {s : MachineData} {w : MemWidth}
     {ret : w.type → MachineData → Effects} (h : ∀ v, Nexts P (ret v s)) :
     Nexts P (m.interpLoad s ret) :=
   baseCheckSPAlignment (checkAlignment (load_self h))
 
-theorem baseStore {m : BaseAddrExpr} {s : MachineData} {w : MemWidth} {x : w.type}
+theorem baseStore [PACFunction] {m : BaseAddrExpr} {s : MachineData} {w : MemWidth} {x : w.type}
     {ret : MachineData → Effects} (h : ∀ s', s'.regs = s.regs → Nexts P (ret s')) :
     Nexts P (m.interpStore s x ret) :=
   baseCheckSPAlignment (checkAlignment (store_regs h))
 
-theorem atomic {m : BaseAddrExpr} {s : MachineData} {n : Nat} {body : BitVec 64 → Effects}
-    (h : ∀ a, Nexts P (body a)) : Nexts P (m.interpAtomic s n body) :=
+theorem atomic [PACFunction] {m : BaseAddrExpr} {s : MachineData} {n : Nat}
+    {body : BitVec 64 → Effects} (h : ∀ a, Nexts P (body a)) : Nexts P (m.interpAtomic s n body) :=
   baseCheckSPAlignment (checkAlignment (access (fun _ _ h => read h)
     (access (fun _ _ h => write h) (h _))))
 
-theorem atomicOp {m : BaseAddrExpr} {s : MachineData} {w : MemWidth} {op : AtomicOp}
+theorem atomicOp [PACFunction] {m : BaseAddrExpr} {s : MachineData} {w : MemWidth} {op : AtomicOp}
     {x : w.type} {ret : w.type → MachineData → Effects}
     (h : ∀ x s', s'.regs = s.regs → Nexts P (ret x s')) :
     Nexts P (m.interpAtomicOp s op x ret) :=
   atomic fun _ => load_self fun _ => store_regs fun _ h₂ => h _ _ h₂
 
-theorem writeFailedCAS {s : MachineData} {wr : (MachineData → Effects) → Effects}
+theorem writeFailedCAS [PACFunction] {s : MachineData} {wr : (MachineData → Effects) → Effects}
     {ret : MachineData → Effects} (hw : Nexts P (wr ret)) (h : Nexts P (ret s)) :
     Nexts P (Kraken.AArch64.writeFailedCAS s wr ret) :=
   undefined fun b => by cases b <;> simpa [Kraken.AArch64.writeFailedCAS] using ‹_›
 
-theorem cas {m : BaseAddrExpr} {s : MachineData} {w : MemWidth} {c x : w.type}
+theorem cas [PACFunction] {m : BaseAddrExpr} {s : MachineData} {w : MemWidth} {c x : w.type}
     {ret : w.type → MachineData → Effects}
     (h : ∀ x s', s'.regs = s.regs → Nexts P (ret x s')) : Nexts P (m.interpCAS s c x ret) := by
   refine atomic fun _ => load_self fun o => ?_
@@ -186,8 +188,8 @@ theorem cas {m : BaseAddrExpr} {s : MachineData} {w : MemWidth} {c x : w.type}
   · exact store_regs fun _ h₂ => h _ _ h₂
   · exact writeFailedCAS (store_regs fun _ h₂ => h _ _ h₂) (h _ _ rfl)
 
-theorem casp {m : BaseAddrExpr} {s : MachineData} {w : RegWidth} {c₁ c₂ x₁ x₂ : w.type}
-    {ret : w.type → w.type → MachineData → Effects}
+theorem casp [PACFunction] {m : BaseAddrExpr} {s : MachineData} {w : RegWidth}
+    {c₁ c₂ x₁ x₂ : w.type} {ret : w.type → w.type → MachineData → Effects}
     (h : ∀ x y s', s'.regs = s.regs → Nexts P (ret x y s')) :
     Nexts P (m.interpCASP s c₁ c₂ x₁ x₂ ret) := by
   refine atomic fun _ => load_self fun o => ?_
@@ -196,7 +198,7 @@ theorem casp {m : BaseAddrExpr} {s : MachineData} {w : RegWidth} {c₁ c₂ x₁
   · exact store_regs fun _ h₂ => h _ _ _ h₂
   · exact writeFailedCAS (store_regs fun _ h₂ => h _ _ _ h₂) (h _ _ _ rfl)
 
-theorem loadExclusive {m : BaseAddrExpr} {s : MachineData} {n : Nat} {pair : Bool}
+theorem loadExclusive [PACFunction] {m : BaseAddrExpr} {s : MachineData} {n : Nat} {pair : Bool}
     {ld : BitVec 64 → MachineData → Effects}
     (h : ∀ a s', s'.regs = s.regs → Nexts P (ld a s')) :
     Nexts P (m.interpLoadExclusive s n pair ld) := by
@@ -209,7 +211,8 @@ theorem loadExclusive {m : BaseAddrExpr} {s : MachineData} {n : Nat} {pair : Boo
     · exact reject (by simp [IsReject, Kraken.AArch64.exclusiveOutsideMemory])
 
 /-- Making bytes UNKNOWN keeps the registers. -/
-theorem unknownAt_regs {s : MachineData} {a : BitVec 64} {n : Nat} {k : MachineData → Effects}
+theorem unknownAt_regs [PACFunction] {s : MachineData} {a : BitVec 64} {n : Nat}
+    {k : MachineData → Effects}
     (h : ∀ s', s'.regs = s.regs → Nexts P (k s')) : Nexts P (s.unknownAt a n k) := by
   induction n generalizing s a with
   | zero => exact h _ rfl
@@ -221,8 +224,8 @@ theorem unknownAt_regs {s : MachineData} {a : BitVec 64} {n : Nat} {k : MachineD
 
 /-- **A store-exclusive keeps the registers but its status**: whatever the monitor, it changes
 memory, the monitor and the status register only. -/
-theorem storeExclusiveAt_regs {s : MachineData} {a : BitVec 64} {st : RegOrZr .W32} {n : Nat}
-    {pair tc : Bool} {m : Nat} {x : Option (BitVec m)} {ret : MachineData → Effects}
+theorem storeExclusiveAt_regs [PACFunction] {s : MachineData} {a : BitVec 64} {st : RegOrZr .W32}
+    {n : Nat} {pair tc : Bool} {m : Nat} {x : Option (BitVec m)} {ret : MachineData → Effects}
     (h : ∀ (s' : MachineData) (v : BitVec 32), s'.regs = s.regs →
       Nexts P (s'.setRegOrZr st v ret)) :
     Nexts P (s.storeExclusiveAt a st n pair tc x ret) := by
@@ -245,15 +248,15 @@ theorem storeExclusiveAt_regs {s : MachineData} {a : BitVec 64} {st : RegOrZr .W
         Kraken.AArch64.exclusiveOutsideMemory]; done)
     | split
 
-theorem storeExclusive {m : BaseAddrExpr} {s : MachineData} {st : RegOrZr .W32} {n : Nat}
-    {pair : Bool} {k : Nat} {x : BitVec k} {ret : MachineData → Effects}
+theorem storeExclusive [PACFunction] {m : BaseAddrExpr} {s : MachineData} {st : RegOrZr .W32}
+    {n : Nat} {pair : Bool} {k : Nat} {x : BitVec k} {ret : MachineData → Effects}
     (h : ∀ (s' : MachineData) (v : BitVec 32), s'.regs = s.regs →
       Nexts P (s'.setRegOrZr st v ret)) :
     Nexts P (m.interpStoreExclusive s st n pair x ret) :=
   baseCheckSPAlignment (storeExclusiveAt_regs h)
 
 /-- A register overlap: UNDEFINED, a `nop`, or the instruction. -/
-theorem overlap {s : MachineData} {ret : MachineData → Effects} {o : Effects}
+theorem overlap [PACFunction] {s : MachineData} {ret : MachineData → Effects} {o : Effects}
     (h : Nexts P (ret s)) (ho : Nexts P o) : Nexts P (s.overlap ret o) := by
   unfold MachineData.overlap
   refine undefined fun u => ?_
@@ -264,7 +267,8 @@ theorem overlap {s : MachineData} {ret : MachineData → Effects} {o : Effects}
     · exact h
     · exact ho
 
-theorem storeExclusiveOverlaps {m : BaseAddrExpr} {s : MachineData} {st : RegOrZr .W32}
+theorem storeExclusiveOverlaps [PACFunction] {m : BaseAddrExpr} {s : MachineData}
+    {st : RegOrZr .W32}
     {d : Bool} {n : Nat} {pair : Bool} {k : Nat} {x : BitVec k} {ret : MachineData → Effects}
     (h₀ : Nexts P (ret s))
     (h : ∀ (s' : MachineData) (v : BitVec 32), s'.regs = s.regs →
@@ -289,7 +293,7 @@ theorem storeExclusiveOverlaps {m : BaseAddrExpr} {s : MachineData} {st : RegOrZ
   · exact overlap h₀ (hst none)
   · exact hst (some x)
 
-variable [Kraken.Labels] [SymbolResolver]
+variable [Kraken.Labels] [PACFunction] [SymbolResolver]
 
 /-- A load from an address continues from its writeback's state. -/
 theorem interpLoad_eval {w : MemWidth} {m : AddrExpr} {s : MachineData} {q : Std.Rco Int64}
@@ -316,10 +320,11 @@ theorem addrOrLitLoad {w : MemWidth} {m : AddrOrLit} {s : MachineData} {q : Std.
     {ret : w.type → MachineData → Effects}
     (h : ∀ v s', RegsFrame (Writes.ofAddrOrLit m) s.regs s'.regs → Nexts P (ret v s')) :
     Nexts P (m.interpLoad s q ret) := by
-  rcases m with m | (_ | _)
+  rcases m with m | (_ | _ | _)
   · exact interpLoad_eval fun v => h v _ (RegsFrame.addr m s q)
   · exact load_self fun v => h v _ (RegsFrame.of_eq rfl)
   · exact h _ _ (RegsFrame.of_eq rfl)
+  · exact load_self fun v => h v _ (RegsFrame.of_eq rfl)
 
 theorem unscaledStore_regs {w : MemWidth} {m : UnscaledAddrExpr} {s : MachineData}
     {q : Std.Rco Int64} {v : w.type} {ret : MachineData → Effects}
@@ -338,13 +343,13 @@ def JmpOk [Kraken.Labels] [SymbolResolver] {w : RegWidth} (op : Operation w)
   match op with
   | .B t | .B_cond _ t | .BL t | .CBZ _ t | .CBNZ _ t | .TBZ _ _ t | .TBNZ _ _ t =>
     a = t.evalBranchTarget p
-  | .BLR _ | .BLR_tlsdesc _ _ | .BR _ | .RET _ | .RETA _ => True
+  | .BLR _ | .BR _ | .RET _ | .RETA _ => True
   | _ => False
 
 /-- **Every operation keeps what it does not write** (`Writes.ofOp`): each of its continuations,
 the fall-through `next` and a branch `jmp`, is reached only from registers that are a
 `RegsFrame` of the start's, and a direct branch only at its target (`JmpOk`). -/
-theorem Nexts.op_frame [Kraken.Labels] [SymbolResolver] {P : MachineState → Prop}
+theorem Nexts.op_frame [Kraken.Labels] [PACFunction] [SymbolResolver] {P : MachineState → Prop}
     {w : RegWidth} (op : Operation w) (p : Std.Rco Int64) (s : MachineData)
     {next : MachineData → Effects} {jmp : Int64 → MachineData → Effects}
     (hn : ∀ s', RegsFrame (Writes.ofOp op) s.regs s'.regs → Nexts P (next s'))
@@ -407,12 +412,6 @@ theorem Nexts.op_frame [Kraken.Labels] [SymbolResolver] {P : MachineState → Pr
     exact Nexts.storeExclusiveOverlaps (hn _ e0) fun _ _ h => by
       simp only [MachineData.setRegOrZr]
       exact hn _ ((RegsFrame.of_eq h).trans (RegsFrame.zr st _ _))
-  case BLR_tlsdesc =>
-    simp only [Operation.interp, MachineData.setRegOrZr]
-    simp only [Writes.ofOp] at hn
-    simp only [JmpOk] at hj
-    exact hj _ _ ((RegsFrame.zr _ _ _).mono (by simp [Writes.ofZr]) (by simp [Writes.ofZr]))
-      trivial
   all_goals simp only [Operation.interp, MachineData.setRegOrZr, MachineData.setRegOrSp]
   all_goals try simp only [Writes.ofOp] at hn
   all_goals try simp only [JmpOk] at hj
@@ -465,14 +464,14 @@ theorem Nexts.op_frame [Kraken.Labels] [SymbolResolver] {P : MachineState → Pr
 
 section At
 
-variable {W : Code} [l : WellFormedLayout W] {R : SymbolResolver} {k : Nat}
+variable [PACFunction] {W : Code} [l : WellFormedLayout W] {R : SymbolResolver} {k : Nat}
 
 /-- **A step at an instruction keeps what it does not write**: every raw path to a next state
 ends with registers that are a `RegsFrame` of the start's, at the next address or where the
 operation may jump (`JmpOk`). -/
 theorem path_frame {i : Instr} (hk : W[k]? = some (.instr i)) {s : MachineData}
     {ns : List Node} {st' : MachineState}
-    (hp : Path (effA (Executable.withResolver W.toExecutable R) ⟨s, W.toExecutable.addrOf k⟩) ns
+    (hp : Path (effA R W.toExecutable ⟨s, W.toExecutable.addrOf k⟩) ns
       (.next st')) :
     RegsFrame (Writes.ofInstr i) s.regs st'.data.regs ∧
       (st'.pc = W.toExecutable.addrOf (k + 1) ∨
@@ -488,14 +487,14 @@ theorem path_frame {i : Instr} (hk : W[k]? = some (.instr i)) {s : MachineData}
         ⟨W.toExecutable.addrOf k, W.toExecutable.addrOf (k + 1)⟩
         (W.toExecutable.addrOf (k + 1))) := by
     simp only [AArch64Asm.Atomic.RawStep.T, Directive.interp, Instr.interp]
-    exact Nexts.exec (@Nexts.op_frame W.toExecutable.labels R _ _ op _ s _ _
+    exact Nexts.exec (@Nexts.op_frame W.toExecutable.labels _ R _ _ op _ s _ _
       (fun _ h => Nexts.done ⟨h, .inl rfl⟩) fun _ _ h hj => Nexts.done ⟨h, .inr hj⟩)
   exact hn _ _ h.resolvesTo
 
 /-- **A call sets `x30` to its next address**, and keeps `x29`. -/
 theorem path_call {i : Instr} (hk : W[k]? = some (.instr i)) (hc : isCall (.instr i) = true)
     {s : MachineData} {ns : List Node} {st' : MachineState}
-    (hp : Path (effA (Executable.withResolver W.toExecutable R) ⟨s, W.toExecutable.addrOf k⟩) ns
+    (hp : Path (effA R W.toExecutable ⟨s, W.toExecutable.addrOf k⟩) ns
       (.next st')) :
     st'.data.regs.X30.toInt64 = W.toExecutable.addrOf (k + 1) ∧
       st'.data.regs.X29 = s.regs.X29 := by
@@ -516,22 +515,24 @@ theorem path_call {i : Instr} (hk : W[k]? = some (.instr i)) (hc : isCall (.inst
       st'.data.regs.X30.toInt64 = W.toExecutable.addrOf (k + 1) ∧
         st'.data.regs.X29 = s.regs.X29) (Nexts.done (h30 _))) _ _ h.resolvesTo
 
+omit [PACFunction] in
 /-- **A call is a call state** (`CallAt`). -/
 theorem callAt_of_instr {i : Instr} (hk : W[k]? = some (.instr i))
     (h : isCall (.instr i) = true) (u : MachineData) :
-    CallAt (Executable.withResolver W.toExecutable R) ⟨u, W.toExecutable.addrOf k⟩ := by
+    CallAt W.toExecutable ⟨u, W.toExecutable.addrOf k⟩ := by
   obtain ⟨pre, he, -⟩ := Kraken.Program.directivesAtAddress_addrOf W hk (size_pos_of_instr hk)
   refine ⟨{ directive := .instr i, size := l.size k }, ?_, h⟩
-  rw [Executable.directivesAtAddress_withResolver, he]
+  rw [he]
   simp
 
+omit [PACFunction] in
 /-- **A register branch is a `br` state** (`BrAt`). -/
 theorem brAt_of_instr {i : Instr} (hk : W[k]? = some (.instr i))
     (h : isBrDir (.instr i) = true) (u : MachineData) :
-    BrAt (Executable.withResolver W.toExecutable R) ⟨u, W.toExecutable.addrOf k⟩ := by
+    BrAt W.toExecutable ⟨u, W.toExecutable.addrOf k⟩ := by
   obtain ⟨pre, he, -⟩ := Kraken.Program.directivesAtAddress_addrOf W hk (size_pos_of_instr hk)
   refine ⟨{ directive := .instr i, size := l.size k }, ?_, h⟩
-  rw [Executable.directivesAtAddress_withResolver, he]
+  rw [he]
   simp
 
 end At
@@ -540,13 +541,13 @@ end At
 
 /-- **A probe's state**: not a call, and every step from it to a next state touches exactly
 `sp`. -/
-def ProbeAt (X : Executable) (st : MachineState) : Prop :=
-  ¬CallAt X st ∧ ∀ ns st', Path (effA X st) ns (.next st') → touched ns = [spN st.data]
+def ProbeAt [PACFunction] (R : SymbolResolver) (X : Executable) (st : MachineState) : Prop :=
+  ¬CallAt X st ∧ ∀ ns st', Path (effA R X st) ns (.next st') → touched ns = [spN st.data]
 
 /-- **The probe's state is a probe's** (`ProbeAt`). -/
-theorem probeAt_of {W : Code} [WellFormedLayout W] {R : SymbolResolver} {k : Nat}
+theorem probeAt_of [PACFunction] {W : Code} [WellFormedLayout W] {R : SymbolResolver} {k : Nat}
     (hk : W[k]? = some probeInstr) (u : MachineData) :
-    ProbeAt (Executable.withResolver W.toExecutable R) ⟨u, W.toExecutable.addrOf k⟩ :=
+    ProbeAt R W.toExecutable ⟨u, W.toExecutable.addrOf k⟩ :=
   ⟨not_callAt_of_instr hk rfl u, fun _ _ hp => (touched_probe hk hp).1⟩
 
 end AArch64Asm.Frame

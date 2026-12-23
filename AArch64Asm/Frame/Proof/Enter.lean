@@ -205,7 +205,7 @@ theorem Readable.of_cell {m : Mem 64} {v : UInt64} {a : BitVec 64} (h : Cell v a
 /-- **A descent's run**: the code of the steps `D` (`lbl` its loop's label) from an aligned `s`,
 the 8 bytes `e` below `sp` readable for every multiple of 16 `lo ≤ e ≤ A` (where it probes),
 ends with `sp` `A` lower and nothing else changed but `x16` (`Moved`). -/
-def DescRun (lbl : Kraken.Label) (D : List Step) (A lo : Nat) : Prop :=
+def DescRun [PACFunction] (lbl : Kraken.Label) (D : List Step) (A lo : Nat) : Prop :=
   ∀ (R : SymbolResolver) (p : Kraken.AArch64.Program) [WellFormedLayout p]
     (post : MachineState → Prop) (k : Nat) (s : MachineData),
     CodeAt p k (D.flatMap (stepProg lbl)) → SpAligned s →
@@ -224,7 +224,7 @@ theorem Moved.of_loop {s s' : MachineData} {sp' : BitVec 64}
 
 namespace DescRun
 
-variable {lbl : Kraken.Label}
+variable [PACFunction] {lbl : Kraken.Label}
 
 theorem mono {D : List Step} {A lo lo' : Nat} (h : DescRun lbl D A lo') (hl : lo ≤ lo') :
     DescRun lbl D A lo :=
@@ -671,9 +671,10 @@ end FrameConfig
 
 section
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
   {post : MachineState → Prop}
 
+omit [PACFunction] in
 /-- The caller's reservation, split: the frame's parts (the realignment gap among them), owned,
 the body area, owned, the callees' reservation and the rest. -/
 theorem enter_mem {c : CheckedFrameConfig} {e : Nat}
@@ -1163,7 +1164,7 @@ end
 /-! ## `EnterContract` -/
 
 /-- **The prologue meets its contract** for every configuration and loop label. -/
-theorem enter_correct (c : CheckedFrameConfig) :
+theorem enter_correct [PACFunction] (c : CheckedFrameConfig) :
     EnterContract c := by
   intro lbl _ e R ra t hroom hcall
   refine fragmentSpec_of_run fun s hs => ?_
@@ -1723,7 +1724,7 @@ structure FrameGhost where
 `AAPCS64.Call` in the entry state, with room for the frame, to the frame invariant, the
 arguments unchanged and `sp` aligned. -/
 def enterVerified (c : CheckedFrameConfig) (lbl : Kraken.Label := defaultProbeLabel) :
-    VerifiedAsm.Verified alignedMachine FrameGhost where
+    VerifiedAsm.Verified (alignedMachine SymbolResolver.empty) FrameGhost where
   toFragment := enter c lbl
   pre _ g s := s = g.entry ∧
     (geometry c.cfg).N + c.cfg.realignMax + g.e ≤ g.entry.regs.SP.toBitVec.toNat ∧

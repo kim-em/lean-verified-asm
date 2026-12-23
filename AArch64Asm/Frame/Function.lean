@@ -108,9 +108,10 @@ def brTargets : List FnPart → List Kraken.Label
 /-- Why a dynamic-area part `what` with label prefix `lbl` (`none` for a `mark`, which has no
 label) and fragment `f` breaks the body's obligations, given what its builder makes of the
 part's arguments for the frame (`built`): the builder refuses them, or its fragment's code or
-clobbers differ from `f`'s, or `f` has CFI or a TLS-descriptor call marker; the prefix is not a `.L` local label or starts with
-one of the frame code's reserved prefixes; or one of `f`'s labels is the function's entry, or is
-defined more than once in the body's dynamic-area parts or at all in its code parts. -/
+clobbers differ from `f`'s, or `f` has CFI or a TLS-descriptor call marker; the prefix is not a
+`.L` local label or starts with one of the frame code's reserved prefixes; or one of `f`'s labels
+is the function's entry, or is defined more than once in the body's dynamic-area parts or at all
+in its code parts. -/
 def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except String Fragment)
     (f : Fragment) : Option String :=
   match built with

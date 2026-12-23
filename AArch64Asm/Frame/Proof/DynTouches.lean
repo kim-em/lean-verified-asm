@@ -45,36 +45,38 @@ open Touch
 /-! ## Steps at an index -/
 
 /-- The effect tree of one step, of the AArch64 effect machine. -/
-abbrev effA (e : Executable) (st : MachineState) : Effects := EffectMachine.eff (M := machine) e st
+abbrev effA [PACFunction] (R : SymbolResolver) (e : Executable) (st : MachineState) : Effects :=
+  EffectMachine.eff (M := machine) R e st
 
 section At
 
-variable {p : Code} [l : WellFormedLayout p] {R : SymbolResolver} {k : Nat} {u : MachineData}
+variable [PACFunction] {p : Code} [l : WellFormedLayout p] {R : SymbolResolver} {k : Nat}
+  {u : MachineData}
   {ns : List Node} {st' : MachineState}
 
 /-- A raw path of the step at index `k` is one of its directive's. -/
 theorem path_at {d : Directive} (hd : p[k]? = some d) (hpos : 0 < l.size k)
     {o : Outcome MachineData}
-    (hp : Path (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩) ns o)
+    (hp : Path (effA R p.toExecutable ⟨u, p.toExecutable.addrOf k⟩) ns o)
         :
     Path (T p.toExecutable.labels R d u ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf (k + 1)⟩
       (p.toExecutable.addrOf (k + 1))) ns o := by
-  have h := effOf_at_withResolver R hd hpos u
-  change Path (effOf _ _) ns o at hp
+  have h := effOf_at R hd hpos u
+  change Path (effOf _ _ _) ns o at hp
   rw [h] at hp
   exact hp
 
 /-- A register-only instruction's step touches nothing, along every resolution. -/
 theorem touched_free {i : Instr} (hd : p[k]? = some (.instr i)) (hf : touchFree i.operation = true)
     {o : Outcome MachineData}
-    (hp : Path (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩) ns
+    (hp : Path (effA R p.toExecutable ⟨u, p.toExecutable.addrOf k⟩) ns
       o) : touched ns = [] :=
   touchFree_nil hf (path_at hd (size_pos_of_instr hd) hp)
 
 /-- A step of register-only code touches nothing, along every resolution. -/
 theorem touched_freeB (hc : touchFreeB p = true) {d : Directive} (hd : p[k]? = some d)
     (hpos : 0 < l.size k) {o : Outcome MachineData}
-    (hp : Path (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩) ns
+    (hp : Path (effA R p.toExecutable ⟨u, p.toExecutable.addrOf k⟩) ns
       o) : touched ns = [] :=
   List.prefix_nil.mp
     ((touchFreeD_touches (List.all_eq_true.mp hc d (List.mem_of_getElem? hd))).prefix
@@ -82,7 +84,7 @@ theorem touched_freeB (hc : touchFreeB p = true) {d : Directive} (hd : p[k]? = s
 
 /-- The probe's step touches `sp`, and changes nothing. -/
 theorem touched_probe (hd : p[k]? = some probeInstr)
-    (hp : Path (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩) ns
+    (hp : Path (effA R p.toExecutable ⟨u, p.toExecutable.addrOf k⟩) ns
       (.next st')) :
     touched ns = [u.regs.SP.toBitVec.toNat] ∧ st' = ⟨u, p.toExecutable.addrOf (k + 1)⟩ := by
   have h := path_at hd (size_pos_of_instr hd) hp
@@ -91,14 +93,14 @@ theorem touched_probe (hd : p[k]? = some probeInstr)
 /-- **The probe's attempt touches at most `sp`**: a rejected probe (of an unmapped page) has
 touched `sp`, or nothing (an unaligned `sp`). -/
 theorem touched_probe_any (hd : p[k]? = some probeInstr) {o : Outcome MachineData}
-    (hp : Path (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩) ns
+    (hp : Path (effA R p.toExecutable ⟨u, p.toExecutable.addrOf k⟩) ns
       o) :
     touched ns <+: [u.regs.SP.toBitVec.toNat] :=
   probe_touches.prefix (path_at hd (size_pos_of_instr hd) hp)
 
 /-- A determined step's raw paths go where it does. -/
 theorem next_of_stepToAt {k' : Nat} {s' : MachineData} (h : StepToAt R p k k' u s')
-    (hp : Path (effA (Executable.withResolver p.toExecutable R) ⟨u, p.toExecutable.addrOf k⟩) ns
+    (hp : Path (effA R p.toExecutable ⟨u, p.toExecutable.addrOf k⟩) ns
       (.next st')) : st' = ⟨s', p.toExecutable.addrOf k'⟩ := by
   unfold effA at hp
   exact VerifiedAsm.step_next (M := machine) (P := (· = ⟨s', p.toExecutable.addrOf k'⟩)) h
@@ -134,21 +136,13 @@ section Descent
 
 variable {lbl : String} [l : WellFormedLayout (dynDescent lbl)] {C T : Nat}
 
-/-- The descent's executable, linked against its own resolver. -/
-abbrev descExe (lbl : String) [Layout (dynDescent lbl)] : Executable :=
-  Executable.withResolver (dynDescent lbl).toExecutable
-    (Executable.resolver (dynDescent lbl).toExecutable)
-
-/-- The own resolver of the descent. -/
-abbrev descR (lbl : String) [Layout (dynDescent lbl)] : SymbolResolver :=
-  Executable.resolver (dynDescent lbl).toExecutable
-
 /-- **`DescK` at a determined step's target**, from `step1_descK`, along a raw path. -/
-private theorem descK_next (hT : T ≤ C) (hC : C < 2 ^ 64) {j j' j'' : Nat} {i i'' : Instr}
-    {u u' : MachineData} {ns : List Node} {st' : MachineState}
+private theorem descK_next [PACFunction] (hT : T ≤ C) (hC : C < 2 ^ 64) {j j' j'' : Nat}
+    {i i'' : Instr} {u u' : MachineData} {ns : List Node} {st' : MachineState}
     (hd : (dynDescent lbl)[j]? = some (.instr i)) (hK : DescK C T j u)
-    (hs : StepToAt (descR lbl) (dynDescent lbl) j j' u u')
-    (hp : Path (effA (descExe lbl) ⟨u, (dynDescent lbl).toExecutable.addrOf j⟩) ns (.next st'))
+    (hs : StepToAt SymbolResolver.empty (dynDescent lbl) j j' u u')
+    (hp : Path (effA SymbolResolver.empty (dynDescent lbl).toExecutable
+      ⟨u, (dynDescent lbl).toExecutable.addrOf j⟩) ns (.next st'))
     (hd'' : (dynDescent lbl)[j'']? = some (.instr i''))
     (he : (dynDescent lbl).toExecutable.addrOf j' = (dynDescent lbl).toExecutable.addrOf j'') :
     DescK C T j'' u' := by
@@ -159,9 +153,10 @@ private theorem descK_next (hT : T ≤ C) (hC : C < 2 ^ 64) {j j' j'' : Nat} {i 
 
 /-- **Each step of the descent keeps the table**, and its touches keep the stride from the
 lowest so far and stay in `[T, C)`. -/
-theorem descT_step (hT : T ≤ C) (hC : C < 2 ^ 64) {j : Nat} {u : MachineData} {log : List Nat}
-    (hJ : DescT C T j u log) (hj : j ≠ 14) {ns : List Node} {st' : MachineState}
-    (hp : Path (effA (descExe lbl) ⟨u, (dynDescent lbl).toExecutable.addrOf j⟩) ns (.next st')) :
+theorem descT_step [PACFunction] (hT : T ≤ C) (hC : C < 2 ^ 64) {j : Nat} {u : MachineData}
+    {log : List Nat} (hJ : DescT C T j u log) (hj : j ≠ 14) {ns : List Node} {st' : MachineState}
+    (hp : Path (effA SymbolResolver.empty (dynDescent lbl).toExecutable
+      ⟨u, (dynDescent lbl).toExecutable.addrOf j⟩) ns (.next st')) :
     (Stride 4096 (lowest C log) (touched ns) ∧ ∀ a ∈ touched ns, T ≤ a ∧ a < C) ∧
       ∃ j', st'.pc = (dynDescent lbl).toExecutable.addrOf j' ∧
         DescT C T j' st'.data (log ++ touched ns) := by
@@ -175,7 +170,8 @@ theorem descT_step (hT : T ≤ C) (hC : C < 2 ^ 64) {j : Nat} {u : MachineData} 
   -- a step that touches nothing, to `j'` with the state `u'`
   have free : ∀ {i : Instr} {j' : Nat} {u' : MachineData},
       (dynDescent lbl)[j]? = some (.instr i) → touchFree i.operation = true →
-      StepToAt (descR lbl) (dynDescent lbl) j j' u u' → ∀ j₀, (dynDescent lbl).toExecutable.addrOf
+      StepToAt SymbolResolver.empty (dynDescent lbl) j j' u u' → ∀ j₀,
+        (dynDescent lbl).toExecutable.addrOf
           j' = (dynDescent lbl).toExecutable.addrOf j₀ →
         DescT C T j₀ u' log →
         (Stride 4096 (lowest C log) (touched ns) ∧ ∀ a ∈ touched ns, T ≤ a ∧ a < C) ∧
@@ -188,20 +184,23 @@ theorem descT_step (hT : T ≤ C) (hC : C < 2 ^ 64) {j : Nat} {u : MachineData} 
   rcases j with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | j
   · -- `sub x17, sp, x16, uxtx`
     obtain ⟨hK, rfl⟩ := hJ
-    have hs := subUxtx_step (R := descR lbl) (p := dynDescent lbl) (s := u) (k := 0) (d := xs .X17)
+    have hs := subUxtx_step (R := SymbolResolver.empty) (p := dynDescent lbl) (s := u) (k := 0)
+      (d := xs .X17)
         (src := spReg)
       (m := .X16) rfl
     exact free rfl rfl hs 1 rfl
       ⟨descK_next hT hC rfl hK hs hp rfl rfl, rfl⟩
   · -- `lsr x16, x17, #12`
     obtain ⟨hK, rfl⟩ := hJ
-    have hs := lsr12_step (R := descR lbl) (p := dynDescent lbl) (s := u) (k := 1) (d := .X16)
+    have hs := lsr12_step (R := SymbolResolver.empty) (p := dynDescent lbl) (s := u) (k := 1)
+      (d := .X16)
         (n := .X17) rfl
     exact free rfl rfl hs 2 rfl
       ⟨descK_next hT hC rfl hK hs hp rfl rfl, rfl⟩
   · -- `and x17, x17, #4095`
     obtain ⟨hK, rfl⟩ := hJ
-    have hs := andImm_step (R := descR lbl) (p := dynDescent lbl) (s := u) (k := 2) (d := .X17)
+    have hs := andImm_step (R := SymbolResolver.empty) (p := dynDescent lbl) (s := u) (k := 2)
+      (d := .X17)
         (n := .X17) rfl
     exact free rfl rfl hs 3 rfl
       ⟨descK_next hT hC rfl hK hs hp rfl rfl, rfl⟩
@@ -210,11 +209,12 @@ theorem descT_step (hT : T ≤ C) (hC : C < 2 ^ 64) {j : Nat} {u : MachineData} 
     have hK' := hK
     simp only [DescK] at hK'
     by_cases h0 : u.regs.getXReg .X16 = 0
-    · have hs := cbz_taken_step (R := descR lbl) (p := dynDescent lbl) (s := u) (k := 3) (j := 9)
-        rfl rfl h0
+    · have hs := cbz_taken_step (R := SymbolResolver.empty) (p := dynDescent lbl) (s := u) (k := 3)
+        (j := 9) rfl rfl h0
       exact free rfl rfl hs 10 (hl rfl)
         ⟨descK_next hT hC rfl hK hs hp rfl (hl rfl), by simp only [spN, lowest_nil]; omega⟩
-    · have hs := cbz_not_step (R := descR lbl) (p := dynDescent lbl) (s := u) (k := 3) rfl h0
+    · have hs := cbz_not_step (R := SymbolResolver.empty) (p := dynDescent lbl) (s := u)
+        (k := 3) rfl h0
       exact free rfl rfl hs 5 (hl rfl)
         ⟨descK_next hT hC rfl hK hs hp rfl (hl rfl), by simp only [spN, lowest_nil]; omega⟩
   · exact hJ.elim
@@ -222,7 +222,8 @@ theorem descT_step (hT : T ≤ C) (hC : C < 2 ^ 64) {j : Nat} {u : MachineData} 
     obtain ⟨hK, hlo⟩ := hJ
     have hK' := hK
     simp only [DescK] at hK'
-    have hs := subImm_step (R := descR lbl) (p := dynDescent lbl) (s := u) (k := 5) (d := spReg)
+    have hs := subImm_step (R := SymbolResolver.empty) (p := dynDescent lbl) (s := u) (k := 5)
+      (d := spReg)
         (src := spReg)
       (n := 1) (hi := true) (by decide) rfl
     refine free rfl rfl hs 6 rfl
@@ -246,7 +247,8 @@ theorem descT_step (hT : T ≤ C) (hC : C < 2 ^ 64) {j : Nat} {u : MachineData} 
       exact Nat.min_le_right _ _
   · -- `sub x16, x16, #1`
     obtain ⟨hK, hlo⟩ := hJ
-    have hs := subImm_step (R := descR lbl) (p := dynDescent lbl) (s := u) (k := 7) (d := xs .X16)
+    have hs := subImm_step (R := SymbolResolver.empty) (p := dynDescent lbl) (s := u) (k := 7)
+      (d := xs .X16)
         (src := xs .X16)
       (n := 1) (hi := false) (by decide) rfl
     refine free rfl rfl hs 8 rfl
@@ -255,11 +257,12 @@ theorem descT_step (hT : T ≤ C) (hC : C < 2 ^ 64) {j : Nat} {u : MachineData} 
   · -- `cbnz x16, loop`
     obtain ⟨hK, hlo⟩ := hJ
     by_cases h0 : u.regs.getXReg .X16 = 0
-    · have hs := cbnz_not_step (R := descR lbl) (p := dynDescent lbl) (s := u) (k := 8) rfl h0
+    · have hs := cbnz_not_step (R := SymbolResolver.empty) (p := dynDescent lbl) (s := u)
+        (k := 8) rfl h0
       exact free rfl rfl hs 10 (hl rfl)
         ⟨descK_next hT hC rfl hK hs hp rfl (hl rfl), hlo⟩
-    · have hs := cbnz_taken_step (R := descR lbl) (p := dynDescent lbl) (s := u) (k := 8) (j := 4)
-        rfl rfl h0
+    · have hs := cbnz_taken_step (R := SymbolResolver.empty) (p := dynDescent lbl) (s := u)
+        (k := 8) (j := 4) rfl rfl h0
       exact free rfl rfl hs 5 (hl rfl)
         ⟨descK_next hT hC rfl hK hs hp rfl (hl rfl), hlo⟩
   · exact hJ.elim
@@ -268,20 +271,22 @@ theorem descT_step (hT : T ≤ C) (hC : C < 2 ^ 64) {j : Nat} {u : MachineData} 
     have hK' := hK
     simp only [DescK] at hK'
     by_cases h0 : u.regs.getXReg .X17 = 0
-    · have hs := cbz_taken_step (R := descR lbl) (p := dynDescent lbl) (s := u) (k := 10) (j := 13)
-        rfl rfl h0
+    · have hs := cbz_taken_step (R := SymbolResolver.empty) (p := dynDescent lbl) (s := u)
+        (k := 10) (j := 13) rfl rfl h0
       have := (hz _).mp h0
       have hT' : spN u = T := by simp only [spN]; omega
       refine free rfl rfl hs 14 (hl rfl) ⟨hT', ?_⟩
       omega
-    · have hs := cbz_not_step (R := descR lbl) (p := dynDescent lbl) (s := u) (k := 10) rfl h0
+    · have hs := cbz_not_step (R := SymbolResolver.empty) (p := dynDescent lbl) (s := u)
+        (k := 10) rfl h0
       exact free rfl rfl hs 11 rfl
         ⟨descK_next hT hC rfl hK hs hp rfl rfl, hlo⟩
   · -- `sub sp, sp, x17, uxtx`
     obtain ⟨hK, hlo⟩ := hJ
     have hK' := hK
     simp only [DescK] at hK'
-    have hs := subUxtx_step (R := descR lbl) (p := dynDescent lbl) (s := u) (k := 11) (d := spReg)
+    have hs := subUxtx_step (R := SymbolResolver.empty) (p := dynDescent lbl) (s := u) (k := 11)
+      (d := spReg)
         (src := spReg)
       (m := .X17) rfl
     refine free rfl rfl hs 12 rfl
@@ -310,9 +315,10 @@ theorem descT_step (hT : T ≤ C) (hC : C < 2 ^ 64) {j : Nat} {u : MachineData} 
 
 /-- **Each attempted step of the descent keeps the stride and the range**, a rejected one (a
 probe of an unmapped page) included: its touches are a prefix of the completed step's. -/
-theorem descT_attempt (hT : T ≤ C) {j : Nat} {u : MachineData} {log : List Nat}
+theorem descT_attempt [PACFunction] (hT : T ≤ C) {j : Nat} {u : MachineData} {log : List Nat}
     (hJ : DescT C T j u log) (hj : j ≠ 14) {ns : List Node} {o : Outcome MachineData}
-    (hp : Path (effA (descExe lbl) ⟨u, (dynDescent lbl).toExecutable.addrOf j⟩) ns o) :
+    (hp : Path (effA SymbolResolver.empty (dynDescent lbl).toExecutable
+      ⟨u, (dynDescent lbl).toExecutable.addrOf j⟩) ns o) :
     Stride 4096 (lowest C log) (touched ns) ∧ ∀ a ∈ touched ns, T ≤ a ∧ a < C := by
   have hsp := u.regs.SP.toBitVec.isLt
   have hdiv := Nat.div_add_mod (C - T) 4096
@@ -369,10 +375,11 @@ variable {lbl : String} {W : Code} [lW : WellFormedLayout W]
 /-- **The descent's step in the unit is its own**: at an instruction of the descent placed in
 `W` at index `i` (`Sub`), linked against any resolver, the step is the descent's, in its own
 executable (L1, label-closed; L4, resolver-free). -/
-theorem eff_descent (hsub : Sub (dynDescent lbl) W i) (Rs : SymbolResolver) {j : Nat}
+theorem eff_descent [PACFunction] (hsub : Sub (dynDescent lbl) W i) (Rs : SymbolResolver) {j : Nat}
     {ins : Instr} (hd : (dynDescent lbl)[j]? = some (.instr ins)) (u : MachineData) :
-    effA (Executable.withResolver W.toExecutable Rs) ⟨u, W.toExecutable.addrOf (i + j)⟩ =
-      effA (descExe lbl) ⟨u, (dynDescent lbl).toExecutable.addrOf j⟩ := by
+    effA Rs W.toExecutable ⟨u, W.toExecutable.addrOf (i + j)⟩ =
+      effA SymbolResolver.empty (dynDescent lbl).toExecutable
+      ⟨u, (dynDescent lbl).toExecutable.addrOf j⟩ := by
   have hj : j ≤ (dynDescent lbl).length := Nat.le_of_lt (List.getElem?_eq_some_iff.mp hd).1
   rw [← hsub.addr j hj]
   have hpos := size_pos_of_instr hd
@@ -386,10 +393,9 @@ theorem eff_descent (hsub : Sub (dynDescent lbl) W i) (Rs : SymbolResolver) {j :
   have hcl : machine.Closed (dynDescent lbl) := dynDescent_closed lbl
   have h1 := eff_of_sub (M := machine) Rs hsub hcl
     (st := ⟨u, (dynDescent lbl).toExecutable.addrOf j⟩) hin
-  have h2 := EffectMachine.eff_withResolver_of_free (M := machine) Rs _ hfree
-  have h3 := EffectMachine.eff_withResolver_of_free (M := machine)
-    (Executable.resolver (dynDescent lbl).toExecutable) _ hfree
-  unfold effA descExe
+  have h2 := EffectMachine.eff_of_free (M := machine) Rs _ hfree
+  have h3 := EffectMachine.eff_of_free (M := machine) SymbolResolver.empty _ hfree
+  unfold effA
   exact h1.trans ((congrFun h2 _).trans (congrFun h3 _).symm)
 
 /-- The descent's run state in the unit: the stride and the range from `C`, and the table
@@ -401,15 +407,16 @@ def DescW (W : Code) [Layout W] (i C T : Nat) (log : List Nat)
 
 omit lW lp in
 /-- The table's indices short of the end are instructions. -/
-theorem descT_instr {j : Nat} {u : MachineData} {log : List Nat} (hJ : DescT C T j u log)
-    (hj : j ≠ 14) : ∃ ins, (dynDescent lbl)[j]? = some (.instr ins) := by
+theorem descT_instr [PACFunction] {j : Nat} {u : MachineData} {log : List Nat}
+    (hJ : DescT C T j u log) (hj : j ≠ 14) : ∃ ins, (dynDescent lbl)[j]? = some (.instr ins) := by
   rcases j with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | j <;>
     first | exact ⟨_, rfl⟩ | exact hJ.elim | exact absurd rfl hj
 
 /-- **The descent's prefixes in the unit keep the table.** -/
-theorem descW_reach (hsub : Sub (dynDescent lbl) W i) (Rs : SymbolResolver) (hT : T ≤ C)
+theorem descW_reach [PACFunction] (hsub : Sub (dynDescent lbl) W i) (Rs : SymbolResolver)
+    (hT : T ≤ C)
     (hC : C < 2 ^ 64) {u : MachineData} (h0 : DescK C T 0 u) {log : List Nat} {st : MachineState}
-    (hr : ReachT machine (Executable.withResolver W.toExecutable Rs)
+    (hr : ReachT machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (dynDescent lbl).length))
       ⟨u, W.toExecutable.addrOf i⟩ log st) : DescW W i C T log st := by
   refine ReachT.induct (I := DescW W i C T) ⟨trivial, by simp, 0, rfl, h0, rfl⟩ ?_ hr
@@ -441,9 +448,10 @@ page below the lowest so far from `C`, and at the end `sp = T` with the lowest t
 by `C`, at most `T` (`callerGuard_dynAlloc` at the calls after it). That is a touched address
 only when the descent moved `sp`: for `T < C` some touch is at or below `T`; for `T = C` both
 `cbz`s skip the probes and the log is empty, the minimum being the seed `C = T`. -/
-theorem dynAlloc_touches (hsub : Sub (dynDescent lbl) W i) (Rs : SymbolResolver) (hT : T ≤ C)
+theorem dynAlloc_touches [PACFunction] (hsub : Sub (dynDescent lbl) W i) (Rs : SymbolResolver)
+    (hT : T ≤ C)
     (hC : C < 2 ^ 64) {u : MachineData} (h0 : DescK C T 0 u) {log : List Nat} {st : MachineState}
-    (hr : ReachT machine (Executable.withResolver W.toExecutable Rs)
+    (hr : ReachT machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (dynDescent lbl).length))
       ⟨u, W.toExecutable.addrOf i⟩ log st) :
     Stride 4096 C log ∧ (∀ a ∈ log, T ≤ a ∧ a < C) ∧
@@ -465,9 +473,9 @@ theorem dynAlloc_touches (hsub : Sub (dynDescent lbl) W i) (Rs : SymbolResolver)
 /-- **What a dynamic allocation's descent attempts**: `dynAlloc_touches`' stride and range over
 every attempted prefix (`ReachA`), whose last step may be rejected: a probe that faults (on the
 guard page) has touched its address, within the bounds. -/
-theorem dynAlloc_attempts (hsub : Sub (dynDescent lbl) W i) (Rs : SymbolResolver) (hT : T ≤ C)
-    (hC : C < 2 ^ 64) {u : MachineData} (h0 : DescK C T 0 u) {log : List Nat}
-    (hr : ReachA machine (Executable.withResolver W.toExecutable Rs)
+theorem dynAlloc_attempts [PACFunction] (hsub : Sub (dynDescent lbl) W i) (Rs : SymbolResolver)
+    (hT : T ≤ C) (hC : C < 2 ^ 64) {u : MachineData} (h0 : DescK C T 0 u) {log : List Nat}
+    (hr : ReachA machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (dynDescent lbl).length))
       ⟨u, W.toExecutable.addrOf i⟩ log) :
     Stride 4096 C log ∧ ∀ a ∈ log, T ≤ a ∧ a < C := by

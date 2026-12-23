@@ -308,8 +308,8 @@ section Contract
 
 variable (M : LinkModel)
 
-/-- The unit's executable under the model's resolver. -/
-abbrev rdX : Executable := Executable.withResolver (rdUnit rdOff).toExecutable M.resolver
+/-- The unit's executable (run under the model's resolver, `M.resolver`). -/
+abbrev rdX : Executable := (rdUnit rdOff).toExecutable
 
 /-- The `br` targets (none: the body has no `dispatch`). -/
 abbrev rdTargets : Int64 → Int64 → Prop := fun brPc pc =>
@@ -318,8 +318,8 @@ abbrev rdTargets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ l ∈ b.2, (rdUnit rdOff).toExecutable.labels.label? l = some pc
 
 /-- The function's body invariant (`FunctionContractPD`'s `I`) for this unit. -/
-abbrev rdI (e : Nat) (ra : Int64) (t : MachineData) : MachineState → Prop :=
-  BodyInvPD exsCfg.cfg e ra t (rdX M) rdIn (fun _ _ st => rdIn st.pc) (· = addr 0) rdTargets
+abbrev rdI [PACFunction] (e : Nat) (ra : Int64) (t : MachineData) : MachineState → Prop :=
+  BodyInvPD exsCfg.cfg e ra t M.resolver rdX rdIn (fun _ _ st => rdIn st.pc) (· = addr 0) rdTargets
 
 /-- The traps of the body. -/
 abbrev rdTrapped (st : MachineState) : Prop :=
@@ -336,7 +336,7 @@ abbrev rdBodyStop (ra : Int64) (t : MachineData) (st : MachineState) : Prop :=
   rdAtExit t st ∨ Returned ra t.regs.SP.toBitVec st ∨ rdTrapped st
 
 /-- The activation's invariant by phase (`FnSegInvD`) for this unit. -/
-abbrev rdSeg (e : Nat) (Rt : Mem 64 → Prop) (ra : Int64) (t : MachineData) :
+abbrev rdSeg [PACFunction] (e : Nat) (Rt : Mem 64 → Prop) (ra : Int64) (t : MachineData) :
     MachineState → Prop :=
   FnSegInvD exsCfg rdParts rdW ([] : Code).length e Rt Rt ra (fun _ _ => True) t (rdI M e ra t)
     (rdJb Rt t)
@@ -345,11 +345,11 @@ abbrev rdSeg (e : Nat) (Rt : Mem 64 → Prop) (ra : Int64) (t : MachineData) :
 `48 n + 16` bytes, any rest `Rt` and any return address out of the frame code, the function's
 raw-run guarantee to its first return (`functionP_correct_dyn`'s conclusion), never at a trap,
 with `FnSegInvD` and `ActInvD` at every state. -/
-def RdContract (n : Nat) : Prop :=
+def RdContract [PACFunction] (n : Nat) : Prop :=
   ∀ e, 48 * n + 16 ≤ e → ∀ (Rt : Mem 64 → Prop) (ra : Int64) (t : MachineData),
     t.regs.X0 = n.toUInt64 → 32 + e ≤ t.regs.SP.toBitVec.toNat →
     AAPCS64.Call (stackNeed exsCfg.cfg e t) Rt ra t → ¬FrameCode ra →
-    Guarantee machine (rdX M) (Returned ra t.regs.SP.toBitVec)
+    Guarantee machine M.resolver rdX (Returned ra t.regs.SP.toBitVec)
       (fun u => (rdSeg M e Rt ra t u ∧ ¬(rdTrapped u ∧ ¬Returned ra t.regs.SP.toBitVec u)) ∧
         ActInvD Rt ra t u)
       (fun st => Returned ra t.regs.SP.toBitVec st ∧ SpAligned st.data ∧
@@ -357,12 +357,12 @@ def RdContract (n : Nat) : Prop :=
       ⟨t, addr 0⟩
 
 /-- **The body premise at depth `n`** (`FunctionContractPD`'s), under `RdContract`'s premises. -/
-def RdBodyOK (n : Nat) : Prop :=
+def RdBodyOK [PACFunction] (n : Nat) : Prop :=
   ∀ e, 48 * n + 16 ≤ e → ∀ (Rt : Mem 64 → Prop) (ra : Int64) (t : MachineData),
     t.regs.X0 = n.toUInt64 → 32 + e ≤ t.regs.SP.toBitVec.toNat →
     AAPCS64.Call (stackNeed exsCfg.cfg e t) Rt ra t → ¬FrameCode ra →
     ∀ s, FrameInv exsCfg.cfg e Rt ra t s → SameArgs t s → EnterKeeps t s →
-      Guarantee machine (rdX M) (rdBodyStop ra t)
+      Guarantee machine M.resolver rdX (rdBodyStop ra t)
         (fun u => SpAligned u.data ∧ rdI M e ra t u ∧ rdJb Rt t s u)
         (fun st => (rdAtExit t st ∧ (∃ L Out gh, FrameInvD exsCfg.cfg e L Out Rt ra gh t st.data) ∧
             True) ∨
@@ -391,8 +391,8 @@ theorem keepsF_of {X Y F : Mem 64 → Prop} {u : MachineState} (h : u.data.dmem 
 in the frame code, keep the rest, and have the caller's `x29` only at indices 0 and 1, outside
 the body-row code; the body's states have `Jb`; the epilogue's keep the exit's memory, are at
 the exit (in `FrameInvD`) or in the frame code, or are the return. -/
-theorem rd_actInv (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-    (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat)
+theorem rd_actInv [PACFunction] (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64}
+    {t : MachineData} (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat)
     {u : MachineState} (h : rdSeg M e Rt ra t u) : ActInvD Rt ra t u := by
   have hneed : stackNeed exsCfg.cfg e t ≤ t.regs.SP.toBitVec.toNat := by
     rw [rd_stackNeed]; exact hroom
@@ -448,7 +448,8 @@ theorem rd_valid : ∀ j < 43, 0 < j → addr 0 ≠ addr j := by decide +kernel
 address is out of the frame code, so the activation returns once (`ReturnsOnceD.of_frame`); its
 postcondition is the return, so it never stops at a trap (`Guarantee.narrowStop`); and
 `ActInvD` at every state, from `FnSegInvD` (`rd_actInv`). -/
-theorem rd_of_body (M : LinkModel) (n : Nat) (hbody : RdBodyOK M n) : RdContract M n := by
+theorem rd_of_body [PACFunction] (M : LinkModel) (n : Nat)
+    (hbody : RdBodyOK M n) : RdContract M n := by
   intro e he Rt ra t hx0 hroom hcall hra
   have hroom' : (geometry exsCfg.cfg).N + exsCfg.cfg.realignMax + e ≤
       t.regs.SP.toBitVec.toNat := hroom
@@ -489,7 +490,7 @@ theorem rd_of_body (M : LinkModel) (n : Nat) (hbody : RdBodyOK M n) : RdContract
 
 /-! ## The recursive callee -/
 
-theorem rdSeg_aligned {M : LinkModel} {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64}
+theorem rdSeg_aligned [PACFunction] {M : LinkModel} {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64}
     {t : MachineData} {u : MachineState} (h : rdSeg M e Rt ra t u) : SpAligned u.data := by
   rcases h with ⟨⟨h, -⟩, -⟩ | ⟨_, -, -, h, -⟩ | ⟨_, -, _, -, -, h, -⟩ <;> exact h
 
@@ -519,12 +520,13 @@ theorem rd_dynFp_toNat {E : BitVec 64} (h : 16 ≤ E.toNat) :
 
 /-- **The recursive call's callee**, from the contract at depth `n`: from the entry the call
 reaches (`Called`: every register but `x16`, `x17` and `x30` kept, memory too), with the
-callee's `CallArgs`, the run to the return to `addr 34` at the call site's `C` keeps the
+callee's `AAPCS64.Call` (no stack arguments), the run to the return to `addr 34` at the call site's
+`C` keeps the
 caller's unwind cells and `Jb`, stays out of the caller's own states by `x29`, and before it
 returns is not the caller's stop. The callee's `x29` is above its own frame pointer only at the
 caller's, and there it is the return, so it is out of the body-row code (`ActInvD`); its `sp` is
 above `C` only in the frame code, so it is not the caller's return; and it never traps. -/
-theorem rd_callee (M : LinkModel) {n : Nat} (hIH : RdContract M n) {e : Nat}
+theorem rd_callee [PACFunction] (M : LinkModel) {n : Nat} (hIH : RdContract M n) {e : Nat}
     (he : 48 * (n + 1) + 16 ≤ e) {Rt : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat) (hra : ¬FrameCode ra) {s0 s : MachineData}
     {C : BitVec 64} (hsC : s.regs.SP.toBitVec = C) (hC : C.toNat + 48 = t.regs.SP.toBitVec.toNat)
@@ -533,14 +535,16 @@ theorem rd_callee (M : LinkModel) {n : Nat} (hIH : RdContract M n) {e : Nat}
     {Rc : Mem 64 → Prop}
     (hRc : ∀ u, KeepsF Rc u → UnwindCells exsCfg.cfg ra t u.data ∧ KeepsF Rt u)
     {en : MachineState} (hc : Called (addr 0) (addr 34) s en)
-    (hargs : AAPCS64.CallArgs (e - 16) [] Rc (addr 34) en.data) :
-    Guarantee machine (rdX M) (Returned (addr 34) C)
+    (hargs : AAPCS64.Call (e - 16)
+      (Eq (([] : List UInt8).At en.data.regs.SP.toBitVec) ⋆ Rc) (addr 34) en.data) :
+    Guarantee machine M.resolver rdX (Returned (addr 34) C)
       (fun u => ((UnwindCells exsCfg.cfg ra t u.data ∧ rdJb Rt t s0 u) ∧
           StaysOutD (dynFp exsCfg.cfg t.regs.SP.toBitVec) (fun u => rdIn u.pc) (addr 34) C u ∧
           SpAligned u.data) ∧
         (¬Returned (addr 34) C u → ¬rdBodyStop ra t u))
       (fun st => Returned (addr 34) C st ∧ SpAligned st.data ∧
-        AAPCS64.RetArgs (e - 16) [] Rc (addr 34) en.data st.data ∧ True) en := by
+        AAPCS64.Ret (e - 16) (Owned ([] : List UInt8).length en.data.regs.SP.toBitVec ⋆ Rc)
+          (addr 34) en.data st.data ∧ True) en := by
   obtain ⟨md, pc⟩ := en
   obtain ⟨hpc, -, -, hkp⟩ := hc
   simp only at hpc hargs
@@ -553,7 +557,6 @@ theorem rd_callee (M : LinkModel) {n : Nat} (hIH : RdContract M n) {e : Nat}
   have hcallE : AAPCS64.Call (stackNeed exsCfg.cfg (e - 48) md) Rc (addr 34) md := by
     rw [rd_stackNeed, show 32 + (e - 48) = e - 16 by omega]
     have h := hargs
-    simp only [AAPCS64.CallArgs] at h
     rw [show (Eq (([] : List UInt8).At md.regs.SP.toBitVec) : Mem 64 → Prop) = emp from
       args_nil _, emp_sep] at h
     exact h
@@ -590,12 +593,12 @@ theorem rd_callee (M : LinkModel) {n : Nat} (hIH : RdContract M n) {e : Nat}
   · rintro u - ⟨hr, hsa, hRet⟩
     refine ⟨hr, hsa, ?_, trivial⟩
     rw [rd_stackNeed, show 32 + (e - 48) = e - 16 by omega] at hRet
-    simp only [AAPCS64.RetArgs, List.length_nil, Owned.zero, emp_sep]
+    simp only [List.length_nil, Owned.zero, emp_sep]
     exact hRet
 
 /-- **The recursive call's callee, as the call rule asks** (`CalleeAtD`): `rd_callee`, its stop
 widened to the caller's. -/
-theorem rd_calleeAt (M : LinkModel) {n : Nat} (hIH : RdContract M n) {e : Nat}
+theorem rd_calleeAt [PACFunction] (M : LinkModel) {n : Nat} (hIH : RdContract M n) {e : Nat}
     (he : 48 * (n + 1) + 16 ≤ e) {Rt : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat) (hra : ¬FrameCode ra) {s0 s : MachineData}
     {C : BitVec 64} (hsC : s.regs.SP.toBitVec = C) (hC : C.toNat + 48 = t.regs.SP.toBitVec.toNat)
@@ -604,7 +607,7 @@ theorem rd_calleeAt (M : LinkModel) {n : Nat} (hIH : RdContract M n) {e : Nat}
     {Rc : Mem 64 → Prop}
     (hRc : ∀ u, KeepsF Rc u → UnwindCells exsCfg.cfg ra t u.data ∧ KeepsF Rt u)
     {en : MachineState} (hc : Called (addr 0) (addr 34) s en) :
-    CalleeAtD (rdX M) (addr 34) C (dynFp exsCfg.cfg t.regs.SP.toBitVec) (e - 16) [] Rc Rc
+    CalleeAtD M.resolver rdX (addr 34) C (dynFp exsCfg.cfg t.regs.SP.toBitVec) (e - 16) [] Rc Rc
       (rdBodyStop ra t) (fun u => UnwindCells exsCfg.cfg ra t u.data ∧ rdJb Rt t s0 u)
       (fun u => rdIn u.pc) (fun _ _ => True) en := fun hargs => by
   have h := rd_callee M hIH he hroom hra (s0 := s0) hsC hC hx0 hx29 hRc hc hargs
@@ -617,8 +620,8 @@ theorem rd_get30 : (rdUnit rdOff)[30]? = some (.instr ⟨.W64, .CBZ (.low (.reg 
     (.label ".Lrel")⟩) := rfl
 
 /-- `cbz x0` taken: to the label `.Lrel`, `addr 34`. -/
-theorem rd_cbz_taken (Rs : SymbolResolver) (s : MachineData) (h : s.regs.X0 = 0) :
-    step1 (Executable.withResolver (rdUnit rdOff).toExecutable Rs) ⟨s, addr 30⟩
+theorem rd_cbz_taken [PACFunction] (Rs : SymbolResolver) (s : MachineData) (h : s.regs.X0 = 0) :
+    @step1 _ Rs (rdUnit rdOff).toExecutable ⟨s, addr 30⟩
       (· = ⟨s, addr 34⟩) := by
   rw [Step.step1_at Rs rd_get30, Interp.cbz]
   have h0 : s.regs.getRegOrZr (.low (.reg .X0) .W64) = 0 := by
@@ -633,7 +636,7 @@ theorem rd_cbz_taken (Rs : SymbolResolver) (s : MachineData) (h : s.regs.X0 = 0)
   decide +kernel
 
 /-- `cbz x0` not taken. -/
-theorem rd_cbz_not (Rs : SymbolResolver) (s : MachineData) (h : s.regs.X0 ≠ 0) :
+theorem rd_cbz_not [PACFunction] (Rs : SymbolResolver) (s : MachineData) (h : s.regs.X0 ≠ 0) :
     StepTo Rs (rdUnit rdOff) 30 s s := by
   show step1 _ _ _
   rw [Step.step1_at Rs rd_get30, Interp.cbz]
@@ -644,7 +647,7 @@ theorem rd_cbz_not (Rs : SymbolResolver) (s : MachineData) (h : s.regs.X0 ≠ 0)
   simp only [h0, ite_false, Kraken.Effects.All]
 
 /-- `sub x0, x0, #1`. -/
-theorem rd_sub (Rs : SymbolResolver) (s : MachineData) {n : Nat}
+theorem rd_sub [PACFunction] (Rs : SymbolResolver) (s : MachineData) {n : Nat}
     (h : s.regs.X0 = (n + 1).toUInt64) :
     StepTo Rs (rdUnit rdOff) 31 s { s with regs := s.regs.setXReg .X0 n.toUInt64.toBitVec } := by
   have := subImm_step (R := Rs) (p := rdUnit rdOff) (k := 31) (s := s) (d := xs .X0)
@@ -686,8 +689,8 @@ theorem FrameInvD.setX0 {cfg : FrameConfig} {e : Nat} {L Out R : Mem 64 → Prop
 /-! ## The body's frame -/
 
 /-- The body's invariant, from the body start `s`: aligned, `BodyInvPD` and `Jb`. -/
-abbrev rdBI (M : LinkModel) (e : Nat) (Rt : Mem 64 → Prop) (ra : Int64) (t s : MachineData)
-    (u : MachineState) : Prop :=
+abbrev rdBI [PACFunction] (M : LinkModel) (e : Nat) (Rt : Mem 64 → Prop) (ra : Int64)
+    (t s : MachineData) (u : MachineState) : Prop :=
   SpAligned u.data ∧ rdI M e ra t u ∧ rdJb Rt t s u
 
 theorem rd_bodySp_lt {t : MachineData} (h : 32 ≤ t.regs.SP.toBitVec.toNat) :
@@ -698,17 +701,17 @@ theorem rd_bodySp_lt {t : MachineData} (h : 32 ≤ t.regs.SP.toBitVec.toNat) :
 unwind cells (`bodyInvPD_of_cells`), and `Jb` from the rest kept, `sp` within the reservation
 and `x29` the frame pointer; a stop within the reservation is the exit or a trap (the return has
 `sp` above it). -/
-theorem rd_frame (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-    (s : MachineData) (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat) :
+theorem rd_frame [PACFunction] (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64}
+    {t : MachineData} (s : MachineData) (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat) :
     BodyFrame exsCfg rdParts [] (rdFl rdOff) [] M.resolver e Rt ra t (rdBI M e Rt ra t s)
       (rdBodyStop ra t) where
   inv u hu hx29 ha hr hc hb := by
     have hB := rd_bodySp_lt (t := t) (by omega)
     refine ⟨ha, bodyInvPD_of_cells exs_dynamic hu.1 hr ?_ ?_, hu.2, .inl (by have := hr.2; omega),
       fun hlt => absurd (hx29 ▸ hlt) (Nat.lt_irrefl _)⟩
-    · show ¬CallAt (Executable.withResolver (rdUnit rdOff).toExecutable M.resolver) u
+    · show ¬CallAt (rdUnit rdOff).toExecutable u
       rw [← rdW_exe]; exact hc
-    · show ¬BrAt (Executable.withResolver (rdUnit rdOff).toExecutable M.resolver) u
+    · show ¬BrAt (rdUnit rdOff).toExecutable u
       rw [← rdW_exe]; exact hb
   stop u hr h := by
     rcases h with ⟨⟨j, hj, hpc⟩, -⟩ | ⟨-, hsp⟩ | ⟨i, hi, hpc⟩
@@ -756,11 +759,12 @@ abbrev RdF (e : Nat) (Rt : Mem 64 → Prop) (ra : Int64) (t s : MachineData) (st
 
 /-- **The body up to the guard**: `mark 0` (`body_mark`), then the allocation of 16 bytes
 (`body_dynAlloc`), which does not trap, with `I` at each state, to the guard's state (`RdF`). -/
-theorem rd_pre (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-    {I stop : MachineState → Prop}
+theorem rd_pre [PACFunction] (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64}
+    {t : MachineData} {I stop : MachineState → Prop}
     (hB : BodyFrame exsCfg rdParts [] (rdFl rdOff) [] M.resolver e Rt ra t I stop) (he : 16 ≤ e)
     {s : MachineData} (hinv : FrameInv exsCfg.cfg e Rt ra t s) :
-    Always I (gstepUntil alignedMachine SpAligned (rdX M) stop) (RdF e Rt ra t s) ⟨s, addr 4⟩ := by
+    Always I (gstepUntil (alignedMachine M.resolver) SpAligned rdX stop)
+      (RdF e Rt ra t s) ⟨s, addr 4⟩ := by
   have hD0 := FrameInv.toD exs_dynamic hinv
   have hroom := hD0.2.2.1
   have hN0 : exsCfg.cfg.N ≤ t.regs.SP.toBitVec.toNat := by
@@ -784,8 +788,8 @@ theorem rd_pre (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64} {t 
         .ofNat 64 8)) fun m hm => by
     rw [hA, ← Owned.split 8 8 _ (by decide)]
     exact hm
-  have hW : Always I (gstepUntil alignedMachine SpAligned
-      (Executable.withResolver rdW.toExecutable M.resolver) stop) (RdF e Rt ra t s)
+  have hW : Always I (gstepUntil (alignedMachine M.resolver) SpAligned
+      rdW.toExecutable stop) (RdF e Rt ra t s)
       ⟨s, rdW.toExecutable.addrOf (([] : Code).length + (enter exsCfg).prog.length +
         (bodyProg exsCfg []).length)⟩ := by
     refine body_mark (pre := []) hB (rd_linked rdOff) rfl exs_mark hD fun s1 hF1 hag1 _ => ?_
@@ -837,17 +841,17 @@ abbrev RdPost (e : Nat) (Rt : Mem 64 → Prop) (ra : Int64) (t : MachineData) (s
 
 /-- **From `.Lrel` (`addr 34`) to the exit**: `release 0` to the live mark in slot 0
 (`body_release`), then the exit (`body_exit`), with `I` at each state. -/
-theorem rd_cont (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64} {t : MachineData}
-    {I stop : MachineState → Prop}
+theorem rd_cont [PACFunction] (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64}
+    {t : MachineData} {I stop : MachineState → Prop}
     (hB : BodyFrame exsCfg rdParts [] (rdFl rdOff) [] M.resolver e Rt ra t I stop)
     (hstop : ∀ st, rdAtExit t st → stop st) {u : MachineData} {L Out : Mem 64 → Prop}
     {gh : DynGhost} {v : UInt64} (hF : FrameInvD exsCfg.cfg e L Out Rt ra gh t u)
     (hm : gh.marks[0]? = some (0, v)) :
-    Guarantee machine (rdX M) stop (fun st => SpAligned st.data ∧ I st) (RdPost e Rt ra t)
+    Guarantee machine M.resolver rdX stop (fun st => SpAligned st.data ∧ I st) (RdPost e Rt ra t)
       ⟨u, addr 34⟩ := by
   have h36 : 36 ∈ exits exsCfg rdParts := by rw [rd_exits]; simp
-  have hW : Always I (gstepUntil alignedMachine SpAligned
-      (Executable.withResolver rdW.toExecutable M.resolver) stop)
+  have hW : Always I (gstepUntil (alignedMachine M.resolver) SpAligned
+      rdW.toExecutable stop)
       (fun st => rdAtExit t st ∧ (∃ L Out gh, FrameInvD exsCfg.cfg e L Out Rt ra gh t st.data) ∧
         SpAligned st.data)
       ⟨u, rdW.toExecutable.addrOf (([] : Code).length + (enter exsCfg).prog.length +
@@ -879,7 +883,7 @@ theorem rd_notStop_guard {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64} {t s : Ma
     exact this k (by rcases hk with rfl | rfl | rfl <;> simp)
 
 /-- **The body at depth 0**: to the guard, where `cbz` is taken, then the release and the exit. -/
-theorem rd_body0 (M : LinkModel) : RdBodyOK M 0 := by
+theorem rd_body0 [PACFunction] (M : LinkModel) : RdBodyOK M 0 := by
   intro e he Rt ra t hx0 hroom _ _ s hs hsa _
   have hB := rd_frame M (Rt := Rt) (ra := ra) s hroom
   have hpre := rd_pre M hB (by omega) hs
@@ -893,7 +897,8 @@ theorem rd_body0 (M : LinkModel) : RdBodyOK M 0 := by
   subst hpc
   have hx0' : md.regs.X0 = 0 := hx.trans (hsa.1.trans hx0)
   have hc := rd_cont M hB (fun st h => .inl h) hF hmk
-  have hch := Guarantee.chain_then (M := machine) (e := rdX M) (stop := rdBodyStop ra t) (n := 1)
+  have hch := Guarantee.chain_then (M := machine) (R := M.resolver) (e := rdX)
+    (stop := rdBodyStop ra t) (n := 1)
     (c := fun i : Nat => if i = 0 then (⟨md, addr 30⟩ : MachineState) else ⟨md, addr 34⟩)
     (fun i hi => by
       obtain rfl : i = 0 := by omega
@@ -911,11 +916,11 @@ theorem rd_bodySp_toNat {t : MachineData} (h : 32 ≤ t.regs.SP.toBitVec.toNat) 
   (dyn_geometry exs_dynamic h).1
 
 /-- The body's invariant at a state in `FrameInvD` with no call and no `br`. -/
-theorem rd_BI_of (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
-    {u : MachineState} {L Out : Mem 64 → Prop} {gh : DynGhost}
+theorem rd_BI_of [PACFunction] (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64}
+    {t s : MachineData} {u : MachineState} {L Out : Mem 64 → Prop} {gh : DynGhost}
     (hF : FrameInvD exsCfg.cfg e L Out Rt ra gh t u.data)
-    (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat) (hc : ¬CallAt (rdX M) u)
-    (hb : ¬BrAt (rdX M) u) : rdBI M e Rt ra t s u := by
+    (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat) (hc : ¬CallAt rdX u)
+    (hb : ¬BrAt rdX u) : rdBI M e Rt ra t s u := by
   have hB := rd_bodySp_lt (t := t) (by omega)
   have := hF.inReserve.2
   refine ⟨hF.sp_aligned, bodyInvPD_of_cells exs_dynamic hF.unwindCells hF.inReserve hc hb,
@@ -927,7 +932,8 @@ theorem rd_BI_of (M : LinkModel) {e : Nat} {Rt : Mem 64 → Prop} {ra : Int64} {
 through and `sub` makes `x0 = n`; then the call rule at the `bl` (`body_callP`), whose callee is
 the function at depth `n` (`rd_calleeAt`, and `rd_callee` for the `bl`'s valid entry), with the
 block live across the call; then, from the return, the release and the exit (`rd_cont`). -/
-theorem rd_bodyStep (M : LinkModel) (hval : M.addrValue rdNull rdName = some (addr 0)) {n : Nat}
+theorem rd_bodyStep [PACFunction] (M : LinkModel)
+    (hval : M.addrValue rdNull rdName = some (addr 0)) {n : Nat}
     (hIH : RdContract M n) : RdBodyOK M (n + 1) := by
   intro e he Rt ra t hx0 hroom _ hra s hs hsa _
   have hB := rd_frame M (Rt := Rt) (ra := ra) s hroom
@@ -974,7 +980,7 @@ theorem rd_bodyStep (M : LinkModel) (hval : M.addrValue rdNull rdName = some (ad
     rw [args_nil, emp_sep]
   have hFa := hout ▸ hF₁
   -- The `bl` enters a valid callee: the function at depth `n`.
-  have hEV : EntersValidCalleePD (rdX M) (dynFp exsCfg.cfg t.regs.SP.toBitVec) (· = addr 0)
+  have hEV : EntersValidCalleePD M.resolver rdX (dynFp exsCfg.cfg t.regs.SP.toBitVec) (· = addr 0)
       (UnwindCells exsCfg.cfg ra t) (fun _ st => rdIn st.pc) ⟨md', addr 32⟩ := by
     refine EntersValidCalleePD.of_bl M.resolver (W := rdUnit rdOff) (k := 32) (off := rdOff) rfl
       hF₁.sp_aligned rd_off (by decide +kernel) ?_
@@ -1030,7 +1036,8 @@ theorem rd_bodyStep (M : LinkModel) (hval : M.addrValue rdNull rdName = some (ad
       subst hpcm
       exact rd_cont M hB (fun st h => .inl h) hFm' hmk)
   -- `cbz` falls through and `sub` makes `x0 = n`, to the `bl`.
-  have hch := Guarantee.chain_then (M := machine) (e := rdX M) (stop := rdBodyStop ra t) (n := 2)
+  have hch := Guarantee.chain_then (M := machine) (R := M.resolver) (e := rdX)
+    (stop := rdBodyStop ra t) (n := 2)
     (c := fun i : Nat => if i = 0 then (⟨md, addr 30⟩ : MachineState) else if i = 1 then
       ⟨md, addr 31⟩ else ⟨md', addr 32⟩)
     (fun i hi => by
@@ -1056,7 +1063,8 @@ never trapping, with `FnSegInvD` (so `BodyInvPD`: the unwind cells and the reser
 body-row state with the activation's `x29`, and each `bl` entering a valid callee) and
 `ActInvD` at every state. The callee at depth `n` is the function itself, entered with its
 caller's block live below the caller's body. -/
-theorem rd_correct (M : LinkModel) (hval : M.addrValue rdNull rdName = some (addr 0)) :
+theorem rd_correct [PACFunction] (M : LinkModel)
+    (hval : M.addrValue rdNull rdName = some (addr 0)) :
     ∀ n, RdContract M n
   | 0 => rd_of_body M 0 (rd_body0 M)
   | n + 1 => rd_of_body M (n + 1) (rd_bodyStep M hval (rd_correct M hval n))
@@ -1068,9 +1076,8 @@ section Guard
 variable (M : LinkModel)
 
 /-- The `bl` is the unit's only call: a call state is at `addr 32`. -/
-theorem rd_callAt_pc {st : MachineState} (h : CallAt (rdX M) st) : st.pc = addr 32 := by
+theorem rd_callAt_pc {st : MachineState} (h : CallAt rdX st) : st.pc = addr 32 := by
   obtain ⟨c, hc, hcall⟩ := h
-  rw [Executable.directivesAtAddress_withResolver] at hc
   obtain ⟨i, rfl, hi⟩ := Kraken.Program.mem_directivesAtAddress (rdUnit rdOff) hc
   have h32 : ∀ i : Fin (rdUnit rdOff).length, isCall (rdUnit rdOff)[i] = true → i.1 = 32 := by
     decide +kernel
@@ -1083,15 +1090,16 @@ theorem rd_guardCode : GuardCode exsCfg rdName rdParts ∧ BodyRows exsCfg rdNam
   function_guard h (FrameConfig.checked_cfg _)
 
 /-- The body premise at every depth. -/
-theorem rd_bodyOK (hval : M.addrValue rdNull rdName = some (addr 0)) : ∀ n, RdBodyOK M n
+theorem rd_bodyOK [PACFunction]
+    (hval : M.addrValue rdNull rdName = some (addr 0)) : ∀ n, RdBodyOK M n
   | 0 => rd_body0 M
   | n + 1 => rd_bodyStep M hval (rd_correct M hval n)
 
 /-- The call state is an own state. -/
-theorem rd_ownCall {t : MachineData} {st : MachineState} (hc : CallAt (rdX M) st)
+theorem rd_ownCall {t : MachineData} {st : MachineState} (hc : CallAt rdX st)
     (hfp : st.data.regs.X29.toBitVec = dynFp exsCfg.cfg t.regs.SP.toBitVec) :
     OwnSt exsCfg rdParts rdW 0 (dynFp exsCfg.cfg t.regs.SP.toBitVec) st :=
-  ⟨⟨28, by decide, by rw [rd_callAt_pc M hc, rd_enterLen, addrW]⟩, hfp⟩
+  ⟨⟨28, by decide, by rw [rd_callAt_pc hc, rd_enterLen, addrW]⟩, hfp⟩
 
 /-- **The caller's guard at the body's call** (milestone 21, step 21.6), as an instance of the
 generic `body_callerGuard`: along every raw prefix of the body's run at depth `n` (from its start
@@ -1100,17 +1108,16 @@ state of the activation (`CallAt`, with `x29` its frame pointer), `sp` is less t
 the lowest of the activation's own touches (`ReachO`: the recursive callee's excluded; from any
 `lo` within the guard at the body's start). From the body premise (`rd_bodyOK`) and the
 emission's check (`rd_guardCode`). -/
-theorem rd_callerGuard (hval : M.addrValue rdNull rdName = some (addr 0)) {n e : Nat}
+theorem rd_callerGuard [PACFunction] (hval : M.addrValue rdNull rdName = some (addr 0)) {n e : Nat}
     (he : 48 * n + 16 ≤ e) {Rt : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     (hx0 : t.regs.X0 = n.toUInt64) (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed exsCfg.cfg e t) Rt ra t) (hra : ¬FrameCode ra)
     {s : MachineData} (hs : FrameInv exsCfg.cfg e Rt ra t s) (hsa : SameArgs t s)
     (hek : EnterKeeps t s) {lo : Nat} (hlo : CallerGuard lo (spN s)) {log olog : List Nat}
     {st : MachineState}
-    (hr : ReachO machine (rdX M) (rdBodyStop ra t)
+    (hr : ReachO machine M.resolver rdX (rdBodyStop ra t)
       (OwnSt exsCfg rdParts rdW 0 (dynFp exsCfg.cfg t.regs.SP.toBitVec)) ⟨s, addr 4⟩ log olog st)
-    (hc : CallAt (rdX M) st)
-    (hfp : st.data.regs.X29.toBitVec = dynFp exsCfg.cfg t.regs.SP.toBitVec) :
+    (hc : CallAt rdX st) (hfp : st.data.regs.X29.toBitVec = dynFp exsCfg.cfg t.regs.SP.toBitVec) :
     CallerGuard (lowest lo olog) (spN st.data) := by
   have hG := rd_bodyOK M hval n e he Rt ra t hx0 hroom hcall hra s hs hsa hek
   refine (body_callerGuard (before := []) (fl := rdFl rdOff) (after := []) (log := log) rfl
@@ -1118,7 +1125,7 @@ theorem rd_callerGuard (hval : M.addrValue rdNull rdName = some (addr 0)) {n e :
     (VE := (· = addr 0))
     (stop := rdBodyStop ra t) (inv := fun u => SpAligned u.data ∧ rdI M e ra t u ∧ rdJb Rt t s u)
     (post := RdPost e Rt ra t) ?_ (fun u h => ?_)
-    (fun u h => .inl ?_) (hs.2.2.2.1 16 rfl) hlo ?_).2 (rd_ownCall M hc hfp) ?_
+    (fun u h => .inl ?_) (hs.2.2.2.1 16 rfl) hlo ?_).2 (rd_ownCall hc hfp) ?_
   · rw [rdW_exe]; exact hG
   · delta dynTargets; rw [rdW_exe]; exact h.2.1
   · rw [rdW_exe] at h; exact h
@@ -1130,19 +1137,18 @@ theorem rd_callerGuard (hval : M.addrValue rdNull rdName = some (addr 0)) {n e :
 `E`) bound `sp` at the body's start (`callerGuard_static`), then `body_callerGuard`. At every
 call state of the activation, an address the activation itself touched (in the prologue, or at
 one of its own states: not the recursive callee's) is at most 1 KiB above `sp`. -/
-theorem rd_callerGuard_entry (hval : M.addrValue rdNull rdName = some (addr 0)) {n e : Nat}
-    (he : 48 * n + 16 ≤ e) {Rt : Mem 64 → Prop} {ra : Int64} {t : MachineData}
+theorem rd_callerGuard_entry [PACFunction] (hval : M.addrValue rdNull rdName = some (addr 0))
+    {n e : Nat} (he : 48 * n + 16 ≤ e) {Rt : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     (hx0 : t.regs.X0 = n.toUInt64) (hroom : 32 + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed exsCfg.cfg e t) Rt ra t) (hra : ¬FrameCode ra)
     {s : MachineData} (hs : FrameInv exsCfg.cfg e Rt ra t s) (hsa : SameArgs t s)
     (hek : EnterKeeps t s) {logP : List Nat}
-    (hpro : ReachT machine (rdX M) (fun st => st.pc = addr (0 + (enter exsCfg).prog.length))
+    (hpro : ReachT machine M.resolver rdX (fun st => st.pc = addr (0 + (enter exsCfg).prog.length))
       ⟨t, addr 0⟩ logP ⟨s, addr 4⟩)
     {log olog : List Nat} {st : MachineState}
-    (hr : ReachO machine (rdX M) (rdBodyStop ra t)
+    (hr : ReachO machine M.resolver rdX (rdBodyStop ra t)
       (OwnSt exsCfg rdParts rdW 0 (dynFp exsCfg.cfg t.regs.SP.toBitVec)) ⟨s, addr 4⟩ log olog st)
-    (hc : CallAt (rdX M) st)
-    (hfp : st.data.regs.X29.toBitVec = dynFp exsCfg.cfg t.regs.SP.toBitVec) :
+    (hc : CallAt rdX st) (hfp : st.data.regs.X29.toBitVec = dynFp exsCfg.cfg t.regs.SP.toBitVec) :
     ∃ a ∈ logP ++ olog, a ≤ spN st.data + probeMin := by
   have hG := rd_bodyOK M hval n e he Rt ra t hx0 hroom hcall hra s hs hsa hek
   have hN : (geometry exsCfg.cfg).N + exsCfg.cfg.realignMax = 32 := by decide
@@ -1152,7 +1158,7 @@ theorem rd_callerGuard_entry (hval : M.addrValue rdNull rdName = some (addr 0)) 
     (VE := (· = addr 0)) (stop := rdBodyStop ra t)
     (inv := fun u => SpAligned u.data ∧ rdI M e ra t u ∧ rdJb Rt t s u)
     (post := RdPost e Rt ra t) ?_ ?_
-    (fun u h => ?_) (fun u h => .inl ?_) (hs.2.2.2.1 16 rfl) ?_).2 (rd_ownCall M hc hfp) ?_
+    (fun u h => ?_) (fun u h => .inl ?_) (hs.2.2.2.1 16 rfl) ?_).2 (rd_ownCall hc hfp) ?_
   · rw [rdW_exe]; exact hpro
   · rw [rdW_exe]; exact hG
   · delta dynTargets; rw [rdW_exe]; exact h.2.1
@@ -1192,16 +1198,17 @@ theorem cx_guard : GuardCode exsCfg cxName cxParts ∧ BodyRows exsCfg cxName cx
 `FunctionContractPD`'s body-premise form (stop: the exits, or `Other`; invariant: aligned,
 `BodyInvPD` and the prover's `Jb`): `body_callerGuard` with the emission's check (`cx_guard`),
 and no step proof of the body's. -/
-theorem cx_callerGuard {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
+theorem cx_callerGuard [PACFunction] {before fl after : Code}
+    [WellFormedLayout (before ++ (fl ++ after))]
     (hlink : LinkedAs (fnProg exsCfg cxName cxParts) fl) {Rs : SymbolResolver} {e : Nat}
     {ra : Int64} {t s : MachineData} {VE : Int64 → Prop}
     {Other Jb post : MachineState → Prop}
-    (hG : Guarantee machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+    (hG : Guarantee machine Rs (before ++ (fl ++ after)).toExecutable
       (fun st => atExitD exsCfg.cfg t (fun pc => ∃ j ∈ exits exsCfg cxParts,
           pc = (before ++ (fl ++ after)).toExecutable.addrOf
             (before.length + (enter exsCfg).prog.length + j)) st ∨ Other st)
       (fun u => SpAligned u.data ∧ BodyInvPD exsCfg.cfg e ra t
-        (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+        Rs (before ++ (fl ++ after)).toExecutable
         (bodyCode exsCfg cxParts (before ++ (fl ++ after)) before.length)
         (fun _ _ st => bodyCode exsCfg cxParts (before ++ (fl ++ after)) before.length st.pc) VE
         (dynTargets exsCfg cxParts (before ++ (fl ++ after)) before.length) u ∧ Jb u)
@@ -1209,7 +1216,7 @@ theorem cx_callerGuard {before fl after : Code} [WellFormedLayout (before ++ (fl
         (before.length + (enter exsCfg).prog.length)⟩)
     (hx29 : s.regs.X29.toBitVec = dynFp exsCfg.cfg t.regs.SP.toBitVec) {lo : Nat}
     (hlo : CallerGuard lo (spN s)) {log olog : List Nat} {st : MachineState}
-    (hr : ReachO machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+    (hr : ReachO machine Rs (before ++ (fl ++ after)).toExecutable
       (fun st => atExitD exsCfg.cfg t (fun pc => ∃ j ∈ exits exsCfg cxParts,
           pc = (before ++ (fl ++ after)).toExecutable.addrOf
             (before.length + (enter exsCfg).prog.length + j)) st ∨ Other st)
@@ -1219,7 +1226,7 @@ theorem cx_callerGuard {before fl after : Code} [WellFormedLayout (before ++ (fl
         (before.length + (enter exsCfg).prog.length)⟩ log olog st)
     (hown : OwnSt exsCfg cxParts (before ++ (fl ++ after)) before.length
       (dynFp exsCfg.cfg t.regs.SP.toBitVec) st)
-    (hc : CallAt (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) st) :
+    (hc : CallAt (before ++ (fl ++ after)).toExecutable st) :
     CallerGuard (lowest lo olog) (spN st.data) :=
   (body_callerGuard rfl cx_guard.2 cx_guard.1 hlink hG (fun _ h => h.2.1) (fun _ h => .inl h) hx29
     hlo hr).2 hown hc
@@ -1291,25 +1298,26 @@ the exits at `B`, or `Other`; invariant: aligned, `BodyInvP` and the prover's `J
 of the body's run is the activation's own, at `B`, or a callee's, and at the `blr` (an own call
 state, at `B` by the run) an address the prologue touched is at most 1 KiB above `sp`, whatever
 the body wrote to `x29`. -/
-theorem cxs_callerGuard {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
+theorem cxs_callerGuard [PACFunction] {before fl after : Code}
+    [WellFormedLayout (before ++ (fl ++ after))]
     (hlink : LinkedAs (fnProg cxsCfg cxName cxsParts) fl) {Rs : SymbolResolver}
     {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
     (hroom : (geometry cxsCfg.cfg).N + cxsCfg.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
     {ra : Int64} {VE : Int64 → Prop} {Other Jb post : MachineState → Prop}
     {s : MachineData} {logP : List Nat}
-    (hpro : ReachT machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+    (hpro : ReachT machine Rs (before ++ (fl ++ after)).toExecutable
       (fun st => st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter cxsCfg).prog.length))
       ⟨t, (before ++ (fl ++ after)).toExecutable.addrOf before.length⟩ logP
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter cxsCfg).prog.length)⟩)
-    (hG : Guarantee machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+    (hG : Guarantee machine Rs (before ++ (fl ++ after)).toExecutable
       (fun st => ((∃ j ∈ exits cxsCfg cxsParts,
           st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
             (before.length + (enter cxsCfg).prog.length + j)) ∧
         st.data.regs.SP.toBitVec = (geometry cxsCfg.cfg).bodySp t.regs.SP.toBitVec) ∨ Other st)
       (fun u => SpAligned u.data ∧ BodyInvP cxsCfg.cfg ra t
-        (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+        Rs (before ++ (fl ++ after)).toExecutable
         (bodyCode cxsCfg cxsParts (before ++ (fl ++ after)) before.length)
         (OwnState (fnCode cxsCfg cxsParts (before ++ (fl ++ after)) before.length)
           (cieCode cxsCfg cxsParts (before ++ (fl ++ after)) before.length)) VE
@@ -1317,7 +1325,7 @@ theorem cxs_callerGuard {before fl after : Code} [WellFormedLayout (before ++ (f
       post ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter cxsCfg).prog.length)⟩)
     {log olog : List Nat} {st : MachineState}
-    (hr : ReachO machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+    (hr : ReachO machine Rs (before ++ (fl ++ after)).toExecutable
       (fun st => ((∃ j ∈ exits cxsCfg cxsParts,
           st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
             (before.length + (enter cxsCfg).prog.length + j)) ∧
@@ -1328,10 +1336,10 @@ theorem cxs_callerGuard {before fl after : Code} [WellFormedLayout (before ++ (f
         (before.length + (enter cxsCfg).prog.length)⟩ log olog st) :
     (OwnStS cxsCfg cxsParts (before ++ (fl ++ after)) before.length
           ((geometry cxsCfg.cfg).bodySp t.regs.SP.toBitVec) st ∨
-        CalleeRun (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) st) ∧
+        CalleeRun Rs (before ++ (fl ++ after)).toExecutable st) ∧
       (OwnStS cxsCfg cxsParts (before ++ (fl ++ after)) before.length
           ((geometry cxsCfg.cfg).bodySp t.regs.SP.toBitVec) st →
-        CallAt (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) st →
+        CallAt (before ++ (fl ++ after)).toExecutable st →
         ∃ a ∈ logP, a ≤ spN st.data + probeMin) :=
   have ⟨_, hf⟩ := cxs_function
   fn_callerGuard_static hf rfl hlink hal hroom hpro hG (fun _ h => h.2.1) (fun _ h => .inl h) hr
@@ -1340,12 +1348,13 @@ theorem cxs_callerGuard {before fl after : Code} [WellFormedLayout (before ++ (f
 (`fnSP_failGuard`): at the state `function_correct_sp`'s overwritten outcome reaches, the
 `bl __stack_chk_fail` (`CanaryExit`: `sp` the body's `B`), an address the prologue touched is
 at most 1 KiB above `sp`. -/
-theorem cxp_failGuard {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
+theorem cxp_failGuard [PACFunction] {before fl after : Code}
+    [WellFormedLayout (before ++ (fl ++ after))]
     (hlink : LinkedAs (fnProgSP cxpCfg cxName cxsParts) fl) {Rs : SymbolResolver}
     {t : MachineData} (hal : t.regs.SP.toBitVec.toNat % 16 = 0)
     (hroom : (geometry cxpCfg.cfg).N + cxpCfg.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat)
     {s : MachineData} {logP : List Nat}
-    (hpro : ReachT machine (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs)
+    (hpro : ReachT machine Rs (before ++ (fl ++ after)).toExecutable
       (fun st => st.pc = (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter cxpCfg).prog.length))
       ⟨t, (before ++ (fl ++ after)).toExecutable.addrOf before.length⟩ logP

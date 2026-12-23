@@ -39,13 +39,14 @@ namespace AArch64Asm.Frame
 return address `P + 4`; given the target valid, not the return address, and the callee's
 guarantee from there (to its return to `P + 4` at the call site's `sp`, keeping `Cells`, out of
 the caller's own states by `x29` and aligned, with `ReturnsFrom`'s post). -/
-theorem EntersValidCalleePD.of_bl (R : SymbolResolver) {W : Code} [WellFormedLayout W] {k : Nat}
+theorem EntersValidCalleePD.of_bl [PACFunction] (R : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {k : Nat}
     {off : Int64} (hk : W[k]? = some (.instr ⟨.W64, .BL (.int64 off)⟩)) {s : MachineData}
     (ha : SpAligned s) {F : BitVec 64} {ValidEntry : Int64 → Prop} {Cells : MachineData → Prop}
     {Own : Int64 → MachineState → Prop}
     (hVE : ValidEntry (W.toExecutable.addrOf k + off))
     (hne : W.toExecutable.addrOf k + off ≠ W.toExecutable.addrOf (k + 1))
-    (hG : Guarantee machine (Executable.withResolver W.toExecutable R)
+    (hG : Guarantee machine R W.toExecutable
       (Returned (W.toExecutable.addrOf (k + 1)) s.regs.SP.toBitVec)
       (fun u => Cells u.data ∧ StaysOutD F (Own (W.toExecutable.addrOf (k + 1)))
         (W.toExecutable.addrOf (k + 1)) s.regs.SP.toBitVec u ∧ SpAligned u.data)
@@ -54,7 +55,7 @@ theorem EntersValidCalleePD.of_bl (R : SymbolResolver) {W : Code} [WellFormedLay
           { s with regs := s.regs.setXReg .X30 (W.toExecutable.addrOf (k + 1)).toBitVec } u.data)
       ⟨{ s with regs := s.regs.setXReg .X30 (W.toExecutable.addrOf (k + 1)).toBitVec },
         W.toExecutable.addrOf k + off⟩) :
-    EntersValidCalleePD (Executable.withResolver W.toExecutable R) F ValidEntry Cells Own
+    EntersValidCalleePD R W.toExecutable F ValidEntry Cells Own
       ⟨s, W.toExecutable.addrOf k⟩ := by
   refine ⟨ha, ?_⟩
   rw [Step.step1_at R hk]
@@ -78,7 +79,7 @@ reaches (`hcallee`: `CalleeAtD`, keeping the unwind cells and `K`), and the cont
 its return (`hk`, in `FrameInvD` with the frame the callee hands back): every state up to the
 return is aligned with `I` (the `bl` itself, and the callee's states, where `x29` is not the
 caller's frame pointer at the caller's own code) and `K`, then the continuation's. -/
-theorem body_callP {cfg : FrameConfig} {sym skip : Kraken.Label} {off : Int64}
+theorem body_callP [PACFunction] {cfg : FrameConfig} {sym skip : Kraken.Label} {off : Int64}
     {before rest : Code} [WellFormedLayout (callUnit before .nonPic false sym skip off rest)]
     {M : LinkModel} {null : Kraken.Label → Bool} {a : Int64}
     {T : Kraken.Label → Int → Int → Option Int} {e : Nat} {L L' R R' : Mem 64 → Prop}
@@ -87,7 +88,7 @@ theorem body_callP {cfg : FrameConfig} {sym skip : Kraken.Label} {off : Int64}
     {InBody ValidEntry : Int64 → Prop} {OwnF : MachineData → Int64 → MachineState → Prop}
     {Targets : Int64 → Int64 → Prop} {Jk Qk : MachineState → MachineState → Prop} :
     let U := callUnit before .nonPic false sym skip off rest
-    let X := Executable.withResolver U.toExecutable M.resolver
+    let X := U.toExecutable
     let P := U.toExecutable.addrOf before.length
     let ret := P + callBytes .nonPic false
     let g := geometry cfg
@@ -95,14 +96,14 @@ theorem body_callP {cfg : FrameConfig} {sym skip : Kraken.Label} {off : Int64}
     let B := g.bodySp E
     let C := dynSp B gh.blocks
     let F := dynFp cfg E
-    let I := BodyInvPD cfg e ra t X InBody OwnF ValidEntry Targets
+    let I := BodyInvPD cfg e ra t M.resolver X InBody OwnF ValidEntry Targets
     FrameInvD cfg e L (Owned g.out C) R ra gh t s →
     bs'.map (·.sp) = gh.blocks.map (·.sp) →
     A64Layout U → null sym = false → M.addrValue null sym = some a →
     a.toBitVec.toNat % 4 = 0 → a ≠ ret → M.Call26At null T P sym off → P + off = a →
     (∀ u, InBody u.pc → Own u) → I ⟨s, P⟩ → K ⟨s, P⟩ → ¬Stop ⟨s, P⟩ →
     (∀ en, Called a ret s en →
-      CalleeAtD X ret C F (e - (B.toNat - C.toNat)) []
+      CalleeAtD M.resolver X ret C F (e - (B.toNat - C.toNat)) []
         (FrameParts cfg ra t ⋆ g.LocalArea E (g.MarkCells E gh.marks ⋆ L) ⋆
           Blocks g.out B gh.blocks ⋆ Owned g.out C ⋆ R)
         (FrameParts cfg ra t ⋆ g.LocalArea E (g.MarkCells E gh.marks ⋆ L') ⋆
@@ -110,8 +111,8 @@ theorem body_callP {cfg : FrameConfig} {sym skip : Kraken.Label} {off : Int64}
         Stop (fun u => UnwindCells cfg ra t u.data ∧ K u) Own Mres en) →
     (∀ en m, Called a ret s en → Returned ret C m → SpAligned m.data →
       FrameInvD cfg e L' (Owned g.out C) R' ra { gh with blocks := bs' } t m.data → K m →
-      Mres en.data m.data → Guarantee machine X Stop (Jk m) (Qk m) m) →
-    Guarantee machine X Stop
+      Mres en.data m.data → Guarantee machine M.resolver X Stop (Jk m) (Qk m) m) →
+    Guarantee machine M.resolver X Stop
       (fun u => (SpAligned u.data ∧ I u ∧ K u) ∨ ∃ m, Returned ret C m ∧ Jk m u)
       (fun st => ∃ m, Returned ret C m ∧ Qk m st) ⟨s, P⟩ := by
   intro U X P ret g E B C F I hF hbs h4 hnull hval halign hne hsite hoff hIn hI hK hS hcallee hk
@@ -121,7 +122,7 @@ theorem body_callP {cfg : FrameConfig} {sym skip : Kraken.Label} {off : Int64}
     rw [args_nil, Std.ExtHashMap.emp_sep]
     simp
   have hseq : ∀ u, CallSeqState .nonPic false P a 0 s u → u = ⟨s, P⟩ := fun _ h => h
-  have hcalled : ∀ en, CallRouted X Stop (CallSeqState .nonPic false P a 0 s)
+  have hcalled : ∀ en, CallRouted M.resolver X Stop (CallSeqState .nonPic false P a 0 s)
       (callSeqLen false a) (callChain false P a 0 ret off s (callSeqLen false a))
       (CallEntry (false = true ∧ a = 0) a ret (fun s t' =>
         CodeModel.callAccess .nonPic false = .gotCall → t'.regs.X16 = a.toUInt64 ∧
@@ -132,7 +133,7 @@ theorem body_callP {cfg : FrameConfig} {sym skip : Kraken.Label} {off : Int64}
     (fun _ _ m st => Qk m st) (Nat.zero_le _) hbs (fun _ h => h ▸ hout ▸ hF)
     (fun _ h u hu => by subst h; rw [hseq u hu]; exact hK) (fun h => absurd h hnsk) h4 hnull
     hval (fun _ => halign) (fun _ => hne) (fun _ h u hu => by subst h; rw [hseq u hu]; exact hS)
-    (fun _ => ⟨hsite, by rw [hoff]; exact AlignedVeneerAvoiding.refl _ _ _ _⟩)
+    (fun _ => ⟨hsite, by rw [hoff]; exact AlignedVeneerAvoiding.refl _ _ _ _ _⟩)
     (fun h => by simp [CodeModel.callAccess] at h)
     (fun _ _ h en hro => by
       subst h

@@ -53,9 +53,10 @@ def SpInv (p : Code) [Layout p] (v : UInt64) (st : MachineState) : Prop :=
   st.data.regs.SP = v ∨ st.pc = p.toExecutable.addrOf p.length
 
 /-- A step whose next states have a property has it. -/
-theorem step1_of_nexts {X : Executable} {st : MachineState} {P Q : MachineState → Prop}
-    (h : step1 X st P) (hn : Nexts Q (effOf X st)) : step1 X st Q := by
-  change (effOf X st).All _ at h ⊢
+theorem step1_of_nexts [PACFunction] {R : SymbolResolver} {X : Executable} {st : MachineState}
+    {P Q : MachineState → Prop} (h : @step1 _ R X st P) (hn : Nexts Q (effOf R X st)) :
+    @step1 _ R X st Q := by
+  change (effOf R X st).All _ at h ⊢
   rw [all_iff_resolvesTo] at h ⊢
   intro ls o hr
   obtain ⟨st', rfl, -⟩ := h ls o hr
@@ -63,31 +64,33 @@ theorem step1_of_nexts {X : Executable} {st : MachineState} {P Q : MachineState 
 
 /-- **`SpInv` is kept by every step** of a part with its `sp` shape (`always_of_part_inv`'s step
 invariant). -/
-theorem step1_spInv {p : Code} [l : WellFormedLayout p] (hp : SpShape p) {v : UInt64} {j : Nat}
-    {d : Directive} (hd : p[j]? = some d) (hpos : 0 < l.size j) {u : MachineData}
+theorem step1_spInv [PACFunction] {p : Code} [l : WellFormedLayout p] (hp : SpShape p) {v : UInt64}
+    {j : Nat} {d : Directive} (hd : p[j]? = some d) (hpos : 0 < l.size j) {u : MachineData}
     (hJ : SpInv p v ⟨u, p.toExecutable.addrOf j⟩) {P : MachineState → Prop}
-    (h : step1 (Executable.withResolver p.toExecutable (Executable.resolver p.toExecutable))
+    (h : @step1 _ SymbolResolver.empty p.toExecutable
       ⟨u, p.toExecutable.addrOf j⟩ P) :
-    step1 (Executable.withResolver p.toExecutable (Executable.resolver p.toExecutable))
+    @step1 _ SymbolResolver.empty p.toExecutable
       ⟨u, p.toExecutable.addrOf j⟩ (SpInv p v) := by
   have hv : u.regs.SP = v := hJ.resolve_right fun h => addrOf_ne_end hd hpos h
   rcases hp j d hd with hk | ⟨hj, hf | hs⟩
-  · change (effOf _ _).All _ at h ⊢
-    rw [effOf_at_withResolver _ hd hpos u] at h ⊢
-    exact all_imp (@Directive.interp_keepsSp p.toExecutable.labels _ d hk u _ _ _ _ _ v
+  · change (effOf _ _ _).All _ at h ⊢
+    rw [effOf_at _ hd hpos u] at h ⊢
+    exact all_imp
+      (@Directive.interp_keepsSp p.toExecutable.labels _ SymbolResolver.empty d hk u _ _ _ _ _ v
       (fun _ h => KeepsSp.done (h.trans hv)) (fun _ _ h => KeepsSp.done (h.trans hv)) P h)
       fun _ h => .inl h.2
-  all_goals refine step1_of_nexts h ?_; rw [effOf_at_withResolver _ hd hpos u]
-  · exact @Nexts.interp_of_fallsB p.toExecutable.labels _ _ d hf _ _ _ _
+  all_goals refine step1_of_nexts h ?_; rw [effOf_at _ hd hpos u]
+  · exact @Nexts.interp_of_fallsB _ p.toExecutable.labels SymbolResolver.empty _ d hf _ _ _ _
       fun _ => Nexts.done (Or.inr (by rw [hj]))
-  · exact @Nexts.interp_of_store _ p.toExecutable.labels _ d hs _ _ _ _
+  · exact @Nexts.interp_of_store _ p.toExecutable.labels _ SymbolResolver.empty d hs _ _ _ _
       fun _ => Nexts.done (Or.inr (by rw [hj]))
 
 /-! ## The descent's steps -/
 
 section Steps
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {k : Nat}
   {s : MachineData}
 
 /-- `ubfm d, n, #12, #63` (`lsr d, n, #12`). -/
@@ -130,10 +133,10 @@ theorem cbz_not_step {r : XReg} {lbl : Kraken.Label}
 to `xzr`. (Whether it steps at all, the address's readability, is not asked: the given step
 `h` has.) -/
 theorem probe_next (hk : p[k]? = some probeInstr) {P : MachineState → Prop}
-    (h : step1 (Executable.withResolver p.toExecutable R) ⟨s, p.toExecutable.addrOf k⟩ P) :
+    (h : @step1 _ R p.toExecutable ⟨s, p.toExecutable.addrOf k⟩ P) :
     StepTo R p k s s := by
   refine step1_of_nexts h ?_
-  rw [effOf_at_withResolver R hk (size_pos_of_instr hk) s]
+  rw [effOf_at R hk (size_pos_of_instr hk) s]
   simp only [probeInstr, ins, Directive.interp, Instr.interp]
   refine Nexts.exec ?_
   simp only [Operation.interp, AddrOrLit.interpLoad]
@@ -191,10 +194,10 @@ theorem AtIdx.of_label_end {p : Code} [l : WellFormedLayout p] {K : Nat → Mach
   exact AtIdx.at_end
 
 /-- A determined step to a state in `AtIdx` is a step in it. -/
-theorem step1_atIdx {p : Code} [Layout p] {X : Executable} {st : MachineState}
-    {K : Nat → MachineData → Prop} {u' : MachineData} {m : Nat}
-    (h : step1 X st (· = ⟨u', p.toExecutable.addrOf m⟩))
-    (hK : AtIdx p K ⟨u', p.toExecutable.addrOf m⟩) : step1 X st (AtIdx p K) :=
+theorem step1_atIdx [PACFunction] {p : Code} [Layout p] {R : SymbolResolver} {X : Executable}
+    {st : MachineState} {K : Nat → MachineData → Prop} {u' : MachineData} {m : Nat}
+    (h : @step1 _ R X st (· = ⟨u', p.toExecutable.addrOf m⟩))
+    (hK : AtIdx p K ⟨u', p.toExecutable.addrOf m⟩) : @step1 _ R X st (AtIdx p K) :=
   all_imp h fun _ he => he ▸ hK
 
 /-! ## The descent -/
@@ -257,16 +260,14 @@ theorem DescK.sp {C T j : Nat} {u : MachineData} (hT : T ≤ C) (h : DescK C T j
 /-- **The descent's table is kept by every step** (`always_of_part_inv`'s step invariant), from
 `T ≤ C < 2^64`: each instruction's fact gives the next one's, or the taken branch's target's,
 or the end. -/
-theorem step1_descK {lbl : String} [l : WellFormedLayout (dynDescent lbl)] {C T : Nat}
+theorem step1_descK [PACFunction] {lbl : String} [l : WellFormedLayout (dynDescent lbl)] {C T : Nat}
     (hT : T ≤ C) (hC : C < 2 ^ 64) {j : Nat} {d : Directive}
     (hd : (dynDescent lbl)[j]? = some d) (hpos : 0 < l.size j) {u : MachineData}
     (hJ : AtIdx (dynDescent lbl) (DescK C T) ⟨u, (dynDescent lbl).toExecutable.addrOf j⟩)
     {P : MachineState → Prop}
-    (h : step1 (Executable.withResolver (dynDescent lbl).toExecutable
-        (Executable.resolver (dynDescent lbl).toExecutable))
+    (h : @step1 _ SymbolResolver.empty (dynDescent lbl).toExecutable
       ⟨u, (dynDescent lbl).toExecutable.addrOf j⟩ P) :
-    step1 (Executable.withResolver (dynDescent lbl).toExecutable
-        (Executable.resolver (dynDescent lbl).toExecutable))
+    @step1 _ SymbolResolver.empty (dynDescent lbl).toExecutable
       ⟨u, (dynDescent lbl).toExecutable.addrOf j⟩ (AtIdx (dynDescent lbl) (DescK C T)) := by
   have hK := hJ j d hd hpos rfl
   have hj : j < 14 := (List.getElem?_eq_some_iff.mp hd).1

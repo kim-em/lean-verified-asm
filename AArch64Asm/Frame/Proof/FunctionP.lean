@@ -57,8 +57,8 @@ theorem atEnd_sub [PACFunction] {p W : Code} {lv : WellFormedLayout p} [WellForm
 /-- **The prologue in a unit** (`lbl` its probe loop's label), over the raw machine: from the
 entry `t`, with room and `AAPCS64.Call`, every raw run is aligned at every state and stops first
 at the prologue's end, in `FrameInv` with the arguments. -/
-theorem enterAt (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
-    {lbl : Kraken.Label} {i : Nat} {lv : WellFormedLayout (enter c lbl).prog}
+theorem enterAt [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {lbl : Kraken.Label} {i : Nat} {lv : WellFormedLayout (enter c lbl).prog}
     (hsub : @Sub _ _ (enter c lbl).prog lv.toLayout W _ i) {e : Nat} {R : Mem 64 → Prop}
     {ra : Int64} {t : MachineData}
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
@@ -68,8 +68,8 @@ theorem enterAt (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellF
       (fun st => SpAligned st.data)
       (fun st => FrameInv c.cfg e R ra t st.data ∧ SameArgs t st.data)
       ⟨t, W.toExecutable.addrOf i⟩ :=
-  ((Progressing.«at» (enterProgressing c lbl) (by exact enter_closed c lbl) (R := Rs) trivial
-    hsub ⟨e, R, ra, t⟩ t ⟨rfl, hroom, hcall⟩).congrStop fun st =>
+  ((Progressing.«at» (enterProgressing c lbl) (by exact enter_closed (R := Rs) c lbl) (R := Rs)
+    trivial hsub ⟨e, R, ra, t⟩ t ⟨rfl, hroom, hcall⟩).congrStop fun st =>
       (atEnd_sub hsub st).trans (by rw [enter_length])).weaken (fun _ h => h)
     (fun _ _ h => ⟨h.1.2.1, h.1.2.2.1⟩)
 
@@ -79,21 +79,21 @@ in `AfterLeave`, memory unchanged, only its clobbers changed), when no state of 
 run up to and including its `ret` is the return (`hno`): every raw run is aligned, at one of
 the epilogue's addresses or its `ret`'s until the return, and stops first at the return.
 `exitAt` (from `FrameInv`) and `exitAtD` (from `FrameInvD`) are its instances. -/
-theorem exitAt_of (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
-    {i : Nat} {lv : WellFormedLayout (leave c).prog}
+theorem exitAt_of [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
     (hk : W[i + (leave c).prog.length]? = some retInstr) {e : Nat} {R' : Mem 64 → Prop}
     {ra : Int64} {t s : MachineData}
-    (hL : Guarantee machine (Executable.withResolver W.toExecutable Rs)
+    (hL : Guarantee machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (leave c).prog.length))
       (fun st => SpAligned st.data)
       (fun st => AfterLeave c.cfg e R' ra t st.data ∧ SpAligned st.data ∧
         memory st.data = memory s ∧ (leave c).clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩)
-    (hno : ∀ tr u, VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hno : ∀ tr u, VerifiedAsm.Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (leave c).prog.length))
       ⟨s, W.toExecutable.addrOf i⟩ tr u → ¬Returned ra t.regs.SP.toBitVec u) :
-    Guarantee machine (Executable.withResolver W.toExecutable Rs) (Returned ra t.regs.SP.toBitVec)
+    Guarantee machine Rs W.toExecutable (Returned ra t.regs.SP.toBitVec)
       (fun st => SpAligned st.data ∧
         ((∃ n ≤ (leave c).prog.length, st.pc = W.toExecutable.addrOf (i + n)) ∨
           Returned ra t.regs.SP.toBitVec st))
@@ -115,7 +115,7 @@ theorem exitAt_of (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [Wel
     simp only at hm
     subst hm
     refine Guarantee.ofAlways (T := fun st P => ¬Returned ra t.regs.SP.toBitVec st ∧
-      machine.step (Executable.withResolver W.toExecutable Rs) st P) (fun _ _ h => h) ?_
+      @step1 _ Rs W.toExecutable st P) (fun _ _ h => h) ?_
     refine .step _ (· = ⟨md, Int64.ofBitVec (md.regs.getRegOrZr (xz .X30))⟩)
       ⟨⟨hsa, .inl rfl⟩, hnr, ret_step1 Rs hk md⟩ fun _ h => ?_
     subst h
@@ -150,7 +150,8 @@ theorem exitAt [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W :
         AfterLeave c.cfg e R' ra t st.data ∧ memory st.data = memory s ∧
         (leave c).clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ :=
-  exitAt_of c Rs hsub hk (((Progressing.«at» (leaveProgressing c) (by exact leave_closed c)
+  exitAt_of c Rs hsub hk
+    (((Progressing.«at» (leaveProgressing c) (by exact leave_closed (R := Rs) c)
     (R := Rs) trivial hsub ⟨e, R', ra, t⟩ s hs).congrStop (atEnd_sub hsub)).weaken
       (fun _ h => h) fun _ _ ⟨⟨_, hal, hsa, hm⟩, hag⟩ => ⟨hal, hsa, hm, hag⟩) hno
 
@@ -190,13 +191,14 @@ of `W` (`lbl` its loop's label), a raw prefix from the entry, with room and `AAP
 ends at the address past the prologue took its run's steps (`enterSteps`): before them, the run
 is at an instruction of the prologue (`enter_states`, `proPc_instr`), whose address is not the
 end's. -/
-theorem enter_count (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
+theorem enter_count [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W]
     {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog) {e : Nat}
     {R : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t) {tr : List (MachineState × List Bool)}
     {u : MachineState}
-    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hr : Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c).prog.length))
       ⟨t, W.toExecutable.addrOf i⟩ tr u)
     (hu : u.pc = W.toExecutable.addrOf (i + (enter c).prog.length)) : tr.length = enterSteps c := by
@@ -215,13 +217,14 @@ theorem enter_count (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [W
     i + (enter c).prog.length by omega, ← hu, hpc]
 
 /-- **A prologue state before the prologue's end is at one of its instructions**. -/
-theorem enter_at (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
+theorem enter_at [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W]
     {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog) {e : Nat}
     {R : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t) {tr : List (MachineState × List Bool)}
     {u : MachineState}
-    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+    (hr : Reach machine Rs W.toExecutable
       (fun st => st.pc = W.toExecutable.addrOf (i + (enter c).prog.length))
       ⟨t, W.toExecutable.addrOf i⟩ tr u)
     (hne : ¬u.pc = W.toExecutable.addrOf (i + (enter c).prog.length)) :
@@ -392,7 +395,7 @@ not on the whole descent). The epilogue falls through (`Reach.falls`),
 so each of its states is at one of its addresses, the next after each transition; its first
 state, at an exit with `sp` at the body's, is not the return whatever its address. So `ra` may
 be an exit's address: a recursive call `bl f` right before an epilogue. -/
-theorem ReturnsOnce.of_frame (c : CheckedFrameConfig) (parts : List FnPart)
+theorem ReturnsOnce.of_frame [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart)
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))] (Rs : SymbolResolver)
     (e : Nat) (R' : Mem 64 → Prop) (ra : Int64) (t : MachineData) {name : String}
     {R : Mem 64 → Prop}

@@ -202,7 +202,7 @@ def exsPost (before fl after : Code) [Layout (before ++ (fl ++ after))] (e : Nat
 the first scope (16 bytes) runs to its end, back in the body's starting frame; the second
 (`x0` bytes) runs to its end and the function's exit when `x0` fits the reservation, and
 stops at its allocation's `brk` when `x0` is above `sp`. -/
-theorem exs_body {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
+theorem exs_body [PACFunction] {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
     {Rs : SymbolResolver} {e : Nat} {R : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     {I stop : MachineState → Prop}
     (hB : BodyFrame exsCfg exsParts before fl after Rs e R ra t I stop)
@@ -210,8 +210,8 @@ theorem exs_body {before fl after : Code} [WellFormedLayout (before ++ (fl ++ af
     (hx : t.regs.X0.toBitVec.toNat + 16 ≤ e ∨
       ((geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec).toNat < t.regs.X0.toBitVec.toNat)
     {s : MachineData} (hinv : FrameInv exsCfg.cfg e R ra t s) (hargs : SameArgs t s) :
-    Always I (gstepUntil alignedMachine SpAligned
-        (Executable.withResolver (before ++ (fl ++ after)).toExecutable Rs) stop)
+    Always I (gstepUntil (alignedMachine Rs) SpAligned
+        (before ++ (fl ++ after)).toExecutable stop)
       (exsPost before fl after e R ra t)
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter exsCfg).prog.length)⟩ := by
@@ -320,7 +320,7 @@ bytes at least, when `x0` fits the reservation or is above the body's `sp`, ever
 returns to `ra` with `AAPCS64.Ret` and `x0` as on entry (`exsQ`), or stops at a trap of the body:
 the second allocation's `brk`, with `x0` above the body's `sp`, `sp` there and `x0` kept
 (`exsTr`). -/
-theorem exs_correct (before after : Code)
+theorem exs_correct [PACFunction] (before after : Code)
     [WellFormedLayout (before ++ (fnProg exsCfg "exs_fn" exsParts ++ after))] (Rs : SymbolResolver)
     (e : Nat) (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
     (hroom : (geometry exsCfg.cfg).N + exsCfg.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
@@ -329,7 +329,7 @@ theorem exs_correct (before after : Code)
       ((geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec).toNat < t.regs.X0.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed exsCfg.cfg e t) R ra t) :
     let W := before ++ (fnProg exsCfg "exs_fn" exsParts ++ after)
-    Eventually (alignedStep (Executable.withResolver W.toExecutable Rs))
+    Eventually (alignedStep Rs W.toExecutable)
       (fun st => (st.pc = ra ∧ SpAligned st.data ∧
           AAPCS64.Ret (stackNeed exsCfg.cfg e t) R ra t st.data ∧ exsQ e t st.data) ∨
         ∃ i, DynTrapAt exsCfg exsParts i ∧
@@ -352,14 +352,14 @@ theorem exs_bodySp {t : MachineData} {e : Nat}
   omega
 
 /-- **When `x0` fits, the function returns**, with `AAPCS64.Ret` and `x0` as on entry. -/
-theorem exs_returns (before after : Code)
+theorem exs_returns [PACFunction] (before after : Code)
     [WellFormedLayout (before ++ (fnProg exsCfg "exs_fn" exsParts ++ after))] (Rs : SymbolResolver)
     (e : Nat) (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
     (hroom : (geometry exsCfg.cfg).N + exsCfg.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hfit : t.regs.X0.toBitVec.toNat + 16 ≤ e)
     (hcall : AAPCS64.Call (stackNeed exsCfg.cfg e t) R ra t) :
     let W := before ++ (fnProg exsCfg "exs_fn" exsParts ++ after)
-    Eventually (alignedStep (Executable.withResolver W.toExecutable Rs))
+    Eventually (alignedStep Rs W.toExecutable)
       (fun st => st.pc = ra ∧ SpAligned st.data ∧
         AAPCS64.Ret (stackNeed exsCfg.cfg e t) R ra t st.data ∧ st.data.regs.X0 = t.regs.X0)
       ⟨t, W.toExecutable.addrOf before.length⟩ :=
@@ -371,7 +371,7 @@ theorem exs_returns (before after : Code)
 allocation's `brk` (body index 40, the unit's `before.length + 44`), with `sp` the body's `B`
 (unchanged by the failed check, and the first scope's block given back) and `x0` as on
 entry. -/
-theorem exs_traps (before after : Code)
+theorem exs_traps [PACFunction] (before after : Code)
     [WellFormedLayout (before ++ (fnProg exsCfg "exs_fn" exsParts ++ after))] (Rs : SymbolResolver)
     (e : Nat) (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
     (hroom : (geometry exsCfg.cfg).N + exsCfg.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
@@ -379,7 +379,7 @@ theorem exs_traps (before after : Code)
     (hbig : ((geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec).toNat < t.regs.X0.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed exsCfg.cfg e t) R ra t) :
     let W := before ++ (fnProg exsCfg "exs_fn" exsParts ++ after)
-    Eventually (alignedStep (Executable.withResolver W.toExecutable Rs))
+    Eventually (alignedStep Rs W.toExecutable)
       (fun st => st.pc = W.toExecutable.addrOf (before.length + (enter exsCfg).prog.length + 40) ∧
         W[before.length + (enter exsCfg).prog.length + 40]? = some trapInstr ∧
         st.data.regs.SP.toBitVec = (geometry exsCfg.cfg).bodySp t.regs.SP.toBitVec ∧
@@ -402,7 +402,7 @@ run's every state, up to the return or a trap, has `FnSegInvD` (the prologue's a
 states, and `BodyInvPD` in the body: the unwind cells hold and `sp` is within the reservation
 throughout both scopes, the allocations' descent loops and the trap path included), and it ends
 as `exs_correct` says. -/
-theorem exs_correctP (before after : Code)
+theorem exs_correctP [PACFunction] (before after : Code)
     [WellFormedLayout (before ++ (fnProg exsCfg "exs_fn" exsParts ++ after))] (Rs : SymbolResolver)
     (e : Nat) (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
     (hroom : (geometry exsCfg.cfg).N + exsCfg.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
@@ -414,17 +414,17 @@ theorem exs_correctP (before after : Code)
         (before.length + n))
     (hcall : AAPCS64.Call (stackNeed exsCfg.cfg e t) R ra t) :
     let W := before ++ (fnProg exsCfg "exs_fn" exsParts ++ after)
-    let X := Executable.withResolver W.toExecutable Rs
+    let X := W.toExecutable
     let base := before.length + (enter exsCfg).prog.length
     let E := t.regs.SP.toBitVec
     let trapped : MachineState → Prop := fun st =>
       ∃ i, DynTrapAt exsCfg exsParts i ∧ st.pc = W.toExecutable.addrOf (base + i)
-    let I := BodyInvPD exsCfg.cfg e ra t X (bodyCode exsCfg exsParts W before.length)
+    let I := BodyInvPD exsCfg.cfg e ra t Rs X (bodyCode exsCfg exsParts W before.length)
       (fun _ _ st => bodyCode exsCfg exsParts W before.length st.pc)
       (fun _ => False) (fun brPc pc => ∃ b ∈ dispatchBrs exsCfg exsParts,
         brPc = W.toExecutable.addrOf (base + b.1) ∧
           ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc)
-    Guarantee machine X (fun st => Returned ra E st ∨ trapped st)
+    Guarantee machine Rs X (fun st => Returned ra E st ∨ trapped st)
       (FnSegInvD exsCfg exsParts W before.length e R R ra (exsQ e) t I fun _ _ => True)
       (fun st => (Returned ra E st ∧ SpAligned st.data ∧
           AAPCS64.Ret (stackNeed exsCfg.cfg e t) R ra t st.data ∧ exsQ e t st.data) ∨

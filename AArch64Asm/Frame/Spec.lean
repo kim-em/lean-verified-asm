@@ -532,12 +532,12 @@ def AfterLeave (cfg : FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
 its end in `FrameInv`, with the arguments unchanged (`enterClobbers` is disjoint from `x0`–`x8`),
 `sp` aligned, and only `enterClobbers` changed; for every label `lbl` of its probe loop (the
 prologue loops when the body area `A_b` is 64 KiB or more). -/
-def EnterContract (c : CheckedFrameConfig) : Prop :=
+def EnterContract [PACFunction] (c : CheckedFrameConfig) : Prop :=
   ∀ (lbl : Kraken.Label) [WellFormedLayout (enter c lbl).prog] (e : Nat) (R : Mem 64 → Prop)
     (ra : Int64) (t : MachineData),
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat →
     AAPCS64.Call (stackNeed c.cfg e t) R ra t →
-    Kraken.FragmentSpec alignedStep (enter c lbl).prog (fun s => s = t)
+    Kraken.FragmentSpec (alignedStep SymbolResolver.empty) (enter c lbl).prog (fun s => s = t)
       (fun _ s => FrameInv c.cfg e R ra t s ∧ SameArgs t s ∧ SpAligned s ∧
         (enter c lbl).clobbers.Agree t s)
 
@@ -910,7 +910,7 @@ def FunctionContract [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
-    let I := BodyInv c.cfg ra t X inBody own ValidEntry targets
+    let I := BodyInv c.cfg ra t Rs X inBody own ValidEntry targets
     c.cfg.stackProtector = false →
     (∃ items, Frame.function c.cfg name parts = .ok items) →
     LinkedAs (fnProg c name parts) fl →

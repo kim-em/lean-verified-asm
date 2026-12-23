@@ -211,28 +211,31 @@ def CallStaysOutD (F : BitVec 64) (Own : MachineState → Prop) (cm : CodeModel)
 /-- **The callee's contract at a call from a dynamic frame**: `CalleeContract` at the call
 site's `sp` `C`, staying out of the caller's own states with its frame pointer `F`
 (`StaysOutD`). -/
-def CalleeContractD (X : Executable) (a ret : Int64) (C F : BitVec 64) (e : Nat)
-    (args : List UInt8) (Rc Rc' : Mem 64 → Prop) (Stop : MachineState → Prop)
-    (Keep : MachineData → Prop) (Own : MachineState → Prop)
+def CalleeContractD [PACFunction] (R : SymbolResolver) (X : Executable) (a ret : Int64)
+    (C F : BitVec 64) (e : Nat) (args : List UInt8) (Rc Rc' : Mem 64 → Prop)
+    (Stop : MachineState → Prop) (Keep : MachineData → Prop) (Own : MachineState → Prop)
     (Reach : MachineData → MachineData → Prop) (Pre : MachineData → Prop)
     (Mres : MachineData → MachineData → Prop) : Prop :=
-  ∀ s, Pre s → ∀ t', Called a ret s ⟨t', a⟩ → Reach s t' → AAPCS64.CallArgs e args Rc ret t' →
+  ∀ s, Pre s → ∀ t', Called a ret s ⟨t', a⟩ → Reach s t' →
+    AAPCS64.Call e (Eq (args.At t'.regs.SP.toBitVec) ⋆ Rc) ret t' →
     Always (fun u => Keep u.data ∧ StaysOutD F Own ret C u)
-      (gstepUntil alignedMachine SpAligned X (fun st => Returned ret C st ∨ Stop st))
+      (gstepUntil (alignedMachine R) SpAligned X (fun st => Returned ret C st ∨ Stop st))
       (fun st => Returned ret C st ∧ SpAligned st.data ∧
-        AAPCS64.RetArgs e args Rc' ret t' st.data ∧ Mres t' st.data)
+        AAPCS64.Ret e (Owned args.length t'.regs.SP.toBitVec ⋆ Rc') ret t' st.data ∧
+        Mres t' st.data)
       ⟨t', a⟩
 
 /-- **The callee's run from one entry, at trace level, from a dynamic frame**: `CalleeAt` at
 the call site's `C`, with `StaysOutD`. -/
-def CalleeAtD (X : Executable) (ret : Int64) (C F : BitVec 64) (e : Nat) (args : List UInt8)
-    (Rc Rc' : Mem 64 → Prop) (Stop Keep Own : MachineState → Prop)
+def CalleeAtD [PACFunction] (Rs : SymbolResolver) (X : Executable) (ret : Int64) (C F : BitVec 64)
+    (e : Nat) (args : List UInt8) (Rc Rc' : Mem 64 → Prop) (Stop Keep Own : MachineState → Prop)
     (Mres : MachineData → MachineData → Prop) (en : MachineState) : Prop :=
-  AAPCS64.CallArgs e args Rc ret en.data →
-    Guarantee machine X (fun st => Returned ret C st ∨ Stop st)
+  AAPCS64.Call e (Eq (args.At en.data.regs.SP.toBitVec) ⋆ Rc) ret en.data →
+    Guarantee machine Rs X (fun st => Returned ret C st ∨ Stop st)
       (fun u => Keep u ∧ StaysOutD F Own ret C u ∧ SpAligned u.data)
       (fun st => Returned ret C st ∧ SpAligned st.data ∧
-        AAPCS64.RetArgs e args Rc' ret en.data st.data ∧ Mres en.data st.data)
+        AAPCS64.Ret e (Owned args.length en.data.regs.SP.toBitVec ⋆ Rc') ret en.data st.data ∧
+        Mres en.data st.data)
       en
 
 /-- A state of a call's routing from a dynamic frame: `CallSegInv` with `CallStaysOutD`. -/
@@ -249,24 +252,26 @@ def CalleeSegInvD (cfg : FrameConfig) (ra : Int64) (t : MachineData) (K Own : Ma
 
 /-- **The call at `st` enters a valid callee, from a dynamic frame**: `EntersValidCallee` at
 `st`'s own `sp` (the call site's `C`), with `StaysOutD`. -/
-def EntersValidCalleeD (X : Executable) (F : BitVec 64) (ValidEntry : Int64 → Prop)
-    (Cells : MachineData → Prop) (Own : Int64 → MachineState → Prop) (st : MachineState) : Prop :=
+def EntersValidCalleeD [PACFunction] (R : SymbolResolver) (X : Executable) (F : BitVec 64)
+    (ValidEntry : Int64 → Prop) (Cells : MachineData → Prop) (Own : Int64 → MachineState → Prop)
+    (st : MachineState) : Prop :=
   let C := st.data.regs.SP.toBitVec
-  alignedStep X st fun t' =>
+  alignedStep R X st fun t' =>
     ValidEntry t'.pc ∧ t'.pc ≠ t'.data.regs.X30.toInt64 ∧
       Always (fun u => Cells u.data ∧
           StaysOutD F (Own t'.data.regs.X30.toInt64) t'.data.regs.X30.toInt64 C u)
-        (gstepUntil alignedMachine SpAligned X (Returned t'.data.regs.X30.toInt64 C))
+        (gstepUntil (alignedMachine R) SpAligned X (Returned t'.data.regs.X30.toInt64 C))
         (ReturnsFrom t' C)
         t'
 
 /-- `EntersValidCalleeD` at trace level. -/
-def EntersValidCalleePD (X : Executable) (F : BitVec 64) (ValidEntry : Int64 → Prop)
-    (Cells : MachineData → Prop) (Own : Int64 → MachineState → Prop) (st : MachineState) : Prop :=
+def EntersValidCalleePD [PACFunction] (Rs : SymbolResolver) (X : Executable) (F : BitVec 64)
+    (ValidEntry : Int64 → Prop) (Cells : MachineData → Prop) (Own : Int64 → MachineState → Prop)
+    (st : MachineState) : Prop :=
   let C := st.data.regs.SP.toBitVec
-  alignedStep X st fun t' =>
+  alignedStep Rs X st fun t' =>
     ValidEntry t'.pc ∧ t'.pc ≠ t'.data.regs.X30.toInt64 ∧
-      Guarantee machine X (Returned t'.data.regs.X30.toInt64 C)
+      Guarantee machine Rs X (Returned t'.data.regs.X30.toInt64 C)
         (fun u => Cells u.data ∧
           StaysOutD F (Own t'.data.regs.X30.toInt64) t'.data.regs.X30.toInt64 C u ∧
           SpAligned u.data)
@@ -283,24 +288,28 @@ def InReserve (cfg : FrameConfig) (e : Nat) (t s : MachineData) : Prop :=
 the body-row code's states with `x29` this activation's frame pointer (`dynFp`), with `sp`
 within the reservation `e` (`InReserve`: wherever the dynamic area left it, and at every step
 of an allocation's descent), and with a call there entering a valid callee at its own `sp`. -/
-def BodyInvD (cfg : FrameConfig) (e : Nat) (ra : Int64) (t : MachineData) (X : Executable)
-    (InBody : Int64 → Prop) (Own : MachineData → Int64 → MachineState → Prop)
+def BodyInvD [PACFunction] (cfg : FrameConfig) (e : Nat) (ra : Int64) (t : MachineData)
+    (R : SymbolResolver) (X : Executable) (InBody : Int64 → Prop)
+    (Own : MachineData → Int64 → MachineState → Prop)
     (ValidEntry : Int64 → Prop) (Targets : Int64 → Int64 → Prop) (st : MachineState) : Prop :=
   let F := dynFp cfg t.regs.SP.toBitVec
   InBody st.pc → st.data.regs.X29.toBitVec = F →
     UnwindOk cfg ra t st.data ∧ InReserve cfg e t st.data ∧
-      (CallAt X st → EntersValidCalleeD X F ValidEntry (UnwindCells cfg ra t) (Own st.data) st) ∧
-      (BrAt X st → alignedStep X st fun t' => Targets st.pc t'.pc)
+      (CallAt X st →
+        EntersValidCalleeD R X F ValidEntry (UnwindCells cfg ra t) (Own st.data) st) ∧
+      (BrAt X st → alignedStep R X st fun t' => Targets st.pc t'.pc)
 
 /-- `BodyInvD` at trace level. -/
-def BodyInvPD (cfg : FrameConfig) (e : Nat) (ra : Int64) (t : MachineData) (X : Executable)
-    (InBody : Int64 → Prop) (Own : MachineData → Int64 → MachineState → Prop)
+def BodyInvPD [PACFunction] (cfg : FrameConfig) (e : Nat) (ra : Int64) (t : MachineData)
+    (Rs : SymbolResolver) (X : Executable) (InBody : Int64 → Prop)
+    (Own : MachineData → Int64 → MachineState → Prop)
     (ValidEntry : Int64 → Prop) (Targets : Int64 → Int64 → Prop) (st : MachineState) : Prop :=
   let F := dynFp cfg t.regs.SP.toBitVec
   InBody st.pc → st.data.regs.X29.toBitVec = F →
     UnwindOk cfg ra t st.data ∧ InReserve cfg e t st.data ∧
-      (CallAt X st → EntersValidCalleePD X F ValidEntry (UnwindCells cfg ra t) (Own st.data) st) ∧
-      (BrAt X st → alignedStep X st fun t' => Targets st.pc t'.pc)
+      (CallAt X st →
+        EntersValidCalleePD Rs X F ValidEntry (UnwindCells cfg ra t) (Own st.data) st) ∧
+      (BrAt X st → alignedStep Rs X st fun t' => Targets st.pc t'.pc)
 
 /-- **An exit of a dynamic frame's activation**: an epilogue's entry (`isExit`, an address of
 the function's exits) with `x29` the activation's frame pointer, whatever `sp` is: every
@@ -330,7 +339,7 @@ outgoing area holding the call's stack arguments `args` at `C` and the rest of i
   the blocks `bs'`, the outgoing area owned and the rest `R'`.
 
 The other premises are `CallRule`'s. -/
-def CallRuleD (cfg : FrameConfig) : Prop :=
+def CallRuleD [PACFunction] (cfg : FrameConfig) : Prop :=
   ∀ (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label) (off : Int64)
     (before rest : Code) [WellFormedLayout (callUnit before cm nullable sym skip off rest)]
     (M : LinkModel) (null : Kraken.Label → Bool) (a slot : Int64)
@@ -340,7 +349,7 @@ def CallRuleD (cfg : FrameConfig) : Prop :=
     (Stop : MachineState → Prop) (Own : MachineState → Prop) (Pre : MachineData → Prop)
     (Mres : MachineData → MachineData → Prop),
     let U := callUnit before cm nullable sym skip off rest
-    let X := Executable.withResolver U.toExecutable M.resolver
+    let X := U.toExecutable
     let P := U.toExecutable.addrOf before.length
     let ret := P + callBytes cm nullable
     let acc := CodeModel.callAccess cm nullable
@@ -367,25 +376,26 @@ def CallRuleD (cfg : FrameConfig) : Prop :=
     (¬skipped → a ≠ ret) →
     (∀ st, Stop st → st.pc ∉ callAddrs cm nullable P) →
     (acc = .branch → M.Call26At null T P sym off ∧
-      AlignedVeneerAvoiding X (P + off) a (fun st => Halt st ∨ ¬UnwindCells cfg ra t st.data ∨
+      AlignedVeneerAvoiding M.resolver X (P + off) a
+        (fun st => Halt st ∨ ¬UnwindCells cfg ra t st.data ∨
           (st.data.regs.X29.toBitVec = F ∧ Own st))
         (fun s' => ∃ s, Pre s ∧ s' = { s with regs := s.regs.setXReg .X30 ret.toUInt64 })) →
     (acc = .gotCall → M.got sym = some slot) →
     (¬skipped →
-      CalleeContractD X a ret C F (e - used) args
+      CalleeContractD M.resolver X a ret C F (e - used) args
         (Fr ⋆ g.LocalArea E Lm ⋆ Blocks g.out B gh.blocks ⋆ outRest ⋆ R)
         (Fr ⋆ g.LocalArea E Lm' ⋆ Blocks g.out B bs' ⋆ outRest ⋆ R') Stop (UnwindCells cfg ra t)
         Own Reach Pre Mres) →
     ∀ s, Pre s →
       Always (fun u => UnwindCells cfg ra t u.data ∧
           CallStaysOutD F Own cm nullable P a slot ret C s u)
-        (gstepUntil alignedMachine SpAligned X Halt)
+        (gstepUntil (alignedMachine M.resolver) SpAligned X Halt)
         (fun st => if skipped then
             Returned ret C st ∧ SpAligned st.data ∧
               st.data = { s with regs := s.regs.setXReg .X16 0 }
           else Called a ret s st ∧ Reach s st.data ∧ SpAligned st.data ∧
             Always (fun u => UnwindCells cfg ra t u.data ∧ StaysOutD F Own ret C u)
-              (gstepUntil alignedMachine SpAligned X Halt)
+              (gstepUntil (alignedMachine M.resolver) SpAligned X Halt)
               (fun st' => Returned ret C st' ∧ SpAligned st'.data ∧
                 FrameInvD cfg e L' (Owned g.out C) R' ra { gh with blocks := bs' } t st'.data ∧
                 Mres st.data st'.data)
@@ -396,7 +406,7 @@ def CallRuleD (cfg : FrameConfig) : Prop :=
 at the call site's `sp` `C`, with `CallRuleD`'s frame (`FrameInvD`, the callee's budget
 `e − used` and rest, the blocks `bs'` it returns) and activation identity (`StaysOutD`,
 `CallStaysOutD`, the veneer avoiding the own states with `x29 = F`). -/
-def CallRulePD (cfg : FrameConfig) : Prop :=
+def CallRulePD [PACFunction] (cfg : FrameConfig) : Prop :=
   ∀ (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label) (off : Int64)
     (before rest : Code) [WellFormedLayout (callUnit before cm nullable sym skip off rest)]
     (M : LinkModel) (null : Kraken.Label → Bool) (a slot : Int64)
@@ -407,7 +417,7 @@ def CallRulePD (cfg : FrameConfig) : Prop :=
     (Mres : MachineData → MachineData → Prop)
     (Jk Qk : MachineData → MachineState → MachineState → MachineState → Prop),
     let U := callUnit before cm nullable sym skip off rest
-    let X := Executable.withResolver U.toExecutable M.resolver
+    let X := U.toExecutable
     let P := U.toExecutable.addrOf before.length
     let ret := P + callBytes cm nullable
     let acc := CodeModel.callAccess cm nullable
@@ -433,7 +443,8 @@ def CallRulePD (cfg : FrameConfig) : Prop :=
     let Seq := CallSeqState cm nullable P a slot
     let n := callSeqLen nullable a
     let seqEnd := fun s => callChain nullable P a slot ret off s n
-    let Routed := fun s => CallRouted X Stop (Seq s) n (seqEnd s) (CallEntry skipped a ret Reach s)
+    let Routed := fun s => CallRouted M.resolver X Stop (Seq s) n (seqEnd s)
+      (CallEntry skipped a ret Reach s)
       ⟨s, P⟩
     args.length ≤ g.out → bs'.map (·.sp) = gh.blocks.map (·.sp) →
     (∀ s, Pre s → FrameInvD cfg e L (Args args C ⋆ outRest) R ra gh t s) →
@@ -444,24 +455,24 @@ def CallRulePD (cfg : FrameConfig) : Prop :=
     (¬skipped → a ≠ ret) →
     (∀ s, Pre s → ∀ u, CallSeqState cm nullable P a slot s u → ¬Stop u) →
     (acc = .branch → M.Call26At null T P sym off ∧
-      AlignedVeneerAvoiding X (P + off) a (fun st => Halt st ∨ ¬Keep st ∨
+      AlignedVeneerAvoiding M.resolver X (P + off) a (fun st => Halt st ∨ ¬Keep st ∨
           (st.data.regs.X29.toBitVec = F ∧ Own st))
         (fun s' => ∃ s, Pre s ∧ s' = { s with regs := s.regs.setXReg .X30 ret.toUInt64 })) →
     (acc = .gotCall → M.got sym = some slot) →
     (¬skipped → ∀ s, Pre s → ∀ en, Routed s en →
-      CalleeAtD X ret C F (e - used) args
+      CalleeAtD M.resolver X ret C F (e - used) args
         (Fr ⋆ g.LocalArea E Lm ⋆ Blocks g.out B gh.blocks ⋆ outRest ⋆ R)
         (Fr ⋆ g.LocalArea E Lm' ⋆ Blocks g.out B bs' ⋆ outRest ⋆ R') Stop Keep Own Mres en) →
     (∀ s, Pre s → ∀ en, Routed s en → ∀ m, Back en m →
-      Guarantee machine X Stop (Jk s en m) (Qk s en m) m) →
+      Guarantee machine M.resolver X Stop (Jk s en m) (Qk s en m) m) →
     ∀ s, Pre s →
-      Guarantee machine X Stop
+      Guarantee machine M.resolver X Stop
         (fun u => (CallSegInvD cfg ra t K Own cm nullable P a slot ret C F s u ∧ ¬Halt u) ∨
           (¬skipped ∧ CalleeSegInvD cfg ra t K Own ret C F u ∧ ¬Halt u) ∨
           ∃ en m, Routed s en ∧ Back en m ∧ Jk s en m u)
         (fun st => ∃ en m, Routed s en ∧ Back en m ∧ Qk s en m st)
         ⟨s, P⟩ ∧
-      CallTrace X Stop skipped (Seq s) n (seqEnd s)
+      CallTrace M.resolver X Stop skipped (Seq s) n (seqEnd s)
         (CallSegInvD cfg ra t K Own cm nullable P a slot ret C F s)
         (CalleeSegInvD cfg ra t K Own ret C F) (CallEntry skipped a ret Reach s) Back (Jk s) Halt
         ⟨s, P⟩

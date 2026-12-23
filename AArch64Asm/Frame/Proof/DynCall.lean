@@ -47,7 +47,7 @@ namespace AArch64Asm.Frame
 /-- **The call rule of a dynamic frame** (`CallRuleD`): `callRule_run` at the call site's `C`,
 with the unwind cells and `CallStaysOutD` as the routing's invariant and the unwind cells and
 `StaysOutD` as the callee's. -/
-theorem callRule_dyn_correct (cfg : FrameConfig) : CallRuleD cfg := by
+theorem callRule_dyn_correct [PACFunction] (cfg : FrameConfig) : CallRuleD cfg := by
   intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra gh bs' t
     Stop Own Pre Mres U X P ret acc g E B C F used outRest R R' Fr Lm Lm' skipped Halt Reach hlen
     hbs hPre h4 _hnull _hval halign _hne hStop hbr hgot hcallee s hs
@@ -90,7 +90,7 @@ theorem callRule_dyn_correct (cfg : FrameConfig) : CallRuleD cfg := by
 call site's `C`, with the unwind cells, `K` and `CallStaysOutD` as the routing's invariant
 (`CallSegInvD`), and the callee's `CalleeAtD` from the frame (`FrameInvD.callArgs`) and back
 (`FrameInvD.of_retArgs`). -/
-theorem callRuleP_dyn_correct (cfg : FrameConfig) : CallRulePD cfg := by
+theorem callRuleP_dyn_correct [PACFunction] (cfg : FrameConfig) : CallRulePD cfg := by
   intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra gh bs' t
     Stop Own K Pre Mres Jk Qk U X P ret acc g E B C F used outRest R R' Fr Lm Lm' skipped Halt
     Reach Keep Back Seq n seqEnd Routed hlen hbs hPre hK hKskip h4 _hnull _hval halign hne hStop
@@ -107,8 +107,9 @@ theorem callRuleP_dyn_correct (cfg : FrameConfig) : CallRulePD cfg := by
     (fun u => Keep u ∧ StaysOutD F Own ret C u)
     (fun s' => ∃ s, Pre s ∧ s' = { s with regs := s.regs.setXReg .X30 ret.toUInt64 })
     (FrameInvD cfg e L' (Owned g.out C) R' ra { gh with blocks := bs' } t) Mres
-    (fun en st => AAPCS64.RetArgs (e - used) args (Fr ⋆ g.LocalArea E Lm' ⋆
-      Blocks g.out B bs' ⋆ outRest ⋆ R') ret en.data st.data ∧ Mres en.data st.data) Jk Qk s h4
+    (fun en st => AAPCS64.Ret (e - used) (Owned args.length en.data.regs.SP.toBitVec ⋆
+      (Fr ⋆ g.LocalArea E Lm' ⋆ Blocks g.out B bs' ⋆ outRest ⋆ R')) ret en.data st.data ∧
+      Mres en.data st.data) Jk Qk s h4
     halign hne hgot (hStop s hs)
     (fun hb => (hbr hb).2.mono fun st h => by
       rcases h with h | h

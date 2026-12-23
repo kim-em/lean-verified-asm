@@ -34,7 +34,8 @@ namespace AArch64Asm.Frame
 
 /-- **A prologue state**, the end of a raw prefix to the prologue's end that is not there: at the
 prologue's index of its executed-instruction count (`proPc`), aligned, in `ProAt` of it. -/
-theorem pro_stateAt (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
+theorem pro_stateAt [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code}
+    [WellFormedLayout W]
     {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog) {e : Nat}
     {R : Mem 64 → Prop} {ra : Int64}
     {t : MachineData} (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
@@ -82,7 +83,7 @@ theorem FnSegments.states [PACFunction] (c : CheckedFrameConfig) (parts : List F
   -- An epilogue state, from the exit state `m'` at exit `j`.
   have epi : ∀ j ∈ exits c parts, ∀ m' : MachineState, FrameInv c.cfg e R' ra t m'.data →
       m'.pc = W.toExecutable.addrOf (before.length + (enter c).prog.length + j) →
-      ∀ tr u, Reach machine (Executable.withResolver W.toExecutable Rs)
+      ∀ tr u, Reach machine Rs W.toExecutable
         (Returned ra t.regs.SP.toBitVec) m' tr u →
       EpiStateAt c W before.length j ra t m'.data u := by
     intro j hj m' hs hpc tr u hr

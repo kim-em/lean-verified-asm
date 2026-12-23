@@ -301,7 +301,8 @@ example (s : AArch64Asm.Varargs.Start) (o : AArch64Asm.Varargs.StartOps)
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (h : AArch64Asm.Frame.EnterContract c)
     [Kraken.WellFormedLayout (AArch64Asm.Frame.enter c).prog] (e : Nat) (R : Mem 64 → Prop)
     (ra : Int64) (t : Kraken.AArch64.MachineData) : True := by
-  have _ : _ → _ → Kraken.FragmentSpec AArch64Asm.alignedStep (AArch64Asm.Frame.enter c).prog _ _ :=
+  have _ : _ → _ → Kraken.FragmentSpec (AArch64Asm.alignedStep .empty)
+      (AArch64Asm.Frame.enter c).prog _ _ :=
     h AArch64Asm.Frame.defaultProbeLabel e R ra t
   trivial
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (h : AArch64Asm.Frame.LeaveContract c)
@@ -617,8 +618,8 @@ example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame
     (Jb : Kraken.AArch64.MachineData → Kraken.AArch64.MachineState → Prop) : True := by
   -- Ten premises, then the guarantee to the return and the trace decomposition.
   have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ →
-      VerifiedAsm.Guarantee AArch64Asm.machine _ _ _ _ _ ∧
-        AArch64Asm.Frame.FnSegments c parts _ _ _ _ _ _ _ _ _ _ _ :=
+      VerifiedAsm.Guarantee AArch64Asm.machine _ _ _ _ _ _ ∧
+        AArch64Asm.Frame.FnSegments c parts _ _ _ _ _ _ _ _ _ _ _ _ :=
     h before fl after Rs e R R' ra Q d t name ValidEntry Jb
   trivial
 example (cfg : AArch64Asm.Frame.FrameConfig) (h : AArch64Asm.Frame.CallRuleP cfg)

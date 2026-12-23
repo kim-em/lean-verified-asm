@@ -248,13 +248,13 @@ the call reaches, with the routing's invariant `Seg` and the callee's `Keep`, st
 continuation, the callee's runs (`Post`, from each entry the call reaches) and `Seg` at a
 callee's entry from `Keep`. `callRule_correct` (the static frame's `CallRule`) and
 `callRule_dyn_correct` (`CallRuleD`) are this with their frames' invariants. -/
-theorem callRule_run (M : LinkModel) (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label)
-    (off : Int64) (before rest : Code)
+theorem callRule_run [PACFunction] (M : LinkModel) (cm : CodeModel) (nullable : Bool)
+    (sym skip : Kraken.Label) (off : Int64) (before rest : Code)
     [WellFormedLayout (callUnit before cm nullable sym skip off rest)] (a slot : Int64)
     (C : BitVec 64) (Stop Seg Keep : MachineState → Prop) (Pv : MachineData → Prop)
     (Post : MachineData → MachineState → Prop) (s : MachineData) :
     let U := callUnit before cm nullable sym skip off rest
-    let X := Executable.withResolver U.toExecutable M.resolver
+    let X := U.toExecutable
     let P := U.toExecutable.addrOf before.length
     let ret := P + callBytes cm nullable
     let acc := CodeModel.callAccess cm nullable
@@ -265,21 +265,22 @@ theorem callRule_run (M : LinkModel) (cm : CodeModel) (nullable : Bool) (sym ski
     A64Layout U → (¬skipped → a.toBitVec.toNat % 4 = 0) →
     (acc = .gotCall → M.got sym = some slot) →
     (∀ st, Stop st → st.pc ∉ callAddrs cm nullable P) →
-    (acc = .branch → AlignedVeneerAvoiding X (P + off) a (fun st => Halt st ∨ ¬Seg st) Pv) →
+    (acc = .branch →
+      AlignedVeneerAvoiding M.resolver X (P + off) a (fun st => Halt st ∨ ¬Seg st) Pv) →
     (acc = .branch → Pv { s with regs := s.regs.setXReg .X30 ret.toUInt64 }) →
     SpAligned s → s.regs.SP.toBitVec = C →
     (∃ Rest, s.dmem =⋆ LinkModel.CallReady acc slot a Rest) →
     (∀ u, CallSeqState cm nullable P a slot s u → Seg u) →
     (skipped → Seg ⟨{ s with regs := s.regs.setXReg .X16 0 }, ret⟩) →
     (¬skipped → ∀ st, Called a ret s st → Reach s st.data →
-      Always Keep (gstepUntil alignedMachine SpAligned X Halt) (Post st.data) st) →
+      Always Keep (gstepUntil (alignedMachine M.resolver) SpAligned X Halt) (Post st.data) st) →
     (¬skipped → ∀ st, Called a ret s st → Reach s st.data → Keep st → Seg st) →
-    Always Seg (gstepUntil alignedMachine SpAligned X Halt)
+    Always Seg (gstepUntil (alignedMachine M.resolver) SpAligned X Halt)
       (fun st => if skipped then
           Returned ret C st ∧ SpAligned st.data ∧
             st.data = { s with regs := s.regs.setXReg .X16 0 }
         else Called a ret s st ∧ Reach s st.data ∧ SpAligned st.data ∧
-          Always Keep (gstepUntil alignedMachine SpAligned X Halt) (Post st.data) st)
+          Always Keep (gstepUntil (alignedMachine M.resolver) SpAligned X Halt) (Post st.data) st)
       ⟨s, P⟩ := by
   intro U X P ret acc skipped Halt Reach h4 halign hgot hStop hbr hPv hsa hC hmem hseq hskip
     hcallee hentry

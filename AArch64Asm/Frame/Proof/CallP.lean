@@ -270,14 +270,14 @@ GOT path, whose `blr` or `cbz` ends at the routing's end), cut at its first fina
 continuation (skipped) or the callee's guarantee sequenced at its first `Halt` with the
 continuation (`Guarantee.seq`). The call's trace decomposition (`CallTrace`) is the same cuts on
 traces: `Reach.chain`, `Reach.split_always_src`, `Reach.split`. -/
-theorem callRuleP_run (M : LinkModel) (cm : CodeModel) (nullable : Bool)
+theorem callRuleP_run [PACFunction] (M : LinkModel) (cm : CodeModel) (nullable : Bool)
     (sym skip : Kraken.Label) (off : Int64) (before rest : Code)
     [WellFormedLayout (callUnit before cm nullable sym skip off rest)] (a slot : Int64)
     (C : BitVec 64) (Stop K Ir Kc CI : MachineState → Prop) (Pv F : MachineData → Prop)
     (Mres : MachineData → MachineData → Prop) (Q : MachineState → MachineState → Prop)
     (Jk Qk : MachineData → MachineState → MachineState → MachineState → Prop) (s : MachineData) :
     let U := callUnit before cm nullable sym skip off rest
-    let X := Executable.withResolver U.toExecutable M.resolver
+    let X := U.toExecutable
     let P := U.toExecutable.addrOf before.length
     let ret := P + callBytes cm nullable
     let acc := CodeModel.callAccess cm nullable
@@ -289,30 +289,33 @@ theorem callRuleP_run (M : LinkModel) (cm : CodeModel) (nullable : Bool)
     let Seq := CallSeqState cm nullable P a slot
     let n := callSeqLen nullable a
     let seqEnd := fun s => callChain nullable P a slot ret off s n
-    let Routed := fun s => CallRouted X Stop (Seq s) n (seqEnd s) (CallEntry skipped a ret Reach s)
+    let Routed := fun s => CallRouted M.resolver X Stop (Seq s) n (seqEnd s)
+      (CallEntry skipped a ret Reach s)
       ⟨s, P⟩
     A64Layout U → (¬skipped → a.toBitVec.toNat % 4 = 0) → (¬skipped → a ≠ ret) →
     (acc = .gotCall → M.got sym = some slot) →
     (∀ u, CallSeqState cm nullable P a slot s u → ¬Stop u) →
-    (acc = .branch → AlignedVeneerAvoiding X (P + off) a (fun st => Halt st ∨ ¬Ir st) Pv) →
+    (acc = .branch →
+      AlignedVeneerAvoiding M.resolver X (P + off) a (fun st => Halt st ∨ ¬Ir st) Pv) →
     (acc = .branch → Pv { s with regs := s.regs.setXReg .X30 ret.toUInt64 }) →
     SpAligned s → (∃ Rest, s.dmem =⋆ LinkModel.CallReady acc slot a Rest) →
     (∀ u, CallSeqState cm nullable P a slot s u → Ir u) →
     (skipped → Ir (skipState s ret)) → (skipped → K (skipState s ret)) →
     (¬skipped → ∀ en, Routed s en →
-      Guarantee machine X Halt (fun u => CI u ∧ SpAligned u.data)
+      Guarantee machine M.resolver X Halt (fun u => CI u ∧ SpAligned u.data)
         (fun st => Returned ret C st ∧ SpAligned st.data ∧ Q en st) en) →
     (∀ u, CI u → Ir u) → (∀ u, CI u → Kc u) →
     (¬skipped → ∀ en st, Routed s en → CI st → Returned ret C st → SpAligned st.data →
       Q en st → K st ∧ F st.data ∧ Mres en.data st.data) →
-    (∀ en, Routed s en → ∀ m, Back en m → Guarantee machine X Stop (Jk s en m) (Qk s en m) m) →
-    Guarantee machine X Stop
+    (∀ en, Routed s en → ∀ m, Back en m →
+      Guarantee machine M.resolver X Stop (Jk s en m) (Qk s en m) m) →
+    Guarantee machine M.resolver X Stop
         (fun u => ((SpAligned u.data ∧ Ir u) ∧ ¬Halt u) ∨
           (¬skipped ∧ (SpAligned u.data ∧ Kc u) ∧ ¬Halt u) ∨
           ∃ en m, Routed s en ∧ Back en m ∧ Jk s en m u)
         (fun st => ∃ en m, Routed s en ∧ Back en m ∧ Qk s en m st)
         ⟨s, P⟩ ∧
-      CallTrace X Stop skipped (Seq s) n (seqEnd s) (fun u => SpAligned u.data ∧ Ir u)
+      CallTrace M.resolver X Stop skipped (Seq s) n (seqEnd s) (fun u => SpAligned u.data ∧ Ir u)
         (fun u => SpAligned u.data ∧ Kc u) (CallEntry skipped a ret Reach s) Back (Jk s) Halt
         ⟨s, P⟩ := by
   intro U X P ret acc skipped Halt Reach Back Seq n seqEnd Routed h4 halign hne hgot hStop hbr hPv
@@ -355,7 +358,7 @@ theorem callRuleP_run (M : LinkModel) (cm : CodeModel) (nullable : Bool)
   -- The call sequence, a chain of determined steps.
   let c := callChain nullable P a slot ret off s
   have hch := callSeq_chain M cm nullable sym skip off before rest a slot Rest s h4 hgot hmem
-  have hc : ∀ i < n, ¬Stop (c i) ∧ machine.step X (c i) (· = c (i + 1)) :=
+  have hc : ∀ i < n, ¬Stop (c i) ∧ @step1 _ M.resolver X (c i) (· = c (i + 1)) :=
     fun i hi => ⟨hStop _ (hch i hi).2, (hch i hi).1⟩
   have hcseq : ∀ p : MachineState × List Bool, (∃ i < n, p.1 = c i) → Seq s p.1 :=
     fun _ ⟨i, hi, he⟩ => he ▸ (hch i hi).2
@@ -482,7 +485,7 @@ theorem callRuleP_run (M : LinkModel) (cm : CodeModel) (nullable : Bool)
   -- The continuation from the routing's end.
   have hk : ∀ tr m, VerifiedAsm.Reach machine M.resolver X Stop (c n) tr m →
       (∀ p ∈ tr, Iv p.1 ∧ ¬Halt p.1 ∧ ¬Fin p.1) → Iv m → Fin m →
-      Guarantee machine X Stop
+      Guarantee machine M.resolver X Stop
         (fun u => Routed s m ∧ ((¬skipped ∧ (SpAligned u.data ∧ Kc u) ∧ ¬Halt u) ∨
           ∃ m', Back m m' ∧ Jk s m m' u))
         (fun u => Routed s m ∧ ∃ m', Back m m' ∧ Qk s m m' u) m := by
@@ -580,11 +583,11 @@ theorem callRuleP_run (M : LinkModel) (cm : CodeModel) (nullable : Bool)
         fun h => absurd hsk h⟩
       exact .inl ⟨hsk, hb, h₂, hcont' m hb _ _ h₂⟩
     · have hGm := hG hsk m hro
-      have hcal : ∀ tr' u', VerifiedAsm.Reach machine X Halt m tr' u' →
+      have hcal : ∀ tr' u', VerifiedAsm.Reach machine M.resolver X Halt m tr' u' →
           SpAligned u'.data ∧ Kc u' := fun tr' u' h => by
         have hI := hGm.safe.inv tr' u' h
         exact ⟨hI.2, hCKc u' hI.1⟩
-      have hcsrc : ∀ tr' u', VerifiedAsm.Reach machine X Halt m tr' u' →
+      have hcsrc : ∀ tr' u', VerifiedAsm.Reach machine M.resolver X Halt m tr' u' →
           ∀ p ∈ tr', (SpAligned p.1.data ∧ Kc p.1) ∧ ¬Halt p.1 := fun tr' u' h p hp => by
         obtain ⟨tr'', hr'', hn⟩ := h.mem_src p hp
         exact ⟨hcal _ _ hr'', hn⟩
@@ -610,7 +613,8 @@ frame with a record: `callRuleP_run` at the body's `B`, with the unwind cells, `
 frame (`FrameInvS.callArgs`) and back (`FrameInvS.of_retArgs`). As in `callRule_correct`,
 `null sym = nullable`, `M.addrValue null sym` and the `M.Call26At` half of the direct-path
 premise are requirements of the contract that running the linked sequence does not need. -/
-theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallRuleP cfg := by
+theorem callRuleP_correct [PACFunction] (cfg : FrameConfig)
+    (hrec : cfg.record = true) : CallRuleP cfg := by
   intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra t Stop Own K
     Pre Mres Jk Qk U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach Keep Back Seq n
     seqEnd Routed _ hlen hPre hK hKskip h4 _hnull _hval halign hne hStop hbr hgot hcallee hcont
@@ -626,8 +630,9 @@ theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallR
     (fun u => Keep u ∧ StaysOut Own ret B u)
     (fun s' => ∃ s, Pre s ∧ s' = { s with regs := s.regs.setXReg .X30 ret.toUInt64 })
     (FrameInvS cfg e (Owned g.out base ⋆ L') R' ra t) Mres
-    (fun en st => AAPCS64.RetArgs e args (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R') ret en.data
-      st.data ∧ Mres en.data st.data) Jk Qk s h4 halign hne hgot (hStop s hs)
+    (fun en st => AAPCS64.Ret e (Owned args.length en.data.regs.SP.toBitVec ⋆
+        (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R')) ret en.data st.data ∧ Mres en.data st.data)
+    Jk Qk s h4 halign hne hgot (hStop s hs)
     (fun hb => (hbr hb).2.mono fun st h => by
       rcases h with h | h
       · exact .inl h

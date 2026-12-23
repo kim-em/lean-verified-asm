@@ -423,7 +423,7 @@ def FnSegmentsBy (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layo
     (VerifiedAsm.Reach machine Rs X proEnd ⟨t, W.toExecutable.addrOf start⟩ tr u ∧
       (∀ p ∈ tr, Pro p.1) ∧ Pro u ∧ ¬proEnd u) ∨
     ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧
-      VerifiedAsm.Reach machine X proEnd ⟨t, W.toExecutable.addrOf start⟩ tr₁ m ∧
+      VerifiedAsm.Reach machine Rs X proEnd ⟨t, W.toExecutable.addrOf start⟩ tr₁ m ∧
       tr₁.length = enterSteps c ∧ (∀ p ∈ tr₁, Pro p.1) ∧ proEnd m ∧
       FrameInv c.cfg e R ra t m.data ∧ SameArgs t m.data ∧
       ((VerifiedAsm.Reach machine Rs X bodyStop m tr₂ u ∧ (∀ p ∈ tr₂, Body m.data p.1) ∧

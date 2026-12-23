@@ -144,6 +144,9 @@ def samples : List (Except String Fragment) :=
 
 /-! ## Runs in Kraken's executable semantics -/
 
+/- The runs execute no pointer-authentication instruction, and their code refers to no symbol. -/
+attribute [local instance] PACFunction.unimplemented SymbolResolver.empty
+
 /-- A byte span `[lo, hi)` a step asked read or write access to. -/
 abbrev Span := Nat × Nat
 

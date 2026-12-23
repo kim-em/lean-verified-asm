@@ -89,14 +89,14 @@ def DynTrapAt (c : CheckedFrameConfig) (parts : List FnPart) (i : Nat) : Prop :=
   index `i` with `Tr t i`.
 
 The other premises are `FunctionContract`'s. -/
-def FunctionContractD (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
+def FunctionContractD [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
   ∀ (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
     (Q : MachineData → MachineData → Prop) (Tr : MachineData → Nat → MachineData → Prop)
     (d : Clobbers) (t : MachineData) (name : String)
     (ValidEntry : Int64 → Prop),
     let W := before ++ (fl ++ after)
-    let X := Executable.withResolver W.toExecutable Rs
+    let X := W.toExecutable
     let base := before.length + (enter c).prog.length
     let isExit : Int64 → Prop := fun pc =>
       ∃ j ∈ exits c parts, pc = W.toExecutable.addrOf (base + j)
@@ -110,7 +110,7 @@ def FunctionContractD (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
-    let I := BodyInvD c.cfg e ra t X inBody own ValidEntry targets
+    let I := BodyInvD c.cfg e ra t Rs X inBody own ValidEntry targets
     c.cfg.dynamic = true →
     c.cfg.stackProtector = false →
     (∃ items, Frame.function c.cfg name parts = .ok items) →
@@ -121,13 +121,13 @@ def FunctionContractD (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     (∀ s s', d.AgreeOn s s' → memory s' = memory s → Q t s → Q t s') →
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat →
     (∀ s, FrameInv c.cfg e R ra t s → SameArgs t s →
-      Always I (gstepUntil alignedMachine SpAligned X (fun st => atExit st ∨ trapped st))
+      Always I (gstepUntil (alignedMachine Rs) SpAligned X (fun st => atExit st ∨ trapped st))
         (fun st => (atExit st ∧ (∃ L Out gh, FrameInvD c.cfg e L Out R' ra gh t st.data) ∧
             Q t st.data ∧ SpAligned st.data) ∨
           trappedTr st)
         ⟨s, W.toExecutable.addrOf base⟩) →
     AAPCS64.Call (stackNeed c.cfg e t) R ra t →
-    Eventually (alignedStep X)
+    Eventually (alignedStep Rs X)
       (fun st => (st.pc = ra ∧ SpAligned st.data ∧
           AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data) ∨
         trappedTr st)
@@ -138,16 +138,16 @@ def FunctionContractD (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
 /-- **The activation returns once, for a dynamic frame**: `ReturnsOnce`, with the epilogue's
 runs from every exit state in `FrameInvD`, whatever its locals, outgoing area and ghost.
 `ReturnsOnceD.of_frame` discharges it from the code's addresses. -/
-def ReturnsOnceD (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout W]
-    (start : Nat) (X : Executable) (e : Nat) (R' : Mem 64 → Prop) (ra : Int64)
-    (t : MachineData) : Prop :=
+def ReturnsOnceD [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) (W : Code)
+    [Layout W] (start : Nat) (Rs : SymbolResolver) (X : Executable) (e : Nat) (R' : Mem 64 → Prop)
+    (ra : Int64) (t : MachineData) : Prop :=
   let base := start + (enter c).prog.length
   let E := t.regs.SP.toBitVec
-  (∀ tr u, VerifiedAsm.Reach machine X (fun st => st.pc = W.toExecutable.addrOf base)
+  (∀ tr u, VerifiedAsm.Reach machine Rs X (fun st => st.pc = W.toExecutable.addrOf base)
       ⟨t, W.toExecutable.addrOf start⟩ tr u →
     u.pc ≠ W.toExecutable.addrOf base → ¬Returned ra E u) ∧
   (∀ j ∈ exits c parts, ∀ s, (∃ L Out gh, FrameInvD c.cfg e L Out R' ra gh t s) →
-    ∀ tr u, VerifiedAsm.Reach machine X
+    ∀ tr u, VerifiedAsm.Reach machine Rs X
         (fun st => st.pc = W.toExecutable.addrOf (base + j + (leave c).prog.length))
         ⟨s, W.toExecutable.addrOf (base + j)⟩ tr u → ¬Returned ra E u)
 
@@ -190,14 +190,14 @@ raw-run guarantee to the activation's first return or a trap of the body, with `
 The other premises are `FunctionContractPK`'s, with `ReturnsOnceD` for `ReturnsOnce`. Unlike
 `FunctionContractPK`, the conclusion has no trace decomposition (`FnSegments`): its consumer,
 the frame states of `AArch64Asm.Frame.States`, is not yet stated for dynamic frames. -/
-def FunctionContractPD (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
+def FunctionContractPD [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
   ∀ (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
     (Q : MachineData → MachineData → Prop) (Tr : MachineData → Nat → MachineData → Prop)
     (d : Clobbers) (t : MachineData) (name : String)
     (ValidEntry : Int64 → Prop) (Jb : MachineData → MachineState → Prop),
     let W := before ++ (fl ++ after)
-    let X := Executable.withResolver W.toExecutable Rs
+    let X := W.toExecutable
     let base := before.length + (enter c).prog.length
     let E := t.regs.SP.toBitVec
     let isExit : Int64 → Prop := fun pc =>
@@ -212,7 +212,7 @@ def FunctionContractPD (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
-    let I := BodyInvPD c.cfg e ra t X inBody own ValidEntry targets
+    let I := BodyInvPD c.cfg e ra t Rs X inBody own ValidEntry targets
     let bodyStop : MachineState → Prop := fun st => atExit st ∨ Returned ra E st ∨ trapped st
     c.cfg.dynamic = true →
     c.cfg.stackProtector = false →
@@ -223,15 +223,15 @@ def FunctionContractPD (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     d.disjoint (geometry c.cfg).leaveClobbers = true →
     (∀ s s', d.AgreeOn s s' → memory s' = memory s → Q t s → Q t s') →
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ E.toNat →
-    ReturnsOnceD c parts W before.length X e R' ra t →
+    ReturnsOnceD c parts W before.length Rs X e R' ra t →
     (∀ s, FrameInv c.cfg e R ra t s → SameArgs t s → EnterKeeps t s →
-      Guarantee machine X bodyStop (fun u => SpAligned u.data ∧ I u ∧ Jb s u)
+      Guarantee machine Rs X bodyStop (fun u => SpAligned u.data ∧ I u ∧ Jb s u)
         (fun st => (atExit st ∧ (∃ L Out gh, FrameInvD c.cfg e L Out R' ra gh t st.data) ∧
             Q t st.data) ∨
           trappedTr st)
         ⟨s, W.toExecutable.addrOf base⟩) →
     AAPCS64.Call (stackNeed c.cfg e t) R ra t →
-    Guarantee machine X (fun st => Returned ra E st ∨ trapped st)
+    Guarantee machine Rs X (fun st => Returned ra E st ∨ trapped st)
       (FnSegInvD c parts W before.length e R R' ra Q t I Jb)
       (fun st => (Returned ra E st ∧ SpAligned st.data ∧
           AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data) ∨
