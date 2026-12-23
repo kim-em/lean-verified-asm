@@ -183,21 +183,31 @@ end Linked
 
 /-! ## Where `sp` is -/
 
-/-- **`sp` strictly below the entry's is not the entry's**: by `0 < d ≤ E`, or at the body's
-`sp` of a frame with a positive size. -/
-theorem SpAt.value_ne {cfg : FrameConfig} {E : BitVec 64} {m : Nat} {sp : SpAt}
+/-- **`sp` strictly below the entry's is below it**: by `0 < d ≤ E`, or at the body's `sp` of a
+frame with a positive size. -/
+theorem SpAt.value_lt {cfg : FrameConfig} {E : BitVec 64} {m : Nat} {sp : SpAt}
     (h : sp.strictlyBelow m = true) (hN : 0 < (geometry cfg).N) (hNE : (geometry cfg).N ≤ E.toNat)
-    (hm : m ≤ E.toNat) : sp.value (geometry cfg) E ≠ E := by
+    (hm : m ≤ E.toNat) : (sp.value (geometry cfg) E).toNat < E.toNat := by
+  have hE := E.isLt
   cases sp with
   | depth d =>
     simp only [strictlyBelow, Bool.and_eq_true, decide_eq_true_eq] at h
-    intro he
-    have := congrArg BitVec.toNat he
-    simp only [value, below, BitVec.toNat_sub, BitVec.toNat_ofNat] at this
-    have hE := E.isLt
-    rw [Nat.mod_eq_of_lt (show d < 2 ^ 64 by omega)] at this
+    simp only [value, below, BitVec.toNat_sub, BitVec.toNat_ofNat]
+    rw [Nat.mod_eq_of_lt (show d < 2 ^ 64 by omega)]
     omega
-  | body => exact bodySp_ne hN hNE
+  | body =>
+    have h2 := cfg.bodyFromE_add (E := E.toNat) (by simpa using hNE)
+    have h3 : (geometry cfg).bodySp E = .ofNat 64 (cfg.bodyFromE E.toNat) := rfl
+    simp only [value]
+    rw [h3, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+    simp only [geometry_N] at hN
+    omega
+
+/-- **`sp` strictly below the entry's is not the entry's** (`SpAt.value_lt`). -/
+theorem SpAt.value_ne {cfg : FrameConfig} {E : BitVec 64} {m : Nat} {sp : SpAt}
+    (h : sp.strictlyBelow m = true) (hN : 0 < (geometry cfg).N) (hNE : (geometry cfg).N ≤ E.toNat)
+    (hm : m ≤ E.toNat) : sp.value (geometry cfg) E ≠ E := fun he =>
+  absurd (congrArg BitVec.toNat he) (Nat.ne_of_lt (value_lt h hN hNE hm))
 
 /-! ## The boundary -/
 
@@ -413,5 +423,90 @@ theorem FnStates.staysOut [PACFunction] (c : CheckedFrameConfig) (parts : List F
   rcases FnStates.boundary c parts hlink hrows hroom hcall hJb h tr u hr hsp with hret | ⟨hc, hn⟩
   · exact hret
   · exact absurd ⟨hc, hn.1, savedRegs_trans hs hn.2⟩ hown.2
+
+/-- **The activation stays at or below its entry `sp` and keeps its memory frame**, what a
+recursive caller asks of its callee's states besides `FnStates.staysOut`: for an activation
+entered in `t` with room and `AAPCS64.Call`, whose rows `boundaryRows` accepts and whose body's
+own invariant `Jb` says the same of its states, every state of every raw prefix from the entry
+has `sp` at most the entry's `E`, and memory holding `R` (the entry's frame) or `R'` (the exit's)
+beside the rest. -/
+theorem FnStates.within [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart)
+    {W : Code} [Layout W] {start : Nat} {Rs : SymbolResolver} {X : Executable} {e : Nat}
+    {R R' : Mem 64 → Prop} {ra : Int64} {Q : MachineData → MachineData → Prop}
+    {t : MachineData} {I : MachineState → Prop} {Jb : MachineData → MachineState → Prop}
+    (hrows : boundaryRows c parts = true)
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
+    (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t)
+    (hJb : ∀ s u, Jb s u → u.data.regs.SP.toBitVec.toNat ≤ t.regs.SP.toBitVec.toNat ∧
+      ((u.data.dmem =⋆ (fun _ => True) ⋆ R) ∨ (u.data.dmem =⋆ (fun _ => True) ⋆ R')))
+    (h : FnStates c parts W start Rs X e R R' ra Q t I Jb) :
+    ∀ tr u, Reach machine Rs X (Returned ra t.regs.SP.toBitVec)
+        ⟨t, W.toExecutable.addrOf start⟩ tr u →
+      u.data.regs.SP.toBitVec.toNat ≤ t.regs.SP.toBitVec.toNat ∧
+        ((u.data.dmem =⋆ (fun _ => True) ⋆ R) ∨ (u.data.dmem =⋆ (fun _ => True) ⋆ R')) := by
+  intro tr u hr
+  obtain ⟨hN, -, -, hproB, hepi⟩ := boundaryRows_spec hrows
+  have hNE : (geometry c.cfg).N ≤ t.regs.SP.toBitVec.toNat := by omega
+  have hm : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat := by omega
+  have hneed : stackNeed c.cfg e t ≤ t.regs.SP.toBitVec.toNat :=
+    c.cfg.stackNeed_le hcall.1 (by simpa using hroom)
+  have keep : ∀ {Y P : Mem 64 → Prop} {d : Mem 64}, (d =⋆ Y ⋆ P) → d =⋆ (fun _ => True) ⋆ P :=
+    fun h => Std.ExtHashMap.sep_mono (fun _ _ => trivial) (fun _ h => h) h
+  -- `sp` at a ghost's value: the entry's, or strictly below it.
+  have hval : ∀ sp : SpAt, (sp = .depth 0 ∨ sp.strictlyBelow ((geometry c.cfg).N +
+      c.cfg.realignMax) = true) →
+      (sp.value (geometry c.cfg) t.regs.SP.toBitVec).toNat ≤ t.regs.SP.toBitVec.toNat := by
+    rintro sp (rfl | hb)
+    · simp only [SpAt.value, below, BitVec.sub_zero, Nat.le_refl]
+    · exact Nat.le_of_lt (SpAt.value_lt hb hN hNE hm)
+  unfold FnStates FnSegmentsBy at h
+  rcases h tr u hr with ⟨-, -, ⟨-, hpa⟩, -⟩ |
+    ⟨tr₁, m, tr₂, -, -, -, -, -, -, -, -, hrest⟩
+  · -- The prologue.
+    rcases hpa with ⟨-, -, hdat⟩ | ⟨n, hn, -, hat⟩
+    · rw [hdat]
+      exact ⟨Nat.le_refl _, .inl (keep hcall.2.2)⟩
+    · have hat' : ProAt c e R (c.cfg.lr t.pauth ra t.regs.SP.toBitVec)
+          (if c.cfg.pacRet.isSome then Pac.signState c.cfg ra t else t) n u.data := hat
+      have ht' : ∀ t' : MachineData,
+          t' = (if c.cfg.pacRet.isSome then Pac.signState c.cfg ra t else t) →
+          t'.regs.SP = t.regs.SP := by
+        rintro _ rfl
+        split
+        · exact Pac.signState_sp
+        · rfl
+      generalize ht'e : (if c.cfg.pacRet.isSome then Pac.signState c.cfg ra t else t) = t'
+        at hat'
+      have hspt := ht' t' ht'e.symm
+      have hsp' := hat'.2.2.2.2.2.1
+      rw [hspt] at hsp'
+      have hneed' : stackNeed c.cfg e t' ≤ t'.regs.SP.toBitVec.toNat := by
+        simp only [stackNeed, hspt] at hneed ⊢
+        exact hneed
+      refine ⟨?_, .inl (keep (hat'.reserve hneed'))⟩
+      rw [hsp']
+      refine hval _ ?_
+      by_cases h0 : ((geometry c.cfg).proGhost n).sp = .depth 0
+      · exact .inl h0
+      · exact .inr (hproB n hn h0)
+  · rcases hrest with ⟨-, -, ⟨-, -, hJ⟩, -⟩ |
+      ⟨tr₂', m', tr₃, -, -, -, -, hfi', -, -, j, hj, -, -, -, -, ⟨-, hepiS⟩⟩
+    · exact hJb _ _ hJ
+    · obtain ⟨hkL, -, -⟩ := hepi j hj
+      rcases hepiS with ⟨k, hk, -, hat⟩ | ⟨-, -, v, hv, hdat⟩ | ⟨-, v, hv, hdat⟩
+      · rcases Nat.lt_or_eq_of_le hk with hlt | rfl
+        · refine ⟨?_, .inr (keep (hat.frameMem hfi'))⟩
+          rw [hat.2.2.2.2.2.1]
+          exact hval _ (.inr (hkL k hlt))
+        · obtain ⟨⟨hsp, -, -, hmem⟩, -⟩ := hat.atRet hfi'
+          exact ⟨by rw [hsp]; exact Nat.le_refl _, .inr (keep hmem)⟩
+      · obtain ⟨⟨hsp, -, -, hmem⟩, -⟩ := hv.atRet hfi'
+        rw [hdat]
+        exact ⟨by rw [SP_setXReg']; exact hsp ▸ Nat.le_refl _, .inr (keep hmem)⟩
+      · obtain ⟨⟨hsp, -, -, hmem⟩, -⟩ := hv.atRet hfi'
+        rw [hdat]
+        split
+        · exact ⟨by rw [SP_setXReg']; exact hsp ▸ Nat.le_refl _, .inr (keep hmem)⟩
+        · exact ⟨hsp ▸ Nat.le_refl _, .inr (keep hmem)⟩
 
 end AArch64Asm.Frame

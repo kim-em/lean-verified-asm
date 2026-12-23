@@ -976,8 +976,9 @@ There its row is the CIE row with the return address signed, and `OwnState` exem
 `x30` is the continuation signed with key A and the call site's `sp` (`NestedAt`), which is what
 `paciasp` left. So a signed recursive call's `EntersValidCallee` holds as an unsigned one's: from
 the callee's trace-level contract (`FunctionContractP`, with its trace decomposition), by
-`FnStates.staysOut`. Without `pacRet` no row is signed (`signedCode` is `false`), and
-`OwnState` is the unsigned boundary.
+`FnStates.staysOut` (with `FnStates.within` for the callee's `sp` and frame;
+`tests/A64PacRecursionTests.lean` proves a signed recursive function so). Without `pacRet` no
+row is signed (`signedCode` is `false`), and `OwnState` is the unsigned boundary.
 
 Proved for every frame and parts: `function_correct`, in `AArch64Asm.Frame.Proof.Function`. -/
 def FunctionContract [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=

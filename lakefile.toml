@@ -327,6 +327,13 @@ moreLeanArgs = ["--tstack=8192"]
 name = "A64FunctionProgressingTests"
 srcDir = "tests"
 
+# The signed recursive acceptance proof (milestone 21, step 21.8b): a recursive function with
+# `pacRet`, proved at every depth and under every PAuth state through `functionPK_correct`, its
+# callee kept out of the caller's own states by `FnStates.staysOut`.
+[[lean_lib]]
+name = "A64PacRecursionTests"
+srcDir = "tests"
+
 # The atomic step lemmas and the retry rule (milestone 20, step 20.14): an end-to-end retry
 # loop proved `Progressing`, and the lemmas' shapes at 20.15's directives; the directed-run
 # helpers of the atomic block tests, with their self-tests.

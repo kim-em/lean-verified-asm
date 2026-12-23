@@ -4572,9 +4572,14 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   the states where an activation is at its entry `sp`, and `FnStates.boundary`
   (`AArch64Asm.Frame.Proof.Boundary`) proves from the trace decomposition with its frame
   states that every such state is the return or a `NestedAt` boundary at a CIE-row address;
-  `FnStates.staysOut` discharges a recursive call's `StaysOut`
+  `FnStates.staysOut` discharges a recursive call's `StaysOut`, and `FnStates.within` keeps the
+  callee's `sp` at or below its entry's and its memory frame at every state
   (`tests/A64CallAlignedTests.lean`: `recSCfg` and `recRCfg`, both return forms, with and
-  without FEAT_PAuth, and the row-sensitive negatives). The dynamic contracts use
+  without FEAT_PAuth, and the row-sensitive negatives). The acceptance proof is
+  `tests/A64PacRecursionTests.lean`: a recursive function with `pacRet = some .adjacent` proved
+  at every depth through `functionPK_correct`, for every PAuth state the frame can sign in
+  (`pr_correct`; `pr_correct_none` and `pr_correct_some` for the two regimes), its callee kept
+  out of the caller's own states by these two theorems. The dynamic contracts use
   `StaysOutD`, by `x29`, and the protected ones no `OwnState`;
 * `Q` must be disjoint from `exitClobbers`, which adds `x30` (written by `autiasp`) to
   `leaveClobbers`.
