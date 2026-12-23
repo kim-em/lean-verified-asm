@@ -1160,8 +1160,9 @@ theorem enter_attempts [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolv
 
 /-- **The docs' bounds**: for the prologue `enter c lbl` laid out in the well-formed code `W`
 from index `i` (`hW`), run from an entry `sp` that is 16-byte aligned (`hal`) with
-`N + realignMax ≤ sp` (`hroom`: the frame's size and the realignment allowance), over the
-attempted run `hr` to the prologue's end, from any incoming touch
+`N + realignMax ≤ sp` (`hroom`: the frame's size and the realignment allowance), over an
+attempted prefix `hr` (`ReachA`: a logged prefix and one more attempted step, which need not
+complete the prologue) whose stop condition is the prologue's end, from any incoming touch
 `lo₀ ≤ E + 1024` (the caller convention), the prologue's first new lowest is at most 1024 + 4096
 below `lo₀`, and every later one at most a page below the one before, over every attempted
 prefix, a rejected last step included. -/

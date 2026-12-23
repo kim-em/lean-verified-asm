@@ -630,8 +630,8 @@ alias for the word, not necessarily the one a caller had in mind
     PAC: over the object's items, every callable entry the check finds
     (`entryLabels`) in every executable section signs its return
     address (a path that first ends at a trap, `brk` or `udf`, or at a
-    `bl __stack_chk_fail` to that plain label when the program does not
-    define it, need not; every other `bl` to a plain label, and every
+    `bl __stack_chk_fail` to that plain label when no item of the
+    program defines that label, need not; every other `bl` to a plain label, and every
     `blr`, is an ordinary call, and a `bl` to anything but a plain label
     is refused where reachable), and every exit the check models (the
     returns and tail transfers, not unwinding or other nonlocal exits)

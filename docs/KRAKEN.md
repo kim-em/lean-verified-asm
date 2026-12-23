@@ -444,9 +444,11 @@ met in this repository, as follows.
   error code), `.PAuth2` (the PAC is XORed out), `.FPAC` (a failed `aut*`, so `autiasp`,
   raises `pac_fail`) and `.FPACCombine` (a failed `autiasp` and a failed `retaa`/`retab` both
   do; under `.FPAC` alone a failed `retaa` does not fault at once). The contracts cover every
-  level, relying on neither fault. `pacEpilogue_integrity` reaches the authenticating
-  instruction; after a failed authentication, under the premises of `pacEpilogue_failed`, it
-  gives an immediate fault or a target that is not canonical (`Pac.failedAuth_not_canonical`,
+  level, relying on neither fault. Under the premises of `pacEpilogue_integrity` (among them
+  entry at `leave` in `FrameInv` and FEAT_PAuth present), the epilogue reaches the
+  authenticating instruction; separately, after a failed authentication, under the premises of
+  `pacEpilogue_failed`, the authentication gives an immediate fault or a target that is not
+  canonical (`Pac.failedAuth_not_canonical`,
   `Pac.failedTarget_not_canonical`). One premise, `Pac.ValidRanges`, bounds `bottomPACBit` by 52,
   which Kraken does not check. Nor does Kraken check canonicality at fetch, so a non-canonical
   target is not by itself a stop: `pacEpilogue_failed_outside` adds
