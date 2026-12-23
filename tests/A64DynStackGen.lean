@@ -18,10 +18,12 @@ of `tests/DynStackGen.lean`.
 
 The functions (C prototypes in `driver.c`):
 
-* `dyn_loop_{i}(n, size)`: `n` iterations of `Frame.mark`, a `dynAlloc` of `size` bytes (from a
-  register, or the constant the case was generated with), a write of the iteration number's low
-  byte to the block's first and last byte, a call `dyn_observe(block, size, iteration)`, and
-  `Frame.release`. Alignments 16 to 4096.
+* `dyn_loop_{i}(n, size)`: a call `dyn_loop_begin()`, then `n` iterations of `Frame.mark`, a
+  `dynAlloc` of `size` bytes (from a register, or the constant the case was generated with), a
+  write of the iteration number's low byte to the block's first and last byte, a call
+  `dyn_observe(block, size, iteration)`, and `Frame.release`; then a call `dyn_loop_end()`, whose
+  `sp` (before the epilogue resets it from `x29`) must be the loop's entry `sp`, the one
+  `dyn_loop_begin` saw. Alignments 16 to 4096.
 * `dyn_alloca_r(k, size, out)`: `k` blocks of `size` bytes by `Frame.alloca` (never released),
   each filled with `0x11 + i` and stored in `out[i]`, with a call `dyn_scribble(i)` (which uses
   16 KiB of stack) after each; then `dyn_alloca_check(out, k, size)`, and return.
@@ -115,8 +117,8 @@ def callC (cm : CodeModel) (f : String) : FnPart :=
 
 /-- The callbacks the generated code calls (defined in the driver). -/
 def callbacks : List String :=
-  ["dyn_observe", "dyn_scribble", "dyn_alloca_check", "dyn_alloca_check_mix", "dyn_unwind_probe",
-   "dyn_big_cb"]
+  ["dyn_loop_begin", "dyn_observe", "dyn_loop_end", "dyn_scribble", "dyn_alloca_check",
+   "dyn_alloca_check_mix", "dyn_unwind_probe", "dyn_big_cb"]
 
 /-! ## The functions -/
 
@@ -134,15 +136,17 @@ def loopFn (cm : CodeModel) (name : String) (lc : LoopCase) : Except String (Lis
   let L := s!".L{name}"
   let size : DynSize := match lc.imm with | some n => .imm n | none => .reg .X20
   return [code ([mov .X19 .X0, mov .X20 .X1, ins (.MOVZ (xr .X21) (int 0) .LSL0)] ++
-      (match lc.imm with | some n => movImm .X20 n | none => []) ++
-      [.label s!"{L}_loop", cmp .X21 .X19, bcs s!"{L}_exit"]),
+      (match lc.imm with | some n => movImm .X20 n | none => [])),
+   callC cm "dyn_loop_begin",
+   code [.label s!"{L}_loop", cmp .X21 .X19, bcs s!"{L}_exit"],
    ← FnPart.markOf cfg 0,
    ← FnPart.dynAllocOf cfg size .X22 s!"{L}_a" lc.log2Align,
    code [strb .X21 .X22, addS .X9 .X22 .X20, ins (.STURB (wr .X21) ⟨xsp .X9, int (-1)⟩),
      mov .X0 .X22, mov .X1 .X20, mov .X2 .X21],
    callC cm "dyn_observe",
    ← FnPart.releaseOf cfg 0 s!"{L}_r",
-   code [addI .X21 .X21 1, b s!"{L}_loop", .label s!"{L}_exit"]]
+   code [addI .X21 .X21 1, b s!"{L}_loop", .label s!"{L}_exit"],
+   callC cm "dyn_loop_end"]
 
 def allocaCfg : FrameConfig :=
   { dynamic := true, alloca := true, saved := [.x19, .x20, .x21, .x22, .x23] }

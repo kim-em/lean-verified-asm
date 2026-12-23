@@ -8,41 +8,54 @@
  * sp after the return differs from it, and records x19-x28 after the call. The claims (the PR's
  * numbering, kept claims 1-4 of the plan's step 21.13; run.sh runs every one per code model):
  *
- *  1. VLA loops (dyn_loop_*: mark, dynAlloc, a write to the block's ends, dyn_observe,
- *     release), 10000 iterations: every iteration sees the same block, the same sp at the
- *     callback (its CFA) and the block's bytes; the callback's sp is the same for N = 1 and
- *     N = 10000; after the return sp and x19-x28 are as before the call.
+ *  1. VLA loops (dyn_loop_*: dyn_loop_begin, then per iteration mark, dynAlloc, a write to the
+ *     block's ends, dyn_observe, release, then dyn_loop_end), 10000 iterations: every iteration
+ *     sees the same block, the same sp at the callback (its CFA) and the block's bytes; the
+ *     callback's sp is the same for N = 1 and N = 10000; sp at dyn_loop_end, after the loop and
+ *     before the epilogue (which resets sp from x29), is sp at dyn_loop_begin; after the return
+ *     sp and x19-x28 are as before the call.
  *  2. alloca (dyn_alloca_r, dyn_alloca_c): K blocks, filled, with stack-hungry calls
- *     (dyn_scribble, 16 KiB of locals) after each; at the last call before the return every
- *     block still holds its pattern, is aligned, lies above the calls' stack and below the
- *     function's entry sp, and no two overlap. The negative control dyn_alloca_rel releases
- *     each block before the call: the same check must fail.
+ *     (dyn_scribble, which fills 16 KiB of locals with 0xee) after each. At each call, after its
+ *     own writes, every block allocated so far holds its pattern and does not overlap the
+ *     call's locals; at the last call before the return (dyn_alloca_check, whose count, size
+ *     and array must be the driver's own) every block still holds its pattern, is aligned, lies
+ *     above the calls' stack and below the function's entry sp, and no two overlap. The
+ *     negative control dyn_alloca_rel releases each block before the call: at the call, the
+ *     block must lie in the call's locals, all but at most 64 bytes of it, and read the call's
+ *     0xee there (positive evidence that the call's writes overwrote it).
  *  3. Unwinding (dyn_unwind, unsigned frames, and dyn_observe's first iteration):
  *     _Unwind_Backtrace from a callback inside a dynamic frame with blocks live finds the
  *     generated function (within its symbol, dladdr), then its caller (dyn_call, with x19-x28
  *     recovered through the generated CFI and the generated function's CFA equal to dyn_top; or
- *     the C function unwind_caller), then main; backtrace() agrees.
+ *     the C function unwind_caller), then main; backtrace() shows the function, its caller and
+ *     then main. The callback fills dyn_unwind's whole dynamic area with the address of
+ *     not_code (read-only data, no FDE), so an unwinder that reads its return address from
+ *     there (a wrong CFA) stops at a readable address instead of faulting.
  *  4. The guard gap (dyn_big_*: one alloca of more than 96 KiB, register or constant size, also
  *     aligned to 4096): a region of a 64 KiB sentinel (filled with 0xc3), a 64 KiB gap and a
- *     stack above it, the stack sized so the block's lowest byte is in the sentinel. First with
+ *     stack above it, the usable stack sized so the block's lowest byte is in the sentinel's
+ *     upper half (the mapping is that rounded up to a page; the usable size is not). First with
  *     the gap mapped read-write: the function returns, sp and x19-x28 restored, with the block's
  *     lowest byte in the sentinel (so the allocation does span the gap). Then with the gap
- *     PROT_NONE: the first fault (SIGSEGV, on a sigaltstack) is in the gap and the sentinel is
- *     unchanged. The entry sp is placed at several offsets within its page.
+ *     PROT_NONE: the first fault (on a sigaltstack) is a SIGSEGV with SEGV_ACCERR at an address
+ *     in the gap, and the sentinel is unchanged. The entry sp is placed at several offsets
+ *     within its page.
  *
  * The trampoline's own controls: dyn_bad_sp (returns with sp moved) must set dyn_bad, and
  * dyn_bad_reg (changes x19) must show in out.
  *
- * Usage: dynstack_test MODE SEED, MODE one of
+ * Usage: dynstack_test MODE SEED [PAGE], MODE one of
  *   all     every claim; prints "dynstack: N checks, M failures";
- *   loops   claim 1 only, with N = 1 and 4 (run.sh's control without the release's sp write):
- *           prints "loops: C runs, X with a moving sp";
- *   unwind  claim 3 only, each case in a child process (the control with the CFA on sp, whose
- *           unwinder may crash): "unwind: C cases, X failed" (failed a check, or died);
+ *   loops   claim 1 only, with N = 1 and 4 (run.sh's controls without the releases' sp write):
+ *           prints "loops: C runs, X with a moving sp, Y not restored at the loop's exit";
+ *   unwind  claim 3 only, each case in a child process (run.sh's control with a static frame's
+ *           CFA): prints "unwind: C cases, A failed an unwind assertion, F faulted";
  *   guard   claim 4 with the gap PROT_NONE only (the probe-less control):
  *           "guard: C cases, F faulted in the gap with the sentinel intact, R reached the
  *           sentinel".
- * Exits non-zero on a failure (in MODE all) or an unexpected signal.
+ * PAGE (default: sysconf(_SC_PAGESIZE)) is the page size the guard fixture's mappings are
+ * rounded to: run.sh also runs it with 65536, the geometry of a 64 KiB-page kernel, which QEMU
+ * user mode cannot give. Exits non-zero on a failure (in MODE all) or an unexpected signal.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -55,8 +68,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <ucontext.h>
 #include <sys/wait.h>
+#include <ucontext.h>
 #include <unistd.h>
 #include <unwind.h>
 
@@ -129,6 +142,10 @@ static void call_checked(const char *what, void *fn, uint64_t a0, uint64_t a1, u
 int main(int argc, char **argv);
 void unwind_caller(long size);
 
+/* Read-only data with no FDE, which is not a sigreturn trampoline: the return address the
+   dynamic area holds for an unwinder that looks for one there. */
+static const uint32_t not_code[4] = {0, 0, 0, 0};
+
 struct unwind_state {
   void *gen, *after;
   int want_regs;
@@ -172,6 +189,8 @@ static _Unwind_Reason_Code unwind_cb(struct _Unwind_Context *ctx, void *arg) {
   return st->frame > 64 ? _URC_END_OF_STACK : _URC_NO_REASON;
 }
 
+static int unwind_assert_failed; /* a claim 3 unwind assertion failed (this process) */
+
 /* From a callback of gen: the frames gen, after, ..., main. */
 static void check_unwind(const char *what, void *gen, void *after, int want_regs) {
   struct unwind_state st = {.gen = gen, .after = after, .want_regs = want_regs};
@@ -182,14 +201,19 @@ static void check_unwind(const char *what, void *gen, void *after, int want_regs
         "claim 3: %s: _Unwind_Backtrace (generated function %d, in its symbol %d, caller %d, "
         "registers %d, CFA %d, main %d)",
         what, st.saw_gen, st.in_range, st.saw_after, st.regs_ok, st.cfa_ok, st.saw_main);
+  /* backtrace(): the generated function, its caller next, and main after that. */
   void *bt[64];
-  int n = backtrace(bt, 64), ok2 = 0;
-  for (int i = 0; i + 1 < n; i++) {
+  int n = backtrace(bt, 64), at = -1, ok2 = 0;
+  for (int i = 0; i + 1 < n && at < 0; i++) {
     uintptr_t ip = (uintptr_t)bt[i] - 1, ip2 = (uintptr_t)bt[i + 1] - 1;
-    if (in_symbol(ip, gen) && _Unwind_FindEnclosingFunction((void *)ip2) == after) ok2 = 1;
+    if (in_symbol(ip, gen) && _Unwind_FindEnclosingFunction((void *)ip2) == after) at = i + 1;
   }
-  CHECK(ok2, "claim 3: %s: backtrace() does not show the generated function and its caller",
-        what);
+  for (int i = at + 1; at >= 0 && i < n; i++)
+    if (_Unwind_FindEnclosingFunction((void *)((uintptr_t)bt[i] - 1)) == (void *)main) ok2 = 1;
+  CHECK(ok2,
+        "claim 3: %s: backtrace() (generated function and caller at %d of %d frames, main %d)",
+        what, at, n, ok2);
+  if (!ok1 || !ok2) unwind_assert_failed = 1;
 }
 
 /* --- 1. VLAs in a loop ---------------------------------------------------------------------- */
@@ -197,10 +221,20 @@ static void check_unwind(const char *what, void *gen, void *after, int want_regs
 static int loops_only;
 static struct {
   const struct loop_case *c;
-  long size, count;
-  uintptr_t block, cfa;
+  long size, count, begins, ends;
+  uintptr_t block, cfa, begin_cfa, end_cfa;
   int bad_iter, bad_bytes, bad_block, bad_cfa, bad_align, bad_bounds;
 } obs;
+
+void dyn_loop_begin(void) {
+  obs.begins++;
+  obs.begin_cfa = (uintptr_t)__builtin_dwarf_cfa();
+}
+
+void dyn_loop_end(void) {
+  obs.ends++;
+  obs.end_cfa = (uintptr_t)__builtin_dwarf_cfa();
+}
 
 void dyn_observe(unsigned char *block, long size, long iter) {
   uintptr_t cfa = (uintptr_t)__builtin_dwarf_cfa();
@@ -222,7 +256,7 @@ void dyn_observe(unsigned char *block, long size, long iter) {
     check_unwind(obs.c->name, (void *)obs.c->fn, (void *)dyn_call, 1);
 }
 
-static long loop_runs, loop_moving;
+static long loop_runs, loop_moving, loop_unrestored;
 
 static uintptr_t run_loop(const struct loop_case *c, long n, long size) {
   memset(&obs, 0, sizeof obs);
@@ -237,9 +271,14 @@ static uintptr_t run_loop(const struct loop_case *c, long n, long size) {
   CHECK(!obs.bad_cfa, "%s: sp at the callback changed between iterations", what);
   CHECK(!obs.bad_align, "%s: block not aligned to %lu", what, c->align);
   CHECK(!obs.bad_bounds, "%s: block outside the frame", what);
+  int restored = obs.begins == 1 && obs.ends == 1 && obs.begin_cfa == obs.end_cfa;
+  CHECK(restored,
+        "%s: sp at the loop's exit %#lx is not sp at its entry %#lx (begin %ld, end %ld calls)",
+        what, (unsigned long)obs.end_cfa, (unsigned long)obs.begin_cfa, obs.begins, obs.ends);
   if (n > 1) {
     loop_runs++;
     if (obs.bad_cfa || obs.bad_block) loop_moving++;
+    if (!restored) loop_unrestored++;
   }
   return obs.cfa;
 }
@@ -264,15 +303,54 @@ static void loop_tests(long many) {
 
 /* --- 2. alloca ------------------------------------------------------------------------------ */
 
-static unsigned char **cur_out;
-static long cur_k, scribbles, alloca_checks;
-static int scribble_bad;
+#define SCRIBBLE 16384
+#define MAXK 64
+/* The driver's own inputs of the running alloca case: the block array, the count, each block's
+   size and alignment, the first pattern byte, and whether it is the released control. */
+static struct {
+  unsigned char **out;
+  long k, size;
+  unsigned long sz[MAXK], al[MAXK];
+  int pat0, rel;
+  long scribbles, checks;
+  int scribble_bad, evidence_bad, check_ok, args_ok;
+  const char *what;
+} ac;
+
+static long overlap(uintptr_t a, size_t an, uintptr_t b, size_t bn) {
+  uintptr_t lo = a > b ? a : b, hi = a + an < b + bn ? a + an : b + bn;
+  return hi > lo ? (long)(hi - lo) : 0;
+}
 
 void dyn_scribble(long i) {
-  volatile unsigned char buf[16384];
+  volatile unsigned char buf[SCRIBBLE];
   for (size_t j = 0; j < sizeof buf; j++) buf[j] = 0xee;
-  if (i != scribbles) scribble_bad = 1;
-  scribbles++;
+  uintptr_t b = (uintptr_t)buf;
+  if (i != ac.scribbles || i >= ac.k) {
+    ac.scribble_bad = 1;
+    ac.scribbles++;
+    return;
+  }
+  ac.scribbles++;
+  if (ac.rel) {
+    /* The control: block i, released before this call, is in this call's locals (all but at
+       most 64 bytes of it) and reads the 0xee they were just filled with. */
+    unsigned char *blk = ac.out[i];
+    long ov = overlap((uintptr_t)blk, ac.sz[i], b, sizeof buf), ee = 0;
+    for (unsigned long j = 0; j < ac.sz[i]; j++)
+      if ((uintptr_t)blk + j >= b && (uintptr_t)blk + j < b + sizeof buf && blk[j] == 0xee) ee++;
+    if (ov + 64 < (long)ac.sz[i] || ee != ov) ac.evidence_bad = 1;
+    return;
+  }
+  /* Every block so far holds its pattern after this call's writes, and is not in its locals. */
+  for (long j = 0; j <= i; j++) {
+    if (overlap((uintptr_t)ac.out[j], ac.sz[j], b, sizeof buf)) ac.scribble_bad = 1;
+    for (unsigned long x = 0; x < ac.sz[j]; x++)
+      if (ac.out[j][x] != (unsigned char)(ac.pat0 + j)) {
+        ac.scribble_bad = 1;
+        break;
+      }
+  }
 }
 
 static int disjoint(unsigned char **b, const unsigned long *sz, long k) {
@@ -282,58 +360,58 @@ static int disjoint(unsigned char **b, const unsigned long *sz, long k) {
   return 1;
 }
 
-static int quiet_blocks;
-
-static int blocks_ok(const char *what, unsigned char **out, long k, const unsigned long *sz,
-                     const unsigned long *al, int pat0) {
+/* The blocks at the last call: patterns, alignment, bounds, disjointness, by the driver's own
+   count, sizes and alignments. */
+static int blocks_ok(void) {
   uintptr_t cfa = (uintptr_t)__builtin_dwarf_cfa();
   int ok = 1;
-  for (long i = 0; i < k; i++) {
-    for (unsigned long j = 0; j < sz[i]; j++)
-      if (out[i][j] != (unsigned char)(pat0 + i)) {
-        if (!quiet_blocks)
-          printf("FAIL: claim 2: %s: block %ld byte %lu is %#x\n", what, i, j, out[i][j]);
+  for (long i = 0; i < ac.k; i++) {
+    for (unsigned long j = 0; j < ac.sz[i]; j++)
+      if (ac.out[i][j] != (unsigned char)(ac.pat0 + i)) {
+        printf("FAIL: claim 2: %s: block %ld byte %lu is %#x\n", ac.what, i, j, ac.out[i][j]);
         ok = 0;
         break;
       }
-    if ((uintptr_t)out[i] % al[i]) {
-      if (!quiet_blocks) printf("FAIL: claim 2: %s: block %ld misaligned\n", what, i);
+    if ((uintptr_t)ac.out[i] % ac.al[i]) {
+      printf("FAIL: claim 2: %s: block %ld misaligned\n", ac.what, i);
       ok = 0;
     }
-    if ((uintptr_t)out[i] < cfa || (uintptr_t)out[i] + sz[i] > dyn_top) {
-      if (!quiet_blocks) printf("FAIL: claim 2: %s: block %ld outside the frame\n", what, i);
+    if ((uintptr_t)ac.out[i] < cfa || (uintptr_t)ac.out[i] + ac.sz[i] > dyn_top) {
+      printf("FAIL: claim 2: %s: block %ld outside the frame\n", ac.what, i);
       ok = 0;
     }
   }
-  if (!disjoint(out, sz, k)) {
-    if (!quiet_blocks) printf("FAIL: claim 2: %s: blocks overlap\n", what);
+  if (!disjoint(ac.out, ac.sz, ac.k)) {
+    printf("FAIL: claim 2: %s: blocks overlap\n", ac.what);
     ok = 0;
   }
   return ok;
 }
 
-static int alloca_ok;
-static const char *alloca_name;
 void dyn_alloca_check(unsigned char **out, long k, long size) {
-  alloca_checks++;
-  unsigned long *sz = malloc((k + 1) * sizeof *sz), *al = malloc((k + 1) * sizeof *al);
-  for (long i = 0; i < k; i++) {
-    sz[i] = size;
-    al[i] = 16;
-  }
-  alloca_ok = blocks_ok(alloca_name, out, k, sz, al, 0x11);
-  free(sz);
-  free(al);
+  ac.checks++;
+  ac.args_ok = out == ac.out && k == ac.k && size == ac.size;
+  if (!ac.rel) ac.check_ok = ac.args_ok && blocks_ok();
 }
 
 void dyn_alloca_check_mix(unsigned char **out) {
-  alloca_checks++;
-  unsigned long sz[DYN_ALLOCA_MIX_N], al[DYN_ALLOCA_MIX_N];
-  for (int i = 0; i < DYN_ALLOCA_MIX_N; i++) {
-    sz[i] = dyn_alloca_mix[i].size;
-    al[i] = dyn_alloca_mix[i].align;
+  ac.checks++;
+  ac.args_ok = out == ac.out;
+  ac.check_ok = ac.args_ok && blocks_ok();
+}
+
+static void alloca_start(const char *what, unsigned char **out, long k, long size, int rel) {
+  memset(&ac, 0, sizeof ac);
+  ac.what = what;
+  ac.out = out;
+  ac.k = k;
+  ac.size = size;
+  ac.rel = rel;
+  ac.pat0 = 0x11;
+  for (long i = 0; i < k; i++) {
+    ac.sz[i] = size;
+    ac.al[i] = 16;
   }
-  alloca_ok = blocks_ok("dyn_alloca_c", out, DYN_ALLOCA_MIX_N, sz, al, 0x60);
 }
 
 static void alloca_tests(void) {
@@ -341,47 +419,42 @@ static void alloca_tests(void) {
                                {3, 300000}, {64, 1}, {10, 4097}};
   for (size_t t = 0; t < sizeof ks / sizeof ks[0]; t++) {
     long k = ks[t][0], size = ks[t][1];
-    unsigned char *out[64];
+    unsigned char *out[MAXK];
     char what[64];
     snprintf(what, sizeof what, "dyn_alloca_r(k=%ld, size=%ld)", k, size);
-    alloca_name = what;
-    cur_out = out;
-    cur_k = k;
-    scribbles = alloca_checks = scribble_bad = 0;
-    alloca_ok = 0;
+    alloca_start(what, out, k, size, 0);
     call_checked(what, (void *)dyn_alloca_r, k, size, (uint64_t)out);
-    CHECK(scribbles == k && !scribble_bad, "claim 2: %s: calls in between not made", what);
-    CHECK(alloca_checks == 1 && alloca_ok, "claim 2: %s: blocks did not survive until the return",
-          what);
+    CHECK(ac.scribbles == k && !ac.scribble_bad,
+          "claim 2: %s: the calls in between saw a block changed or in their locals", what);
+    CHECK(ac.checks == 1 && ac.args_ok, "claim 2: %s: the check got the wrong arguments", what);
+    CHECK(ac.check_ok, "claim 2: %s: blocks did not survive until the return", what);
   }
   unsigned char *out[DYN_ALLOCA_MIX_N];
-  cur_out = out;
-  cur_k = DYN_ALLOCA_MIX_N;
-  scribbles = alloca_checks = scribble_bad = 0;
-  alloca_ok = 0;
+  alloca_start("dyn_alloca_c", out, DYN_ALLOCA_MIX_N, 0, 0);
+  ac.pat0 = 0x60;
+  for (int i = 0; i < DYN_ALLOCA_MIX_N; i++) {
+    ac.sz[i] = dyn_alloca_mix[i].size;
+    ac.al[i] = dyn_alloca_mix[i].align;
+  }
   call_checked("dyn_alloca_c", (void *)dyn_alloca_c, (uint64_t)out, 0, 0);
-  CHECK(scribbles == DYN_ALLOCA_MIX_N && !scribble_bad,
-        "claim 2: dyn_alloca_c: calls in between not made");
-  CHECK(alloca_checks == 1 && alloca_ok,
+  CHECK(ac.scribbles == DYN_ALLOCA_MIX_N && !ac.scribble_bad,
+        "claim 2: dyn_alloca_c: the calls in between saw a block changed or in their locals");
+  CHECK(ac.checks == 1 && ac.args_ok && ac.check_ok,
         "claim 2: dyn_alloca_c: blocks did not survive until the return");
-  /* The control: blocks released before the stack-hungry call are overwritten, and the check
-     sees it (k = 1: only the call can have changed the block). */
-  static const long rel[][2] = {{1, 100}, {1, 5000}, {1, 16000}};
+  /* The control: a block released before the stack-hungry call is overwritten by it. */
+  static const long rel[][2] = {{1, 100}, {1, 5000}, {1, 16000}, {3, 4096}};
   for (size_t t = 0; t < sizeof rel / sizeof rel[0]; t++) {
     long k = rel[t][0], size = rel[t][1];
-    unsigned char *o[1];
+    unsigned char *o[MAXK];
     char what[64];
     snprintf(what, sizeof what, "dyn_alloca_rel(k=%ld, size=%ld)", k, size);
-    alloca_name = what;
-    cur_out = o;
-    cur_k = k;
-    scribbles = alloca_checks = scribble_bad = 0;
-    alloca_ok = 1;
-    quiet_blocks = 1;
+    alloca_start(what, o, k, size, 1);
     call_checked(what, (void *)dyn_alloca_rel, k, size, (uint64_t)o);
-    quiet_blocks = 0;
-    CHECK(scribbles == k && alloca_checks == 1 && !alloca_ok,
-          "claim 2: control %s: a block released before the call passed the check", what);
+    CHECK(ac.scribbles == k && !ac.scribble_bad && ac.checks == 1 && ac.args_ok,
+          "claim 2: control %s: calls or check not made as generated", what);
+    CHECK(!ac.evidence_bad,
+          "claim 2: control %s: a block released before the call was not overwritten by it",
+          what);
   }
 }
 
@@ -399,11 +472,12 @@ void dyn_unwind_probe(unsigned char *b1, unsigned char *b2, unsigned char *b3) {
     uintptr_t cfa = (uintptr_t)__builtin_dwarf_cfa();
     CHECK((uintptr_t)b1 % 16 == 0 && (uintptr_t)b3 % 64 == 0, "claim 3: %s: blocks misaligned",
           what);
-    CHECK(b3 + 24 <= b2 && b2 + 40000 <= b1 && (uintptr_t)b3 >= cfa,
-          "claim 3: %s: blocks not stacked below each other", what);
-    memset(b1, 1, unwind_size);
-    memset(b2, 2, 40000);
-    memset(b3, 3, 24);
+    CHECK(b3 + 24 <= b2 && b2 + 40000 <= b1 && (uintptr_t)b3 == cfa,
+          "claim 3: %s: blocks not stacked below each other from sp", what);
+    /* The whole dynamic area, from sp (b3) up to the static frame (b1's 16-rounded end), holds
+       the address of not_code. */
+    uintptr_t *w = (uintptr_t *)b3, *end = (uintptr_t *)(b1 + ((unwind_size + 15) & -16l));
+    while (w < end) *w++ = (uintptr_t)not_code;
   }
   check_unwind(what, (void *)dyn_unwind, unwind_direct ? (void *)unwind_caller : (void *)dyn_call,
                !unwind_direct);
@@ -425,12 +499,11 @@ static void unwind_case(long size, int direct) {
         direct ? " from C" : "", unwind_probes);
 }
 
-static long unwind_cases, unwind_cases_failed;
+static long unwind_cases, unwind_cases_asserted, unwind_cases_faulted;
 
-/* Every unwinding case; with isolate (the control), each in a child process, a case failing if
-   the child fails a check or faults (its SIGSEGV handler exits 3): with the wrong CFA, libgcc's
-   AArch64 fallback for frames without an FDE reads the instructions at the return address it
-   computed, which is garbage. */
+/* Every unwinding case; with isolate (the control), each in a child process, which exits 1 if
+   an unwind assertion failed (and every other check passed), 2 if another check failed, and 3
+   on a fault (its SIGSEGV handler). */
 static void unwind_tests(int isolate) {
   static const long sizes[] = {1, 100, 3 * 4096 + 123, 65536, 1 << 20};
   for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++)
@@ -445,14 +518,17 @@ static void unwind_tests(int isolate) {
       if (pid == 0) {
         child_mode = 1;
         failures = 0;
+        unwind_assert_failed = 0;
         unwind_case(sizes[i], direct);
         fflush(stdout);
-        _exit(failures != 0);
+        _exit(failures == 0 ? 0 : unwind_assert_failed ? 1 : 2);
       }
       int status = 0;
       if (waitpid(pid, &status, 0) != pid) { perror("waitpid"); exit(2); }
       unwind_cases++;
-      if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) unwind_cases_failed++;
+      if (WIFEXITED(status) && WEXITSTATUS(status) == 1) unwind_cases_asserted++;
+      else if (WIFEXITED(status) && WEXITSTATUS(status) == 3) unwind_cases_faulted++;
+      else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) unwind_cases_faulted++;
     }
 }
 
@@ -463,7 +539,7 @@ static void unwind_tests(int isolate) {
 #define GAP (64 * K)
 #define MARGIN (16 * K)
 #define SENT_BYTE 0xc3
-static long page;
+static unsigned long page;
 static char *region;
 static size_t region_size;
 static ucontext_t main_ctx, case_ctx;
@@ -493,18 +569,20 @@ static void ctx_entry(void) {
 }
 
 /* A region for an allocation of size bytes: the sentinel, the gap (PROT_NONE if guard) and a
-   stack sized so the block's lowest byte lands in the sentinel's upper half. */
+   usable stack sized so the block's lowest byte lands in the sentinel's upper half. The mapping
+   is rounded up to a page; the usable stack (uc_stack) is not, so the block's place does not
+   depend on the page size. */
 static void fresh_region(unsigned long size, int guard) {
   if (region) munmap(region, region_size);
-  size_t stk = (size - GAP - SENT / 2 + MARGIN + page - 1) / page * page;
-  region_size = SENT + GAP + stk;
+  size_t usable = (size - GAP - SENT / 2 + MARGIN + 15) & -16ul;
+  region_size = SENT + GAP + (usable + page - 1) / page * page;
   region = mmap(NULL, region_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (region == MAP_FAILED) { perror("mmap"); exit(2); }
   memset(region, SENT_BYTE, SENT);
   if (guard && mprotect(region + SENT, GAP, PROT_NONE) != 0) { perror("mprotect"); exit(2); }
   getcontext(&case_ctx);
   case_ctx.uc_stack.ss_sp = region + SENT + GAP;
-  case_ctx.uc_stack.ss_size = stk;
+  case_ctx.uc_stack.ss_size = usable;
   case_ctx.uc_link = &main_ctx;
   makecontext(&case_ctx, ctx_entry, 0);
 }
@@ -517,9 +595,10 @@ static int sentinel_intact(void) {
 
 static volatile int guard_mode;
 static volatile uintptr_t fault_addr;
+static volatile int fault_signo, fault_code;
 static sigjmp_buf guard_jmp;
 
-static void on_sigsegv(int sig, siginfo_t *si, void *uctx) {
+static void on_fault(int sig, siginfo_t *si, void *uctx) {
   (void)uctx;
   if (child_mode) _exit(3);
   if (!guard_mode) {
@@ -528,13 +607,15 @@ static void on_sigsegv(int sig, siginfo_t *si, void *uctx) {
     return;
   }
   fault_addr = (uintptr_t)si->si_addr;
+  fault_signo = si->si_signo;
+  fault_code = si->si_code;
   siglongjmp(guard_jmp, 1);
 }
 
 static int guard_only;
 static long guard_cases, guard_faulted, guard_reached;
 
-/* One run of fn on a fresh region: 0 if it returned, 1 if it faulted (fault_addr). */
+/* One run of fn on a fresh region: 0 if it returned, 1 if it faulted (fault_*). */
 static int run_on_region(void *fn, unsigned long size, size_t pad, int guard) {
   ctx_pad = pad;
   ctx_fn = fn;
@@ -543,6 +624,7 @@ static int run_on_region(void *fn, unsigned long size, size_t pad, int guard) {
   memset(&big, 0, sizeof big);
   big.size = size;
   fault_addr = 0;
+  fault_signo = fault_code = 0;
   guard_mode = 1;
   int faulted = 0;
   if (sigsetjmp(guard_jmp, 1) == 0) swapcontext(&main_ctx, &case_ctx);
@@ -569,18 +651,21 @@ static void big_case(const char *name, void *fn, unsigned long size, unsigned lo
             what, (unsigned long)big.block, (unsigned long)sent, (unsigned long)(sent + SENT),
             big.calls, !big.bad);
     }
-    /* The gap PROT_NONE: the first fault is in it, and the sentinel is unchanged. */
+    /* The gap PROT_NONE: the first fault is a protection fault in it, and the sentinel is
+       unchanged. */
     int f = run_on_region(fn, size, pads[pi], 1);
     uintptr_t gap = (uintptr_t)region + SENT;
-    int in_gap = f && fault_addr >= gap && fault_addr < gap + GAP;
+    int in_gap = f && fault_signo == SIGSEGV && fault_code == SEGV_ACCERR && fault_addr >= gap &&
+                 fault_addr < gap + GAP;
     int intact = sentinel_intact();
     guard_cases++;
     if (in_gap && intact) guard_faulted++;
     if (!f && !intact) guard_reached++;
     CHECK(in_gap && intact && big.calls == 0,
-          "%s: with the gap PROT_NONE: faulted %d at gap offset %ld, sentinel intact %d, "
-          "callback reached %ld",
-          what, f, f ? (long)(fault_addr - gap) : 0L, intact, big.calls);
+          "%s: with the gap PROT_NONE: faulted %d (signal %d, code %d) at gap offset %ld, "
+          "sentinel intact %d, callback reached %ld",
+          what, f, fault_signo, fault_code, f ? (long)(fault_addr - gap) : 0L, intact,
+          big.calls);
   }
 }
 
@@ -617,20 +702,29 @@ static void trampoline_controls(void) {
 }
 
 int main(int argc, char **argv) {
-  if (argc != 3) {
-    fprintf(stderr, "usage: %s all|loops|unwind|guard SEED\n", argv[0]);
+  if (argc != 3 && argc != 4) {
+    fprintf(stderr, "usage: %s all|loops|unwind|guard SEED [PAGE]\n", argv[0]);
     return 2;
   }
   const char *mode = argv[1];
   unsigned long seed = strtoul(argv[2], NULL, 10);
   rng ^= seed * 0x2545f4914f6cdd1dull;
   page = sysconf(_SC_PAGESIZE);
+  if (argc == 4) {
+    unsigned long p = strtoul(argv[3], NULL, 10);
+    if (p < page || p % page || SENT % p || GAP % p) {
+      fprintf(stderr, "PAGE %s: not a multiple of the page size %lu dividing 64 KiB\n", argv[3],
+              page);
+      return 2;
+    }
+    page = p;
+  }
   static char altstack[1 << 16];
   stack_t ss = {.ss_sp = altstack, .ss_size = sizeof altstack, .ss_flags = 0};
   sigaltstack(&ss, NULL);
   struct sigaction sv;
   memset(&sv, 0, sizeof sv);
-  sv.sa_sigaction = on_sigsegv;
+  sv.sa_sigaction = on_fault;
   sv.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
   sigaction(SIGSEGV, &sv, NULL);
   sigaction(SIGBUS, &sv, NULL);
@@ -646,12 +740,14 @@ int main(int argc, char **argv) {
   if (strcmp(mode, "loops") == 0) {
     loops_only = 1;
     loop_tests(4);
-    printf("loops: %ld runs, %ld with a moving sp\n", loop_runs, loop_moving);
+    printf("loops: %ld runs, %ld with a moving sp, %ld not restored at the loop's exit\n",
+           loop_runs, loop_moving, loop_unrestored);
     return 0;
   }
   if (strcmp(mode, "unwind") == 0) {
     unwind_tests(1);
-    printf("unwind: %ld cases, %ld failed\n", unwind_cases, unwind_cases_failed);
+    printf("unwind: %ld cases, %ld failed an unwind assertion, %ld faulted\n", unwind_cases,
+           unwind_cases_asserted, unwind_cases_faulted);
     return 0;
   }
   if (strcmp(mode, "guard") == 0) {

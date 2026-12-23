@@ -16,13 +16,18 @@
 # library loaded by a PIE), a64-dynstack-gen writes the dynamic-frame functions (dyn.s, checked
 # by `emit` for that model); they are assembled with `as --fatal-warnings`, linked with the C
 # driver and the trampoline, and run (driver.c, mode all: claims 1-4, which must report no
-# failure). Then each claim's negative control, a copy of dyn.s with the feature taken out by
-# control.py, linked the same way, must fail that claim, every case of it:
-#   noprobe    (claim 4) no probes: every guard case reaches the sentinel without a fault;
-#   norelease  (claim 1) no write of sp by the loops' releases: sp at the callback moves in
-#              every loop run;
-#   spcfa      (claim 3) dyn_unwind's CFA on sp: every unwinding case fails (a check, or a fault
-#              in the unwinder, which reads the instructions at the wrong return address).
+# failure), once with the system's page size and once with the guard fixture's mappings rounded
+# to 64 KiB pages (the driver's PAGE argument: QEMU user mode has no 64 KiB-page mode). Then each
+# claim's negative control, a copy of dyn.s with the feature taken out by control.py, linked the
+# same way, must fail that claim, every case of it, with exactly the summary `expect` gives:
+#   noprobe    (claim 4) no probes: every guard case reaches the sentinel without a fault, with
+#              the system's pages and with 64 KiB ones (noprobe-64k);
+#   norelease  (claim 1) no write of sp by the loops' releases: sp at the callback moves, and sp
+#              at the loop's exit is not its entry's, in every loop run;
+#   lastrelease  (claim 1) the last iteration's release skipped: sp at the callback stays, and
+#              only the exit check fails, in every loop run;
+#   staticcfa  (claim 3) dyn_unwind with a static frame's CFI (the CFA on sp): every unwinding
+#              case fails a named unwind assertion, and none faults.
 # The controls of claim 2 (a block released before the call is overwritten) and of the
 # trampoline's checks (sp moved, x19 changed) are in the driver's mode all.
 # Prints "a64-dynstack: ok" when every run is as expected.
@@ -96,13 +101,26 @@ link() {
   esac
 }
 
-# run OUT MODE SEED: run the driver; its last line in $line, its exit status in $st.
+# run OUT MODE SEED [PAGE]: run the driver; its last line in $line, its exit status in $st.
 run() {
   st=0
-  timeout "$timeout_s" ${ex[@]+"${ex[@]}"} "$1/dynstack_test" "$2" "$3" > "$1/run.log" 2>&1 || st=$?
+  timeout "$timeout_s" ${ex[@]+"${ex[@]}"} "$1/dynstack_test" "$2" "$3" ${4:+"$4"} \
+    > "$1/run.log" 2>&1 || st=$?
   line=$(tail -n 1 "$1/run.log")
   [ $st -eq 124 ] && echo "  timed out after $timeout_s s"
   return 0
+}
+
+# The summary each control must print, every one of its C cases failing the claim (C > 0).
+expect() {
+  local c=$2
+  case $1 in
+    noprobe) echo "guard: $c cases, 0 faulted in the gap with the sentinel intact," \
+      "$c reached the sentinel" ;;
+    norelease) echo "loops: $c runs, $c with a moving sp, $c not restored at the loop's exit" ;;
+    lastrelease) echo "loops: $c runs, 0 with a moving sp, $c not restored at the loop's exit" ;;
+    staticcfa) echo "unwind: $c cases, $c failed an unwind assertion, 0 faulted" ;;
+  esac
 }
 
 for seed in "${seeds[@]}"; do
@@ -110,34 +128,36 @@ for seed in "${seeds[@]}"; do
     base=$tmp/$seed-$cm
     "$gen" "$seed" "$cm" "$base" || { bad "a64-dynstack-gen $seed $cm"; continue; }
     if ! link "$cm" "$base" "$base/dyn.s"; then bad "linking ($seed $cm)"; continue; fi
-    run "$base" all "$seed"
-    if [ $st -eq 0 ] && [[ $line =~ ^dynstack:\ ([0-9]+)\ checks,\ 0\ failures$ ]] &&
-        [ "${BASH_REMATCH[1]}" -gt 0 ]; then
-      echo "seed $seed $cm: $line"
-    else
-      bad "seed $seed $cm: exit $st: $line"; grep '^FAIL' "$base/run.log" | head -20
-    fi
-    for k in noprobe norelease spcfa; do
+    # Every claim; then again with the guard fixture's mappings in 64 KiB pages.
+    for pg in "" 65536; do
+      run "$base" all "$seed" $pg
+      if [ $st -eq 0 ] && [[ $line =~ ^dynstack:\ ([0-9]+)\ checks,\ 0\ failures$ ]] &&
+          [ "${BASH_REMATCH[1]}" -gt 0 ]; then
+        echo "seed $seed $cm${pg:+ (pages of $pg)}: $line"
+      else
+        bad "seed $seed $cm${pg:+ (pages of $pg)}: exit $st: $line"
+        grep '^FAIL' "$base/run.log" | head -20
+      fi
+    done
+    for k in noprobe noprobe-64k norelease lastrelease staticcfa; do
+      kind=${k%-64k}; pg=; [ "$k" = "$kind" ] || pg=65536
       out=$tmp/$seed-$cm-$k
       mkdir -p "$out"; cp "$base/dyn_cases.h" "$out/"
-      python3 -I "$dir/control.py" "$base/dyn.s" $k > "$out/dyn.s" ||
-        { bad "control.py $k ($seed $cm)"; continue; }
+      python3 -I "$dir/control.py" "$base/dyn.s" "$kind" > "$out/dyn.s" ||
+        { bad "control.py $kind ($seed $cm)"; continue; }
       if ! link "$cm" "$out" "$out/dyn.s"; then
-        bad "linking the $k control ($seed $cm)"; continue
+        bad "linking the $kind control ($seed $cm)"; continue
       fi
-      case $k in
-        noprobe) run "$out" guard "$seed"
-          re='^guard: ([0-9]+) cases, 0 faulted in the gap with the sentinel intact, '
-          re+='([0-9]+) reached the sentinel$' ;;
-        norelease) run "$out" loops "$seed"
-          re='^loops: ([0-9]+) runs, ([0-9]+) with a moving sp$' ;;
-        spcfa) run "$out" unwind "$seed"; re='^unwind: ([0-9]+) cases, ([0-9]+) failed$' ;;
+      case $kind in
+        noprobe) run "$out" guard "$seed" $pg ;;
+        norelease|lastrelease) run "$out" loops "$seed" ;;
+        staticcfa) run "$out" unwind "$seed" ;;
       esac
-      if [ $st -eq 0 ] && [[ $line =~ $re ]] && [ "${BASH_REMATCH[1]}" -gt 0 ] &&
-          [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ]; then
+      c=$(sed -n 's/^[a-z]*: \([0-9][0-9]*\) .*/\1/p' <<< "$line")
+      if [ $st -eq 0 ] && [ "${c:-0}" -gt 0 ] && [ "$line" = "$(expect "$kind" "$c")" ]; then
         echo "seed $seed $cm: control $k fails its claim, every case: $line"
       else
-        bad "seed $seed $cm: control $k: exit $st: $line (every case must fail its claim)"
+        bad "seed $seed $cm: control $k: exit $st: $line (want: $(expect "$kind" "${c:-C}"))"
         tail -n 5 "$out/run.log"
       fi
     done

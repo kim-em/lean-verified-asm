@@ -4358,23 +4358,34 @@ dynamic-area parts and checked by `emit` for that model, are linked with the C d
 
 * **VLA loops.** 10,000 iterations of `mark`, `dynAlloc`, a write to the block's ends, a call
   and `release` (register and constant sizes, alignments 16 to 4096): every iteration sees the
-  same block and the same `sp` at the call, the same as with one iteration, and `sp` and
-  `x19`–`x28` are restored at the return.
-* **`alloca`.** Blocks filled and kept across calls that use 16 KiB of stack each, then checked
-  (pattern, alignment, bounds, disjointness) at the last call before the return.
+  same block and the same `sp` at the call, the same as with one iteration; `sp` after the loop,
+  before the epilogue resets it from `x29`, is `sp` before it (a call on each side); and `sp`
+  and `x19`–`x28` are restored at the return.
+* **`alloca`.** Blocks filled and kept across calls that fill 16 KiB of locals each: at each call,
+  after its writes, every block so far holds its pattern and lies outside its locals; at the
+  last call before the return, whose count, size and array must be the driver's own, every
+  block is checked (pattern, alignment, bounds, disjointness).
 * **Unwinding** through unsigned dynamic frames with blocks live: `_Unwind_Backtrace` finds the
   function, its caller (with `x19`–`x28` recovered through the CFI and the CFA equal to the
-  function's entry `sp`) and `main`; `backtrace()` agrees. Signed frames wait for step 21.8a.
-* **The guard gap.** On an `mmap`'d region of a 64 KiB sentinel, a 64 KiB gap and a stack sized
-  so that the block's lowest byte lands in the sentinel: with the gap mapped, the function
-  returns with its block in the sentinel; with the gap `PROT_NONE`, the first fault is in the
-  gap and the sentinel is unchanged.
+  function's entry `sp`) and `main`; `backtrace()` shows the function, its caller and then
+  `main`. The callback fills the dynamic area with the address of read-only data that has no
+  FDE, so an unwinder that reads its return address there stops instead of faulting. Signed
+  frames wait for step 21.8a.
+* **The guard gap.** On an `mmap`'d region of a 64 KiB sentinel, a 64 KiB gap and a usable stack
+  sized so that the block's lowest byte lands in the sentinel (the mapping is rounded to a page,
+  the usable stack is not): with the gap mapped, the function returns with its block in the
+  sentinel; with the gap `PROT_NONE`, the first fault is a `SIGSEGV` with `SEGV_ACCERR` in the
+  gap, and the sentinel is unchanged. It runs with the system's pages and again with the
+  mappings rounded to 64 KiB pages, a 64 KiB-page kernel's geometry, which QEMU user mode cannot
+  give.
 
-Each claim has a negative control that must fail it in every case: the source with every probe
-deleted reaches the sentinel without a fault; the loops' releases without their write of `sp`
-move `sp` at every call; `dyn_unwind` with its CFA on `sp` (a static frame's rule) fails every
-unwinding case; a block released before the call is overwritten; and the trampoline sees a
-function that moves `sp` or changes `x19`.
+Each claim has a negative control that must fail it in every case, with an exact summary: the
+source with every probe deleted reaches the sentinel without a fault (in both page geometries);
+the loops' releases without their write of `sp` move `sp` at every call and at the loop's exit;
+the release skipped in the last iteration only fails the exit check alone; `dyn_unwind` with a
+static frame's CFI (the CFA on `sp`) fails a named unwind assertion in every case, without a
+fault; a block released before the call lies in the call's locals and reads the call's writes;
+and the trampoline sees a function that moves `sp` or changes `x19`.
 
 ### Tests and the frames harness
 
