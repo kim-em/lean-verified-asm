@@ -1,0 +1,224 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+import AArch64Asm.Program.Pac
+import AArch64Asm.Frame.Function
+import AArch64Asm.Jump.Table
+import AArch64Asm.Decode.Decode
+
+/-!
+# The PAC check's fixtures (milestone 21, step 21.10)
+
+`AArch64Asm.Pac.pacIssues`, whose passing programs have `PacSpec` (`pacIssues_sound`), on the
+forms PLAN.md's *ELF hygiene* item accepts and on one example of each refusal rule, with its
+reason:
+
+* **accepted**: `Frame.function`'s output with `pacRet` set, in every frame shape (no record, one
+  push, two steps, a realigned frame, a probed descent, an adjustment through `x16`), with early
+  returns, the stack protector, a dynamic area (`mark`, `dynAlloc`, `release`, `alloca`) and a
+  bounds-checked jump table's dispatch, each with `adjacent` (`autiasp; ret`) and `combined`
+  (`retaa`) epilogues; and hand-written tail calls (`b`, `br x16`, a fallthrough into the next
+  function) forwarding the authenticated value;
+* **refused**: an unsigned return, signing or authenticating away from the entry `sp`, `retaa`
+  away from it, `ret` through another register, key B, a tail call of the signed value, an
+  overwritten saved return address, a label, call, conditional branch or local branch between
+  `autiasp` and the exit, a branch the trace cannot follow, data in code (the PACM hint
+  `hint #39` among it, with its own reason), falling off the end, a label defined twice.
+
+**Finding F2** (milestone 21's plan): the pinned Kraken has no `hint` instruction and no PACM (its
+`Operation` has no constructor for it, its `aarch64_instr` syntax no `hint` form), and
+`AArch64Asm.Decode.decode` decodes `hint #39`'s word `0xd50324ff` as nothing (the `#guard` below).
+So a program can hold the hint only as data, which the check refuses in code.
+-/
+
+open VerifiedAsm AArch64Asm Kraken.AArch64 AArch64Asm.Frame VerifiedAsm.Frame
+
+namespace A64PacCheckTests
+
+/-! ## F2: `hint #39` decodes as nothing -/
+
+#guard (AArch64Asm.Decode.decode 0xD50324FF).isNone
+-- The hints the decoder does know, for contrast: `paciasp` and `autiasp`.
+#guard (AArch64Asm.Decode.decode 0xD503233F).isSome && (AArch64Asm.Decode.decode 0xD50323BF).isSome
+
+/-! ## Programs -/
+
+def ins {w} (op : Operation w) : Item := .kraken (Emit.ins op)
+def dir (d : Kraken.AArch64.Directive) : Item := .kraken d
+def xz (r : XReg) : RegOrZr .W64 := .low (.reg r) .W64
+def lb (l : String) : Item := Item.label l
+def nop : Kraken.AArch64.Directive := Emit.ins (.NOP (w := .W64))
+def code (ds : List Kraken.AArch64.Directive) : FnPart := .code { prog := ds }
+def bl (l : String) : Kraken.AArch64.Directive := Emit.ins (.BL (.label l))
+
+def fnSym (n : String) : Symbol :=
+  { name := n, type := .function, definition := some (.atLabel (.untilLabel ".Lend")) }
+
+/-- A program of one `.text` section, the global functions `fns` defined in it. -/
+def prog (items : List Item) (fns : List String := ["f"]) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items }], symbols := fns.map fnSym }
+
+/-- The check's reasons for `items`. -/
+def why (items : List Item) (fns : List String := ["f"]) (t : Target := {}) : List String :=
+  (Pac.pacIssues t (prog items fns)).map (·.2)
+
+/-- `Frame.function cfg "f" parts`, then `.Lend`; the check's reasons. -/
+def fnWhy (cfg : FrameConfig) (parts : Except String (List FnPart)) (t : Target := {}) :
+    Option (List String) :=
+  match parts.bind (Frame.function cfg "f") with
+  | .ok items => some (why (items ++ [lb ".Lend"]) ["f"] t)
+  | .error _ => none
+
+def accepted (cfg : FrameConfig) (parts : Except String (List FnPart)) (t : Target := {}) :
+    Bool :=
+  [PacRet.adjacent, .combined].all fun pr => fnWhy { cfg with pacRet := some pr } parts t == some []
+
+def slot (n : Nat) (a : Nat := 3) : SlotSpec := { size := n, log2Align := a }
+
+/-! ## Accepted: `Frame.function`'s output with `pacRet` -/
+
+-- No record (a leaf), one push, a frame pointer, callee-saved registers, early returns.
+#guard accepted { leaf := true } (pure [code [nop]])
+#guard accepted { leaf := true } (pure [code [nop], .earlyReturn, code [nop]])
+#guard accepted {} (pure [code [bl "g"]])
+#guard accepted { framePointer := true, saved := [.x19, .x20, .x21] } (pure [code [bl "g"],
+  .earlyReturn, code [bl "g"]])
+-- Two steps (a frame past the push's reach), a probed descent (64 KiB or more: the probe loop),
+-- an adjustment through `x16` (2^24 bytes or more: `movz`/`movk x16`).
+#guard accepted { slots := [slot 1000] } (pure [code [bl "g"]])
+#guard accepted { slots := [slot 100000] } (pure [code [bl "g"], .earlyReturn])
+#guard accepted { slots := [slot (1 <<< 25)] } (pure [code [bl "g"]])
+-- A realigned frame (an over-aligned slot), with and without saved registers.
+#guard accepted { slots := [slot 64 6] } (pure [code [bl "g"]])
+#guard accepted { slots := [slot 64 6], saved := [.x19] } (pure [code [bl "g"], .earlyReturn])
+-- The stack protector: the canary check's `bl __stack_chk_fail` does not return.
+#guard accepted { stackProtector := true } (pure [code [bl "g"], .earlyReturn])
+#guard accepted { stackProtector := true, slots := [slot 100000] } (pure [code [bl "g"]])
+
+/-- A dynamic frame with an 8-byte local and a 16-byte outgoing area. -/
+def dyn : FrameConfig :=
+  { dynamic := true, slots := [{ size := 8 }, { size := 16, purpose := .outgoingArgs }] }
+
+/-- Mark, allocate `x0` bytes, call, release, allocate 5000 bytes, an early return. -/
+def dynBody (cfg : FrameConfig) : Except String (List FnPart) := do
+  return [← FnPart.markOf cfg 0, ← FnPart.dynAllocOf cfg (.reg .X0) .X1 ".La", code [bl "g"],
+    ← FnPart.releaseOf cfg 0 ".Lr", ← FnPart.dynAllocOf cfg (.imm 5000) .X2 ".Lb", .earlyReturn,
+    code [bl "g"]]
+
+-- A dynamic area: its descent's probe loop leaves `sp` unknown, which `add sp, x29, #0` restores.
+#guard [PacRet.adjacent, .combined].all fun pr =>
+  let c := { dyn with pacRet := some pr }
+  fnWhy c (dynBody c) == some []
+#guard [PacRet.adjacent, .combined].all fun pr =>
+  let c := { dyn with pacRet := some pr, alloca := true }
+  fnWhy c (do return [← FnPart.allocaOf c (.reg .X0) .X1 ".La", code [bl "g"]]) == some []
+
+-- The table's specifications are stated at any `PACFunction`; Kraken's `unimplemented` will do.
+attribute [local instance] PACFunction.unimplemented
+
+def regs : Jump.Regs := ⟨.X9, .X16, by decide⟩
+
+/-- A bounds-checked jump table's dispatch to `.Lc0`, `.Lc1`, default `.Ld`, each case returning
+through the epilogue. -/
+def tableBody : Except String (List FnPart) := do
+  return [← Jump.tableCheckedPart Jump.Bti.off ".LT" ".Ld" [".Lc0", ".Lc1"] regs,
+    code [.label ".Lc0", bl "g"], .earlyReturn, code [.label ".Lc1"], .earlyReturn,
+    code [.label ".Ld"]]
+
+def tableTarget : Target := { jumpTables := [Jump.checkedDecl ".LT" ".Ld" [".Lc0", ".Lc1"] regs] }
+
+#guard accepted {} tableBody tableTarget
+-- Undeclared, the dispatch's `br` is a tail call of the signed value.
+#guard fnWhy { pacRet := some .adjacent } tableBody ==
+  some ["a tail call (a branch out of the function) without the authenticated return address in x30"]
+
+/-! ## Accepted: hand-written forms -/
+
+def paci : Item := ins (.PACISP .A)
+def auti : Item := ins (.AUTISP .A)
+def ret : Item := ins (.RET (xz .X30))
+def retaa : Item := ins (.RETA .A)
+def push : Item := ins (.STP (xz .X29) (xz .X30)
+  { base := .low .SP .W64, off := .imm { imm := .int64 (-16), index := some .Pre } })
+def pop : Item := ins (.LDP (xz .X29) (xz .X30)
+  { base := .low .SP .W64, off := .imm { imm := .int64 16, index := some .Post } })
+def blI (l : String) : Item := ins (.BL (.label l))
+def bI (l : String) : Item := ins (.B (.label l))
+
+-- `autiasp; ret`, and `retaa`, around a call.
+#guard why [lb "f", paci, push, blI "g", pop, auti, ret, lb ".Lend"] == []
+#guard why [lb "f", paci, push, blI "g", pop, retaa, lb ".Lend"] == []
+-- Tail calls forwarding the authenticated value: `b` to an external function, `br x16` (its
+-- target unresolved), a fallthrough into the next function; straight-line code in between.
+#guard why [lb "f", paci, push, blI "g", pop, auti, bI "ext", lb ".Lend"] == []
+#guard why [lb "f", paci, push, blI "g", pop, auti, ins (.ADD_e (.low (.reg .X16) .W64)
+  (.low (.reg .X0) .W64) (.imm ⟨.int64 0, .S0⟩)), ins (.BR (xz .X16)), lb ".Lend"] == []
+#guard why [lb "f", paci, push, blI "g", pop, auti, lb "h", paci, auti, ret, lb ".Lend"]
+  ["f", "h"] == []
+-- An unsigned leaf function in no `--pac-ret` object is not this check's concern; in one, its
+-- `ret` is refused (below).
+
+/-! ## Refused, each with its reason -/
+
+def noAuth : String := "ret without the authenticated return address in x30"
+def tail : String :=
+  "a tail call (a branch out of the function) without the authenticated return address in x30"
+def win (w : String) : String :=
+  w ++ " between autiasp and the function's exit (only straight-line code may follow it)"
+
+-- An unsigned function.
+#guard why [lb "f", ins (.NOP (w := .W64)), ret, lb ".Lend"] == [noAuth]
+-- Signing away from the entry `sp`, and authenticating away from it.
+def subSp : Item := .kraken (Frame.subImm Frame.spReg Frame.spReg 16)
+def addSp : Item := .kraken (Frame.addImm Frame.spReg Frame.spReg 16)
+#guard why [lb "f", subSp, paci, addSp, auti, ret, lb ".Lend"] ==
+  ["paciasp where x30 is not the incoming return address or sp is not the entry sp"]
+#guard why [lb "f", paci, subSp, auti, addSp, ret, lb ".Lend"] ==
+  ["autiasp where x30 is not the signed return address or sp is not the entry sp"]
+-- `retaa` away from the entry `sp`.
+#guard why [lb "f", paci, subSp, retaa, lb ".Lend"] ==
+  ["retaa where x30 is not the signed return address or sp is not the entry sp"]
+-- `ret` through another register (the trace follows the return address in `x30` only).
+#guard why [lb "f", paci, auti, ins (.RET (xz .X17)), lb ".Lend"] ==
+  ["ret through a register other than x30"]
+-- Key B.
+#guard why [lb "f", ins (.PACISP .B), ins (.AUTISP .B), ret, lb ".Lend"] ==
+  ["a key-B instruction (pacibsp, autibsp, retab): --pac-ret signs with key A",
+   "a key-B instruction (pacibsp, autibsp, retab): --pac-ret signs with key A", noAuth]
+-- A tail call of the signed value.
+#guard why [lb "f", paci, bI "ext", lb ".Lend"] == [tail]
+-- The saved return address overwritten (`str x0, [sp, #8]` over the record's `x30`): the reload
+-- is not the signed value.
+#guard why [lb "f", paci, push, ins (.STR (xz .X0)
+    { base := .low .SP .W64, off := .imm { imm := .int64 8, index := none } }), pop, auti, ret,
+    lb ".Lend"] ==
+  ["autiasp where x30 is not the signed return address or sp is not the entry sp"]
+-- `x30` written by anything but the trace's own moves: the value is no longer authenticated.
+#guard why [lb "f", paci, auti, ins (.ORR_s (xz .X30) (.low .XZR .W64) ⟨xz .X0, 0, .LSL⟩), ret,
+  lb ".Lend"] == [noAuth]
+-- Between `autiasp` and the exit: a label, a call, a conditional branch, a local branch.
+#guard why [lb "f", paci, auti, lb ".Lx", ret, lb ".Lend"] == [win "the label .Lx"]
+#guard why [lb "f", paci, auti, blI "g", ret, lb ".Lend"] == [win "a call", noAuth]
+#guard why [lb "f", paci, auti, ins (.CBZ (xz .X0) (.label ".Lx")), ret, lb ".Lx", ret,
+  lb ".Lend"] == [win "a conditional branch"]
+#guard why [lb "f", paci, auti, bI ".Lx", lb ".Lx", ret, lb ".Lend"] ==
+  [win "a branch inside the function"]
+-- A branch the trace cannot follow: to another section's label that is no entry.
+#guard (Pac.pacIssues {} { sections := [{ name := .text, items := [lb "f", paci, bI ".Lo"] },
+    { name := .text, items := [lb ".Lo", auti, ret] }], symbols := [fnSym "f"] }).map (·.2) ==
+  ["a branch the trace cannot follow (to another section's label that is no entry, or not to a \
+    label)"]
+-- Data in code, and the PACM hint (`hint #39`) as a data word.
+#guard why [lb "f", paci, dir (.word 4 (.int64 0x1234)), auti, ret, lb ".Lend"] ==
+  ["data in an executable section: the trace cannot show it is never executed"]
+#guard why [lb "f", dir (.word 4 (.int64 0xd50324ff)), paci, auti, ret, lb ".Lend"] ==
+  [Pac.pacmMsg]
+#guard why [lb "f", dir (.byteArray ⟨#[0, 0, 0, 0, 0xff, 0x24, 0x03, 0xd5]⟩), paci, auti, ret,
+  lb ".Lend"] == [Pac.pacmMsg]
+-- Falling off the end of the section's code.
+#guard why [lb "f", paci, auti] == ["falls off the end of the section's code"]
+-- A label defined twice.
+#guard why [lb "f", paci, auti, ret, lb ".Lx", lb ".Lx"] == ["the label .Lx is defined twice"]
+
+end A64PacCheckTests

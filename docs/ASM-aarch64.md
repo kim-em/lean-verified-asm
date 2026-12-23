@@ -437,8 +437,11 @@ and does not establish it (decision 45, Q2 a; milestone 21's F2):
 
 * in the instruction stream, only the `PACM` hint (`hint #39`) sets PACM, and only for the next
   instruction; every other instruction, so every branch, call and return, clears it;
-* the hint is never emitted (`Frame.function` has none, and 21.10's `pacIssues` refuses it in a
-  `--pac-ret` function), so the code itself never sets PACM;
+* the hint is never emitted (`Frame.function` has none), and a program cannot hold it as an
+  instruction: the pinned Kraken has no `hint` instruction (no `Operation`, no syntax), and
+  `Decode.decode 0xd50324ff` is `none` (`tests/A64PacCheckTests.lean`). It can only be data,
+  which 21.10's `pacIssues` refuses in every executable section, the hint's word with its own
+  reason ("The PAC check"), so the code itself never sets PACM;
 * an exception return, though, sets PSTATE from SPSR (`SetPSTATEFromPSR`), PACM from bit 35,
   where the platform permits it (`IsPACMEnabled`) on a FEAT_PAuth_LR processor. Necessary
   conditions at EL0, when the registers are enabled (they are not the full platform test: a
@@ -4661,6 +4664,86 @@ the epilogue's guarantee; `exitRetAt` (static) and `exitRetAtD` (dynamic) are it
 
 The integrity of a tampered return address is `pacEpilogue_integrity`
 (`AArch64Asm.Frame.Proof.PacIntegrity`, step 21.8b).
+
+### The PAC check
+
+`Pac.pacIssues t p` (`AArch64Asm.Program.Pac`, step 21.10) decides whether the PAC bit's
+condition holds for a program: every function in every executable section signs its return
+address and every exit uses it only after authenticating it with key A and the signing `sp`
+(PLAN.md, "ELF hygiene"). Step 21.12 sets the bit from it; until then nothing calls it.
+
+It is a syntactic trace, like x86-64's `shstkIssues`, of the incoming return address over each
+code section entry's directives, which computes a **certificate**: an abstract state before
+every directive and at every label (`St`: `E - sp` and `E - x29` when known, `E` the entry `sp`;
+what `x30` holds of the incoming `ra`, as it came, signed by `paciasp`, authenticated by
+`autiasp`, or other; the stack cell known to hold the signed value; `x16` when a known
+constant). `PacSpec t p` is the declarative rule system the certificate satisfies (`DirRule`,
+`KindRule`, `EntryRules`), and **`pacIssues_sound : pacIssues t p = [] → PacSpec t p`**. The
+rules:
+
+* **coverage**: a callable entry (`entryLabels`: a global, weak or function symbol's label, a
+  `bl` target, a label any instruction but a direct branch refers to, a data word's label but a
+  bounds-checked table's cases, a declared branch target) starts at `St.entry`, and every
+  successor of a reachable point is covered by its state (`le`); nothing reaches a section
+  entry's first directive except through a label, and nothing falls off its end;
+* **signing and authentication**: `paciasp` needs `x30` as it came and `sp = E`; `autiasp` and
+  `retaa` need the signed value and `sp = E`. Key B (`pacibsp`, `autibsp`, `retab`) is refused
+  anywhere: `--pac-ret` signs with key A;
+* **the transfer** (`next`): what an instruction writes is `Frame.Writes.ofInstr`'s; `sp` and
+  `x29` are followed through constant `add`/`sub` (of an immediate, or of `x16, uxtx` with `x16`
+  known), writebacks and `add x29, sp, #k`/`add sp, x29, #k`; a store at an address the trace
+  knows (`[sp, #k]`, `[x29, #k]` with the register known) of the signed `x30` makes its cell the
+  slot, any other such store over the slot invalidates it, and a reload from the slot is the
+  signed value; a call clobbers `x30` and `x16` and keeps `sp`, `x29` and the slot;
+* **the probe loop** (`l: sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1; cbnz x16, l`,
+  `Frame.loopProg`'s and the dynamic descent's) is summarized: its `cbnz` leaves with `x16 = 0` and
+  `sp` `q` pages lower when `x16 = q ≥ 1` was known at `l`, unknown otherwise. The states inside
+  the loop describe its first iteration; the loop's instructions carry no obligation that a later
+  iteration's `sp` or `x16` could break;
+* **exits, by successors, not opcode** (`kind`, `dest`): `ret` through `x30` holding the
+  authenticated value; `retaa`; a tail call (a `b` or taken conditional branch to a callable entry
+  or an undefined name, a fallthrough into a callable entry, a `br` that is no recognized
+  dispatch) with the authenticated value in `x30`. A `br` ending a declared bounds-checked table's
+  whole dispatch (`JumpTableDecl.dispatch`) goes to the table's cases; `bl`/`blr` are calls,
+  followed. A branch to another section entry's label that is no callable entry, or to no label,
+  is refused where reachable;
+* **after `autiasp`, straight-line code only**: no label, call, conditional branch or branch
+  inside the function while the authenticated value is live;
+* **terminal**: `brk`, `udf`, and `bl __stack_chk_fail` when the program does not define it (A7);
+* **no data in code** (`execData`: bytes, data words, nonzero fill), the PACM hint's word or bytes
+  with their own reason (A8, F2); **labels defined once** (the probe loop's back edge relies on
+  it).
+
+`ret xN` with `N ≠ 30` is refused even where `xN` holds the authenticated value: PLAN.md allows
+it, but the trace follows the return address in `x30` only (a conservative refusal).
+
+**What a certificate means for hardware.** `PacSpec` is about the program's items; it is not
+proved against Kraken runs. Read against hardware: on every path from a callable entry, `x30` is
+signed by `paciasp` at the entry `sp` before any exit, and every exit returns through, or
+tail-calls with, a value that `autiasp` or `retaa` authenticated with key A at the entry `sp`.
+Under premise P2 that value is the one signed; without P2, it is whatever the slot held, and a
+corrupted one fails authentication (step 21.8b's `pacEpilogue_integrity`, A6). The premises:
+
+* **P1, entry**: control enters the program's code only at callable entries, at the
+  instruction after a call (its return), and at a recognized dispatch's cases from that dispatch;
+  a callee returns with `sp` and `x29` as they were (AAPCS64);
+* **P2, memory**: a store the trace cannot place (through another register, or with `sp` or `x29`
+  unknown), and a callee, writes no cell holding the signed value (the frame body's own
+  obligation not to overwrite the record, `Frame.FnPart`);
+* **P3, tables**: a recognized dispatch's table is as declared (`check`'s table check);
+* **P4**: `sp` moves by the amounts the trace computes (the stack does not wrap);
+* **A7** (`__stack_chk_fail` does not return) and traps (`brk`, `udf`) do not resume;
+* **A8**: PSTATE.PACM clear at function entry and after every call; the check refuses the hint,
+  the only instruction that sets it. The PAuth environment (A3, A6) and the hardware premises of
+  step 21.8b (no EL2/EL3 trap of the PAuth instructions, BTI-compatible entry to the
+  authenticating instruction, FEAT_GCS off or its return check met) are as there.
+
+`tests/A64PacCheckTests.lean` runs it on `Frame.function`'s output with `pacRet` in every frame
+shape (no record, one push, two steps, realigned, probed, adjusted through `x16`), with early
+returns, the stack protector, dynamic areas and a bounds-checked dispatch, each with both return
+forms, and on hand-written tail calls; and on one example of each refusal, with its reason. That
+the check passes every program `Frame.function` emits with `pacRet` (`pacIssues_functionWith`) is
+not proved: a recorded 21.10 deferral (STATUS.md).
 
 ### Tests and the frames harness
 

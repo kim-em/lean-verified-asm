@@ -2639,7 +2639,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | done, each with its proof: `Block.copy`/`set` (19.4, 19.5: `AArch64Asm.Block.Code` and `AArch64Asm.Block.Spec`, returning a plain `Fragment` where x86-64's return the `Verified` one, tied by `copy_eq_ok`/`set_eq_ok`); `Jump.table`/`tableChecked` (19.7: `AArch64Asm.Jump.Table`, a `br` dispatch in a frame body as `Frame.FnPart.dispatch`, `bti j` landing pads checked by `AArch64Asm.Program.LandingPads`); the builtins `bswap`, `clz`, `ctz`, `trap`, `Select.gpr`/`csel` and the AArch64-only `Const.movImm` (19.2: `AArch64Asm.Builtin`, `Select`, `Const.MovImm`) |
 | Atomics and thread-local storage | `X86Asm.Atomic`, `X86Asm.Tls`, `X86Asm.Link.Tls` | 20 |
-| The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21; the property note is generic (21.1: `VerifiedAsm.Program.Property`, `Arch.featureAndNote`, `AArch64.propertyNote_bytes`) and `.cfi_negate_ra_state` is in the core (21.1: `Arch.cfiRaStateReg`), but `AArch64Asm.print` emits no note yet |
+| The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21; the property note is generic (21.1: `VerifiedAsm.Program.Property`, `Arch.featureAndNote`, `AArch64.propertyNote_bytes`) and `.cfi_negate_ra_state` is in the core (21.1: `Arch.cfiRaStateReg`), but `AArch64Asm.print` emits no note yet; the PAC check, decided and proved sound against its rules (21.10: `AArch64Asm.Program.Pac`; the PAC bit itself: 21.12) |
 | The peephole pass (`Flags`, `RInstr`, the observation relation over x86-64's `step1`) | `X86Asm.Peephole` | 22 |
 | The direct object's assembler (layout, relaxation, relocation targets, the `as` fill); mapping symbols; the line program checked against AArch64 `as` | `X86Asm.Elf.Object` | 22 |
 | Inline assembly (the AT&T parser, templates, the clobber check) | `X86Asm.InlineAsm`, `X86Asm.Att` | not assigned in PLAN.md (needs Kraken's AArch64 parser; milestone 15's checker exists) |
@@ -2736,6 +2736,24 @@ this library at `076f3f98` (the milestone-13 split):
   the BTI check (Kraken's PAuth model has no BTYPE check; the epilogue reaches them in sequence)
   and FEAT_GCS off or its return check met (Kraken models no GCS), and the epilogue laid out as
   AArch64 instructions (`A64Layout`: 4 bytes each, at multiples of 4).
+- **Step 21.10's PAC check and its deferral** (`docs/ASM-aarch64.md`, "The PAC check").
+  `Pac.pacIssues` (`AArch64Asm.Program.Pac`) traces the incoming return address over every
+  code section entry and is proved sound against its declarative rules
+  (`pacIssues_sound : pacIssues t p = [] → PacSpec t p`). `PacSpec` is not proved against runs;
+  its hardware reading rests on premises P1 (control enters only at callable entries, call
+  returns and recognized dispatch cases; callees keep `sp` and `x29`), P2 (stores the trace
+  cannot place, and callees, miss the cell holding the signed value; without it, a corrupted
+  value fails authentication), P3 (declared tables as checked), P4 (no stack wrap), A7, traps
+  terminal, and A8 (finding F2: Kraken has no `hint` instruction and the decoder decodes
+  `hint #39` as nothing, so the hint can only be data, which the check refuses in code). It
+  refuses `ret xN` for `N ≠ 30` and key B outright, both more than PLAN.md requires.
+  **Deferred:** `pacIssues_functionWith`, that every program `Frame.function` emits with
+  `pacRet` passes. It needs the fixpoint's convergence within its fuel (the label states only
+  grow, but the transfer is not monotone: a store the trace cannot place keeps the slot, P2) and
+  an invariant over every frame shape's prologue and epilogue states and the body's, with a body
+  predicate (no PAC instruction, `x30` written only by calls, stores missing the record's `x30`
+  cell); `tests/A64PacCheckTests.lean` runs the check on every shape instead. Nothing calls the
+  check until 21.12 sets the PAC bit from it.
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
   gate is open (see "Waiting on").
 - **The tour page** (`site/Tour.lean`, a Verso document in its own Lake package `site/`, so
@@ -2749,6 +2767,9 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **The PAC check (milestone 21, step 21.10).** New module, nothing breaking:
+  `AArch64Asm.Program.Pac` (`Pac.pacIssues`, `Pac.PacSpec`, `Pac.pacIssues_sound`), exported
+  by the umbrella; its fixtures are `tests/A64PacCheckTests.lean`.
 - **The signed entry boundary (milestone 21, step 21.8b).** Earlier statements change only as
   listed here.
   - Changed, intentionally, for signed frames: `NestedAt` and `OwnState` take the row's signing
