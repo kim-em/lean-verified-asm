@@ -568,3 +568,17 @@ jobs:
         # last release skipped, a static frame's CFI, a block released before the call) must
         # fail it in every case.
         run: tests/aarch64/dynstack/run.sh 1
+      - name: "AArch64: hardening harness"
+        # tests/aarch64/hardening/run.sh (milestone 21, step 21.14): functions built with --bti,
+        # --pac-ret (autiasp; ret, and retaa) and --stack-protector, checked by `check` for each
+        # code model. Claims: the .note.GNU-stack and GNU_STACK flags; readelf's property bits
+        # equal check's, and a link's are the AND of its inputs' (none, and no PT_GNU_PROPERTY,
+        # with an unmarked C object; the marked links are -nostdlib, since Ubuntu 24.04's
+        # startup objects have no note); BTI enforcement in a static image (pointer calls, table
+        # dispatches, br x16 tail calls, and SIGILL at a removed pad); flipping bit 54 of the
+        # saved signed x30 faults as the ID fields predict (SIGILL at autiasp and at retaa under
+        # FPAC/FPACCOMBINE); stack smashing reaches glibc's handler and a replacement exiting 42;
+        # unwinding through signed dynamic frames. This runner hides BTI, so the BTI claim is
+        # reported as not run here, and LXA_A64_NATIVE_HWCAP2_BTI=0 makes the job fail if the
+        # runner starts exposing it; the local gate (QEMU -cpu max and cortex-a57) runs it.
+        run: LXA_A64_NATIVE_HWCAP2_BTI=0 tests/aarch64/hardening/run.sh
