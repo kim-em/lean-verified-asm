@@ -990,8 +990,8 @@ theorem rd_bodyStep [PACFunction] (M : LinkModel)
     rw [args_nil, emp_sep]
   have hFa := hout ▸ hF₁
   -- The `bl` enters a valid callee: the function at depth `n`.
-  have hEV : EntersValidCalleePD M.resolver rdX (dynFp exsCfg.cfg t.regs.SP.toBitVec) (· = addr 0)
-      (UnwindCells exsCfg.cfg ra t) (fun _ st => rdIn st.pc) ⟨md', addr 32⟩ := by
+  have hEV : EntersValidCalleePD M.resolver rdX exsCfg.cfg (dynFp exsCfg.cfg t.regs.SP.toBitVec)
+      (· = addr 0) (UnwindCells exsCfg.cfg ra t) (fun _ st => rdIn st.pc) ⟨md', addr 32⟩ := by
     refine EntersValidCalleePD.of_bl M.resolver (W := rdUnit rdOff) (k := 32) (off := rdOff) rfl
       hF₁.sp_aligned rd_off (by decide +kernel) ?_
     rw [show (rdUnit rdOff).toExecutable.addrOf (32 + 1) = addr 34 by decide +kernel, rd_off,
@@ -1007,7 +1007,8 @@ theorem rd_bodyStep [PACFunction] (M : LinkModel)
     dsimp only at hargs
     rw [hBC] at hargs
     refine (rd_callee M hIH he hroom hra (s0 := s) hCsp hC hx0₁ hx29 (fun u h => rd_cells h) hc
-      hargs).weaken (fun _ h => ⟨h.1.1.1, h.1.2.1, h.1.2.2⟩) fun _ _ h => ⟨h.1, h.2.1, h.2.2.1.2.1⟩
+      hargs).weaken (fun _ h => ⟨h.1.1.1, h.1.2.1, h.1.2.2⟩) fun _ _ h =>
+        ⟨h.1, h.2.1, h.2.2.1.2.1, fun h => absurd h (by decide)⟩
   -- The body's invariant at the `bl`.
   have hI32 : rdI M e ra t ⟨md', addr 32⟩ := by
     intro _ hfp
@@ -1034,8 +1035,7 @@ theorem rd_bodyStep [PACFunction] (M : LinkModel)
       rdBefore.length + callBytes .nonPic false = addr 34 by decide +kernel,
     show (callUnit rdBefore .nonPic false rdName ".Lskip" rdOff rdRest).toExecutable.addrOf
       rdBefore.length = addr 32 from rfl, hBC] at hcp
-  have hcall := hcp hF₁ rfl (fun h => absurd h (by decide)) rd_a64 rfl hval
-    (by decide +kernel) (by decide +kernel) (rd_site M)
+  have hcall := hcp hF₁ rfl rd_a64 rfl hval (by decide +kernel) (by decide +kernel) (rd_site M)
     rd_off (fun _ h => h) hI32 hK32
     (rd_notStop_guard hFm (.inr (.inr rfl)) md' (SP_setXReg' _ _ _))
     (fun en hc => rd_calleeAt M hIH he hroom hra (s0 := s) hCsp hC hx0₁ hx29

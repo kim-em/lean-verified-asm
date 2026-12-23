@@ -2703,9 +2703,9 @@ this library at `076f3f98` (the milestone-13 split):
   still needs a separate proof that the failure is unreachable: a stutter is `.done`, not a
   rejection.
   The signed contracts hold under platform assumption A8 (PSTATE.PACM clear, built into
-  Kraken's model; named in `PacReady`'s docstring and in `docs/ASM-aarch64.md`), and the call
-  rules ask, with `pacRet`, that each callee's result fact keep the PAuth state (`MresKeeps`,
-  assumption A3).
+  Kraken's model; named in `PacReady`'s docstring and in `docs/ASM-aarch64.md`), and the body
+  premise's call clause asks, with `pacRet`, the PAuth state kept at each callee's return
+  (`ReturnsFrom`'s `KeysKept`, assumption A3).
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
   gate is open (see "Waiting on").
 - **The tour page** (`site/Tour.lean`, a Verso document in its own Lake package `site/`, so

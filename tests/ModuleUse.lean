@@ -285,8 +285,8 @@ example (cfg : AArch64Asm.Frame.FrameConfig) (h : AArch64Asm.Frame.CallRule cfg)
     (Stop : Kraken.AArch64.MachineState → Prop) (Own : Kraken.AArch64.MachineState → Prop)
     (Pre : Kraken.AArch64.MachineData → Prop)
     (Mres : Kraken.AArch64.MachineData → Kraken.AArch64.MachineData → Prop) : True := by
-  -- Thirteen premises, then the run from every call-site state.
-  have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ →
+  -- Twelve premises, then the run from every call-site state.
+  have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ →
       ∀ s, Pre s → VerifiedAsm.Always _ (VerifiedAsm.gstepUntil
         (AArch64Asm.alignedMachine M.resolver) AArch64Asm.SpAligned _ _) _ ⟨s, _⟩ :=
     h cm nullable sym skip off before rest M null a slot T e args L L' R₀ R₀' ra t Stop Own Pre Mres
@@ -633,8 +633,8 @@ example (cfg : AArch64Asm.Frame.FrameConfig) (h : AArch64Asm.Frame.CallRuleP cfg
     (Mres : Kraken.AArch64.MachineData → Kraken.AArch64.MachineData → Prop)
     (Jk Qk : Kraken.AArch64.MachineData → Kraken.AArch64.MachineState →
       Kraken.AArch64.MachineState → Kraken.AArch64.MachineState → Prop) : True := by
-  -- Sixteen premises, then the guarantee and the call's trace from every call-site state.
-  have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ →
+  -- Fifteen premises, then the guarantee and the call's trace from every call-site state.
+  have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ →
       ∀ s, Pre s → VerifiedAsm.Guarantee AArch64Asm.machine _ _ Stop _ _ ⟨s, _⟩ ∧
         AArch64Asm.Frame.CallTrace _ _ Stop _ _ _ _ _ _ _ _ _ _ ⟨s, _⟩ :=
     h cm nullable sym skip off before rest M null a slot T e args L L' R₀ R₀' ra t Stop Own K Pre

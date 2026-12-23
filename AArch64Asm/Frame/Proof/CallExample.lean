@@ -268,7 +268,8 @@ theorem bodyInv_site [PACFunction] {off : Int64} [l : WellFormedLayout (exUnit o
       exact addr_ne h4 (by omega) (by omega) (by omega)
     · refine Always.mono (fun _ h => h) (fun _ _ _ h => h) ?_ (helper_run R ⟨hc, ?_⟩ ⟨hc, ?_⟩ ?_ ha')
       · rintro _ - rfl
-        exact ⟨⟨rfl, hsp'⟩, ha', ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+        exact ⟨⟨rfl, hsp'⟩, ha', ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+          fun _ => rfl⟩
       · -- The helper's code is not the function's.
         intro _ hown
         exact absurd hown (hout _ _ _)
@@ -395,8 +396,8 @@ theorem ex_correct [PACFunction] (off : Int64) [l : WellFormedLayout (exUnit off
     (enter exCfg).prog ((epilogue exCfg).prog ++ helper) M null (addr (off := off) 5) 0 T e []
     (Owned (geometry exCfg.cfg).A_b ((geometry exCfg.cfg).bodyAddr t.regs.SP.toBitVec))
     (Owned (geometry exCfg.cfg).A_b ((geometry exCfg.cfg).bodyAddr t.regs.SP.toBitVec))
-    R R ra t Stop own (· = s) (fun _ _ => True) rfl (Nat.zero_le _)
-    (fun h => absurd h (by decide)) ?_ h4 hnull hval ?_ ?_ ?_ ?_ ?_ ?_ s rfl
+    R R ra t Stop own (· = s) (fun _ _ => True) rfl (Nat.zero_le _) ?_ h4 hnull hval ?_ ?_ ?_
+    ?_ ?_ ?_ s rfl
   rotate_left
   · -- The call site's state is in the frame, with no arguments.
     rintro _ rfl

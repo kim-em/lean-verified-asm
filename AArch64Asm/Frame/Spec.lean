@@ -795,11 +795,16 @@ instance (InFn InCie : Int64 → Prop) [DecidablePred InFn] [DecidablePred InCie
     (ret : Int64) (st : MachineState) : Decidable (OwnState InFn InCie s ret st) :=
   inferInstanceAs (Decidable (_ ∧ ¬(_ ∧ _)))
 
-/-- **A callee entered at `t'` has returned properly at `u`**: at the continuation `x30` of its
-entry with `sp` back at the caller's `B` (`Returned`), aligned, and with `x19`–`x29` as at the
-entry (`AAPCS64.SavedRegs`). `EntersValidCallee`'s postcondition, at the run's first return. -/
-abbrev ReturnsFrom (t' : MachineState) (B : BitVec 64) (u : MachineState) : Prop :=
-  Returned t'.data.regs.X30.toInt64 B u ∧ SpAligned u.data ∧ AAPCS64.SavedRegs t'.data u.data
+/-- **A callee entered at `t'` has returned properly at `u`**, to a caller with frame `cfg`: at
+the continuation `x30` of its entry with `sp` back at the caller's `B` (`Returned`), aligned,
+with `x19`–`x29` as at the entry (`AAPCS64.SavedRegs`), and, when the caller signs its return
+address (`pacRet`), with the PAuth state as at the entry (`KeysKept`: assumption A3 at each call,
+so the caller's epilogue authenticates with the keys its entry signed with). Without `pacRet` the
+last conjunct is vacuous. `EntersValidCallee`'s postcondition, at the run's first return. -/
+abbrev ReturnsFrom (cfg : FrameConfig) (t' : MachineState) (B : BitVec 64) (u : MachineState) :
+    Prop :=
+  Returned t'.data.regs.X30.toInt64 B u ∧ SpAligned u.data ∧ AAPCS64.SavedRegs t'.data u.data ∧
+    KeysKept cfg t'.data u.data
 
 /-- **The call at `st` enters a valid callee**: every state `t'` its step reaches (the callee's
 entry, or a veneer's first instruction on the way to it) is at a valid entry (`ValidEntry`: a
@@ -807,14 +812,16 @@ procedure entry of the linked image, or a veneer or PLT entry to one; `FunctionC
 as a parameter, excluding the function's own code past its entry), is not the continuation (`t'.pc` is not
 the return address `x30` the call wrote, so entering is not returning: `not_returned_of_pc_ne`),
 and from it every guarded aligned run stops at the first return to that address with `sp` back at
-`B` (`Returned`), aligned and with `x19`–`x29` as at `t'` (`AAPCS64.SavedRegs`), **at every state**
+`B` (`Returned`), aligned, with `x19`–`x29` as at `t'` (`AAPCS64.SavedRegs`) and, for a caller
+with `pacRet`, the PAuth state as at `t'` (`ReturnsFrom`'s `KeysKept`), **at every state**
 of the veneer's and the callee's run (`Always`) keeping the caller's `Cells` (its unwind cells),
 so an unwind from inside the callee finds the caller's record and saves, and in none of the
 caller's own states `Own ret` at `sp = B`, for the continuation `ret` (`StaysOut`; `BodyInv`
 takes `OwnState`), so no state of the callee is taken for one of the caller's activation. That is the shape of `CalleeContract`'s invariant, which `CallRule` takes. A
 target that is not a procedure, such as a label of the caller's own body or epilogue, does not
 return so. -/
-def EntersValidCallee [PACFunction] (R : SymbolResolver) (X : Executable) (B : BitVec 64)
+def EntersValidCallee [PACFunction] (R : SymbolResolver) (X : Executable) (cfg : FrameConfig)
+    (B : BitVec 64)
     (ValidEntry : Int64 → Prop) (Cells : MachineData → Prop) (Own : Int64 → MachineState → Prop)
     (st : MachineState) : Prop :=
   alignedStep R X st fun t' =>
@@ -822,7 +829,7 @@ def EntersValidCallee [PACFunction] (R : SymbolResolver) (X : Executable) (B : B
       Always (fun u => Cells u.data ∧
           StaysOut (Own t'.data.regs.X30.toInt64) t'.data.regs.X30.toInt64 B u)
         (gstepUntil (alignedMachine R) SpAligned X (Returned t'.data.regs.X30.toInt64 B))
-        (ReturnsFrom t' B)
+        (ReturnsFrom cfg t' B)
         t'
 
 /-- A state whose `pc` is not the continuation is not a return to it: the entry of a call that
@@ -850,7 +857,7 @@ def BodyInv [PACFunction] (cfg : FrameConfig) (ra : Int64) (t : MachineData) (R 
   InBody st.pc → st.data.regs.SP.toBitVec = B →
     UnwindOk cfg ra t st.data ∧
       (CallAt X st →
-        EntersValidCallee R X B ValidEntry (UnwindCells cfg ra t) (Own st.data) st) ∧
+        EntersValidCallee R X cfg B ValidEntry (UnwindCells cfg ra t) (Own st.data) st) ∧
       (BrAt X st → alignedStep R X st fun t' => Targets st.pc t'.pc)
 
 /-- **The function's contract**, the counterpart of the feasibility theorem's
@@ -1105,8 +1112,6 @@ call's stack arguments `args` at `base`:
   rest now `R' = CallReady acc slot a R₀'`; `x19`–`x29` and `sp` as at the call, `x0`–`x18`,
   `x30` and NZCV arbitrary) with the result facts `Mres t'` (about `x0`/`x1` and, through `L'`,
   memory). The returned memory is what `FrameInvS` needs back (`Geometry.bodyArea_of_parts`).
-  With `pacRet`, `Mres` must keep the PAuth state (`MresKeeps`): each call returns with the keys
-  it was called with, so a signed body's `KeysKept` holds after every call, not only at its exit.
 * **the conclusion**: from every call-site state `s` satisfying `Pre`, every guarded aligned run
   that stops at `Halt` either reaches the continuation `ret = P + callBytes` (`Returned ret B`)
   with `sp` aligned, the call skipped (a nullable `sym` with a zero slot: only `x16`, now 0,
@@ -1147,7 +1152,6 @@ def CallRule [PACFunction] (cfg : FrameConfig) : Prop :=
     let Reach : MachineData → MachineData → Prop := fun s t' =>
       acc = .gotCall → t'.regs.X16 = a.toUInt64 ∧ t'.regs.X17 = s.regs.X17 ∧ t'.status = s.status
     cfg.record = true → args.length ≤ g.out →
-    MresKeeps cfg Mres →
     (∀ s, Pre s → FrameInvS cfg e S R ra t s) →
     A64Layout U → null sym = nullable → M.addrValue null sym = some a →
     (¬skipped → a.toBitVec.toNat % 4 = 0) →

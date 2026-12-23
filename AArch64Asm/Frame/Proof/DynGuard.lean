@@ -237,7 +237,7 @@ theorem guard_body [PACFunction] {c : CheckedFrameConfig} {name : String} {parts
           exact hK.2.1 hO.2 (hrows.bodyCode hq hO.1)
         · intro log' u' hret hK hQ hgu'
           have hpc' : u'.pc = W.toExecutable.addrOf (b + (m + 1)) := by rw [hret.1, h30]; rfl
-          obtain ⟨-, -, -, -, -, -, -, -, -, -, h29Q⟩ := hQ.2.2
+          obtain ⟨-, -, -, -, -, -, -, -, -, -, h29Q⟩ := hQ.2.2.1
           refine ⟨⟨bodyPos_of hok.2 hpc', ?_⟩, relJ_succ hq hk (ne_of_isCall hk hic rfl) hpc'
             fun h => absurd h (ne_of_isCall hk hic rfl), .inl ?_⟩
           · rw [h29Q, h29']; exact h29

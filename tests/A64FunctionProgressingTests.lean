@@ -1183,8 +1183,7 @@ theorem rec_bodyStep [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.Thread
     (fun _ _ _ u => SpAligned u.data ∧ recI M ra t u ∧ RecJb F t s u)
     (fun _ _ _ st => recAtExit t st ∧
       FrameInv recCfg.cfg e (ObjAny (recA th o) ⋆ F) ra t st.data ∧ RecQ (recA th o) t st.data)
-    rfl (Nat.zero_le _) (fun h => absurd h (by decide)) ?_ ?_ (fun h => absurd h hnsk) rec_a64
-    rfl hval
+    rfl (Nat.zero_le _) ?_ ?_ (fun h => absurd h hnsk) rec_a64 rfl hval
     (fun _ => by decide +kernel) (fun _ => by decide +kernel) ?_ ?_
     (fun h => by simp [CodeModel.callAccess] at h) ?_ ?_ s₁ rfl
   rotate_left
@@ -1209,7 +1208,8 @@ theorem rec_bodyStep [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.Thread
     exact rec_cont M th o hwf ho hrange htag hal htp s md hfi.toFrameInv
       (htp'.trans (hc.2.2.2.1.2.2.2.2.2.2.trans hek.1)) hk'
   -- The `bl` enters a valid callee: the function at depth `n`.
-  have hEV : EntersValidCalleeP M.resolver recX (recG.bodySp t.regs.SP.toBitVec) (· = addr 0)
+  have hEV : EntersValidCalleeP M.resolver recX recCfg.cfg (recG.bodySp t.regs.SP.toBitVec)
+      (· = addr 0)
       (UnwindCells recCfg.cfg ra t)
       (OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0) s₁) ⟨s₁, P⟩ := by
     refine EntersValidCalleeP.of_bl M.resolver (W := recUnit recOff) (k := 4) (off := recOff) rfl
@@ -1225,7 +1225,7 @@ theorem rec_bodyStep [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.Thread
       refine (rec_calleeAt M th o hIH he hs₁ hx0₁ htp₁ hk₁ (by decide +kernel)
         (rec_Rc ra t _ F) rec_cie hc
         (FrameInvS.callArgs (Nat.zero_le _) (rec_callFrame hs₁) hc.2.2.2 hc.2.2.1)).weaken
-        (fun _ h => h) (fun _ _ h => ⟨h.1, h.2.2.1.2.1⟩)
+        (fun _ h => h) (fun _ _ h => ⟨h.1, h.2.2.1.2.1, fun h => absurd h (by decide)⟩)
   have hbl : BodyInvP recCfg.cfg ra t M.resolver recX (bodyCode recCfg recParts recW 0)
       (OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0)) (· = addr 0)
       (fun brPc pc => ∃ b ∈ dispatchBrs recCfg recParts,

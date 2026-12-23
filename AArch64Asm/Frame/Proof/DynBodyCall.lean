@@ -42,7 +42,8 @@ the caller's own states by `x29` and aligned, with `ReturnsFrom`'s post). -/
 theorem EntersValidCalleePD.of_bl [PACFunction] (R : SymbolResolver) {W : Code}
     [WellFormedLayout W] {k : Nat}
     {off : Int64} (hk : W[k]? = some (.instr ⟨.W64, .BL (.int64 off)⟩)) {s : MachineData}
-    (ha : SpAligned s) {F : BitVec 64} {ValidEntry : Int64 → Prop} {Cells : MachineData → Prop}
+    (ha : SpAligned s) {cfg : FrameConfig} {F : BitVec 64}
+    {ValidEntry : Int64 → Prop} {Cells : MachineData → Prop}
     {Own : Int64 → MachineState → Prop}
     (hVE : ValidEntry (W.toExecutable.addrOf k + off))
     (hne : W.toExecutable.addrOf k + off ≠ W.toExecutable.addrOf (k + 1))
@@ -52,10 +53,11 @@ theorem EntersValidCalleePD.of_bl [PACFunction] (R : SymbolResolver) {W : Code}
         (W.toExecutable.addrOf (k + 1)) s.regs.SP.toBitVec u ∧ SpAligned u.data)
       (fun u => Returned (W.toExecutable.addrOf (k + 1)) s.regs.SP.toBitVec u ∧ SpAligned u.data ∧
         AAPCS64.SavedRegs
-          { s with regs := s.regs.setXReg .X30 (W.toExecutable.addrOf (k + 1)).toBitVec } u.data)
+          { s with regs := s.regs.setXReg .X30 (W.toExecutable.addrOf (k + 1)).toBitVec } u.data ∧
+        KeysKept cfg s u.data)
       ⟨{ s with regs := s.regs.setXReg .X30 (W.toExecutable.addrOf (k + 1)).toBitVec },
         W.toExecutable.addrOf k + off⟩) :
-    EntersValidCalleePD R W.toExecutable F ValidEntry Cells Own
+    EntersValidCalleePD R W.toExecutable cfg F ValidEntry Cells Own
       ⟨s, W.toExecutable.addrOf k⟩ := by
   refine ⟨ha, ?_⟩
   rw [Step.step1_at R hk]
@@ -98,7 +100,7 @@ theorem body_callP [PACFunction] {cfg : FrameConfig} {sym skip : Kraken.Label} {
     let F := dynFp cfg E
     let I := BodyInvPD cfg e ra t M.resolver X InBody OwnF ValidEntry Targets
     FrameInvD cfg e L (Owned g.out C) R ra gh t s →
-    bs'.map (·.sp) = gh.blocks.map (·.sp) → MresKeeps cfg Mres →
+    bs'.map (·.sp) = gh.blocks.map (·.sp) →
     A64Layout U → null sym = false → M.addrValue null sym = some a →
     a.toBitVec.toNat % 4 = 0 → a ≠ ret → M.Call26At null T P sym off → P + off = a →
     (∀ u, InBody u.pc → Own u) → I ⟨s, P⟩ → K ⟨s, P⟩ → ¬Stop ⟨s, P⟩ →
@@ -115,8 +117,7 @@ theorem body_callP [PACFunction] {cfg : FrameConfig} {sym skip : Kraken.Label} {
     Guarantee machine M.resolver X Stop
       (fun u => (SpAligned u.data ∧ I u ∧ K u) ∨ ∃ m, Returned ret C m ∧ Jk m u)
       (fun st => ∃ m, Returned ret C m ∧ Qk m st) ⟨s, P⟩ := by
-  intro U X P ret g E B C F I hF hbs hkeys h4 hnull hval halign hne hsite hoff hIn hI hK hS
-    hcallee hk
+  intro U X P ret g E B C F I hF hbs h4 hnull hval halign hne hsite hoff hIn hI hK hS hcallee hk
   have hnsk : ¬(false = true ∧ a = 0) := fun h => absurd h.1 (by decide)
   have hout : (Args [] C ⋆ Owned (g.out - ([] : List UInt8).length)
       (C + .ofNat 64 ([] : List UInt8).length) : Mem 64 → Prop) = Owned g.out C := by
@@ -131,7 +132,7 @@ theorem body_callP [PACFunction] {cfg : FrameConfig} {sym skip : Kraken.Label} {
       Called a ret s en := fun _ ⟨_, _, _, _, _, _, _, hE⟩ => (hE.2 hnsk).1
   have h := callRuleP_dyn_correct cfg .nonPic false sym skip off before rest M null a 0 T e []
     L L' R R' ra gh bs' t Stop Own K (· = s) Mres (fun _ _ m u => Jk m u)
-    (fun _ _ m st => Qk m st) (Nat.zero_le _) hbs hkeys (fun _ h => h ▸ hout ▸ hF)
+    (fun _ _ m st => Qk m st) (Nat.zero_le _) hbs (fun _ h => h ▸ hout ▸ hF)
     (fun _ h u hu => by subst h; rw [hseq u hu]; exact hK) (fun h => absurd h hnsk) h4 hnull
     hval (fun _ => halign) (fun _ => hne) (fun _ h u hu => by subst h; rw [hseq u hu]; exact hS)
     (fun _ => ⟨hsite, by rw [hoff]; exact AlignedVeneerAvoiding.refl _ _ _ _ _⟩)

@@ -403,7 +403,7 @@ end Run
 /-- **`StaysOut` along a trace, and the return**: for every call in `tr` (a state at which
 `Frame.CallAt` holds), from the call site `s` with `sp = B` and continuation `ret`, every state
 of the call up to its first return (`Frame.Returned ret B`) satisfies
-`Frame.StaysOut (recOwn s ret) ret B`, and that return satisfies `Frame.ReturnsFrom e B`, for
+`Frame.StaysOut (recOwn s ret) ret B`, and that return satisfies `Frame.ReturnsFrom cfg e B`, for
 the callee's entry `e` (the state the call's step reaches): `EntersValidCallee`'s own
 postcondition, aligned with `x19`–`x29` as at the entry. All decided. Returns each call's
 site index, its return's index, and the addresses at which a state of the call was at the
@@ -422,7 +422,7 @@ def stayOutProblems (tr : Array MachineState) :
     for h : k in [i + 1:tr.size] do
       let u := tr[k]
       if decide (Frame.Returned ret B u) then
-        unless decide (Frame.ReturnsFrom entry B u) do
+        unless decide (Frame.ReturnsFrom recCfg.cfg entry B u) do
           throw s!"the call at {i} returns at {k} without EntersValidCallee's postcondition"
         returned := some k
         break
@@ -490,10 +490,35 @@ def atB0 (j : Nat) : Nat :=
 #guard match recTrace 2, recTraceWith 19 fun d => { d with regs.X19 := 0x5555 } with
   | .ok tr, .ok bad => match tr[12]?, tr[11]?, tr[19]?, bad[19]? with
     | some e, some site, some u, some u' =>
-      decide (Frame.ReturnsFrom e site.data.regs.SP.toBitVec u) &&
-        !decide (Frame.ReturnsFrom e site.data.regs.SP.toBitVec u')
+      decide (Frame.ReturnsFrom recCfg.cfg e site.data.regs.SP.toBitVec u) &&
+        !decide (Frame.ReturnsFrom recCfg.cfg e site.data.regs.SP.toBitVec u')
     | _, _, _, _ => false
   | _, _ => false
+
+/-- The PAuth state with key A `k`, enabled, top-byte-ignore and the bottom PAC bit 48 in both
+address ranges. -/
+def pauthKey (k : BitVec 128) : PAuth :=
+  let r : PAuthRange := { tbi := true, bottomPACBit := 48 }
+  { level := .FPAC, constPACField := false, keyA := k, keyB := 0, enableA := true,
+    enableB := true, lower := r, upper := r }
+
+-- **The keys at each callee return**: for a caller that signs its return address (`pacRet`),
+-- `Frame.ReturnsFrom` also asks the PAuth state at the return to be the callee entry's
+-- (`Frame.KeysKept`), so the return to the middle activation (state 19) with only key A changed
+-- is not one; for the unsigned caller the same state is (the conjunct is vacuous). The run's
+-- states carry key A 1 here, the changed state key A 2.
+#guard match recTrace 2 with
+  | .ok tr => match tr[12]?, tr[11]?, tr[19]? with
+    | some e, some site, some u =>
+      let signed := { recCfg.cfg with pacRet := some .adjacent }
+      let B := site.data.regs.SP.toBitVec
+      let e' := { e with data.pauth := some (pauthKey 1) }
+      let u₁ := { u with data.pauth := some (pauthKey 1) }
+      let u₂ := { u with data.pauth := some (pauthKey 2) }
+      decide (Frame.ReturnsFrom signed e' B u₁) && !decide (Frame.ReturnsFrom signed e' B u₂) &&
+        decide (Frame.ReturnsFrom recCfg.cfg e' B u₂)
+    | _, _, _ => false
+  | .error _ => false
 
 -- **`NestedAt` checks `x19`–`x28` too**: at the middle activation's early `ret` (state 21, a
 -- CIE-row address at the first call's `B`), `x19` changed with `x30` and `x29` intact makes the

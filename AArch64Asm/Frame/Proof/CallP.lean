@@ -92,11 +92,11 @@ theorem CalleeContract.toP [PACFunction] {Rs : SymbolResolver} {X : Executable} 
       (fun _ h => ⟨h.2.1, h.2.2, h.1⟩) (fun _ _ h => h)
 
 /-- **Entering a valid callee, at trace level**: `EntersValidCallee` lifted. -/
-theorem EntersValidCallee.toP [PACFunction] {Rs : SymbolResolver} {X : Executable} {B : BitVec 64}
-    {ValidEntry : Int64 → Prop}
+theorem EntersValidCallee.toP [PACFunction] {Rs : SymbolResolver} {X : Executable}
+    {cfg : FrameConfig} {B : BitVec 64} {ValidEntry : Int64 → Prop}
     {Cells : MachineData → Prop} {Own : Int64 → MachineState → Prop} {st : MachineState}
-    (h : EntersValidCallee Rs X B ValidEntry Cells Own st) :
-    EntersValidCalleeP Rs X B ValidEntry Cells Own st :=
+    (h : EntersValidCallee Rs X cfg B ValidEntry Cells Own st) :
+    EntersValidCalleeP Rs X cfg B ValidEntry Cells Own st :=
   ⟨h.1, step1_imp h.2 fun _ ⟨hv, hne, hA⟩ => ⟨hv, hne,
     (Always.toRaw hA fun _ _ hp => ⟨hp.1, hp.2.1, hp⟩).weaken
       (fun _ h => ⟨h.2.1, h.2.2, h.1⟩) (fun _ _ h => h)⟩⟩
@@ -617,7 +617,7 @@ theorem callRuleP_correct [PACFunction] (cfg : FrameConfig)
     (hrec : cfg.record = true) : CallRuleP cfg := by
   intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra t Stop Own K
     Pre Mres Jk Qk U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach Keep Back Seq n
-    seqEnd Routed _ hlen _ hPre hK hKskip h4 _hnull _hval halign hne hStop hbr hgot hcallee hcont
+    seqEnd Routed _ hlen hPre hK hKskip h4 _hnull _hval halign hne hStop hbr hgot hcallee hcont
     s hs
   have hF := hPre s hs
   have hcells : ∀ u : MachineData, u.dmem = s.dmem → UnwindCells cfg ra t u :=
@@ -768,7 +768,7 @@ produces; every arrival at `a` is one, `hcalled`) the callee's guarantee (`hG`) 
 return (`Guarantee.narrowStop`): every raw run keeps `Cells`, stays out of `Own'` and is aligned,
 and stops first at the return with the saved registers of `d₀`. -/
 theorem guarantee_of_veneer [PACFunction] {Rs : SymbolResolver} {X : Executable} {T a ret : Int64}
-    {B : BitVec 64}
+    {B : BitVec 64} {cfg : FrameConfig}
     {s d₀ : MachineData} {Stop Keep Own Own' : MachineState → Prop} {Cells : MachineData → Prop}
     {Pv : MachineData → Prop}
     (hV : AlignedVeneerAvoiding Rs X T a (fun st => (Returned ret B st ∨ Stop st) ∨ ¬Keep st ∨
@@ -778,11 +778,13 @@ theorem guarantee_of_veneer [PACFunction] {Rs : SymbolResolver} {X : Executable}
     (hG : ∀ t', EntryFrom Rs X Stop (Called a ret s) ⟨d₀, T⟩ ⟨t', a⟩ →
       Guarantee machine Rs X (fun st => Returned ret B st ∨ Stop st)
         (fun u => Keep u ∧ StaysOut Own ret B u ∧ SpAligned u.data)
-        (fun u => Returned ret B u ∧ AAPCS64.SavedRegs t' u.data) ⟨t', a⟩)
+        (fun u => Returned ret B u ∧ AAPCS64.SavedRegs t' u.data ∧ KeysKept cfg t' u.data)
+        ⟨t', a⟩)
     (hKeep : ∀ u, Keep u → Cells u.data) (hOwn : ∀ u, Own' u → Own u) :
     Guarantee machine Rs X (Returned ret B)
       (fun u => Cells u.data ∧ StaysOut Own' ret B u ∧ SpAligned u.data)
-      (fun u => Returned ret B u ∧ SpAligned u.data ∧ AAPCS64.SavedRegs d₀ u.data) ⟨d₀, T⟩ := by
+      (fun u => Returned ret B u ∧ SpAligned u.data ∧ AAPCS64.SavedRegs d₀ u.data ∧
+        KeysKept cfg d₀ u.data) ⟨d₀, T⟩ := by
   let Halt : MachineState → Prop := fun st => Returned ret B st ∨ Stop st
   let Fin : MachineState → Prop := fun st => Called a ret s st ∧ SpAligned st.data
   -- The veneer's derivation, cut at its first arrival at a callee entry; the arrival's invariant
@@ -801,7 +803,8 @@ theorem guarantee_of_veneer [PACFunction] {Rs : SymbolResolver} {X : Executable}
     (G := fun st => ¬Halt st ∧ ¬Fin st)
     (fun _ _ h => ⟨fun hr => h.2.1 (.inl hr), h.2.2.2.2⟩) (fun _ _ h => ⟨h.2.1, h.1⟩) hA
     (J := fun _ u => Keep u ∧ StaysOut Own ret B u ∧ SpAligned u.data)
-    (Q := fun m u => Returned ret B u ∧ AAPCS64.SavedRegs m.data u.data)
+    (Q := fun m u => Returned ret B u ∧ AAPCS64.SavedRegs m.data u.data ∧
+      KeysKept cfg m.data u.data)
     fun tr m hr hsrc _ hFm => by
       obtain ⟨md, pc⟩ := m
       have hpc : pc = a := hFm.1.1
@@ -816,11 +819,12 @@ theorem guarantee_of_veneer [PACFunction] {Rs : SymbolResolver} {X : Executable}
       · exact ⟨hKeep u hk, fun hsp ho => hso hsp (hOwn u ho), hsa⟩
       · exact absurd hF hnF
     · exact ⟨hKeep u hk, fun hsp ho => hso hsp (hOwn u ho), hsa⟩
-  · obtain ⟨m, -, ⟨hcm, -⟩, hr, hsr⟩ := h
+  · obtain ⟨m, -, ⟨hcm, -⟩, hr, hsr, hkk⟩ := h
     have hsa : SpAligned u.data := by
       rcases hu with ⟨⟨hsa, -⟩, -⟩ | ⟨_, -, -, -, -, hsa⟩ <;> exact hsa
     exact ⟨hr, hsa, savedRegs_trans (savedRegs_trans (savedRegs_symm (savedRegs_of_keeps hd₀))
-      (savedRegs_of_keeps hcm.2.2.2)) hsr⟩
+      (savedRegs_of_keeps hcm.2.2.2)) hsr, fun hp =>
+      (hkk hp).trans (hcm.2.2.2.pauth.trans hd₀.pauth.symm)⟩
 
 /-- **`EntersValidCalleeP` at a direct call's `bl`**, at index `k` of `W`, by `off`, from a
 call-site state `s` at the caller's `sp` `B`: the `bl` goes to the veneer at `P + off`, a valid
@@ -832,7 +836,7 @@ call to the rule's (for a function, both are `OwnState` from `s`). -/
 theorem EntersValidCalleeP.of_bl [PACFunction] (R : SymbolResolver) {W : Code} [WellFormedLayout W]
     {k : Nat}
     {off : Int64} (hk : W[k]? = some (.instr ⟨.W64, .BL (.int64 off)⟩)) {s : MachineData}
-    {B : BitVec 64} (ha : SpAligned s) (hsp : s.regs.SP.toBitVec = B)
+    {cfg : FrameConfig} {B : BitVec 64} (ha : SpAligned s) (hsp : s.regs.SP.toBitVec = B)
     {ValidEntry : Int64 → Prop} {Cells : MachineData → Prop}
     {OwnF : Int64 → MachineState → Prop} {Stop Keep Own : MachineState → Prop} {a : Int64}
     {Pv : MachineData → Prop}
@@ -850,11 +854,12 @@ theorem EntersValidCalleeP.of_bl [PACFunction] (R : SymbolResolver) {W : Code} [
       Guarantee machine R W.toExecutable
         (fun st => Returned (W.toExecutable.addrOf (k + 1)) B st ∨ Stop st)
         (fun u => Keep u ∧ StaysOut Own (W.toExecutable.addrOf (k + 1)) B u ∧ SpAligned u.data)
-        (fun u => Returned (W.toExecutable.addrOf (k + 1)) B u ∧ AAPCS64.SavedRegs t' u.data)
+        (fun u => Returned (W.toExecutable.addrOf (k + 1)) B u ∧ AAPCS64.SavedRegs t' u.data ∧
+          KeysKept cfg t' u.data)
         ⟨t', a⟩)
     (hKeep : ∀ u, Keep u → Cells u.data)
     (hOwn : ∀ u, OwnF (W.toExecutable.addrOf (k + 1)) u → Own u) :
-    EntersValidCalleeP R W.toExecutable B ValidEntry Cells OwnF
+    EntersValidCalleeP R W.toExecutable cfg B ValidEntry Cells OwnF
       ⟨s, W.toExecutable.addrOf k⟩ := by
   refine ⟨ha, ?_⟩
   rw [Step.step1_at R hk]
@@ -895,7 +900,7 @@ the rule's, and `OwnState.of_keeps` discharges it for `OwnState`, which does not
 theorem EntersValidCalleeP.of_blr [PACFunction] (R : SymbolResolver) {W : Code} [WellFormedLayout W]
     {k : Nat}
     (hk : W[k]? = some (.instr ⟨.W64, .BLR (.low (.reg .X16) .W64)⟩)) {s : MachineData}
-    {B : BitVec 64} {a : Int64} (ha : SpAligned s)
+    {cfg : FrameConfig} {B : BitVec 64} {a : Int64} (ha : SpAligned s)
     {ValidEntry : Int64 → Prop} {Cells : MachineData → Prop}
     {OwnF : Int64 → MachineState → Prop} {Stop Keep Own : MachineState → Prop}
     (hVE : ValidEntry a) (hne : a ≠ W.toExecutable.addrOf (k + 1))
@@ -904,12 +909,12 @@ theorem EntersValidCalleeP.of_blr [PACFunction] (R : SymbolResolver) {W : Code} 
         (fun u => Keep u ∧ StaysOut Own (W.toExecutable.addrOf (k + 1)) B u ∧ SpAligned u.data)
         (fun u => Returned (W.toExecutable.addrOf (k + 1)) B u ∧ AAPCS64.SavedRegs
           { s with regs := ((s.regs.setXReg .X16 a.toBitVec).setXReg .X30
-            (W.toExecutable.addrOf (k + 1)).toBitVec) } u.data)
+            (W.toExecutable.addrOf (k + 1)).toBitVec) } u.data ∧ KeysKept cfg s u.data)
         ⟨{ s with regs := ((s.regs.setXReg .X16 a.toBitVec).setXReg .X30
           (W.toExecutable.addrOf (k + 1)).toBitVec) }, a⟩)
     (hKeep : ∀ u, Keep u → Cells u.data)
     (hOwn : ∀ u, OwnF (W.toExecutable.addrOf (k + 1)) u → Own u) :
-    EntersValidCalleeP R W.toExecutable B ValidEntry Cells OwnF
+    EntersValidCalleeP R W.toExecutable cfg B ValidEntry Cells OwnF
       ⟨{ s with regs := s.regs.setXReg .X16 a.toBitVec }, W.toExecutable.addrOf k⟩ := by
   have ha1 : SpAligned { s with regs := s.regs.setXReg .X16 a.toBitVec } := by
     simpa [SpAligned, SP_setXReg] using ha

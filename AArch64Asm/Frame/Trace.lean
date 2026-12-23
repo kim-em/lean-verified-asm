@@ -119,7 +119,7 @@ def CalleeContractP (Rs : SymbolResolver) (X : Executable) (a ret : Int64) (B : 
 from the entry `t'` a raw-run guarantee to the first return to `x30` at `B`, keeping `Cells`,
 staying out of the caller's own states and aligned at every state, with `ReturnsFrom` there.
 The call's own step stays `alignedStep`: a `bl` or `blr` makes no labelled choice. -/
-def EntersValidCalleeP (Rs : SymbolResolver) (X : Executable) (B : BitVec 64)
+def EntersValidCalleeP (Rs : SymbolResolver) (X : Executable) (cfg : FrameConfig) (B : BitVec 64)
     (ValidEntry : Int64 → Prop)
     (Cells : MachineData → Prop) (Own : Int64 → MachineState → Prop) (st : MachineState) : Prop :=
   alignedStep Rs X st fun t' =>
@@ -128,7 +128,7 @@ def EntersValidCalleeP (Rs : SymbolResolver) (X : Executable) (B : BitVec 64)
         (fun u => Cells u.data ∧
           StaysOut (Own t'.data.regs.X30.toInt64) t'.data.regs.X30.toInt64 B u ∧
           SpAligned u.data)
-        (ReturnsFrom t' B) t'
+        (ReturnsFrom cfg t' B) t'
 
 /-- **The body's invariant at a state of this activation, at trace level**: `BodyInv`, with
 `EntersValidCalleeP` for a call there. -/
@@ -138,7 +138,8 @@ def BodyInvP (cfg : FrameConfig) (ra : Int64) (t : MachineData) (Rs : SymbolReso
   let B := (geometry cfg).bodySp t.regs.SP.toBitVec
   InBody st.pc → st.data.regs.SP.toBitVec = B →
     UnwindOk cfg ra t st.data ∧
-      (CallAt X st → EntersValidCalleeP Rs X B ValidEntry (UnwindCells cfg ra t) (Own st.data) st) ∧
+      (CallAt X st → EntersValidCalleeP Rs X cfg B ValidEntry (UnwindCells cfg ra t)
+        (Own st.data) st) ∧
       (BrAt X st → alignedStep Rs X st fun t' => Targets st.pc t'.pc)
 
 /-! ## Calls -/
@@ -325,7 +326,6 @@ def CallRuleP (cfg : FrameConfig) : Prop :=
     let Routed := fun s =>
       CallRouted M.resolver X Stop (Seq s) n (seqEnd s) (CallEntry skipped a ret Reach s) ⟨s, P⟩
     cfg.record = true → args.length ≤ g.out →
-    MresKeeps cfg Mres →
     (∀ s, Pre s → FrameInvS cfg e S R ra t s) →
     (∀ s, Pre s → ∀ u, CallSeqState cm nullable P a slot s u → K u) →
     (skipped → ∀ s, Pre s → K (skipState s ret)) →

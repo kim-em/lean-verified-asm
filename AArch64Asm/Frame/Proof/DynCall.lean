@@ -50,7 +50,7 @@ with the unwind cells and `CallStaysOutD` as the routing's invariant and the unw
 theorem callRule_dyn_correct [PACFunction] (cfg : FrameConfig) : CallRuleD cfg := by
   intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra gh bs' t
     Stop Own Pre Mres U X P ret acc g E B C F used outRest R R' Fr Lm Lm' skipped Halt Reach hlen
-    hbs _ hPre h4 _hnull _hval halign _hne hStop hbr hgot hcallee s hs
+    hbs hPre h4 _hnull _hval halign _hne hStop hbr hgot hcallee s hs
   have hF := hPre s hs
   have hcells : ∀ u : MachineData, u.dmem = s.dmem → UnwindCells cfg ra t u :=
     fun u hu => unwindCells_of_dmem hF.unwindCells hu
@@ -93,7 +93,7 @@ call site's `C`, with the unwind cells, `K` and `CallStaysOutD` as the routing's
 theorem callRuleP_dyn_correct [PACFunction] (cfg : FrameConfig) : CallRulePD cfg := by
   intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra gh bs' t
     Stop Own K Pre Mres Jk Qk U X P ret acc g E B C F used outRest R R' Fr Lm Lm' skipped Halt
-    Reach Keep Back Seq n seqEnd Routed hlen hbs _ hPre hK hKskip h4 _hnull _hval halign hne hStop
+    Reach Keep Back Seq n seqEnd Routed hlen hbs hPre hK hKskip h4 _hnull _hval halign hne hStop
     hbr hgot hcallee hcont s hs
   have hF := hPre s hs
   have hcells : ∀ u : MachineData, u.dmem = s.dmem → UnwindCells cfg ra t u :=
