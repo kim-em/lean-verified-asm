@@ -52,7 +52,7 @@ theorem frameI_of {g : Geometry} {x : Instr} (hrec : g.record = true)
     (hok : PacOk g x) (hr : FnPart.isReturn x = false)
     (hbl : ∀ t, x = ⟨.W64, .BL t⟩ → ∃ l, t = .label l) : FrameI g x :=
   ⟨hok.sign, hok.auth, hr, hbl, fun σ hb =>
-    body_next hb hsp (fun h => by rw [h29] at h; cases h) (fun _ => hrec) hok⟩
+    body_next hb hsp (fun h => by rw [h29] at h; cases h) (fun _ => hrec) (hok.ok σ hb)⟩
 
 /-- An instruction that writes `sp` to a value the body's states allow, and nothing the frame
 keeps. -/
@@ -63,7 +63,7 @@ theorem frameI_sp {g : Geometry} {x : Instr} (hsp : ∀ σ, Body g σ → SpOk g
     (hc : isCallI x = false) : FrameI g x :=
   ⟨hok.sign, hok.auth, hr, (fun t he => by subst he; cases hc), fun σ hb =>
     body_next' hb (hsp σ hb) (fun h => by rw [h29] at h; cases h)
-      (fun h => by rw [h30] at h; cases h) hok⟩
+      (fun h => by rw [h30] at h; cases h) (hok.ok σ hb)⟩
 
 /-! ## A segment of frame code -/
 

@@ -430,24 +430,34 @@ theorem ok_map {B : St → Prop} {f : St → St} (hf : ∀ σ, B σ → B (f σ)
   · trivial
   · exact hf x h
 
-/-- **Code of one invariant** as a segment: every state before its directives satisfies `B`,
-which every instruction keeps, which no signing or authentication breaks, in the body's phase
-(so no straight-line restriction applies), and whose branches stay in the entry at labels
-typed by `B`. -/
-theorem bodySeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
-    {off : Nat} {B : St → Prop} {D : List Directive} {Tn : St → Prop}
-    (hph : ∀ σ, B σ → σ.ph = some .body) (hTn : ∀ σ, B σ → Tn σ)
+/-- **Code of one invariant, with refined states** as a segment: the states before its directives
+(`T i`) satisfy `B`, which no signing or authentication breaks, in the body's phase (so no
+straight-line restriction applies); every instruction takes them to `B` and to the next
+directive's states, a label's states (`B`, the label's typing) to the next directive's, and
+the branches stay in the entry at labels typed by `B`. -/
+theorem bodySegT_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
+    {off : Nat} {B : St → Prop} {T : Nat → St → Prop} {D : List Directive} {Tn : St → Prop}
+    (hph : ∀ σ, B σ → σ.ph = some .body) (hTB : ∀ i σ, i < D.length → T i σ → B σ)
     (hlab : ∀ (i : Nat) l, D[i]? = some (Kraken.Directive.label l) →
-      cx.entry l = false ∧ (∀ σ, L l σ → B σ) ∧ (∀ σ, B σ → L l σ))
+      cx.entry l = false ∧ (∀ σ, L l σ → B σ) ∧ (∀ σ, B σ → L l σ) ∧
+        ∀ σ, B σ → Seg.after ⟨D, T⟩ Tn (i + 1) σ)
     (hins : ∀ (i : Nat) x, D[i]? = some (Kraken.Directive.instr x) →
       adrpPaired ds (off + i) x = true ∧ isSign x = false ∧ authKey x = none ∧
-      (∀ σ, B σ → B (next σ x)) ∧
-      KindB cx (hereOf ds) B L (kind cx (hereOf ds) ds (off + i) x)) :
-    SegOk cx ds L off ⟨D, fun _ => B⟩ Tn := by
-  have hst : ∀ o : Option St, Ok B o → Straight o = false := by
-    intro o h; rcases o with _ | x
+      (∀ σ, T i σ → B (next σ x) ∧ Seg.after ⟨D, T⟩ Tn (i + 1) (next σ x)) ∧
+      KindB cx (hereOf ds) B L (kind cx (hereOf ds) ds (off + i) x) ∧
+      (kind cx (hereOf ds) ds (off + i) x = .loop →
+        ∀ σ, T (i - 3) σ → Seg.after ⟨D, T⟩ Tn (i + 1) (counted σ)))
+    (hdata : ∀ (i : Nat) d, D[i]? = some d → (∀ x, d ≠ .instr x) → (∀ l, d ≠ .label l) →
+      ∀ σ, T i σ → Seg.after ⟨D, T⟩ Tn (i + 1) σ) :
+    SegOk cx ds L off ⟨D, T⟩ Tn := by
+  have hst : ∀ i, i < D.length → ∀ o : Option St, Ok (T i) o → Straight o = false := by
+    intro i hi o h; rcases o with _ | x
     · rfl
-    · exact straight_body (hph x h)
+    · exact straight_body (hph x (hTB i x hi h))
+  have hokB : ∀ i, i < D.length → ∀ o : Option St, Ok (T i) o → Ok B o := by
+    intro i hi o h; rcases o with _ | x
+    · trivial
+    · exact hTB i x hi h
   refine ⟨fun i hi σ hσ => ?_, fun i hi C hC f hf => ?_, fun i hi Hf C hH hC hloop => ?_⟩
   · have hi' : i < D.length := hi
     have hget := List.getElem?_eq_getElem hi'
@@ -456,15 +466,15 @@ theorem bodySeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
     cases d with
     | label l =>
       simp only [RealOk, (hlab i l hget).1, Bool.false_eq_true, ite_false]
-      exact hst σ hσ
+      exact hst i hi σ hσ
     | instr x =>
-      obtain ⟨ha, hs, hk, -, hK⟩ := hins i x hget
+      obtain ⟨ha, hs, hk, -, hK, -⟩ := hins i x hget
       refine ⟨fun y _ => ⟨(fun h => by rw [hs] at h; cases h), (fun k h => by rw [hk] at h; cases h)⟩,
         fun h => ?_, ha, ?_⟩
       · rcases σ with _ | y
         · cases h
-        · rw [authed_body (hph y hσ)] at h; cases h
-      · have h0 := hst σ hσ
+        · rw [authed_body (hph y (hTB i y hi hσ))] at h; cases h
+      · have h0 := hst i hi σ hσ
         revert hK
         cases kind cx (hereOf ds) ds (off + i) x <;> intro hK <;>
           simp only [KindB, KindOk, KindOk.DestOk] at hK ⊢
@@ -486,11 +496,14 @@ theorem bodySeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
       simp only [edgeFlows, (hlab i l hget).1, Bool.false_eq_true, ite_false,
         List.mem_singleton] at hf
       subst hf
-      exact ok_imp (hlab i l hget).2.2 hC
+      exact ok_imp (hlab i l hget).2.2.1 (hokB i hi _ hC)
     | instr x =>
-      obtain ⟨-, -, -, hn, hK⟩ := hins i x hget
+      obtain ⟨-, -, -, hn, hK, -⟩ := hins i x hget
       simp only [edgeFlows] at hf
-      have hmap := ok_map hn hC
+      have hmap : Ok B ((C (off + i)).map (next · x)) := by
+        rcases hc : C (off + i) with _ | y
+        · trivial
+        · rw [hc] at hC; exact (hn y hC).1
       generalize kind cx (hereOf ds) ds (off + i) x = k at hK hf
       cases k with
       | jump d =>
@@ -512,29 +525,73 @@ theorem bodySeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
     | word _ _ => cases hf
   · have hi' : i < D.length := hi
     have hget := List.getElem?_eq_getElem hi'
-    change Ok (Seg.after ⟨D, fun _ => B⟩ Tn (i + 1))
+    change Ok (Seg.after ⟨D, T⟩ Tn (i + 1))
       (flowAtF cx (hereOf ds) ds Hf C (off + i) (C (off + i)) D[i])
-    generalize D[i] = d at hget ⊢
-    have hT : ∀ k, (⟨D, fun _ => B⟩ : Seg).T k = B := fun _ => rfl
+    generalize hd : D[i] = d at hget ⊢
     cases d with
     | label l =>
       simp only [flowAtF, (hlab i l hget).1, Bool.false_eq_true, ite_false]
-      exact ok_after hT hTn (ok_imp (hlab i l hget).2.1 (hH l)) _
+      exact ok_imp (hlab i l hget).2.2.2 (ok_imp (hlab i l hget).2.1 (hH l))
     | instr x =>
-      obtain ⟨-, -, -, hn, hK⟩ := hins i x hget
+      obtain ⟨-, -, -, hn, hK, hlp⟩ := hins i x hget
+      have hnext : Ok (Seg.after ⟨D, T⟩ Tn (i + 1)) ((C (off + i)).map (next · x)) := by
+        rcases hc : C (off + i) with _ | y
+        · trivial
+        · rw [hc] at hC; exact (hn y hC).2
       simp only [flowAtF]
-      have hloop' := hloop
       revert hK
       cases hk : kind cx (hereOf ds) ds (off + i) x <;> intro hK <;> try simp only [KindB] at hK
       all_goals first
-        | exact ok_after hT hTn (ok_map hn hC) _
+        | exact hnext
         | trivial
         | skip
       obtain ⟨l, hl⟩ := kind_loop hk
       obtain ⟨-, h3⟩ := hloop l hl
-      exact ok_after hT hTn (ok_map hK h3) _
-    | byteArray _ => exact ok_after hT hTn hC _
-    | word _ _ => exact ok_after hT hTn hC _
+      rcases hc : C (off + i - 3) with _ | y
+      · trivial
+      · rw [hc] at h3
+        exact hlp hk y h3
+    | byteArray b =>
+      have := hdata i _ hget (fun _ h => by cases h) (fun _ h => by cases h)
+      simp only [flowAtF]
+      rcases hc : C (off + i) with _ | y
+      · trivial
+      · rw [hc] at hC; exact this y hC
+    | word n e =>
+      have := hdata i _ hget (fun _ h => by cases h) (fun _ h => by cases h)
+      simp only [flowAtF]
+      rcases hc : C (off + i) with _ | y
+      · trivial
+      · rw [hc] at hC; exact this y hC
+
+theorem after_const {D : List Directive} {B Tn : St → Prop} (hTn : ∀ σ, B σ → Tn σ) (k : Nat)
+    {σ : St} (h : B σ) : Seg.after ⟨D, fun _ => B⟩ Tn k σ := by
+  simp only [Seg.after]; split
+  · exact h
+  · exact hTn σ h
+
+/-- **Code of one invariant** as a segment: every state before its directives satisfies `B`,
+which every instruction keeps, which no signing or authentication breaks, in the body's phase
+(so no straight-line restriction applies), and whose branches stay in the entry at labels
+typed by `B`. -/
+theorem bodySeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
+    {off : Nat} {B : St → Prop} {D : List Directive} {Tn : St → Prop}
+    (hph : ∀ σ, B σ → σ.ph = some .body) (hTn : ∀ σ, B σ → Tn σ)
+    (hlab : ∀ (i : Nat) l, D[i]? = some (Kraken.Directive.label l) →
+      cx.entry l = false ∧ (∀ σ, L l σ → B σ) ∧ (∀ σ, B σ → L l σ))
+    (hins : ∀ (i : Nat) x, D[i]? = some (Kraken.Directive.instr x) →
+      adrpPaired ds (off + i) x = true ∧ isSign x = false ∧ authKey x = none ∧
+      (∀ σ, B σ → B (next σ x)) ∧
+      KindB cx (hereOf ds) B L (kind cx (hereOf ds) ds (off + i) x)) :
+    SegOk cx ds L off ⟨D, fun _ => B⟩ Tn := by
+  refine bodySegT_ok hph (fun _ _ _ h => h) (fun i l h => ?_) (fun i x h => ?_)
+    (fun _ _ _ _ _ σ h => after_const hTn _ h)
+  · obtain ⟨h1, h2, h3⟩ := hlab i l h
+    exact ⟨h1, h2, h3, fun σ h => after_const hTn _ h⟩
+  · obtain ⟨h1, h2, h3, h4, h5⟩ := hins i x h
+    refine ⟨h1, h2, h3, fun σ h => ⟨h4 σ h, after_const hTn _ (h4 σ h)⟩, h5, fun hk σ h => ?_⟩
+    rw [hk] at h5
+    exact after_const hTn _ (h5 σ h)
 
 /-! ## The prologue's probe loop -/
 
