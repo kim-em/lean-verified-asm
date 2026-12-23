@@ -2639,7 +2639,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | done, each with its proof: `Block.copy`/`set` (19.4, 19.5: `AArch64Asm.Block.Code` and `AArch64Asm.Block.Spec`, returning a plain `Fragment` where x86-64's return the `Verified` one, tied by `copy_eq_ok`/`set_eq_ok`); `Jump.table`/`tableChecked` (19.7: `AArch64Asm.Jump.Table`, a `br` dispatch in a frame body as `Frame.FnPart.dispatch`, `bti j` landing pads checked by `AArch64Asm.Program.LandingPads`); the builtins `bswap`, `clz`, `ctz`, `trap`, `Select.gpr`/`csel` and the AArch64-only `Const.movImm` (19.2: `AArch64Asm.Builtin`, `Select`, `Const.MovImm`) |
 | Atomics and thread-local storage | `X86Asm.Atomic`, `X86Asm.Tls`, `X86Asm.Link.Tls` | 20 |
-| The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21; the property note is generic (21.1: `VerifiedAsm.Program.Property`, `Arch.featureAndNote`, `AArch64.propertyNote_bytes`) and `.cfi_negate_ra_state` is in the core (21.1: `Arch.cfiRaStateReg`), but `AArch64Asm.print` emits no note yet |
+| The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21; the property note is generic (21.1: `VerifiedAsm.Program.Property`, `Arch.featureAndNote`, `AArch64.propertyNote_bytes`) and `.cfi_negate_ra_state` is in the core (21.1: `Arch.cfiRaStateReg`), but `AArch64Asm.print` emits no note yet; the PAC check, conservative and proved sound against its rules (21.10a: `AArch64Asm.Program.Pac`; its completeness for generated code: 21.10b; the PAC bit itself: 21.12) |
 | The peephole pass (`Flags`, `RInstr`, the observation relation over x86-64's `step1`) | `X86Asm.Peephole` | 22 |
 | The direct object's assembler (layout, relaxation, relocation targets, the `as` fill); mapping symbols; the line program checked against AArch64 `as` | `X86Asm.Elf.Object` | 22 |
 | Inline assembly (the AT&T parser, templates, the clobber check) | `X86Asm.InlineAsm`, `X86Asm.Att` | not assigned in PLAN.md (needs Kraken's AArch64 parser; milestone 15's checker exists) |
@@ -2737,6 +2737,57 @@ this library at `076f3f98` (the milestone-13 split):
   the BTI check (Kraken's PAuth model has no BTYPE check; the epilogue reaches them in sequence)
   and FEAT_GCS off or its return check met (Kraken models no GCS), and the epilogue laid out as
   AArch64 instructions (`A64Layout`: 4 bytes each, at multiples of 4).
+- **Step 21.10a's PAC check and its deferral** (`docs/ASM-aarch64.md`, "The PAC check").
+  `Pac.pacIssues` (`AArch64Asm.Program.Pac`) traces the incoming return address over every
+  code section entry and is proved sound, one way, against its declarative rules
+  (`pacIssues_sound : pacIssues t p = [] → PacSpec t p`); it is conservative and may refuse valid
+  code. `PacSpec` is not proved against runs. Its hardware reading (every exit the check models,
+  returns and tail transfers, not unwinding or other nonlocal exits, authenticates,
+  with the signing key at the entry `sp`, the signed value or what the function reloaded from
+  its save cell, the cell it last stored a signed value in: provenance, not contents) is about
+  the instruction sequence; that signing and authentication actually happen also needs
+  FEAT_PAuth and the selected key's effective enable for the execution regime (`SCTLR_EL2`'s at
+  EL0 under a VHE host). It needs no premise about stores the trace cannot place that
+  leave the code unchanged: what authenticating a
+  changed value does is A6's (a fault at `autiasp`/`autibsp` under FEAT_FPAC and at
+  `retaa`/`retab` only under FEAT_FPACCOMBINE, at the branch otherwise,
+  and a same-key, same-modifier replay authenticating). It rests on P0 (the code that runs is
+  the checked items, at every fetch; the check refuses writable executable sections), P1 (control
+  enters only at callable entries, call returns and recognized dispatch cases; callees keep `sp` and
+  `x29`; a premise for every indirect target the trace does not resolve: `PacSpec.refs` only checks
+  operand forms and collects the labels they name), P3
+  (`check`'s table check, plus its remaining premises: P0, entry to a
+  dispatch only at its start, the loaded table image read-only), P4 (no stack wrap), P5 (the linked
+  destination of a recognized tail call is a present, callable function, whatever binding the
+  link or the loader chose, including a replacement of a defined weak or preemptible symbol; a
+  GOT tail call's pair is relocated to the symbol's slot, with no wrapped `ADR_GOT_PAGE`, and
+  the slot is filled when loaded: `LinkModel.GotFilled`), A7, traps
+  terminal, and A8 (PACM clear at each signing and authentication: finding F2, Kraken has no
+  `hint` instruction and the decoder decodes `hint #39` as nothing, so the hint can only be data,
+  which the check refuses in code; and no PACM injected on exception return). Key B is accepted
+  with the key tracked (mixed keys refused), `ret xN` through a register a move put the
+  authenticated value in, and `br` only to a checked table's cases or to an address formed just
+  before it, to a code label or a name not declared undefined weak or common. The operand forms
+  are restricted (no code label plus an addend or `.`-relative address outside a direct branch,
+  no literal `adr`/`adrp` displacement, no `adrp` not completed by the next instruction in the
+  same register), and the labels operands name are collected as entries; coverage of any other
+  indirect target is P1.
+  The signing and authentication phase is tracked apart from `x30`, so overwriting `x30` drops
+  no obligation, and after an authentication only an allowlist runs (moves, the exit, a
+  recognized tail call's target setup; no alignment padding). The signing claim excludes paths
+  that first end at a trap or `bl __stack_chk_fail`.
+  **Deferred to step 21.10b:** `pacIssues_functionWith`, that every program
+  `Frame.functionWith` emits with `pacRet`, under any options (`bti` included), passes. It needs the
+  fixpoint's convergence within its fuel (the label states only grow, but the transfer is not
+  monotone: a store the trace cannot place keeps the save cell) and an invariant over every frame
+  shape's prologue and epilogue states and the body's, with a body predicate (no PAC instruction,
+  `x30` written only by calls, placed stores missing the record's `x30` cell, and the checker's
+  operand forms: no code label plus an addend or `.`-relative address outside a direct branch, no
+  literal `adr`/`adrp` displacement, every `adrp` completed by the next instruction in the same register, no data, no `.align` after the
+  authentication; and the supported entry and dispatch shapes: no `adr` of a local body label,
+  which would make it a callable entry, and only bounds-checked tables, the dispatches
+  `dispatchCases` recognizes); `tests/A64PacCheckTests.lean` runs the check on every shape
+  instead. Nothing calls the check until 21.12 sets the PAC bit from it.
 - **Step 21.9's deferrals.** `Bti.BtiSpec`'s soundness over runs is not a theorem (Kraken checks
   no landing pad, gap L4); it rests on assumptions BT1 (indirect transfers target escaping
   entries), BT2 (`ld`'s stubs: a veneer only for a padless target in the same link unit, not an
@@ -2765,6 +2816,9 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **The PAC check (milestone 21, step 21.10a).** New module, nothing breaking:
+  `AArch64Asm.Program.Pac` (`Pac.pacIssues`, `Pac.PacSpec`, `Pac.pacIssues_sound`), exported
+  by the umbrella; its fixtures are `tests/A64PacCheckTests.lean`.
 - **The signed entry boundary (milestone 21, step 21.8b).** Earlier statements change only as
   listed here.
   - Changed, intentionally, for signed frames: `NestedAt` and `OwnState` take the row's signing
