@@ -160,8 +160,8 @@ premises:
   hardware premises (no EL2/EL3 trap of the PAuth instructions, BTI-compatible entry to the
   authenticating instruction, FEAT_GCS off or its return check met), are as there.
 
-That the check passes every program `Frame.functionWith` emits with `pacRet`, under any options
-(`pacIssues_functionWith`) is not proved here: it is step 21.10b (STATUS.md);
+That the check passes every program `Frame.functionWith` emits with `pacRet`, under any options,
+is step 21.10b's `Pac.Gen.pacIssues_functionWith` (`AArch64Asm.Frame.Proof.PacSection`);
 `tests/A64PacCheckTests.lean` runs it on every frame shape.
 -/
 

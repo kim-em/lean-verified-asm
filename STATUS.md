@@ -2639,7 +2639,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | done, each with its proof: `Block.copy`/`set` (19.4, 19.5: `AArch64Asm.Block.Code` and `AArch64Asm.Block.Spec`, returning a plain `Fragment` where x86-64's return the `Verified` one, tied by `copy_eq_ok`/`set_eq_ok`); `Jump.table`/`tableChecked` (19.7: `AArch64Asm.Jump.Table`, a `br` dispatch in a frame body as `Frame.FnPart.dispatch`, `bti j` landing pads checked by `AArch64Asm.Program.LandingPads`); the builtins `bswap`, `clz`, `ctz`, `trap`, `Select.gpr`/`csel` and the AArch64-only `Const.movImm` (19.2: `AArch64Asm.Builtin`, `Select`, `Const.MovImm`) |
 | Atomics and thread-local storage | `X86Asm.Atomic`, `X86Asm.Tls`, `X86Asm.Link.Tls` | 20 |
-| The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21; the property note is generic (21.1: `VerifiedAsm.Program.Property`, `Arch.featureAndNote`, `AArch64.propertyNote_bytes`) and `.cfi_negate_ra_state` is in the core (21.1: `Arch.cfiRaStateReg`), and `AArch64Asm.print` writes the BTI and PAC bits the checks justify (21.12: `AArch64Asm.Marking`, `CheckedProgram.bti_bit_iff`, `pac_bit_iff`); the PAC check, conservative and proved sound against its rules (21.10a: `AArch64Asm.Program.Pac`; its completeness for generated code: 21.10b); the stack-protector check in `check` under `--stack-protector` (21.11, 21.12) |
+| The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21; the property note is generic (21.1: `VerifiedAsm.Program.Property`, `Arch.featureAndNote`, `AArch64.propertyNote_bytes`) and `.cfi_negate_ra_state` is in the core (21.1: `Arch.cfiRaStateReg`), and `AArch64Asm.print` writes the BTI and PAC bits the checks justify (21.12: `AArch64Asm.Marking`, `CheckedProgram.bti_bit_iff`, `pac_bit_iff`); the PAC check, conservative and proved sound against its rules (21.10a: `AArch64Asm.Program.Pac`; its completeness for generated code, 21.10b: `Pac.Gen.pacIssues_functionWith`); the stack-protector check in `check` under `--stack-protector` (21.11, 21.12) |
 | The peephole pass (`Flags`, `RInstr`, the observation relation over x86-64's `step1`) | `X86Asm.Peephole` | 22 |
 | The direct object's assembler (layout, relaxation, relocation targets, the `as` fill); mapping symbols; the line program checked against AArch64 `as` | `X86Asm.Elf.Object` | 22 |
 | Inline assembly (the AT&T parser, templates, the clobber check) | `X86Asm.InlineAsm`, `X86Asm.Att` | not assigned in PLAN.md (needs Kraken's AArch64 parser; milestone 15's checker exists) |
@@ -2776,18 +2776,24 @@ this library at `076f3f98` (the milestone-13 split):
   no obligation, and after an authentication only an allowlist runs (moves, the exit, a
   recognized tail call's target setup; no alignment padding). The signing claim excludes paths
   that first end at a trap or `bl __stack_chk_fail`.
-  **Deferred to step 21.10b:** `pacIssues_functionWith`, that every program
-  `Frame.functionWith` emits with `pacRet`, under any options (`bti` included), passes. It needs the
-  fixpoint's convergence within its fuel (the label states only grow, but the transfer is not
-  monotone: a store the trace cannot place keeps the save cell) and an invariant over every frame
-  shape's prologue and epilogue states and the body's, with a body predicate (no PAC instruction,
-  `x30` written only by calls, placed stores missing the record's `x30` cell, and the checker's
-  operand forms: no code label plus an addend or `.`-relative address outside a direct branch, no
-  literal `adr`/`adrp` displacement, every `adrp` completed by the next instruction in the same register, no data, no `.align` after the
-  authentication; and the supported entry and dispatch shapes: no `adr` of a local body label,
-  which would make it a callable entry, and only bounds-checked tables, the dispatches
-  `dispatchCases` recognizes); `tests/A64PacCheckTests.lean` runs the check on every shape
-  instead. Step 21.12 sets the PAC bit from it (`AArch64Asm.Marking`).
+  **Done in step 21.10b:** `Pac.Gen.pacIssues_functionWith`, that every program of functions
+  `Frame.functionWith` emits with `pacRet`, under any options (`bti` included), passes, the check
+  and its fixpoint unchanged. Its premise (`Pac.Gen.PacProgram`) is each code section a run of
+  such functions whose bodies meet the body predicate (`Pac.Gen.PacBody`: no PAC instruction,
+  `x30` written only by calls, placed stores missing the record's `x30` cell, the checker's
+  operand forms, no `adr` of a local body label and only bounds-checked tables, the dispatches
+  `dispatchCases` recognizes; `Frame.function` already refuses data and branches out of the
+  body), no writable code section, labels defined once, the other sections' items of the operand
+  forms (table slots aside), and the frame's reserved names (probe loops', canary checks' labels)
+  no callable entry and no symbol without a callable binding. That last premise is stated on the
+  check's context (`Ctx.of`), as the body predicate's labels are; deriving it from the program's
+  symbols, branch targets and other sections (the generated code names no reserved label but by a
+  jump: `Pac.Gen.frB_names`, `FnPart.reservedMention`) is not done. The proof types each
+  section entry by segments: the head's by the frame's exact states (each prologue form, the probe
+  loop, the canary store), the body's by its least typing from the prologue's end (dynamic areas,
+  early returns and canary checks included), and gives the fixpoint's facts their premises
+  (`Pac.entryIssues_nil`). `tests/A64PacCheckTests.lean` still runs the check on every shape.
+  Step 21.12 sets the PAC bit from it (`AArch64Asm.Marking`).
 - **Step 21.9's deferrals.** `Bti.BtiSpec`'s soundness over runs is not a theorem (Kraken checks
   no landing pad, gap L4); it rests on assumptions BT1 (indirect transfers target escaping
   entries), BT2 (`ld`'s stubs: a veneer only for a padless target in the same link unit, not an

@@ -5020,8 +5020,15 @@ early returns, the stack protector, dynamic areas and a bounds-checked dispatch 
 (which `check` accepts too), each with both return forms, with `bti` too (`paciasp` is then the
 entry pad, and the cases start with `bti j`), and on hand-written forms (`bti c` before the
 signing, tail calls, `ret xN` through a copy, key B); and on one example of each refusal, with
-its reason. That the check passes every program `Frame.functionWith` emits with `pacRet`, under
-any options (`pacIssues_functionWith`), is not proved yet: step 21.10b (STATUS.md).
+its reason. Step 21.10b proves that the check passes every program `Frame.functionWith` emits
+with `pacRet`, under any options (`Pac.Gen.pacIssues_functionWith`, `AArch64Asm.Frame.Proof.PacSection`):
+each code section a run of such functions whose bodies meet the body predicate (`Pac.Gen.PacBody`:
+no PAC instruction, `x30` written only by calls, stores missing the record's `x30` cell, the
+check's operand forms, no `adr` of a local body label, only bounds-checked tables), no writable
+code, labels defined once, the other sections' operand forms, and the probe loops' and canary
+checks' labels no callable entry. The proof types each section entry by segments (the head's
+from the frame's exact states, the body's by its least typing from the prologue's end) and feeds
+the typing to the fixpoint's facts (`Pac.entryIssues_nil`); the check itself is unchanged.
 
 ### BTI
 
