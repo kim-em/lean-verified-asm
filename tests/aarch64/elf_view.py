@@ -65,15 +65,40 @@ loader's relocation tables with the sections whose dump (`readelf -r`) the harne
     elf_view.py show IMAGE
         Prints the view: `kind K`, `interp PATH`, `needed LIB...`, `tags TAG...`,
         `flags FLAG...` and `flags_1 FLAG...`, one line each.
-    elf_view.py patch IMAGE OUT TAG=VALUE | +TAG=VALUE | nodynamic
-        Writes a copy of IMAGE to OUT with one change, read through PT_DYNAMIC:
+    elf_view.py patch IMAGE OUT TAG=VALUE | +TAG=VALUE | nodynamic | word@VA=VALUE
+        Writes a copy of IMAGE to OUT with one change, read through PT_DYNAMIC or, for word@,
+        the PT_LOAD segments:
         - TAG=VALUE: the one DT_TAG entry set to VALUE;
         - +TAG=VALUE: a DT_TAG entry of VALUE appended, in the terminator's slot, when the
           entry after it is a DT_NULL too (a spare slot, which `ld --spare-dynamic-tags`
           reserves);
-        - nodynamic: PT_DYNAMIC's program header made PT_NULL, its sections intact.
+        - nodynamic: PT_DYNAMIC's program header made PT_NULL, its sections intact;
+        - word@VA=VALUE: the 32-bit little-endian word loaded at address VA set to VALUE (an
+          instruction replaced).
         These are the harnesses' negative controls. Exits 1 if there is no single such entry,
-        no spare slot, or no such header.
+        no spare slot, no such header, or no PT_LOAD's file bytes hold the word.
+    elf_view.py property IMAGE
+        Prints the AArch64 feature set (GNU_PROPERTY_AARCH64_FEATURE_1_AND) as the loader reads
+        it: from the one PT_GNU_PROPERTY segment's bytes at its address, mapped through the
+        PT_LOAD segments (and at its p_offset in the file, which must agree), with p_align 8
+        (ELF64's; glibc's loader ignores the segment otherwise), parsed as
+        NT_GNU_PROPERTY_TYPE_0 notes named "GNU". The set is printed as `readelf -n` prints it
+        (`BTI, PAC`, `BTI`, `PAC`, `GCS` ..., comma-separated), `none` when the image has no
+        PT_GNU_PROPERTY or the segment has no such property. Exits 1, printing `FAIL: IMAGE:
+        ...`, for two or more PT_GNU_PROPERTY headers, a p_align other than 8, a segment no
+        PT_LOAD maps, a malformed note or property, or the property twice.
+    elf_view.py dynsym IMAGE INDEX
+        Prints `NAME VALUE SHNDX` (VALUE in hex, SHNDX `UND` for 0) of the dynamic symbol
+        INDEX, as the loader reads it: the Elf64_Sym at DT_SYMTAB + 24 INDEX and its name at
+        DT_STRTAB (within DT_STRSZ), both through PT_DYNAMIC and the PT_LOAD segments.
+        Exits 1, printing `FAIL: IMAGE: ...`, when they cannot be read so.
+    elf_view.py lookup IMAGE NAME
+        Looks NAME up as the loader does when IMAGE provides it: through DT_GNU_HASH (its Bloom
+        filter, bucket and chain) and through DT_HASH, each one the image has (at least one), via
+        PT_DYNAMIC, reading DT_SYMTAB and DT_STRTAB as `dynsym` does. Prints `INDEX VALUE BIND
+        TYPE` (VALUE in hex) of the definition found. Exits 1, printing `FAIL: IMAGE: ...`, when
+        a table does not find a defined (SHN_UNDEF excluded) global or weak NAME, or the tables
+        disagree.
     elf_view.py stacknote OBJ...
         Each relocatable object OBJ (ET_REL, read through its section headers) has exactly one
         .note.GNU-stack section, an empty SHT_PROGBITS one with no flags (sh_flags 0, sh_size
@@ -427,12 +452,210 @@ def show(path):
     return 0
 
 
+PT_GNU_PROPERTY, NT_GNU_PROPERTY_TYPE_0, AARCH64_FEATURE_1_AND = 0x6474E553, 5, 0xC0000000
+FEATURE_BITS = ((1, "BTI"), (2, "PAC"), (4, "GCS"))
+
+
+def prop_features(path):
+    """The AArch64 feature set PT_GNU_PROPERTY gives the loader, or a list of failures."""
+    v = View(path)
+    hs = [p for p in v.phdrs if p[1] == PT_GNU_PROPERTY]
+    if not hs:
+        return "none"
+    if len(hs) > 1:
+        return [f"{len(hs)} PT_GNU_PROPERTY headers"]
+    _, _, off, va, fsz, msz = hs[0]
+    align = [struct.unpack_from("<Q", v.data, struct.unpack_from("<Q", v.data, 0x20)[0] + i *
+                                struct.unpack_from("<H", v.data, 0x36)[0] + 48)[0]
+             for i, t, *_ in v.phdrs if t == PT_GNU_PROPERTY][0]
+    if align != 8:
+        return [f"PT_GNU_PROPERTY's p_align is {align}, not 8 (the loader ignores the segment)"]
+    at = v.offset(va, msz)
+    if at is None or fsz != msz:
+        return [f"PT_GNU_PROPERTY at {va:#x} ({msz:#x} bytes) is not in a PT_LOAD's file bytes"]
+    if at != off:
+        return [f"PT_GNU_PROPERTY's p_offset {off:#x} is not where its address maps ({at:#x})"]
+    d, end, masks = v.data, at + msz, []
+    while at < end:
+        if at + 12 > end:
+            return ["a truncated note header in PT_GNU_PROPERTY"]
+        nsz, dsz, typ = struct.unpack_from("<III", d, at)
+        name_end = at + 12 + ((nsz + 3) & ~3)
+        desc_end = name_end + ((dsz + 7) & ~7)
+        if desc_end > end:
+            return ["a note overruns PT_GNU_PROPERTY"]
+        if typ == NT_GNU_PROPERTY_TYPE_0 and d[at + 12:at + 12 + nsz] == b"GNU\0":
+            q, qend = name_end, name_end + dsz
+            while q < qend:
+                if q + 8 > qend:
+                    return ["a truncated property"]
+                pt, psz = struct.unpack_from("<II", d, q)
+                if q + 8 + psz > qend:
+                    return ["a property overruns its note"]
+                if pt == AARCH64_FEATURE_1_AND:
+                    if psz != 4:
+                        return [f"GNU_PROPERTY_AARCH64_FEATURE_1_AND of {psz} bytes"]
+                    masks.append(struct.unpack_from("<I", d, q + 8)[0])
+                q += 8 + ((psz + 7) & ~7)
+        at = desc_end
+    if len(masks) > 1:
+        return ["GNU_PROPERTY_AARCH64_FEATURE_1_AND twice"]
+    if not masks:
+        return "none"
+    names = [n for b, n in FEATURE_BITS if masks[0] & b]
+    if masks[0] & ~7:
+        names.append(f"{masks[0] & ~7:#x}")
+    return ", ".join(names) or "none"
+
+
+def dyn_sym(v, i):
+    """(name, value, shndx, bind, type) of DT_SYMTAB's symbol i, or a failure string."""
+    symtab, strtab, strsz = v.one("SYMTAB"), v.one("STRTAB"), v.one("STRSZ")
+    if symtab is None or strtab is None or strsz is None:
+        return "no DT_SYMTAB, DT_STRTAB or DT_STRSZ"
+    o = v.offset(symtab + 24 * i, 24)
+    so = v.offset(strtab, strsz)
+    if o is None or so is None:
+        return f"symbol {i} or the string table is not in a PT_LOAD's file bytes"
+    name_off, info, _, shndx, value, _ = struct.unpack_from("<IBBHQQ", v.data, o)
+    if name_off >= strsz:
+        return f"symbol {i}'s name is outside DT_STRSZ"
+    nm = v.data[so + name_off:so + strsz].split(b"\0", 1)[0].decode("latin-1")
+    return nm, value, shndx, info >> 4, info & 15
+
+
+def gnu_hash_find(v, name):
+    """The index DT_GNU_HASH gives for name (None: not found), or a failure string."""
+    base = v.offset(v.one("GNU_HASH"), 16)
+    if base is None:
+        return "DT_GNU_HASH is not in a PT_LOAD's file bytes"
+    d = v.data
+    nb, symoff, bsz, shift = struct.unpack_from("<IIII", d, base)
+    h = 5381
+    for c in name.encode():
+        h = (h * 33 + c) & 0xFFFFFFFF
+    if nb == 0 or bsz == 0:
+        return None
+    word, = struct.unpack_from("<Q", d, base + 16 + 8 * ((h // 64) % bsz))
+    m = (1 << (h % 64)) | (1 << ((h >> shift) % 64))
+    if word & m != m:
+        return None
+    buckets = base + 16 + 8 * bsz
+    i, = struct.unpack_from("<I", d, buckets + 4 * (h % nb))
+    if i == 0:
+        return None
+    if i < symoff:
+        return f"a DT_GNU_HASH bucket below symoffset ({i} < {symoff})"
+    chain = buckets + 4 * nb
+    while True:
+        ch, = struct.unpack_from("<I", d, chain + 4 * (i - symoff))
+        if (ch | 1) == (h | 1):
+            r = dyn_sym(v, i)
+            if isinstance(r, str):
+                return r
+            if r[0] == name:
+                return i
+        if ch & 1:
+            return None
+        i += 1
+
+
+def sysv_hash_find(v, name):
+    """The index DT_HASH gives for name (None: not found), or a failure string."""
+    base = v.offset(v.one("HASH"), 8)
+    if base is None:
+        return "DT_HASH is not in a PT_LOAD's file bytes"
+    d = v.data
+    nb, nc = struct.unpack_from("<II", d, base)
+    h = 0
+    for c in name.encode():
+        h = ((h << 4) + c) & 0xFFFFFFFF
+        g = h & 0xF0000000
+        if g:
+            h ^= g >> 24
+        h &= ~g & 0xFFFFFFFF
+    if nb == 0:
+        return None
+    i, = struct.unpack_from("<I", d, base + 8 + 4 * (h % nb))
+    seen = 0
+    while i != 0:
+        if i >= nc or seen > nc:
+            return f"a DT_HASH chain leaves its {nc} entries"
+        r = dyn_sym(v, i)
+        if isinstance(r, str):
+            return r
+        if r[0] == name:
+            return i
+        i, = struct.unpack_from("<I", d, base + 8 + 4 * nb + 4 * i)
+        seen += 1
+    return None
+
+
+def lookup_cmd(path, name):
+    v = View(path)
+    fails, found = [], {}
+    tables = [(t, f) for t, f in (("GNU_HASH", gnu_hash_find), ("HASH", sysv_hash_find)) if v.has(t)]
+    if v.dynamic is None or not tables:
+        fails.append("no PT_DYNAMIC, or neither DT_GNU_HASH nor DT_HASH")
+    for t, f in tables:
+        r = f(v, name)
+        if isinstance(r, str):
+            fails.append(r)
+        elif r is None:
+            fails.append(f"DT_{t} does not find {name}")
+        else:
+            s = dyn_sym(v, r)
+            if isinstance(s, str):
+                fails.append(s)
+            elif s[2] == 0 or s[3] not in (1, 2):
+                fails.append(f"DT_{t} finds symbol {r}, not a defined global or weak {name}")
+            else:
+                found[t] = (r, s)
+    if not fails and len({x for x in found.values()}) != 1:
+        fails.append("DT_GNU_HASH and DT_HASH find different symbols: " + str(found))
+    fails += v.errs
+    if fails:
+        for m in fails:
+            print(f"FAIL: {path}: {m}")
+        return 1
+    r, s = next(iter(found.values()))
+    print(r, f"{s[1]:x}", {1: "GLOBAL", 2: "WEAK"}[s[3]], {0: "NOTYPE", 1: "OBJECT", 2: "FUNC"}.get(s[4], str(s[4])))
+    return 0
+
+
+def dynsym_cmd(path, i):
+    v = View(path)
+    r = dyn_sym(v, int(i)) if v.dynamic is not None else "no PT_DYNAMIC"
+    if isinstance(r, str) or v.errs:
+        for m in ([r] if isinstance(r, str) else []) + v.errs:
+            print(f"FAIL: {path}: {m}")
+        return 1
+    print(r[0], f"{r[1]:x}", "UND" if r[2] == 0 else r[2])
+    return 0
+
+
+def property_cmd(path):
+    r = prop_features(path)
+    if isinstance(r, list):
+        for m in r:
+            print(f"FAIL: {path}: {m}")
+        return 1
+    print(r)
+    return 0
+
+
 def patch(path, out, what):
     v = View(path)
     d = bytearray(v.data)
     phoff, = struct.unpack_from("<Q", d, 0x20)
     phentsize, = struct.unpack_from("<H", d, 0x36)
-    if what == "nodynamic":
+    if what.startswith("word@"):
+        va, _, val = what[5:].partition("=")
+        at = v.offset(int(va, 0), 4)
+        if at is None:
+            return 1
+        struct.pack_into("<I", d, at, int(val, 0))
+    elif what == "nodynamic":
         if v.dynamic is None:
             return 1
         struct.pack_into("<I", d, phoff + v.dynamic[0] * phentsize, 0)
@@ -727,6 +950,12 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "tls":
         print(*tls_records(argv[1]), sep="\n")
         return 0
+    if len(argv) == 3 and argv[0] == "lookup":
+        return lookup_cmd(argv[1], argv[2])
+    if len(argv) == 3 and argv[0] == "dynsym":
+        return dynsym_cmd(argv[1], argv[2])
+    if len(argv) == 2 and argv[0] == "property":
+        return property_cmd(argv[1])
     if len(argv) >= 2 and argv[0] == "stacknote":
         return stacknote(argv[1:])
     if len(argv) == 3 and argv[0] == "tlscheck":
