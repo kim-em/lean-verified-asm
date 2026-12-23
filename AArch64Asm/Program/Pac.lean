@@ -13,110 +13,106 @@ public import AArch64Asm.Frame.Code
 Milestone 21, step 21.10a. Under `--pac-ret` the object's `GNU_PROPERTY_AARCH64_FEATURE_1_AND`
 note may declare PAC only when every function in every executable section signs its return
 address and every exit uses it only after authenticating it with the signing key and the same
-modifier (PLAN.md, *ELF hygiene*). `pacIssues` establishes this by a syntactic trace of the
-incoming return address over each code section entry's directives, in the style of x86-64's
-`shstkIssues`, and produces a **certificate**: an abstract state at every point (`St`). `PacSpec`
-is the declarative rule system the certificate must satisfy (`DirRule`), and
-`pacIssues_sound : pacIssues t p = [] → PacSpec t p` says the check only passes programs that
-have one. Step 21.12 sets the bit from it.
+modifier (PLAN.md, *ELF hygiene*). `pacIssues` checks this, conservatively, by a syntactic trace
+of the incoming return address over each code section entry's directives, in the style of
+x86-64's `shstkIssues`, which produces a **certificate**: an abstract state at every point
+(`St`). `PacSpec` is the declarative rule system the certificate satisfies, and
+`pacIssues_sound : pacIssues t p = [] → PacSpec t p` is the one-way guarantee: the check passes
+only programs with one, and may refuse valid code. Step 21.12 sets the bit from it.
 
 **The abstract state** (`St`), at a point of a function entered with `sp = E` and return address
-`ra` in `x30`: the depth `E − sp` when known (`sp`), `E − x29` when known (`fp`), what `x30` holds
-(`lr`: `ra` itself before the signing (`entry`), `ra` signed with key `k` and modifier `E`
-(`signed k`), `ra` as an authentication gave it back (`authed`), or anything else (`other`)), the
-stack cell `[E − s, E − s + 8)` known to hold the value signed with key `k` (`slot`), the value of
-`x16` when it is a known constant (`c16`, for the frame code's `movz`/`movk x16` adjustments and
-probe loop counts), and a register other than `x30` known to hold the authenticated value
-(`copy`, set by a move `mov xN, x30`). Every field is a flat lattice: a known value, or unknown (`none`, `other`); `none :
-Option St` is an unreachable point. The order is `le`, the join `join`.
+`ra` in `x30`: `E − sp` and `E − x29` when known (`sp`, `fp`); what `x30` holds (`lr`: `ra` as it
+came (`entry`), signed with key `k` and modifier `E` (`signed k`), as an authentication gave it
+back (`authed`), or anything else (`other`)); the **save cell** `[E − s, E − s + 8)` into which the
+function stored the signed value, with its key (`slot`); `x16` when a known constant (`c16`); and
+a register other than `x30` holding the authenticated value (`copy`). Every field is a flat
+lattice (known, or unknown: `none`, `other`); `none : Option St` is an unreachable point.
 
-**The rules** (`DirRule`, per directive; `EntryRules`, per code section entry):
-* **coverage**: a callable entry (`entryLabels`: a symbol defined at a code label that is global,
-  weak or a function; the target of a `bl`; a label referenced other than by a direct branch
-  (`b`, `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`), so by `adr`, `adrp`, `add :lo12:`, a GOT form, a
-  literal, or a data word other than a declared bounds-checked table's words; a declared
-  indirect branch target) starts in `St.entry`: `sp = E`, `x30 = ra`, nothing else known. Every
-  successor of a reachable point has a state that covers what flows there (`le`), so the
-  certificate covers every entry and all its successors;
-* **signing and the key**: `paciasp` (key A) or `pacibsp` (key B) signs `ra` with the entry `sp`:
-  it needs `x30 = ra` and `sp = E` (`SignOk`). The state records the key, and `autiasp`/`autibsp`
-  and `retaa`/`retab` need the value signed with their own key and `sp = E` (`AuthOk`), so a
-  function authenticates with the key it signed with, and mixed keys are refused;
-* **the transfer** of each instruction (`next`): what it writes, by `Frame.Writes.ofInstr`
-  (destination registers and the base of a pre- or post-indexed access), with the effects the
-  trace follows: `sp` and `x29` moved by constants (`add`/`sub` of an immediate, or of
-  `x16, uxtx` with `x16` known), pre- and post-indexed writebacks of `sp`, `add x29, sp, #k`,
-  `add sp, x29, #k`; `x30` signed by `paciasp`/`pacibsp`, authenticated by `autiasp`/`autibsp`,
-  reloaded from the slot (then signed again), moved back from `copy`, and clobbered by a call or
-  any other write; `copy` set by `mov xN, x30` (`orr xN, xzr, x30` or `add xN, x30, #0`) of the
-  authenticated value and lost when `xN` is written or at a call; a **store whose
-  address the trace knows** (`[sp, #k]` with `sp` known, `[x29, #k]` with `x29` known) of the
-  signed `x30` makes its cell the slot, and any other such store over the slot invalidates it;
-  a call clobbers `x16` and keeps the rest;
-* **the probe loops**: a loop `l: sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1;
-  cbnz x16, l` (step 21.3's `loopProg`, and the dynamic descent's) is classified as a loop: its
-  `cbnz` goes back only to `l`, and leaves it with `x16 = 0` and `sp` `q` pages below the state
-  at `l` when that state has `x16 = q ≥ 1` known, unknown otherwise (`counted`). This is the
-  symbolic depth of the generated loops: a dynamic allocation's descent leaves `sp` unknown,
-  and `add sp, x29, #0` restores it;
-* **the exits**, classified by their successors, not by opcode (`kind`, `dest`): a `ret`, whatever
-  register it names, must branch through the authenticated value (`x30` holding it, or the
-  register `copy` names: `RetOk`); a `retaa`/`retab` must find the value signed with its key in
-  `x30` with `sp = E` (it authenticates itself); every other transfer that
-  leaves the invocation (a `b` or a taken conditional branch to a callable entry or to a name
-  not defined in the program, a fallthrough into a callable entry, a `br` that is not a
-  recognized dispatch) is a tail call and must have the authenticated value in `x30`
-  (`TailOk`). A `br` that ends a declared bounds-checked table's whole dispatch
-  (`JumpTableDecl.dispatch`, `dispatchCases`) goes to the table's cases; a `bl`/`blr` is a
-  call, whose continuation is followed. A branch whose target is none of these (a label of
-  another section entry that is no entry, or not a plain label) is refused when reached;
-* **between the authentication and the branch**, only straight-line code: with the
-  authenticated value live in `x30` or `copy`, no label, no call and no conditional branch, and only an exit may branch;
-* **terminal**: `brk`, `udf`, and `bl __stack_chk_fail` when the program does not define
-  `__stack_chk_fail` (it does not return: assumption A7), have no successor;
-* **no `PACM` hint** (`hint #39`, F2): Kraken has no instruction for it (`AArch64Asm.Decode`
-  decodes `0xd50324ff` as nothing, `tests/A64PacCheckTests.lean`), so in a program it can only be
-  data in code; no executable section may hold data (`execData`: raw bytes, a data word or
-  nonzero zero fill), the hint word getting its own reason. So PSTATE.PACM is clear at every
-  signing and authentication the trace accepts, as far as the code is concerned (A8);
-* **nothing falls off** the end of a code section entry (`EntryRules.stops`), and nothing
-  reaches its first directive but through a label (`EntryRules.start`);
-* **labels are defined once** in the program (`PacSpec.once`), which the probe loop's back edge
-  relies on.
+**The rules** (`DirRule`, `KindRule`, `EntryRules`, `PacSpec`):
+* **coverage**: a callable entry (`entryLabels`: a global, weak or function symbol's label; a
+  `bl` target; a label any instruction but a direct branch refers to; a data word's label, but at
+  a verified slot of a declared bounds-checked table (`slotSet`, `Interface.validSlots`); a
+  declared branch target) starts at `St.entry`. Every successor of a reachable point is covered
+  (`le`); nothing reaches a section entry's first directive but through a label, and nothing
+  falls off its end;
+* **code addresses escape only as labels** (`PacSpec.refs`, `itemRefsOk`): no instruction but a
+  direct branch forms a `.`-relative address or a code label plus an addend, and no data word a
+  code label plus an addend, table slots aside, so every address control can enter by is a label
+  the coverage rule starts from;
+* **signing before anything else**: before the signing (`Unsigned`), only straight-line code: no
+  label, call, branch or loop (`Straight`); a trap or the protector's failure call may still end
+  the path. So every path from an entry signs before it branches, and a function that only loops
+  is refused;
+* **the key**: `paciasp`/`pacibsp` need `x30 = ra` and `sp = E` (`SignOk`) and record their key;
+  `autiasp`/`autibsp` and `retaa`/`retab` need the value signed with their own key and `sp = E`
+  (`AuthOk`), so mixed keys are refused;
+* **the transfer** (`next`): what an instruction writes is `Frame.Writes.ofInstr`'s (exhaustive
+  over Kraken's operations, so a new operation must be classified there); `sp` and `x29` follow
+  constant `add`/`sub` (of an immediate, or of `x16, uxtx` with `x16` known), writebacks and
+  `add x29, sp, #k`/`add sp, x29, #k`; a store at an address the trace places (`[sp, #k]`,
+  `[x29, #k]` with the register known) of the signed `x30` makes its cell the save cell, any other
+  placed store over the save cell forgets it, and a reload from it is `signed`; a move
+  `mov xN, x30` (`orr`, or `add #0`) of the authenticated value sets `copy`, lost when `xN` is
+  written or at a call; a call clobbers `x30` and `x16`;
+* **the probe loops** (`l: sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1;
+  cbnz x16, l`, `Frame.loopProg`'s and the dynamic descent's) are summarized (`counted`): the exit
+  has `x16 = 0` and `sp` `q` pages lower when `x16 = q ≥ 1` was known at `l`, unknown otherwise.
+  The states inside describe the first iteration; the loop's instructions carry no obligation
+  that a later iteration's `sp` or `x16` could break;
+* **exits, by successors, not opcode** (`kind`, `dest`): a `ret`, whatever register it names,
+  branches through the authenticated value (`x30` holding it, or `copy`: `RetOk`); a
+  `retaa`/`retab` finds the value signed with its key and `sp = E`; a tail call (a `b` or taken
+  conditional branch to a callable entry or undefined name, a fallthrough into a callable entry,
+  a `br` to an address formed just before it by `adr`, `adrp`/`add :lo12:` or a GOT load,
+  `brTarget`) has the authenticated value in `x30` (`TailOk`). A `br` ending a declared
+  bounds-checked table's whole dispatch goes to the table's cases; `bl` to a plain label and
+  `blr` are calls, whose continuation is followed. Every other transfer, a `br` the trace cannot
+  resolve, a `bl` to no plain label, a branch to another section entry's label that is no entry
+  or to no label, is refused where reachable (`Kind.bad`, `Dest.bad`);
+* **after the authentication, register moves only** (`windowOk`): with the authenticated value
+  live, no memory access but a GOT entry's load forming a tail call's target, no signing or
+  authentication, and no label, call, conditional branch or branch inside the function;
+* **terminal**: `brk`, `udf`, and `bl __stack_chk_fail` when the program does not define it (A7);
+* **no data in code** (`execData`), the PACM hint (`hint #39`, F2) getting its own reason: Kraken
+  has no instruction for it and `AArch64Asm.Decode` decodes `0xd50324ff` as nothing
+  (`tests/A64PacCheckTests.lean`), so a program can only hold it as data;
+* **labels defined once** (`PacSpec.once`), which the probe loop's back edge relies on.
 
 **The check** (`pacIssues`) computes the label states by passes that join each flow into its
-label as they go (`growPass`, `solve`, until nothing changes, within `fuelOf`'s bound), then the
-states before every directive from them (`walk`), and reports every rule the certificate
-breaks (`dirIssues`). Soundness needs nothing of the iteration: whatever states it computes, a
-program without issues has them as a certificate (`entryRules_of_issues`).
+label as they go (`growPass`, `solve`, within `fuelOf`'s bound), then the states before every
+directive from them (`walk`), and reports every rule they break (`dirIssues`, `refIssues`).
+Soundness needs nothing of the iteration: whatever states it computes, a program without issues
+has them as a certificate (`entryRules_of_issues`).
 
-**What it gives, and what it does not.** `PacSpec` is about the program's items; it is not proved
-against Kraken runs (milestone 21's Q3 a). Read against hardware, a certificate says: on every
-path from a callable entry, `x30` is signed by `paciasp` or `pacibsp` at the entry `sp` before any exit,
-and every exit returns through, or tail-calls with, a value that `autiasp`/`autibsp` or
-`retaa`/`retab` authenticated with the signing key at the entry `sp`, of the value the trace says
-was signed, under these premises:
-* **P1, entry**: control enters the program's code only at callable entries (calls, tail calls,
-  escaped addresses), at the instruction after a call (its return), and at a recognized
-  dispatch's cases from that dispatch. A callee returns with `sp` and `x29` as they were
-  (AAPCS64);
-* **P2, memory**: a store the trace cannot place (through a register other than `sp` and `x29`,
-  or with an unknown `sp` or `x29`), and a callee, writes no cell the trace holds the signed
-  value in. If one does, it is the corruption authentication detects (step 21.8b's
-  `pacEpilogue_integrity`), not a value the trace accepts;
-* **P3, tables**: a recognized dispatch's table words are as declared (`check`'s table check,
-  `CheckedProgram.tables_ok`);
-* **P4, no wrap**: `sp` moves by the amounts the trace computes, modulo nothing (the stack does
-  not wrap the address space);
-* **A7** (the handler does not return) and **traps are terminal**: `brk` and `udf` do not resume
-  in the function;
-* **A8**: PSTATE.PACM is clear at function entry and after every call; the code sets it only by
-  the hint, which the check refuses. The PAuth environment's premises (A3, A6) and the
-  hardware reading of step 21.8b (traps of PAuth to EL2/EL3, BTI-compatible entry to the
-  authenticating instruction, GCS) are as there.
-
-What an instruction writes is `Frame.Writes.ofInstr`, the frame code's own classification
-(exhaustive over Kraken's operations), so a new operation must be classified there.
+**What a certificate says about hardware.** `PacSpec` is about the program's items; it is not
+proved against Kraken runs (milestone 21's Q3 a). Read against hardware: on every path from a
+callable entry, `x30` is signed by `paciasp`/`pacibsp` at the entry `sp` before any branch, and
+every exit returns through, or tail-calls with, the result of an `autiasp`/`autibsp` or
+`retaa`/`retab` with the signing key at the entry `sp`, applied to the signed value itself or to
+what the function reloaded from its save cell. That is the claim, and it needs no premise about
+stores the trace cannot place: such a store may change the save cell, and then the
+authentication is applied to whatever it holds. What an authentication of a changed value does
+is A6's, not this check's: Kraken faults at the authenticating instruction (FEAT_FPAC,
+FEAT_FPACCOMBINE), other hardware returns a non-canonical value that faults at the branch through
+it (after a tail call, possibly once the callee has run), and a value validly signed with the same
+key and modifier elsewhere (a replay) authenticates. The overlap test that forgets the save cell
+compares integer addresses derived from `E`; an aliasing it misses (data top-byte-ignore) is such a
+store too, so it needs no address premise either. The premises:
+* **P1, entry**: control enters the program's code only at callable entries, at the instruction
+  after a call (its return), and at a recognized dispatch's cases from that dispatch's `br`; a
+  callee returns with `sp` and `x29` as they were (AAPCS64);
+* **P3, checked dispatches**: `check`'s table check (`CheckedProgram.tables_ok`) establishes the
+  program's items; its remaining premises are this check's too: the linked code is those items,
+  control enters a dispatch only at its first instruction (no other link input branches into it
+  past that, as 21.9's BT4), and the table's loaded image is the assembled one, read-only at run
+  time;
+* **P4, no wrap**: `sp` moves by the amounts the trace computes;
+* **A7** (`__stack_chk_fail` does not return), and `brk`/`udf` do not resume;
+* **A8**: PSTATE.PACM is clear at every signing and authentication. The code never sets it (the
+  check refuses the hint, its only setter in the instruction stream), and the platform does not
+  inject it on exception return (SPSR bit 35; Linux does not). A3 and A6, and step 21.8b's
+  hardware premises (no EL2/EL3 trap of the PAuth instructions, BTI-compatible entry to the
+  authenticating instruction, FEAT_GCS off or its return check met), are as there.
 
 That the check passes every program `Frame.function` emits with `pacRet`
 (`pacIssues_functionWith`) is not proved here: it is step 21.10b (STATUS.md);
@@ -323,9 +319,11 @@ def depthOf (σ : St) : Option (XRegOrSp × Int) → Option Int
 /-- The `n` bytes at `E − a` overlap the 8 at `E − s`. -/
 def overlaps (a : Int) (n : Nat) (s : Int) : Bool := decide (s - 8 < a ∧ a - n < s)
 
-/-- **The slot after a store** (see the module documentation): a store the trace places of the
-signed `x30` makes its cell the slot; any other one over the slot invalidates it; a store it
-cannot place changes nothing (P2). -/
+/-- **The save cell after a store** (see the module documentation): a store the trace places of
+the signed `x30` makes its cell the save cell; any other placed store over it forgets it. A
+store the trace cannot place leaves it: the save cell is where the function stored the signed
+value, and what an exit authenticates is whatever it then holds (the module documentation's
+"What a certificate says about hardware"). -/
 def storeSlot (σ : St) (st : Store) : Option (Int × PACKey) :=
   match depthOf σ st.addr with
   | none => σ.slot
@@ -474,6 +472,15 @@ def Authed : Option St → Bool
   | some σ => decide (σ.lr = .authed) || σ.copy.isSome
   | none => false
 
+/-- Before the signing: `x30` is still the incoming return address. -/
+def Unsigned : Option St → Bool
+  | some σ => decide (σ.lr = .entry)
+  | none => false
+
+/-- Only straight-line code may follow: before the signing (a function signs before it
+branches, calls, loops or reaches a label), or with the authenticated value live. -/
+def Straight (σ : Option St) : Bool := Authed σ || Unsigned σ
+
 /-! ## Classifying the directives -/
 
 /-- What the check reads of the program, built once (`Ctx.of`). -/
@@ -486,6 +493,10 @@ structure Ctx where
   failExtern : Bool
   /-- The declared bounds-checked tables. -/
   tables : List JumpTableDecl
+  /-- Labels defined in executable sections. -/
+  code : Kraken.Label → Bool
+  /-- The verified slots of the declared bounds-checked tables (`slotSet`). -/
+  slot : Layout.ItemPos → Bool
 
 /-- A direct branch that is not a call: `b`, `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`. -/
 def isJump : Instr → Bool
@@ -498,16 +509,25 @@ entries. -/
 def checkedCases (t : Target) : List Kraken.Label :=
   t.jumpTables.flatMap fun d => if d.dflt.isSome then d.cases else []
 
-/-- **The callable entries** (see the module documentation). -/
-def entryLabels (t : Target) (p : Program) : List Kraken.Label :=
-  let cases := checkedCases t
+/-- **The verified table slots**: the positions of the declared bounds-checked tables' words
+that `check`'s table check verifies (`Interface.validSlots`, at the layout `check` uses). Only
+a word at one of these is no escaping address; a word of the same spelling elsewhere is. No
+layout is computed for a program without a declared bounds-checked table. -/
+def slotSet (t : Target) (p : Program) : Std.HashSet Layout.ItemPos :=
+  let ds := t.jumpTables.filter (·.dflt.isSome)
+  if ds.isEmpty then {} else
+    Interface.validSlots p (Layout.finalLayout p) (Layout.relaxedAt (Layout.relaxFlags p)) ds
+
+/-- **The callable entries** (see the module documentation), `S` the verified table slots. -/
+def entryLabels (t : Target) (p : Program) (S : Std.HashSet Layout.ItemPos) :
+    List Kraken.Label :=
   (p.symbols.filterMap fun s => match s.definition with
     | some (.atLabel ..) =>
       if s.binding != .local || s.type == .function then some s.name else none
     | _ => none) ++
-  (p.sections.flatMap fun s => s.items.flatMap fun
-    | .kraken (.instr i) => if isJump i then [] else AArch64.instrRefs i
-    | .kraken (.word _ e) => (AArch64.constRefs e).filter (!cases.contains ·)
+  (p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.flatMap fun
+    | (.kraken (.instr i), _) => if isJump i then [] else AArch64.instrRefs i
+    | (.kraken (.word _ e), ii) => if S.contains (si, ii) then [] else AArch64.constRefs e
     | _ => []) ++
   t.branchTargets
 
@@ -520,13 +540,49 @@ def itemLabels (items : List Item) : List Kraken.Label :=
 /-- The labels the program defines, with repetitions. -/
 def allLabels (p : Program) : List Kraken.Label := p.sections.flatMap (itemLabels ·.items)
 
+/-- The labels the executable sections define. -/
+def codeLabels (p : Program) : List Kraken.Label :=
+  p.sections.flatMap fun s => if s.name.isCode then itemLabels s.items else []
+
 /-- The context of a program. -/
 def Ctx.of (t : Target) (p : Program) : Ctx :=
-  let E : Std.HashSet Kraken.Label := .ofList (entryLabels t p)
+  let S := slotSet t p
+  let E : Std.HashSet Kraken.Label := .ofList (entryLabels t p S)
   let D : Std.HashSet Kraken.Label := .ofList (allLabels p)
+  let K : Std.HashSet Kraken.Label := .ofList (codeLabels p)
   { entry := E.contains, defined := D.contains,
     failExtern := !D.contains Frame.stackChkFail,
-    tables := t.jumpTables.filter (·.dflt.isSome) }
+    tables := t.jumpTables.filter (·.dflt.isSome), code := K.contains, slot := S.contains }
+
+/-! ## Escaping code addresses -/
+
+/-- A constant naming `.`, the instruction's own address. -/
+def hasDot : ConstExpr → Bool
+  | .before_current_instruction | .after_current_instruction => true
+  | .add a b | .sub a b => hasDot a || hasDot b
+  | .pg_hi21 e | .lo12 e => hasDot e
+  | _ => false
+
+/-- A constant whose address is exactly a label's (or its GOT entry's): `l`, `:lo12:l`, a GOT
+operator of `l`. -/
+def exactRef : ConstExpr → Bool
+  | .label _ | .lo12 (.label _) | .pg_hi21 (.label _) | .got_entry .. | .got_entry_lo12 .. => true
+  | _ => false
+
+/-- A constant that forms no code address but a label's own: it names no code label, or names
+one exactly (`exactRef`). -/
+def constOk (code : Kraken.Label → Bool) (c : ConstExpr) : Bool :=
+  exactRef c || (AArch64.constRefs c).all (!code ·)
+
+/-- **An item escapes only labels' addresses**: an instruction other than a direct branch (whose
+target `dest` classifies) forms no `.`-relative address and no code label plus addend, and a
+data word no code label plus addend. Such an address would be a callable entry with no label,
+which the trace could not start from. -/
+def itemRefsOk (code : Kraken.Label → Bool) : Item → Bool
+  | .kraken (.instr i) =>
+    isJump i || (AArch64.instrConsts i).all fun (_, c) => !hasDot c && constOk code c
+  | .kraken (.word _ e) => constOk code e
+  | _ => true
 
 /-- The directives of a section entry's items. The other items occupy no bytes, or are data
 (`execData`), which the check refuses in code. -/
@@ -602,7 +658,33 @@ inductive Kind where
   | loop
   /-- A recognized dispatch, to the cases `cs`. -/
   | dispatch (cs : List Kraken.Label)
+  /-- A transfer whose successors the trace cannot classify: refused where reachable. -/
+  | bad (why : String)
   deriving DecidableEq, Repr
+
+/-- The label whose address the directives just before a `br r` at `ds[j]` form in `r`:
+`adr r, l`; `adrp r, l; add r, r, :lo12:l`; or the GOT load `adrp r, :got:l;
+ldr r, [r, :got_lo12:l]`. -/
+def brTarget (ds : Array Directive) (j : Nat) (r : XReg) : Option Kraken.Label :=
+  let x : RegOrZr .W64 := .low (.reg r) .W64
+  let xs : RegOrSp .W64 := .low (.reg r) .W64
+  match ds[j - 1]?, ds[j - 2]? with
+  | some (.instr ⟨.W64, .ADR d (.label l)⟩), _ => if 1 ≤ j ∧ d = x then some l else none
+  | some (.instr ⟨.W64, .ADD_e d s (.imm ⟨.lo12 (.label l), .S0⟩)⟩),
+    some (.instr ⟨.W64, .ADRP d' (.label l')⟩) =>
+    if 2 ≤ j ∧ d = xs ∧ s = xs ∧ d' = x ∧ l' = l then some l else none
+  | some (.instr ⟨.W64, .LDR d (.addr ⟨b, .imm ⟨.got_entry_lo12 .got l, none⟩⟩)⟩),
+    some (.instr ⟨.W64, .ADRP d' (.got_entry .got l')⟩) =>
+    if 2 ≤ j ∧ d = x ∧ b = xs ∧ d' = x ∧ l' = l then some l else none
+  | _, _ => none
+
+/-- An unresolved `br`. -/
+def brMsg : String :=
+  "a br whose target the trace cannot resolve (only a declared bounds-checked table's dispatch, \
+  or an address formed just before by adr, adrp and add, or a GOT load)"
+
+/-- A call to no plain label. -/
+def blMsg : String := "a bl whose target is not a plain label (its callee would be no entry)"
 
 /-- **The kind of the instruction `i` at `ds[j]`**. -/
 def kind (cx : Ctx) (here : Kraken.Label → Bool) (ds : Array Directive) (j : Nat) (i : Instr) :
@@ -612,16 +694,22 @@ def kind (cx : Ctx) (here : Kraken.Label → Bool) (ds : Array Directive) (j : N
     | .low (.reg x) _ => some x
     | _ => none)
   | ⟨_, .RETA k⟩ => .retaa k
-  | ⟨_, .BR _⟩ =>
+  | ⟨_, .BR t⟩ =>
     match dispatchCases cx ds j with
-    | [] => .jump .exit
+    | [] => match t with
+      | .low (.reg r) _ => match brTarget ds j r with
+        | some l => .jump (dest cx here (.label l))
+        | none => .bad brMsg
+      | _ => .bad brMsg
     | cs => .dispatch cs
   | ⟨_, .B t⟩ => .jump (dest cx here t)
   | ⟨.W64, .CBNZ r (.label l)⟩ =>
     if isX16 r && loopAt ds j l && !cx.entry l then .loop else .cond (dest cx here (.label l))
   | ⟨_, .B_cond _ t⟩ | ⟨_, .CBZ _ t⟩ | ⟨_, .CBNZ _ t⟩ | ⟨_, .TBZ _ _ t⟩ | ⟨_, .TBNZ _ _ t⟩ =>
     .cond (dest cx here t)
-  | ⟨_, .BL t⟩ => if t = .label Frame.stackChkFail && cx.failExtern then .stop else .call
+  | ⟨_, .BL t⟩ => match t with
+    | .label l => if l = Frame.stackChkFail && cx.failExtern then .stop else .call
+    | _ => .bad blMsg
   | ⟨_, .BLR _⟩ => .call
   | ⟨_, .BRK _⟩ | ⟨_, .UDF _⟩ => .stop
   | _ => .plain
@@ -635,6 +723,28 @@ def isSign : Instr → Bool
 def authKey : Instr → Option PACKey
   | ⟨_, .AUTISP k⟩ => some k
   | _ => none
+
+/-- An instruction that reads memory (or prefetches). -/
+def isLoad : Instr → Bool
+  | ⟨_, .LDR _ _⟩ | ⟨_, .LDUR _ _⟩ | ⟨_, .LDP _ _ _⟩ | ⟨_, .LDRB _ _⟩ | ⟨_, .LDURB _ _⟩
+  | ⟨_, .LDRSB _ _⟩ | ⟨_, .LDURSB _ _⟩ | ⟨_, .LDRH _ _⟩ | ⟨_, .LDURH _ _⟩ | ⟨_, .LDRSH _ _⟩
+  | ⟨_, .LDURSH _ _⟩ | ⟨_, .LDRSW _ _⟩ | ⟨_, .LDURSW _ _⟩ | ⟨_, .LDPSW _ _ _⟩ | ⟨_, .LDAR _ _⟩
+  | ⟨_, .LDARB _ _⟩ | ⟨_, .LDARH _ _⟩ | ⟨_, .LDAPR _ _⟩ | ⟨_, .LDAPRB _ _⟩ | ⟨_, .LDAPRH _ _⟩
+  | ⟨_, .LDXR _ _⟩ | ⟨_, .LDXRB _ _⟩ | ⟨_, .LDXRH _ _⟩ | ⟨_, .LDAXR _ _⟩ | ⟨_, .LDAXRB _ _⟩
+  | ⟨_, .LDAXRH _ _⟩ | ⟨_, .LDXP _ _ _⟩ | ⟨_, .LDAXP _ _ _⟩ | ⟨_, .PRFM _ _⟩ => true
+  | _ => false
+
+/-- A GOT entry's load, `ldr xN, [xN, :got_lo12:l]`: part of forming a tail call's target. -/
+def isGotLoad : Instr → Bool
+  | ⟨.W64, .LDR (.low (.reg d) _) (.addr ⟨.low (.reg b) _, .imm ⟨.got_entry_lo12 .got _, none⟩⟩)⟩ =>
+    d == b
+  | _ => false
+
+/-- **A move-only instruction**, all that may run while the authenticated value is live: no
+memory access (`store`, `isLoad`) but a GOT entry's load forming a tail call's target, no
+signing or authentication. -/
+def windowOk (i : Instr) : Bool :=
+  (store i).isNone && (!isLoad i || isGotLoad i) && !isSign i && (authKey i).isNone
 
 /-! ## The specification -/
 
@@ -656,14 +766,15 @@ state `s` (`C (j + 1)` the state after it). -/
 def KindRule (cx : Ctx) (here : Kraken.Label → Bool) (C : Nat → Option St)
     (H : Kraken.Label → Option St) (j : Nat) (σ s : Option St) : Kind → Prop
   | .plain => le s (C (j + 1)) = true
-  | .call => Authed σ = false ∧ le s (C (j + 1)) = true
+  | .call => Straight σ = false ∧ le s (C (j + 1)) = true
   | .stop => True
   | .ret r => ∀ x, σ = some x → RetOk r x = true
   | .retaa k => ∀ x, σ = some x → AuthOk k x = true
-  | .jump d => (Authed σ = true → d = .exit) ∧ EdgeRule H σ s d
-  | .cond d => Authed σ = false ∧ EdgeRule H σ s d ∧ le s (C (j + 1)) = true
-  | .loop => Authed σ = false ∧ le ((C (j - 3)).map counted) (C (j + 1)) = true
-  | .dispatch cs => Authed σ = false ∧ ∀ c ∈ cs, EdgeRule H σ s (dest cx here (.label c))
+  | .jump d => (Straight σ = true → d = .exit) ∧ EdgeRule H σ s d
+  | .cond d => Straight σ = false ∧ EdgeRule H σ s d ∧ le s (C (j + 1)) = true
+  | .loop => Straight σ = false ∧ le ((C (j - 3)).map counted) (C (j + 1)) = true
+  | .dispatch cs => Straight σ = false ∧ ∀ c ∈ cs, EdgeRule H σ s (dest cx here (.label c))
+  | .bad _ => σ = none
 
 /-- **The rule of the directive `ds[j]`** with the certificate: `C j` the state before `ds[j]`,
 `H l` the state at the label `l`; in the context `cx`, for an entry defining the labels `here`. -/
@@ -671,9 +782,9 @@ def DirRule (cx : Ctx) (here : Kraken.Label → Bool) (ds : Array Directive) (C 
     (H : Kraken.Label → Option St) (j : Nat) : Directive → Prop
   | .label l =>
     if cx.entry l = true then TailOk (C j) = true ∧ C (j + 1) = some St.entry
-    else Authed (C j) = false ∧ le (C j) (H l) = true ∧ C (j + 1) = H l
+    else Straight (C j) = false ∧ le (C j) (H l) = true ∧ C (j + 1) = H l
   | .instr i =>
-    (∀ x, C j = some x → InstrOk i x) ∧
+    (∀ x, C j = some x → InstrOk i x) ∧ (Authed (C j) = true → windowOk i = true) ∧
       KindRule cx here C H j (C j) ((C j).map (next · i)) (kind cx here ds j i)
   | .byteArray _ | .word .. => le (C j) (C (j + 1)) = true
 
@@ -693,10 +804,13 @@ def execData : Item → Bool
   | _ => false
 
 /-- **What `--pac-ret` needs of a program** (see the module documentation): no data in code,
-labels defined once, and a certificate for every code section entry. -/
+labels defined once, code addresses escaping only as labels, and a certificate for every code
+section entry. -/
 structure PacSpec (t : Target) (p : Program) : Prop where
   noData : ∀ s ∈ p.sections, s.name.isCode = true → ∀ it ∈ s.items, execData it = false
   once : (allLabels p).Nodup
+  refs : ∀ si s, p.sections[si]? = some s → ∀ ii it, s.items[ii]? = some it →
+    (Ctx.of t p).slot (si, ii) = false → itemRefsOk (Ctx.of t p).code it = true
   cert : ∀ s ∈ p.sections, s.name.isCode = true →
     ∃ C H, EntryRules (Ctx.of t p) (codeDirs s.items) C H
 
@@ -803,11 +917,18 @@ def windowMsg (what : String) : String :=
   s!"{what} between the authentication and the function's exit (only straight-line code may \
     follow it)"
 
+/-- A branch between the authentication and the exit, or before the signing. -/
+def windowMsgOf (σ : Option St) (what : String) : String :=
+  if Unsigned σ then
+    s!"{what} before the signing (a function signs before it branches, calls, loops or reaches \
+    a label)"
+  else windowMsg what
+
 /-- The issues of an instruction's transfer (`KindRule`). -/
 def kindIssues (cx : Ctx) (here : Kraken.Label → Bool) (C : Nat → Option St)
     (H : Kraken.Label → Option St) (j : Nat) (σ s : Option St) : Kind → List String
   | .plain => need (le s (C (j + 1))) "internal: the fallthrough state"
-  | .call => need (!Authed σ) (windowMsg "a call") ++
+  | .call => need (!Straight σ) (windowMsgOf σ "a call") ++
       need (le s (C (j + 1))) "internal: the fallthrough state"
   | .stop => []
   | .ret r => match σ with
@@ -819,14 +940,15 @@ def kindIssues (cx : Ctx) (here : Kraken.Label → Bool) (C : Nat → Option St)
         "retaa/retab where x30 is not the return address signed with that key or sp is not the \
         entry sp"
     | none => []
-  | .jump d => need (!Authed σ || d == .exit) (windowMsg "a branch inside the function") ++
-      edgeIssues H σ s d
-  | .cond d => need (!Authed σ) (windowMsg "a conditional branch") ++ edgeIssues H σ s d ++
-      need (le s (C (j + 1))) "internal: the fallthrough state"
-  | .loop => need (!Authed σ) (windowMsg "a loop") ++
+  | .jump d => need (!Straight σ || d == .exit)
+        (windowMsgOf σ "a branch inside the function") ++ edgeIssues H σ s d
+  | .cond d => need (!Straight σ) (windowMsgOf σ "a conditional branch") ++
+      edgeIssues H σ s d ++ need (le s (C (j + 1))) "internal: the fallthrough state"
+  | .loop => need (!Straight σ) (windowMsgOf σ "a loop") ++
       need (le ((C (j - 3)).map counted) (C (j + 1))) "internal: the loop's exit state"
-  | .dispatch cs => need (!Authed σ) (windowMsg "a dispatch") ++
+  | .dispatch cs => need (!Straight σ) (windowMsgOf σ "a dispatch") ++
       cs.flatMap fun c => edgeIssues H σ s (dest cx here (.label c))
+  | .bad why => need σ.isNone why
 
 /-- The issues of an instruction's obligations at a point. -/
 def pointIssues (i : Instr) : Option St → List String
@@ -842,11 +964,14 @@ def dirIssues (cx : Ctx) (here : Kraken.Label → Bool) (ds : Array Directive)
         return address in x30 (a tail call)" ++
       need (C (j + 1) == some St.entry) "internal: the entry state"
     else
-      need (!Authed (C j)) (windowMsg s!"the label {l}") ++
+      need (!Straight (C j)) (windowMsgOf (C j) s!"the label {l}") ++
       need (le (C j) (H l)) s!"the trace's state at {l} does not cover the fallthrough to it" ++
       need (C (j + 1) == H l) "internal: the label state"
   | .instr i =>
     pointIssues i (C j) ++
+    need (!Authed (C j) || windowOk i)
+      (windowMsg "an instruction other than a register move (a memory access, a signing or an \
+      authentication)") ++
     kindIssues cx here C H j (C j) ((C j).map (next · i)) (kind cx here ds j i)
   | .byteArray _ | .word .. => need (le (C j) (C (j + 1))) "internal: the state across data"
 
@@ -856,9 +981,13 @@ def pacmWord : Int := 0xd50324ff
 /-- The PACM hint's bytes, little-endian. -/
 def pacmBytes : List UInt8 := [0xff, 0x24, 0x03, 0xd5]
 
-/-- Raw bytes holding the PACM hint at a word boundary. -/
-def hasPacm (b : ByteArray) : Bool :=
-  (List.range (b.size / 4)).any fun k => (b.toList.drop (4 * k)).take 4 == pacmBytes
+/-- A byte list holding the PACM hint at a multiple of 4. -/
+def pacmIn : List UInt8 → Bool
+  | a :: b :: c :: d :: rest => [a, b, c, d] == pacmBytes || pacmIn rest
+  | _ => false
+
+/-- Raw bytes holding the PACM hint at a word boundary, in one pass. -/
+def hasPacm (b : ByteArray) : Bool := pacmIn b.toList
 
 /-- The PACM hint's reason. -/
 def pacmMsg : String :=
@@ -911,10 +1040,22 @@ def dupLabels (seen : Std.HashSet Kraken.Label) : List Kraken.Label → List Kra
   | [] => []
   | l :: ls => if seen.contains l then l :: dupLabels seen ls else dupLabels (seen.insert l) ls
 
-/-- **The PAC check**: no issue iff the program has `PacSpec` (`pacIssues_sound`). -/
+/-- The reason for an item escaping a code address that is no label's. -/
+def refMsg : String :=
+  "a code address that is no label's (a code label plus an addend, or an address relative to \
+  the instruction): it would be a callable entry the trace cannot start from"
+
+/-- The items escaping a code address that is no label's (`itemRefsOk`), table slots aside. -/
+def refIssues (cx : Ctx) (p : Program) : List (Pos × String) :=
+  p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.filterMap fun (it, ii) =>
+    if !cx.slot (si, ii) && !itemRefsOk cx.code it then some (Pos.item si ii, refMsg) else none
+
+/-- **The PAC check**, conservative: a program without issues has `PacSpec`
+(`pacIssues_sound`); a program with some may still meet PLAN.md's policy. -/
 def pacIssues (t : Target) (p : Program) : List (Pos × String) :=
   let cx := Ctx.of t p
   ((dupLabels {} (allLabels p)).map fun l => (.section 0, s!"the label {l} is defined twice")) ++
+  refIssues cx p ++
   (p.sections.zipIdx.flatMap fun (s, si) => if s.name.isCode then entryIssues cx si s else [])
 
 /-! ## The check is sound -/
@@ -970,6 +1111,7 @@ theorem kindRule_of_issues {cx : Ctx} {here : Kraken.Label → Bool} {C : Nat �
     simp only [kindIssues, List.append_eq_nil_iff, need_eq_nil, Bool.not_eq_true',
       List.flatMap_eq_nil_iff] at h
     exact ⟨h.1, fun c hc => edgeRule_of_issues (h.2 c hc)⟩
+  | bad why => simpa [kindIssues, KindRule, need_eq_nil] using h
 
 /-- **A directive without issues satisfies its rule.** -/
 theorem dirRule_of_issues {cx : Ctx} {here : Kraken.Label → Bool} {ds : Array Directive}
@@ -986,10 +1128,11 @@ theorem dirRule_of_issues {cx : Ctx} {here : Kraken.Label → Bool} {ds : Array 
       exact ⟨h.1.1, h.1.2, h.2⟩
   | instr i =>
     simp only [dirIssues, List.append_eq_nil_iff] at h
-    obtain ⟨hσ, hk⟩ := h
-    refine ⟨fun x hx => ?_, kindRule_of_issues hk⟩
-    rw [hx] at hσ
-    exact instrOk_of_issues hσ
+    obtain ⟨⟨hσ, hw⟩, hk⟩ := h
+    refine ⟨fun x hx => ?_, fun ha => ?_, kindRule_of_issues hk⟩
+    · rw [hx] at hσ
+      exact instrOk_of_issues hσ
+    · simpa [need_eq_nil, ha] using hw
   | byteArray _ => simpa [dirIssues, DirRule, need_eq_nil] using h
   | word _ _ => simpa [dirIssues, DirRule, need_eq_nil] using h
 
@@ -1035,7 +1178,7 @@ theorem entryRules_of_issues {cx : Ctx} {si : Nat} {s : Section} (h : entryIssue
 theorem pacIssues_sound {t : Target} {p : Program} (h : pacIssues t p = []) : PacSpec t p := by
   unfold pacIssues at h
   simp only [List.append_eq_nil_iff, List.map_eq_nil_iff, List.flatMap_eq_nil_iff] at h
-  obtain ⟨hdup, hsec⟩ := h
+  obtain ⟨⟨hdup, hrefs⟩, hsec⟩ := h
   have key : ∀ s ∈ p.sections, s.name.isCode = true →
       (∀ it ∈ s.items, execData it = false) ∧
         ∃ C H, EntryRules (Ctx.of t p) (codeDirs s.items) C H := by
@@ -1044,7 +1187,13 @@ theorem pacIssues_sound {t : Target} {p : Program} (h : pacIssues t p = []) : Pa
     have := hsec (s, k) (List.mem_zipIdx_iff_getElem?.mpr (by simpa using hk))
     simp only [hc, ite_true] at this
     exact entryRules_of_issues this
-  exact ⟨fun s hs hc => (key s hs hc).1, (nodup_of_dupLabels hdup).1,
+  refine ⟨fun s hs hc => (key s hs hc).1, (nodup_of_dupLabels hdup).1, ?_,
     fun s hs hc => (key s hs hc).2⟩
+  intro si s hs ii it hit hslot
+  unfold refIssues at hrefs
+  simp only [List.flatMap_eq_nil_iff, List.filterMap_eq_nil_iff] at hrefs
+  have := hrefs (s, si) (List.mem_zipIdx_iff_getElem?.mpr (by simpa using hs)) (it, ii)
+    (List.mem_zipIdx_iff_getElem?.mpr (by simpa using hit))
+  simpa [hslot] using this
 
 end AArch64Asm.Pac

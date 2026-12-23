@@ -130,9 +130,32 @@ def tableBody : Except String (List FnPart) := do
 def tableTarget : Target := { jumpTables := [Jump.checkedDecl ".LT" ".Ld" [".Lc0", ".Lc1"] regs] }
 
 #guard accepted {} tableBody tableTarget
--- Undeclared, the dispatch's `br` is a tail call of the signed value.
-#guard fnWhy { pacRet := some .adjacent } tableBody ==
-  some ["a tail call (a branch out of the function) without the authenticated return address in x30"]
+-- Undeclared, the dispatch's `br` is one the trace cannot resolve.
+#guard fnWhy { pacRet := some .adjacent } tableBody == some [Pac.brMsg]
+
+/-- The function with its table's words in `.rodata` (`Jump.tableBlock`), and `extra` data. -/
+def tableProg (pr : PacRet) (extra : List Item := []) : Except String AArch64Asm.Program := do
+  let items ← tableBody.bind (Frame.function { pacRet := some pr } "f")
+  return { sections := [{ name := .text, items := items ++ [lb ".Lend"] },
+             { name := .rodata, items := (Jump.tableBlock ".LT" [".Lc0", ".Lc1"]).items },
+             { name := .data, items := extra }],
+           symbols := [fnSym "f", { name := "g", type := .function }] }
+
+-- With the table itself: `check` accepts the program and the PAC check passes, the table's words
+-- at verified slots (`Pac.slotSet`).
+#guard [PacRet.adjacent, .combined].all fun pr => match tableProg pr with
+  | .ok p =>
+    let t := { tableTarget with features := [.pauth] }
+    ((AArch64Asm.check t p) matches .ok _) && Pac.pacIssues t p == []
+  | .error _ => false
+-- A case's address escaping through a word elsewhere makes the case a callable entry, which the
+-- trace starts with a fresh return address: the case's early return then authenticates an
+-- unsigned value.
+#guard match tableProg .adjacent [Item.kraken (.word 8 (.label ".Lc0"))] with
+  | .ok p => ((Pac.pacIssues tableTarget p).map (·.2)).contains
+      "a tail call (a branch out of the function) without the authenticated return address in x30" ||
+      ((Pac.pacIssues tableTarget p).map (·.2)).contains Pac.authMsg
+  | .error _ => false
 
 /-! ## Accepted: hand-written forms -/
 
@@ -150,11 +173,20 @@ def bI (l : String) : Item := ins (.B (.label l))
 -- `autiasp; ret`, and `retaa`, around a call.
 #guard why [lb "f", paci, push, blI "g", pop, auti, ret, lb ".Lend"] == []
 #guard why [lb "f", paci, push, blI "g", pop, retaa, lb ".Lend"] == []
--- Tail calls forwarding the authenticated value: `b` to an external function, `br x16` (its
--- target unresolved), a fallthrough into the next function; straight-line code in between.
+-- Tail calls forwarding the authenticated value: `b` to an external function, `br x16` to an
+-- address formed just before (`adrp`/`add`, a GOT load, `adr`), a fallthrough into the next
+-- function; straight-line code in between.
 #guard why [lb "f", paci, push, blI "g", pop, auti, bI "ext", lb ".Lend"] == []
-#guard why [lb "f", paci, push, blI "g", pop, auti, ins (.ADD_e (.low (.reg .X16) .W64)
-  (.low (.reg .X0) .W64) (.imm ⟨.int64 0, .S0⟩)), ins (.BR (xz .X16)), lb ".Lend"] == []
+def x16s : RegOrSp .W64 := .low (.reg .X16) .W64
+def adrpI (c : ConstExpr) : Item := ins (.ADRP (xz .X16) c)
+#guard why [lb "f", paci, push, blI "g", pop, auti, adrpI (.label "ext"),
+  ins (.ADD_e x16s x16s (.imm ⟨.lo12 (.label "ext"), .S0⟩)), ins (.BR (xz .X16)), lb ".Lend"] == []
+def gotAddr : AddrExpr :=
+  ⟨x16s, .imm ⟨.got_entry_lo12 GotEntry.got "ext", none⟩⟩
+#guard why [lb "f", paci, push, blI "g", pop, auti, adrpI (.got_entry GotEntry.got "ext"),
+  ins (.LDR (xz .X16) (.addr gotAddr)), ins (.BR (xz .X16)), lb ".Lend"] == []
+#guard why [lb "f", paci, auti, ins (.ADR (xz .X16) (.label "h")), ins (.BR (xz .X16)), lb "h",
+  paci, auti, ret, lb ".Lend"] ["f", "h"] == []
 #guard why [lb "f", paci, push, blI "g", pop, auti, lb "h", paci, auti, ret, lb ".Lend"]
   ["f", "h"] == []
 -- `ret xN` through a register holding the authenticated value (`mov x17, x30` after
@@ -208,6 +240,36 @@ def addSp : Item := .kraken (Frame.addImm Frame.spReg Frame.spReg 16)
 #guard why [lb "f", ins (.PACISP .B), auti, ret, lb ".Lend"] == [authBad]
 #guard why [lb "f", paci, push, blI "g", pop, ins (.RETA .B), lb ".Lend"] == [retBad]
 #guard why [lb "f", ins (.PACISP .B), retaa, lb ".Lend"] == [retBad]
+-- A `br` whose target the trace cannot resolve, even with the authenticated value in `x30`.
+#guard why [lb "f", paci, auti, ins (.ADD_e x16s (.low (.reg .X0) .W64) (.imm ⟨.int64 0, .S0⟩)),
+  ins (.BR (xz .X16)), lb ".Lend"] == [Pac.brMsg]
+-- A `bl` to no plain label, and code addresses that are no label's: a code label plus an
+-- addend, in an instruction or a data word, and an address relative to the instruction.
+#guard why [lb "f", paci, push, ins (.BL (.add (.label "ext") (.int64 4))), pop, auti, ret,
+  lb ".Lend"] == [Pac.blMsg]
+#guard why [lb "f", paci, ins (.ADR (xz .X0) (.add (.label "f") (.int64 4))), auti, ret,
+  lb ".Lend"] == [Pac.refMsg]
+#guard why [lb "f", paci, ins (.ADR (xz .X0) .after_current_instruction), auti, ret,
+  lb ".Lend"] == [Pac.refMsg]
+def wordProg : AArch64Asm.Program :=
+  ⟨[⟨.text, [lb "f", paci, auti, ret]⟩, ⟨.data, [dir (.word 8 (.add (.label "f") (.int64 4)))]⟩],
+    [fnSym "f"], []⟩
+#guard (Pac.pacIssues {} wordProg).map (·.2) == [Pac.refMsg]
+-- Before the signing, only straight-line code: a function that only loops never signs.
+#guard why [lb "f", lb ".Lx", bI ".Lx", lb ".Lend"] ==
+  ["the label .Lx before the signing (a function signs before it branches, calls, loops or \
+    reaches a label)",
+   "a branch inside the function before the signing (a function signs before it branches, \
+    calls, loops or reaches a label)"]
+#guard why [lb "f", blI "g", paci, auti, ret, lb ".Lend"] ==
+  ["a call before the signing (a function signs before it branches, calls, loops or reaches a \
+    label)", Pac.signMsg]
+-- After the authentication, only register moves: a store.
+#guard why [lb "f", paci, auti, ins (.STR (xz .X0)
+    { base := .low .SP .W64, off := .imm { imm := .int64 0, index := none } }), ret,
+    lb ".Lend"] ==
+  [win "an instruction other than a register move (a memory access, a signing or an \
+    authentication)"]
 -- A tail call of the signed value.
 #guard why [lb "f", paci, bI "ext", lb ".Lend"] == [tail]
 -- The saved return address overwritten (`str x0, [sp, #8]` over the record's `x30`): the reload
