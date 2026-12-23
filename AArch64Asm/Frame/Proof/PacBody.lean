@@ -1,0 +1,274 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+module
+
+public import AArch64Asm.Frame.Proof.PacSeg
+
+/-!
+# The PAC check's states in a generated function's body
+
+Milestone 21, step 21.10b. In the body of a function `Frame.functionWith` emits with `pacRet`,
+every state the PAC check computes satisfies `Body g` for the frame's geometry `g`: `sp` at the
+body's depth `N` (unknown in a realigned frame; in a dynamic one unknown or at least `N`), `x29`
+at the record when there is a frame pointer, `x30` the signed return address or (with a record,
+after a call) anything, the save cell the record's `x30`, no copy, in the signed phase. `Body g`
+is closed under joins (`body_join`, so it types the body's labels), under the probe loops' exits
+in a dynamic frame (`body_counted`), and under every instruction the body may hold
+(`body_next`): one that writes neither `sp` nor a register the frame keeps (`Frame.FnPart.keeps`,
+what `Frame.function` checks), and that meets `PacOk`, the premise on the user's body code: no
+signing or authentication, no `add`/`sub x29, sp` (which would place `x29` where the check could
+read the record through it), and no store of `x30` or into the record's `x30` cell at an address
+the check places (`StoreOk`).
+-/
+
+@[expose] public section
+
+open VerifiedAsm
+open Kraken.AArch64
+
+namespace AArch64Asm.Pac.Gen
+
+open Frame
+
+/-! ## The invariant -/
+
+/-- `E − sp` in the body: `N`; unknown in a realigned frame; unknown or at least `N` in a
+dynamic one (whose body moves `sp` down, and back up only to an unknown mark). -/
+def SpOk (g : Geometry) (sp : Option Int) : Prop :=
+  if g.dynamic then sp = none ∨ ∃ d, sp = some d ∧ (g.N : Int) ≤ d
+  else sp = if g.shape = .realigned then none else some (g.N : Int)
+
+/-- **The body's states** for the geometry `g` (see the module documentation). -/
+structure Body (g : Geometry) (σ : St) : Prop where
+  sp : SpOk g σ.sp
+  fp : σ.fp = g.fpToCfa.map (Int.ofNat ·)
+  lr : σ.lr = .signed .A ∨ (g.record = true ∧ σ.lr = .other)
+  slot : σ.slot = g.recordFromE.map fun r => ((r : Int) - 8, .A)
+  copy : σ.copy = none
+  ph : σ.ph = some .body
+
+/-- A base register's value in the body, as a depth below `E`: `sp`'s (`SpOk`), and `x29`'s
+with a frame pointer. -/
+def BaseDepth (g : Geometry) : XRegOrSp → Int → Prop
+  | .SP, d => SpOk g (some d)
+  | .reg .X29, d => g.fpToCfa.map (Int.ofNat ·) = some d
+  | _, _ => False
+
+/-- **A store the body may make**: not of `x30`, and missing the record's `x30` cell at every
+address the check could place it (from `sp` or `x29` at their body depths). -/
+def StoreOk (g : Geometry) (i : Instr) : Prop :=
+  ∀ st, store i = some st → st.lr = none ∧
+    ∀ b k r, st.addr = some (b, k) → g.recordFromE = some r → ∀ d, BaseDepth g b d →
+      overlaps (d - k) st.bytes ((r : Int) - 8) = false
+
+/-- `add x29, sp, …` or `sub x29, sp, …`: `x29` moved to a place the check knows. -/
+def fpFromSp : Instr → Bool
+  | ⟨.W64, .ADD_e (.low d _) (.low .SP _) _⟩
+  | ⟨.W64, .SUB_e (.low d _) (.low .SP _) _⟩ => decide (d = .reg .X29)
+  | _ => false
+
+/-- **What the PAC check needs of a body instruction**, beyond `Frame.function`'s checks: no
+signing or authentication, no `add`/`sub x29, sp`, and its stores `StoreOk`. -/
+structure PacOk (g : Geometry) (i : Instr) : Prop where
+  sign : isSign i = false
+  auth : authKey i = none
+  fp : fpFromSp i = false
+  store : StoreOk g i
+
+/-! ## Closure -/
+
+theorem fpAfter_none {σ : St} {i : Instr} (h : fpFromSp i = false) : fpAfter σ i = none := by
+  unfold fpAfter
+  split <;> simp_all [fpFromSp]
+
+theorem lrAfter_cases {σ : St} {i : Instr} (hs : isSign i = false) (ha : authKey i = none)
+    (hc : σ.copy = none) :
+    lrAfter σ i = .other ∨ ∃ s k, σ.slot = some (s, k) ∧ lrAfter σ i = .signed k := by
+  unfold lrAfter
+  split
+  · simp [isSign] at hs
+  · simp [authKey] at ha
+  · split
+    · split
+      · rename_i a s k hd hsl
+        split
+        · exact .inr ⟨s, k, hsl, rfl⟩
+        · exact .inl rfl
+      · exact .inl rfl
+    · split
+      · rename_i r c _ hcp
+        rw [hc] at hcp; cases hcp
+      · exact .inl rfl
+
+theorem copyAfter_none {σ : St} {i : Instr} {w : Writes} (hc : σ.copy = none)
+    (hl : σ.lr ≠ .authed) : copyAfter σ i w = none := by
+  unfold copyAfter copyAfter.kept
+  split
+  · rw [ite_eq_right_iff.mpr (fun h => absurd h.1 hl), hc]
+  · rw [hc]
+
+theorem spOk_some {g : Geometry} {sp : Option Int} {d : Int} (h : SpOk g sp) (hd : sp = some d) :
+    BaseDepth g .SP d := by
+  subst hd; exact h
+
+theorem storeSlot_body {g : Geometry} {σ : St} {i : Instr} {st : Store} (hb : Body g σ)
+    (hst : StoreOk g i) (hs : store i = some st) : storeSlot σ st = σ.slot := by
+  obtain ⟨hlr, hno⟩ := hst st hs
+  unfold storeSlot
+  split
+  · rfl
+  · rename_i a hdep
+    rw [hlr]
+    simp only
+    rcases hsl : σ.slot with _ | ⟨s, k⟩
+    · rfl
+    · simp only
+      have hr := hb.slot
+      rw [hsl] at hr
+      rcases hrec : g.recordFromE with _ | r
+      · rw [hrec] at hr; cases hr
+      · rw [hrec] at hr
+        simp only [Option.map] at hr
+        obtain ⟨rfl, rfl⟩ := hr
+        rcases ha : st.addr with _ | ⟨b, k⟩
+        · rw [ha] at hdep; cases hdep
+        · rw [ha] at hdep
+          unfold depthOf at hdep
+          split at hdep
+          · rename_i k' hk
+            cases hk
+            rcases hsp : σ.sp with _ | d
+            · rw [hsp] at hdep; cases hdep
+            · rw [hsp] at hdep
+              simp only [Option.map_some, Option.some.injEq] at hdep
+              subst hdep
+              rw [hno .SP k r ha hrec d (spOk_some hb.sp hsp)]; rfl
+          · rename_i k' hk
+            cases hk
+            rcases hfp : σ.fp with _ | f
+            · rw [hfp] at hdep; cases hdep
+            · rw [hfp] at hdep
+              simp only [Option.map_some, Option.some.injEq] at hdep
+              subst hdep
+              have : BaseDepth g (.reg .X29) f := by
+                show g.fpToCfa.map (Int.ofNat ·) = some f
+                rw [← hb.fp, hfp]
+              rw [hno _ k r ha hrec f this]; rfl
+          · cases hdep
+
+/-- **An instruction keeps the body's states** when the `sp` it leaves is one of the body's, it
+writes `x29` only without a frame pointer and `x30` only with a record, and it meets `PacOk`. -/
+theorem body_next' {g : Geometry} {σ : St} {i : Instr} (hb : Body g σ)
+    (hsp : SpOk g (next σ i).sp)
+    (h29 : (Writes.ofInstr i).xregs.contains .X29 = true → g.fpToCfa = none)
+    (h30 : (Writes.ofInstr i).xregs.contains .X30 = true → g.record = true)
+    (hok : PacOk g i) : Body g (next σ i) := by
+  have hla : σ.lr ≠ .authed := by
+    rcases hb.lr with h | ⟨-, h⟩ <;> rw [h] <;> simp
+  refine ⟨hsp, ?_, ?_, ?_, ?_, ?_⟩
+  · simp only [next]
+    split
+    · rename_i h; rw [fpAfter_none hok.fp, h29 h]; rfl
+    · exact hb.fp
+  · simp only [next]
+    split
+    · rename_i h
+      rcases lrAfter_cases hok.sign hok.auth hb.copy with h' | ⟨s, k, hsl, h'⟩
+      · exact .inr ⟨h30 h, h'⟩
+      · rw [h']
+        have := hb.slot
+        rw [hsl] at this
+        rcases hr : g.recordFromE with _ | r <;> rw [hr] at this <;> simp at this
+        rw [← this.2]; exact .inl rfl
+    · exact hb.lr
+  · simp only [next]
+    split
+    · rename_i st hs; rw [storeSlot_body hb hok.store hs]; exact hb.slot
+    · exact hb.slot
+  · exact copyAfter_none hb.copy hla
+  · simp only [next]; rw [phaseAfter_of hok.sign hok.auth]; exact hb.ph
+
+/-- **The body's instructions keep its states**: one that does not write `sp`, writes `x29` only
+without a frame pointer and `x30` only with a record (what `Frame.function`'s `keeps` check
+allows), and meets `PacOk`. -/
+theorem body_next {g : Geometry} {σ : St} {i : Instr} (hb : Body g σ)
+    (hsp : (Writes.ofInstr i).sp = false)
+    (h29 : (Writes.ofInstr i).xregs.contains .X29 = true → g.fpToCfa = none)
+    (h30 : (Writes.ofInstr i).xregs.contains .X30 = true → g.record = true)
+    (hok : PacOk g i) : Body g (next σ i) :=
+  body_next' hb (by simp only [next, hsp, Bool.false_eq_true, ite_false]; exact hb.sp) h29 h30 hok
+
+/-- An instruction of `plainB` keeps the body's states. -/
+theorem body_plain {g : Geometry} {σ : St} {i : Instr} (hb : Body g σ)
+    (hp : plainB (.instr i) = true) : Body g (next σ i) := by
+  simp only [plainB, Bool.and_eq_true, Bool.not_eq_true', Option.isNone_iff_eq_none] at hp
+  obtain ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ := hp
+  refine body_next hb h1 (fun h => by rw [h2] at h; cases h) (fun h => by rw [h3] at h; cases h)
+    ⟨h5, h6, ?_, fun st hs => by rw [h4] at hs; cases hs⟩
+  rcases i with ⟨w, op⟩
+  unfold fpFromSp
+  split
+  all_goals (try rfl)
+  all_goals (rename_i hm; cases hm; simp only [decide_eq_false_iff_not]; intro hd; subst hd
+             simp [Writes.ofInstr, Writes.ofOp, Writes.ofSp, xreg_beq] at h2)
+
+/-- **The body's states are closed under joins.** -/
+theorem body_join {g : Geometry} {a b : Option St} (ha : Ok (Body g) a) (hb : Ok (Body g) b) :
+    Ok (Body g) (join a b) := by
+  rcases a with _ | a
+  · exact hb
+  rcases b with _ | b
+  · exact ha
+  have hsp : SpOk g (flatJoin a.sp b.sp) := by
+    have h1 := ha.sp; have h2 := hb.sp
+    unfold flatJoin
+    split
+    · exact h1
+    · rename_i hne
+      unfold SpOk at h1 h2 ⊢
+      cases hd : g.dynamic
+      · simp only [hd, Bool.false_eq_true, ite_false] at h1 h2
+        exact absurd (h1.trans h2.symm) hne
+      · exact .inl rfl
+  refine ⟨hsp, ?_, ?_, ?_, ?_, ?_⟩
+  · show flatJoin a.fp b.fp = _
+    rw [ha.fp, hb.fp]; simp [flatJoin]
+  · show (St.join a b).lr = .signed .A ∨ (g.record = true ∧ (St.join a b).lr = .other)
+    simp only [St.join]
+    unfold Val.join
+    split
+    · exact ha.lr
+    · rename_i hne
+      refine .inr ⟨?_, rfl⟩
+      rcases ha.lr with h1 | ⟨h1, -⟩
+      · rcases hb.lr with h2 | ⟨h2, -⟩
+        · exact absurd (h1.trans h2.symm) hne
+        · exact h2
+      · exact h1
+  · show flatJoin a.slot b.slot = _
+    rw [ha.slot, hb.slot]; simp [flatJoin]
+  · show flatJoin a.copy b.copy = _
+    rw [ha.copy, hb.copy]; simp [flatJoin]
+  · show flatJoin a.ph b.ph = _
+    rw [ha.ph, hb.ph]; simp [flatJoin]
+
+/-- **A probe loop's exit keeps a dynamic frame's body states**: `sp` only moves down. -/
+theorem body_counted {g : Geometry} (hd : g.dynamic = true) {σ : St} (hb : Body g σ) :
+    Body g (counted σ) := by
+  refine ⟨?_, hb.fp, hb.lr, hb.slot, hb.copy, hb.ph⟩
+  have h := hb.sp
+  simp only [SpOk, hd, ite_true] at h ⊢
+  simp only [counted]
+  split
+  · rename_i d q hs hq
+    split
+    · rcases h with h | ⟨d', h, hle⟩
+      · rw [h] at hs; cases hs
+      · rw [h] at hs; cases hs
+        exact .inr ⟨_, rfl, by omega⟩
+    · exact .inl rfl
+  · exact .inl rfl
+
+end AArch64Asm.Pac.Gen
