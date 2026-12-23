@@ -234,6 +234,16 @@ def targetErrs (es : List String) : Nat := count "the branch target" es
 #guard targetErrs (errsWith [".LJT"] selfTable) == 1
 #guard targetErrs (errsWith ["f"] selfTable) == 0
 #guard targetErrs (errsWith [".Lnowhere"] selfTable) == 1
+-- A branch target or declared case with a prefix the frame code reserves is refused, even when
+-- it is defined (milestone 21, step 21.9: no branch of the program's own reaches the frame code).
+def reservedTarget (l : Kraken.Label) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [Item.label "f", nopI, Item.label l, nopI] }],
+    symbols := [fnSym "f"] }
+#guard count "reserved for the frame code" (errsWith [".Lprobe.f"] (reservedTarget ".Lprobe.f"))
+  == 1
+#guard count "reserved for the frame code" (errsWith [".Lssp_ok0.f"] (reservedTarget ".Lssp_ok0.f"))
+  == 1
+#guard count "reserved for the frame code" (errsWith [".Lx"] (reservedTarget ".Lx")) == 0
 def dataInText : AArch64Asm.Program :=
   { sections := [{ name := .text, items := [Item.label "f", Item.kraken (Emit.ins (w := .W64) .NOP),
       Item.label ".Lx", Item.kraken (.word 4 (.int64 0))] }], symbols := [] }

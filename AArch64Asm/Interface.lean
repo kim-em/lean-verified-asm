@@ -10,6 +10,7 @@ public import AArch64Asm.Link.Relocs
 public import VerifiedAsm.Diagnostics
 public import AArch64Asm.Program.LandingPads
 public import AArch64Asm.Jump.Code
+public import AArch64Asm.Frame.Reserved
 
 /-!
 # The AArch64 phase-safe API
@@ -787,14 +788,19 @@ section (`Program.labelNext`: entries of one name in order, an alignment that em
 skipped), by an instruction in an allocated code section, at a multiple of 4 once `check` accepts
 the program (`instrOffset`); and its definition cannot be replaced, since the table's `PREL32`
 word (or the address an indirect branch takes) would then reach the replacement: not weak, and
-not a global of default visibility under `--pic` (preemptible). -/
+not a global of default visibility under `--pic` (preemptible). Nor may it have a prefix the frame
+code reserves for its own labels (`Frame.isProbeName`, `Frame.isOkName`), which no branch of the
+program's own may reach. -/
 def branchTargetErrors (t : Target) (p : Program) (N : Names) : List Error :=
   let ts := dedupLabels (t.branchTargets ++ t.jumpTables.flatMap fun d => d.cases ++ d.dflt.toList)
   if ts.isEmpty then [] else
   let idx := p.labelNext
   ts.filterMap fun l =>
     let err (pos : Pos) (m : String) : Error := .program ⟨pos, .arch s!"the branch target {repr l} {m}"⟩
-    match idx[l]? with
+    if Frame.isProbeName l || Frame.isOkName l then
+      some (err (.section 0) s!"has a prefix reserved for the frame code's labels \
+        ({Frame.probePrefix}, {Frame.okPrefix})")
+    else match idx[l]? with
     | none => some (err (.section 0) "is not defined")
     | some ((si, ii), nx) =>
       if !(nx matches some (.kraken (.instr _))) then

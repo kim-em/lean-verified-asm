@@ -41,10 +41,14 @@ caller's `sp`, as at the unpadded entry, which the CIE row exempts (`cieCode`): 
 before the prologue, and its row would be the CIE's. `ValidEntry` is constrained as in the
 unpadded contract, at the indices of `fl` after its first.
 
-The trace-level contracts (`FunctionContractP`, `FunctionContractPK`, `FunctionContractPD`) are
-not lifted here: their trace decomposition (`FnSegments`) counts the prologue's steps from the
-entry, so the padded one has one more prologue state, and that is a restatement of the segments,
-recorded as a step 21.9 deferral. With `pacRet` they apply as stated (`functionWith_signed`).
+**The trace-level contracts** lift the same way, with one premise added, that the pad is not
+the return address (`ReturnsOnce` covers the prologue from the instruction after the pad). The
+invariant has the pad's state besides the phases of `FnSegInv` (`FnSegInvD`), and the trace
+decomposition is the pad's step (`PadSegments`, by `pad_guarantee`) followed by the unpadded
+`FnSegments` from the instruction after it:
+* `FunctionContractPB` (`functionWith_correctP`), from `FunctionContractP`;
+* `FunctionContractPKB` (`functionWith_correctPK`), from `FunctionContractPK`;
+* `FunctionContractPDB` (`functionWith_correctP_dyn`), from `FunctionContractPD`.
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -135,10 +139,10 @@ theorem length_pad (pre : Code) : (pre ++ [btiDir]).length = pre.length + 1 := b
 /-! ## The lifted contracts -/
 
 /-- **The padded function's contract** (`FunctionContract` for
-`Frame.functionWith … { bti := true }` without `pacRet`; proved for every frame and body: `functionWith_correct`): the unit is
-`pre ++ [bti c] ++ fl ++ after`, with `fl` linking `fnProg c name parts` after the pad, and the
-run starts at the pad. Every other quantity is `FunctionContract`'s at `before := pre ++ [bti c]`
-(see the module documentation). -/
+`Frame.functionWith … { bti := true }` without `pacRet`; proved for every frame and body:
+`functionWith_correct`): the unit is `pre ++ [bti c] ++ fl ++ after`, with `fl` linking
+`fnProg c name parts` after the pad, and the run starts at the pad. Every other quantity is
+`FunctionContract`'s at `before := pre ++ [bti c]` (see the module documentation). -/
 def FunctionContractB [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
   ∀ (pre fl after : Code) [WellFormedLayout ((pre ++ [btiDir]) ++ (fl ++ after))]
     (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
@@ -354,5 +358,285 @@ theorem functionWith_correct_sp_intact [PACFunction] (c : CheckedFrameConfig)
     name hslot hlink hdl hdc hQ hroom hready hbody hcall
   rwa [show W.toExecutable.addrOf before.length = W.toExecutable.addrOf (pre.length + 1) by
     rw [length_pad]] at h
+
+/-! ## The trace-level contracts -/
+
+/-- **The pad's trace**: every raw prefix from the pad `start` (entered in `t`) is the empty one,
+or the pad's step, with its labels `ls`, followed by a prefix from the next instruction in the
+same state. With `FnSegments` from there, it is the padded function's trace decomposition. -/
+def PadSegments [PACFunction] (W : Code) [Layout W] (start : Nat) (Rs : SymbolResolver)
+    (X : Executable) (stop : MachineState → Prop) (t : MachineData) : Prop :=
+  ∀ tr u, VerifiedAsm.Reach machine Rs X stop ⟨t, W.toExecutable.addrOf start⟩ tr u →
+    (tr = [] ∧ u = ⟨t, W.toExecutable.addrOf start⟩) ∨
+    ∃ ls tr', tr = (⟨t, W.toExecutable.addrOf start⟩, ls) :: tr' ∧
+      VerifiedAsm.Reach machine Rs X stop ⟨t, W.toExecutable.addrOf (start + 1)⟩ tr' u
+
+theorem size_pos_at {W : Code} [l : WellFormedLayout W] {k : Nat} {i : Instr}
+    (hk : W[k]? = some (.instr i)) : 0 < l.size k := by
+  simp only [Kraken.Layout.size, hk]
+  exact l.instrSize_pos k
+
+/-- **The pad's step, over raw runs**: a guarantee from the next instruction is one from the pad,
+with the pad's state (aligned) in the invariant, and every prefix from the pad is the pad's step
+then one from the next instruction (`PadSegments`). -/
+theorem pad_guarantee [PACFunction] {W : Code} [WellFormedLayout W] {k : Nat}
+    (hk : W[k]? = some btiDir) {Rs : SymbolResolver} {stop I Q : MachineState → Prop}
+    {t : MachineData} (hns : ¬stop ⟨t, W.toExecutable.addrOf k⟩) (ha : SpAligned t)
+    (h : Guarantee machine Rs W.toExecutable stop I Q ⟨t, W.toExecutable.addrOf (k + 1)⟩) :
+    Guarantee machine Rs W.toExecutable stop
+        (fun u => (u = ⟨t, W.toExecutable.addrOf k⟩ ∧ SpAligned t) ∨ I u) Q
+        ⟨t, W.toExecutable.addrOf k⟩ ∧
+      PadSegments W k Rs W.toExecutable stop t := by
+  let ch : Nat → MachineState := fun n =>
+    if n = 0 then ⟨t, W.toExecutable.addrOf k⟩ else ⟨t, W.toExecutable.addrOf (k + 1)⟩
+  have hc : ∀ i < 1, ¬stop (ch i) ∧ @step1 _ Rs W.toExecutable (ch i) (· = ch (i + 1)) := by
+    intro i hi
+    obtain rfl : i = 0 := by omega
+    exact ⟨hns, step1_next Rs hk fun _ _ _ => rfl⟩
+  refine ⟨(Guarantee.chain_then (M := machine) (c := ch) (n := 1) hc h).weaken ?_
+    fun _ _ h => h, ?_⟩
+  · rintro st (⟨i, hi, rfl⟩ | h)
+    · obtain rfl : i = 0 := by omega
+      exact .inl ⟨rfl, ha⟩
+    · exact .inr h
+  · have e0 : ch 0 = ⟨t, W.toExecutable.addrOf k⟩ := by simp [ch]
+    have e1 : ch 1 = ⟨t, W.toExecutable.addrOf (k + 1)⟩ := by simp [ch]
+    intro tr u hr
+    rw [← e0] at hr
+    rcases Reach.chain (M := machine) (c := ch) (n := 1) hc hr with
+      ⟨hlt, hu, -⟩ | ⟨trS, trV, htr, hlen, -, hsrc, hV⟩
+    · obtain rfl : tr = [] := List.length_eq_zero_iff.mp (by omega)
+      exact .inl ⟨rfl, hu.trans e0⟩
+    · obtain ⟨p, rfl⟩ := List.length_eq_one_iff.mp hlen
+      obtain ⟨i, hi, he⟩ := hsrc p (by simp)
+      obtain rfl : i = 0 := by omega
+      rw [e1] at hV
+      refine .inr ⟨p.2, trV, ?_, hV⟩
+      rw [htr, ← e0, ← he]
+      rfl
+
+/-- **The padded function's trace-level contract** (`FunctionContractP` for
+`Frame.functionWith … { bti := true }` without `pacRet`; proved for every frame and body:
+`functionWith_correctP`), lifted as `FunctionContractB` lifts `FunctionContract`. One premise is
+added: the pad is not the return address. The conclusion's invariant has the pad's state besides
+`FnSegInv`'s phases, and the trace decomposition is the pad's step (`PadSegments`) then
+`FnSegments` from the instruction after it. -/
+def FunctionContractPB [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
+  ∀ (pre fl after : Code) [WellFormedLayout ((pre ++ [btiDir]) ++ (fl ++ after))]
+    (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
+    (Q : MachineData → MachineData → Prop) (d : Clobbers) (t : MachineData) (name : String)
+    (ValidEntry : Int64 → Prop) (Jb : MachineData → MachineState → Prop),
+    let before := pre ++ [btiDir]
+    let W := before ++ (fl ++ after)
+    let X := W.toExecutable
+    let E := t.regs.SP.toBitVec
+    let lr := c.cfg.lr t.pauth ra E
+    let base := before.length + headLen c
+    let B := (geometry c.cfg).bodySp E
+    let atExit : MachineState → Prop := fun st =>
+      (∃ j ∈ exits c parts, st.pc = W.toExecutable.addrOf (base + j)) ∧
+        st.data.regs.SP.toBitVec = B
+    let inBody : Int64 → Prop := bodyCode c parts W before.length
+    let own : MachineData → Int64 → MachineState → Prop :=
+      OwnState (fnCode c parts W before.length) (cieCode c parts W before.length)
+    let targets : Int64 → Int64 → Prop := fun brPc pc =>
+      ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
+        ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
+    let I := BodyInvP c.cfg lr t Rs X inBody own ValidEntry targets
+    let bodyStop : MachineState → Prop := fun st => atExit st ∨ Returned ra E st
+    c.cfg.pacRet = none →
+    c.cfg.stackProtector = false →
+    (∃ items, Frame.functionWith c.cfg name parts { bti := true } = .ok items) →
+    LinkedAs (fnProg c name parts) fl →
+    (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →
+      pc ≠ W.toExecutable.addrOf (before.length + j)) →
+    d.disjoint (exitClobbers c) = true →
+    (∀ s s', d.AgreeOn s s' → memory s' = memory s → Q t s → Q t s') →
+    (geometry c.cfg).N + c.cfg.realignMax + e ≤ E.toNat →
+    PacReady c.cfg t ra →
+    ReturnsOnce c parts W before.length Rs X e R' ra t →
+    ra ≠ W.toExecutable.addrOf pre.length →
+    (∀ s, FrameInv c.cfg e R lr t s → SameArgs t s → KeysKept c.cfg t s →
+      Guarantee machine Rs X bodyStop (fun u => SpAligned u.data ∧ I u ∧ Jb s u)
+        (fun st => atExit st ∧ FrameInv c.cfg e R' lr t st.data ∧ Q t st.data ∧
+          KeysKept c.cfg t st.data)
+        ⟨s, W.toExecutable.addrOf base⟩) →
+    AAPCS64.Call (stackNeed c.cfg e t) R ra t →
+    Guarantee machine Rs X (Returned ra E)
+        (fun u => (u = ⟨t, W.toExecutable.addrOf pre.length⟩ ∧ SpAligned t) ∨
+          FnSegInv c parts W before.length e R R' ra Q t I Jb u)
+        (fun st => Returned ra E st ∧ SpAligned st.data ∧
+          AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data ∧
+          KeysKept c.cfg t st.data)
+        ⟨t, W.toExecutable.addrOf pre.length⟩ ∧
+      PadSegments W pre.length Rs X (Returned ra E) t ∧
+      FnSegments c parts W before.length Rs X e R R' ra Q t I Jb
+
+/-- **The padded function's trace-level contract, with what the prologue keeps**
+(`FunctionContractPK` for `Frame.functionWith … { bti := true }` without `pacRet`; proved for every
+frame and body: `functionWith_correctPK`), lifted as `FunctionContractPB` lifts
+`FunctionContractP`. -/
+def FunctionContractPKB [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
+  ∀ (pre fl after : Code) [WellFormedLayout ((pre ++ [btiDir]) ++ (fl ++ after))]
+    (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
+    (Q : MachineData → MachineData → Prop) (d : Clobbers) (t : MachineData) (name : String)
+    (ValidEntry : Int64 → Prop) (Jb : MachineData → MachineState → Prop),
+    let before := pre ++ [btiDir]
+    let W := before ++ (fl ++ after)
+    let X := W.toExecutable
+    let E := t.regs.SP.toBitVec
+    let lr := c.cfg.lr t.pauth ra E
+    let base := before.length + headLen c
+    let B := (geometry c.cfg).bodySp E
+    let atExit : MachineState → Prop := fun st =>
+      (∃ j ∈ exits c parts, st.pc = W.toExecutable.addrOf (base + j)) ∧
+        st.data.regs.SP.toBitVec = B
+    let inBody : Int64 → Prop := bodyCode c parts W before.length
+    let own : MachineData → Int64 → MachineState → Prop :=
+      OwnState (fnCode c parts W before.length) (cieCode c parts W before.length)
+    let targets : Int64 → Int64 → Prop := fun brPc pc =>
+      ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
+        ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
+    let I := BodyInvP c.cfg lr t Rs X inBody own ValidEntry targets
+    let bodyStop : MachineState → Prop := fun st => atExit st ∨ Returned ra E st
+    c.cfg.pacRet = none →
+    c.cfg.stackProtector = false →
+    (∃ items, Frame.functionWith c.cfg name parts { bti := true } = .ok items) →
+    LinkedAs (fnProg c name parts) fl →
+    (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →
+      pc ≠ W.toExecutable.addrOf (before.length + j)) →
+    d.disjoint (exitClobbers c) = true →
+    (∀ s s', d.AgreeOn s s' → memory s' = memory s → Q t s → Q t s') →
+    (geometry c.cfg).N + c.cfg.realignMax + e ≤ E.toNat →
+    PacReady c.cfg t ra →
+    ReturnsOnce c parts W before.length Rs X e R' ra t →
+    ra ≠ W.toExecutable.addrOf pre.length →
+    (∀ s, FrameInv c.cfg e R lr t s → SameArgs t s → EnterKeeps t s → KeysKept c.cfg t s →
+      Guarantee machine Rs X bodyStop (fun u => SpAligned u.data ∧ I u ∧ Jb s u)
+        (fun st => atExit st ∧ FrameInv c.cfg e R' lr t st.data ∧ Q t st.data ∧
+          KeysKept c.cfg t st.data)
+        ⟨s, W.toExecutable.addrOf base⟩) →
+    AAPCS64.Call (stackNeed c.cfg e t) R ra t →
+    Guarantee machine Rs X (Returned ra E)
+        (fun u => (u = ⟨t, W.toExecutable.addrOf pre.length⟩ ∧ SpAligned t) ∨
+          FnSegInv c parts W before.length e R R' ra Q t I Jb u)
+        (fun st => Returned ra E st ∧ SpAligned st.data ∧
+          AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data ∧
+          KeysKept c.cfg t st.data)
+        ⟨t, W.toExecutable.addrOf pre.length⟩ ∧
+      PadSegments W pre.length Rs X (Returned ra E) t ∧
+      FnSegments c parts W before.length Rs X e R R' ra Q t I Jb
+
+/-- **The padded function's trace-level contract, with a dynamic frame** (`FunctionContractPD`
+for `Frame.functionWith … { bti := true }` without `pacRet`; proved for every dynamic frame and
+body: `functionWith_correctP_dyn`), lifted as `FunctionContractPB` lifts `FunctionContractP`,
+the pad's trace (`PadSegments`) to the return or a trap. -/
+def FunctionContractPDB [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
+  ∀ (pre fl after : Code) [WellFormedLayout ((pre ++ [btiDir]) ++ (fl ++ after))]
+    (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
+    (Q : MachineData → MachineData → Prop) (Tr : MachineData → Nat → MachineData → Prop)
+    (d : Clobbers) (t : MachineData) (name : String)
+    (ValidEntry : Int64 → Prop) (Jb : MachineData → MachineState → Prop),
+    let before := pre ++ [btiDir]
+    let W := before ++ (fl ++ after)
+    let X := W.toExecutable
+    let E := t.regs.SP.toBitVec
+    let lr := c.cfg.lr t.pauth ra E
+    let base := before.length + headLen c
+    let isExit : Int64 → Prop := fun pc =>
+      ∃ j ∈ exits c parts, pc = W.toExecutable.addrOf (base + j)
+    let atExit : MachineState → Prop := atExitD c.cfg t isExit
+    let trapped : MachineState → Prop := fun st =>
+      ∃ i, DynTrapAt c parts i ∧ st.pc = W.toExecutable.addrOf (base + i)
+    let trappedTr : MachineState → Prop := fun st =>
+      ∃ i, DynTrapAt c parts i ∧ st.pc = W.toExecutable.addrOf (base + i) ∧ Tr t i st.data
+    let inBody : Int64 → Prop := bodyCode c parts W before.length
+    let own : MachineData → Int64 → MachineState → Prop := fun _ _ st => inBody st.pc
+    let targets : Int64 → Int64 → Prop := fun brPc pc =>
+      ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
+        ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
+    let I := BodyInvPD c.cfg e lr t Rs X inBody own ValidEntry targets
+    let bodyStop : MachineState → Prop := fun st => atExit st ∨ Returned ra E st ∨ trapped st
+    c.cfg.dynamic = true →
+    c.cfg.pacRet = none →
+    c.cfg.stackProtector = false →
+    (∃ items, Frame.functionWith c.cfg name parts { bti := true } = .ok items) →
+    LinkedAs (fnProg c name parts) fl →
+    (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →
+      pc ≠ W.toExecutable.addrOf (before.length + j)) →
+    d.disjoint (exitClobbers c) = true →
+    (∀ s s', d.AgreeOn s s' → memory s' = memory s → Q t s → Q t s') →
+    (geometry c.cfg).N + c.cfg.realignMax + e ≤ E.toNat →
+    PacReady c.cfg t ra →
+    ReturnsOnceD c parts W before.length Rs X e R' ra t →
+    ra ≠ W.toExecutable.addrOf pre.length →
+    (∀ s, FrameInv c.cfg e R lr t s → SameArgs t s → EnterKeeps t s → KeysKept c.cfg t s →
+      Guarantee machine Rs X bodyStop (fun u => SpAligned u.data ∧ I u ∧ Jb s u)
+        (fun st => (atExit st ∧ (∃ L Out gh, FrameInvD c.cfg e L Out R' lr gh t st.data) ∧
+            Q t st.data ∧ KeysKept c.cfg t st.data) ∨
+          trappedTr st)
+        ⟨s, W.toExecutable.addrOf base⟩) →
+    AAPCS64.Call (stackNeed c.cfg e t) R ra t →
+    Guarantee machine Rs X (fun st => Returned ra E st ∨ trapped st)
+      (fun u => (u = ⟨t, W.toExecutable.addrOf pre.length⟩ ∧ SpAligned t) ∨
+        FnSegInvD c parts W before.length e R R' ra Q t I Jb u)
+      (fun st => (Returned ra E st ∧ SpAligned st.data ∧
+          AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data ∧
+          KeysKept c.cfg t st.data) ∨
+        trappedTr st)
+      ⟨t, W.toExecutable.addrOf pre.length⟩ ∧
+      PadSegments W pre.length Rs X (fun st => Returned ra E st ∨ trapped st) t
+
+theorem addr_pad [PACFunction] {pre rest : Code} [WellFormedLayout ((pre ++ [btiDir]) ++ rest)] :
+    ((pre ++ [btiDir]) ++ rest).toExecutable.addrOf (pre ++ [btiDir]).length =
+      ((pre ++ [btiDir]) ++ rest).toExecutable.addrOf (pre.length + 1) := by
+  rw [length_pad]
+
+/-- **The padded function meets its trace-level contract, with what the prologue keeps**
+(`FunctionContractPKB`): `functionPK_correct` after the pad, and the pad's step
+(`pad_guarantee`). -/
+theorem functionWith_correctPK [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) :
+    FunctionContractPKB c parts := by
+  intro pre fl after _ Rs e R R' ra Q d t name ValidEntry Jb before W X E lr base B atExit inBody
+    own targets I bodyStop _hp hsp hok hlink hvalid hd hQ hroom hready hro hpad hbody hcall
+  obtain ⟨hG, hS⟩ := functionPK_correct c parts before fl after Rs e R R' ra Q d t name
+    ValidEntry Jb hsp (function_ok_of_functionWith hok) hlink hvalid hd hQ hroom hready hro
+    hbody hcall
+  rw [addr_pad] at hG
+  obtain ⟨hG', hP⟩ := pad_guarantee (btiDir_at pre (fl ++ after)) (fun h => hpad h.1.symm)
+    hcall.1 hG
+  exact ⟨hG', hP, hS⟩
+
+/-- **The padded function meets its trace-level contract** (`FunctionContractPB`):
+`functionWith_correctPK` with a body premise that does not use what the prologue keeps. -/
+theorem functionWith_correctP [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) :
+    FunctionContractPB c parts := by
+  intro pre fl after _ Rs e R R' ra Q d t name ValidEntry Jb before W X E lr base B atExit inBody
+    own targets I bodyStop hp hsp hok hlink hvalid hd hQ hroom hready hro hpad hbody hcall
+  exact functionWith_correctPK c parts pre fl after Rs e R R' ra Q d t name ValidEntry Jb hp hsp
+    hok hlink hvalid hd hQ hroom hready hro hpad (fun s hs ha _ hk => hbody s hs ha hk) hcall
+
+/-- **The padded function with a dynamic frame meets its trace-level contract**
+(`FunctionContractPDB`): `functionP_correct_dyn` after the pad, and the pad's step
+(`pad_guarantee`), which is neither the return nor a trap of the body (both are past it). -/
+theorem functionWith_correctP_dyn [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) :
+    FunctionContractPDB c parts := by
+  intro pre fl after _ Rs e R R' ra Q Tr d t name ValidEntry Jb before W X E lr base isExit
+    atExit trapped trappedTr inBody own targets I bodyStop hdyn _hp hsp hok hlink hvalid hd hQ
+    hroom hready hro hpad hbody hcall
+  have hG := functionP_correct_dyn c parts before fl after Rs e R R' ra Q Tr d t name
+    ValidEntry Jb hdyn hsp (function_ok_of_functionWith hok) hlink hvalid hd hQ hroom hready hro
+    hbody hcall
+  rw [addr_pad] at hG
+  have hk := btiDir_at pre (fl ++ after)
+  have hns : ¬(Returned ra E ⟨t, W.toExecutable.addrOf pre.length⟩ ∨
+      trapped ⟨t, W.toExecutable.addrOf pre.length⟩) := by
+    rintro (h | ⟨i, -, hpc⟩)
+    · exact hpad h.1.symm
+    · have hb : base + i = pre.length + (1 + headLen c + i) := by
+        simp only [base, before, length_pad]; omega
+      rw [hb] at hpc
+      exact addrOf_ne_of_pos hk (size_pos_at hk) (by omega) hpc.symm
+  exact pad_guarantee hk hns hcall.1 hG
 
 end AArch64Asm.Frame

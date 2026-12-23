@@ -2247,7 +2247,11 @@ after relaxation, and the positions are those of the program given to `check`:
    entries; each label of
    `Target.branchTargets` and each table's case and default is followed, in the assembled section
    (entries of one name in order, items of no bytes skipped), by an instruction in an allocated
-   code section, and is not weak, nor preemptible under `--pic` (use a local alias).
+   code section, and is not weak, nor preemptible under `--pic` (use a local alias). Nor may it
+   have a prefix the frame code reserves for its own labels, `.Lprobe` or `.Lssp_ok`
+   (`AArch64Asm.Frame.Reserved`): no branch of the program's own reaches the frame code's labels,
+   as `Frame.function` already refuses such a function name, body label or dynamic-area label
+   prefix (step 21.9).
 
 ## The encoder
 
@@ -3691,12 +3695,13 @@ and the saves of `d8`–`d15` milestone 18's.
 |---|---|
 | `AArch64Asm.Frame.Config` | `CalleeSaved` (`x19`–`x28`), the DWARF numbers `dwarfSp`, `dwarfFp`, `dwarfLr`, and `FrameConfig` |
 | `AArch64Asm.Frame.Layout` | the derived flags, the sizes, the five shapes, `Geometry`/`geometry`, `FrameLayout`/`layout`, `FrameConfig.check` and `CheckedFrameConfig`, and the layout theorems |
+| `AArch64Asm.Frame.Reserved` | the frame code's reserved label prefixes (`Frame.probePrefix`, `Frame.okPrefix`), which `Frame.function` and `check` both refuse (step 21.9) |
 | `AArch64Asm.Frame.Code` | `Frame.enter`, `leave` and `epilogue`, with the CFI, and the body's directive checks (`FnPart.directiveProblem`) |
 | `AArch64Asm.Frame.Dynamic` | the dynamic area's blocks: `Frame.dynAlloc`, `alloca`, `mark` and `release` (step 21.4) |
 | `AArch64Asm.Frame.Function` | `FnPart`, `FnPart.ok`, the function's code and unwind rows (`fnProg`, `fnFrag`, `fnRows`, `bodyIdx`), the guard's code check (`guardCheck`, step 21.6) and `Frame.function` |
 | `AArch64Asm.Frame.Pac` | return-address signing's values and premises: `Pac.lr`, `Pac.Signable`, `Pac.ValidRanges`, `FrameConfig.lr`, `PacReady` (with platform assumption A8, PACM clear), `KeysKept`, `exitClobbers` (step 21.8a) |
 | `AArch64Asm.Frame.Bti` | what `Frame.functionWith` emits (`functionWith_eq`, `function_eq`) and its BTI entry pad (`functionWith_entry_compat`) (step 21.9) |
-| `AArch64Asm.Frame.Proof.BtiFunction` | the frame contracts for the BTI-padded function (`FunctionContractB`, `FunctionContractDB`, `functionWith_correct`, `functionWith_correct_dyn`, `functionWith_correct_sp`, `functionWith_correct_sp_intact`), through the pad's step (`btiC_run`) (step 21.9) |
+| `AArch64Asm.Frame.Proof.BtiFunction` | the frame contracts for the BTI-padded function, total (`FunctionContractB`, `FunctionContractDB`, `functionWith_correct`, `functionWith_correct_dyn`, `functionWith_correct_sp`, `functionWith_correct_sp_intact`) and trace-level (`FunctionContractPB`, `FunctionContractPKB`, `FunctionContractPDB`, with `PadSegments`), through the pad's step (`btiC_run`, `pad_guarantee`) (step 21.9) |
 | `AArch64Asm.Frame.Spec` | the aligned machine (`alignedMachine`), the frame invariants and the frame, call and `va_start` contracts |
 | `AArch64Asm.Frame.Proof.Pac` | the authentication lemmas over Kraken's PAuth model (`Pac.auth_lr`, `Pac.failedTarget_ne`), the signing's and the return's runs and the split states (step 21.8a) |
 | `AArch64Asm.Frame.Proof.Step`, `Proof.Mem`, `Proof.Enter`, `Proof.Varargs`, `Proof.Call`, `Proof.Function`, `Proof.Protector`, `Proof.CallExample` | the contracts' proofs, and `Frame.enterVerified`/`leaveVerified` (see "Frame and call proofs") |
@@ -4626,10 +4631,13 @@ runs it as `next s`, and on hardware a compatible `bti c` is a `nop` too. So eac
 through it, stated for the unit `pre ++ [bti c] ++ fl ++ after` with the run from the pad and
 every other quantity the unpadded contract's at `before := pre ++ [bti c]`:
 `FunctionContractB` (`functionWith_correct`), `FunctionContractDB` (`functionWith_correct_dyn`),
-`functionWith_correct_sp` and `functionWith_correct_sp_intact`. With `pacRet` the unpadded
-contracts apply as stated. The trace-level contracts (`FunctionContractP`, `FunctionContractPK`,
-`FunctionContractPD`) are not yet lifted: their trace decomposition counts the prologue's steps
-from the entry, and the padded one has one more.
+`functionWith_correct_sp` and `functionWith_correct_sp_intact`. The trace-level contracts lift
+too, given that the pad is not the return address: `FunctionContractPB`
+(`functionWith_correctP`), `FunctionContractPKB` (`functionWith_correctPK`) and
+`FunctionContractPDB` (`functionWith_correctP_dyn`). Their invariant has the pad's state besides
+the phases, and their trace decomposition is the pad's step (`PadSegments`) followed by the
+unpadded `FnSegments` from the instruction after it. With `pacRet` the unpadded contracts apply
+as stated.
 
 **The check.** `Bti.btiIssues t p` decides `Bti.BtiSpec t p` (`btiIssues_eq_nil_iff`, so
 `btiIssues_sound`). In every code section entry:
@@ -4665,9 +4673,19 @@ whose bodies meet `Frame.PartsOk`:
 
 Such a program passes the check when every escaping code label is a function's entry with
 addend 0, every declared case is defined in code, and no case has a frame code's reserved prefix.
-The proof reads the items as blocks. The frame's own code (the signing, the prologue, the canary
-code, the epilogues and the dynamic-area sequences) has no `br`, no data and only its reserved
-labels, by the generators' definitions, and a code part has none by `FnPart.directiveProblem`.
+The last two are `check`'s: for a program `check` accepts, `btiIssues_checked` drops them
+(`Interface.branchTargetErrors`, `Bti.cases_of_branchTargetErrors`). The proof reads the items as
+blocks. The frame's own code (the signing, the prologue, the canary code, the epilogues and the
+dynamic-area sequences) has no `br`, no data and only its reserved labels, by the generators'
+definitions, and a code part has none by `FnPart.directiveProblem`.
+
+**The user's condition** is the first, `hesc`: every code address the program lets escape is a
+function's entry, taken with addend 0. It is about the program, not the emitter: taking the
+address of a label inside a body (`adr x0, .Lcase`), or of an entry plus an offset, breaks it.
+The BTI check reports a break as clause 1's issues: "the escaping code label … does not land on
+bti c, bti jc, paciasp or pacibsp", or "the code label … is referenced with a nonzero addend". A
+program that meets it, built from `functionWith … { bti :=
+true }` functions with `Frame.PartsOk` bodies and accepted by `check`, passes the BTI check.
 
 **The dispatch lands on its pad** (`Jump.dispatch_lands_compatible`, `AArch64Asm.Jump.Bti`).
 Take an in-bounds index and `checked_runs`' premises. The bounds-checked dispatch then runs to

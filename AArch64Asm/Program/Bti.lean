@@ -553,4 +553,112 @@ theorem btiIssues_eq_nil_iff (t : Target) (p : Program) : btiIssues t p = [] ↔
 theorem btiIssues_sound {t : Target} {p : Program} (h : btiIssues t p = []) : BtiSpec t p :=
   (btiIssues_eq_nil_iff t p).mp h
 
+/-! ## What `check` establishes of the cases -/
+
+theorem mem_dedupLabels_foldl : ∀ (ls : List Kraken.Label) (seen : Std.HashSet Kraken.Label)
+    (out : List Kraken.Label), (∀ x, seen.contains x = true → x ∈ out) → ∀ x, x ∈ out ∨ x ∈ ls →
+    x ∈ (ls.foldl (fun (st : Std.HashSet Kraken.Label × List Kraken.Label) l =>
+      if st.1.contains l then st else (st.1.insert l, l :: st.2)) (seen, out)).2
+  | [], _, _, _, x, hx => by simpa using hx
+  | l :: ls, seen, out, hinv, x, hx => by
+    rw [List.foldl_cons]
+    by_cases hl : seen.contains l = true
+    · simp only [hl, ↓reduceIte]
+      refine mem_dedupLabels_foldl ls seen out hinv x ?_
+      rcases hx with hx | hx
+      · exact .inl hx
+      · rcases List.mem_cons.mp hx with rfl | hx
+        · exact .inl (hinv _ hl)
+        · exact .inr hx
+    · simp only [hl, Bool.false_eq_true, ↓reduceIte]
+      refine mem_dedupLabels_foldl ls (seen.insert l) (l :: out) (fun y hy => ?_) x ?_
+      · rw [Std.HashSet.contains_insert] at hy
+        rcases Bool.or_eq_true_iff.mp hy with hy | hy
+        · exact List.mem_cons.mpr (.inl (beq_iff_eq.mp hy).symm)
+        · exact List.mem_cons_of_mem _ (hinv y hy)
+      · rcases hx with hx | hx
+        · exact .inl (List.mem_cons_of_mem _ hx)
+        · rcases List.mem_cons.mp hx with rfl | hx
+          · exact .inl List.mem_cons_self
+          · exact .inr hx
+
+theorem mem_dedupLabels {ls : List Kraken.Label} {x : Kraken.Label} (h : x ∈ ls) :
+    x ∈ dedupLabels ls := by
+  unfold dedupLabels
+  rw [List.mem_reverse]
+  exact mem_dedupLabels_foldl ls {} [] (fun y hy => by simp at hy) x (.inr h)
+
+theorem labelNext_foldl {α : Type} (N : Std.HashMap Layout.ItemPos (Option α))
+    {l : Kraken.Label} {pos : Layout.ItemPos} {it : α} :
+    ∀ (L : List (Kraken.Label × Bool × Layout.ItemPos))
+      (m : Std.HashMap Kraken.Label (Layout.ItemPos × Option α)),
+    (L.foldl (fun m (e : Kraken.Label × Bool × Layout.ItemPos) =>
+      if m.contains e.1 = true then m else
+        m.insert e.1 (e.2.2, if e.2.1 = true then N.getD e.2.2 none else none)) m)[l]? =
+      some (pos, some it) →
+    m[l]? = some (pos, some it) ∨ ∃ pos', (l, true, pos') ∈ L
+  | [], m, h => .inl h
+  | (l', code, p') :: L, m, h => by
+    rw [List.foldl_cons] at h
+    rcases labelNext_foldl N L _ h with h | ⟨q, hq⟩
+    · by_cases hc : m.contains l' = true
+      · rw [ite_eq_left hc] at h
+        exact .inl h
+      · rw [ite_eq_right hc, Std.HashMap.getElem?_insert] at h
+        by_cases he : l' = l
+        · subst he
+          cases code
+          · simp at h
+          · exact .inr ⟨p', List.mem_cons_self⟩
+        · rw [ite_eq_right (by simpa using he)] at h
+          exact .inl h
+    · exact .inr ⟨q, List.mem_cons_of_mem _ hq⟩
+
+/-- **A label whose next item `labelNext` records is defined in code**: in a section entry that is
+allocated code. -/
+theorem labelNext_code {p : Program} {l : Kraken.Label} {pos : Layout.ItemPos} {it : Item}
+    (h : p.labelNext[l]? = some (pos, some it)) :
+    ∃ s ∈ p.sections, s.name.isCode = true ∧ Item.kraken (.label l) ∈ s.items := by
+  unfold Program.labelNext at h
+  rcases labelNext_foldl _ _ {} h with h | ⟨q, hq⟩
+  · simp at h
+  · simp only [List.mem_flatMap, List.mem_filterMap] at hq
+    obtain ⟨⟨s, si⟩, hs, ⟨it', ii⟩, hit, he⟩ := hq
+    rcases it' with (_ | l' | _ | _) | _ | _ | _ | _ | _ | _ | _ <;> simp at he
+    obtain ⟨rfl, hc, -⟩ := he
+    exact ⟨s, List.fst_mem_of_mem_zipIdx hs, hc.1,
+      List.fst_mem_of_mem_zipIdx hit⟩
+
+/-- **`check`'s branch-target check gives the cases what the BTI proofs ask**: every case of a
+declared bounds-checked table is defined in code, and has no prefix the frame code reserves
+(`Interface.branchTargetErrors`; a `CheckedProgram` has none, `CheckedProgram.tables_ok`). -/
+theorem cases_of_branchTargetErrors {t : Target} {p : Program} {N : Interface.Names}
+    (h : Interface.branchTargetErrors t p N = []) :
+    ∀ c ∈ checkedCases t, (∃ s ∈ p.sections, s.name.isCode = true ∧
+      Item.kraken (.label c) ∈ s.items) ∧ Frame.isProbeName c = false ∧ Frame.isOkName c = false := by
+  intro c hc
+  obtain ⟨d, hd, -, hcd⟩ := mem_checkedCases.mp hc
+  have hts : c ∈ dedupLabels (t.branchTargets ++
+      t.jumpTables.flatMap fun d => d.cases ++ d.dflt.toList) :=
+    mem_dedupLabels (List.mem_append_right _ (List.mem_flatMap.mpr ⟨d, hd, by simp [hcd]⟩))
+  unfold Interface.branchTargetErrors at h
+  simp only at h
+  split at h
+  · rename_i he
+    rw [List.isEmpty_iff] at he
+    rw [he] at hts
+    cases hts
+  · have hn := List.filterMap_eq_nil_iff.mp h c hts
+    split at hn
+    · cases hn
+    · rename_i hr
+      simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at hr
+      refine ⟨?_, hr⟩
+      split at hn
+      · cases hn
+      · rename_i si ii nx hidx
+        cases nx with
+        | none => simp at hn
+        | some it => exact labelNext_code hidx
+
 end AArch64Asm.Bti

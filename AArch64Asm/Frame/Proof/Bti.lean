@@ -17,7 +17,10 @@ Milestone 21, step 21.9. A program whose code sections are functions emitted by
 `Frame.functionWith … { bti := true }` passes `Bti.btiIssues` (so it meets `Bti.BtiSpec`), given
 what the emitter cannot see (`btiIssues_functionWith`'s premises): the bodies' dispatches are
 declared bounds-checked tables (`PartsOk`), the cases are labels of the bodies followed by
-`bti j`, and every escaping code label is a function's entry, with addend 0.
+`bti j`, and every escaping code label is a function's entry, with addend 0. For a program
+`check` accepts, the cases' premises (each case defined in code, none with a reserved prefix) are
+`check`'s, and `btiIssues_checked` drops them: what remains is the escaping labels' condition,
+which is the user's.
 
 The proof reads the emitted items as **blocks** (`Blocks`): each item is a marker, an instruction
 other than `br`, or a label that, if a checked table's case, lands on a jump pad; or a whole
@@ -860,7 +863,9 @@ sequence of generated functions (`Generated`) meets `Bti.BtiSpec`, given:
   of a generated function (its entry; A1 is the caller's, as is not taking a body label's
   address);
 * `hdef`: every case of a declared bounds-checked table is defined in code;
-* `hres`: no case has a frame code's reserved prefix (`.Lprobe`, `.Lssp_ok`). -/
+* `hres`: no case has a frame code's reserved prefix (`.Lprobe`, `.Lssp_ok`).
+
+`check` establishes `hdef` and `hres` (`btiIssues_checked`). -/
 theorem btiSpec_functionWith (t : Target) (p : Program)
     (hcode : ∀ s ∈ p.sections, s.name.isCode = true →
       ∃ fns : List (List Item), s.items = fns.flatten ∧ ∀ f ∈ fns, Generated t f)
@@ -906,5 +911,23 @@ theorem btiIssues_functionWith (t : Target) (p : Program)
     (hres : ∀ c ∈ checkedCases t, isProbeName c = false ∧ isOkName c = false) :
     btiIssues t p = [] :=
   (btiIssues_eq_nil_iff t p).mpr (btiSpec_functionWith t p hcode hesc hdef hres)
+
+/-- **Generated programs that `check` accepts pass the BTI check.** For a `CheckedProgram`, the
+cases' premises of `btiIssues_functionWith` are `check`'s: every case of a declared table is
+defined in code, and none has a prefix the frame code reserves (`Interface.branchTargetErrors`,
+`Bti.cases_of_branchTargetErrors`). What remains is the program's own shape (`hcode`) and its
+escaping labels (`hesc`: each a generated function's entry, with addend 0), the condition
+`check --bti` reports when it fails (clause 1 of `Bti.BtiSpec`). -/
+theorem btiIssues_checked (c : CheckedProgram)
+    (hcode : ∀ s ∈ c.program.sections, s.name.isCode = true →
+      ∃ fns : List (List Item), s.items = fns.flatten ∧ ∀ f ∈ fns, Generated c.target f)
+    (hesc : ∀ s ∈ c.program.sections, s.name.isCode = true → ∀ (ii : Nat) (l : Kraken.Label),
+      s.items[ii]? = some (.kraken (.label l)) → ∀ z, (l, z) ∈ escRefs c.target c.program →
+        z = true ∧ ∃ pre f post, s.items = pre ++ f ++ post ∧ pre.length = ii ∧
+          Generated c.target f) :
+    btiIssues c.target c.program = [] := by
+  have h := cases_of_branchTargetErrors (CheckedProgram.tables_ok c).2
+  exact btiIssues_functionWith c.target c.program hcode hesc (fun x hx => (h x hx).1)
+    fun x hx => (h x hx).2
 
 end AArch64Asm.Frame
