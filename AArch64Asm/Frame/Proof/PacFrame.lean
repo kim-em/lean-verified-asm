@@ -1175,8 +1175,8 @@ theorem canaryStr_label {sl : CanarySlot} {l : Kraken.Label} :
     Kraken.Directive.label l ≠ canaryStr sl := by
   cases sl <;> simp [canaryStr, Emit.ins]
 
-theorem canaryStr_adrp {sl : CanarySlot} {x : Instr} (hx : Kraken.Directive.instr x = canaryStr sl) :
-    isAdrp x = false := by
+theorem canaryStr_adrp {sl : CanarySlot} {x : Instr}
+    (hx : Kraken.Directive.instr x = canaryStr sl) : isAdrp x = false := by
   cases sl <;> simp only [canaryStr, Emit.ins, Kraken.Directive.instr.injEq] at hx <;> subst hx <;>
     rfl
 

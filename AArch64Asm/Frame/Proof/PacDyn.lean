@@ -529,7 +529,8 @@ theorem slotAddr_label {sl : CanarySlot} {l : Kraken.Label} :
 /-- **The canary check** as a segment of a closed typing of the body's states, in a frame with a
 record, its label `ok` the function's own. -/
 theorem canarySeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
-    {g : Geometry} {off : Nat} {sl : CanarySlot} {ok : Kraken.Label} {T : Nat → St → Prop} {Tn : St → Prop}
+    {g : Geometry} {off : Nat} {sl : CanarySlot} {ok : Kraken.Label} {T : Nat → St → Prop}
+    {Tn : St → Prop}
     (hrec : g.record = true)
     (hplace : ∀ k (h : k < (canaryCheckProg sl ok).length),
       ds[off + k]? = some (canaryCheckProg sl ok)[k])

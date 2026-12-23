@@ -12,29 +12,30 @@ public import AArch64Asm.Program.AArch64
 # The stack-protector check: `ProtectorSpec` and `protectorIssues`
 
 Milestone 21, step 21.11. Under `--stack-protector` (step 21.12) `check` requires the prologue's
-canary store and the canary check before every return. `ProtectorSpec` is what it requires,
-stated about the program's items and symbol table; `protectorIssues` decides it
+canary store and the canary check before every return. `ProtectorSpec` is what it requires, stated
+about the program's items and symbol table; `protectorIssues` decides it
 (`protectorIssues_eq_nil_iff`: it reports nothing exactly when `ProtectorSpec` holds, so
 `protectorIssues_sound` and its converse). The forms are the ones `Frame.function` emits with
-`FrameConfig.stackProtector` (`AArch64Asm.Frame.Code`, "The stack protector"), whose meaning is
-step 21.7's contract (`function_correct_sp`); this check is the syntactic side only, and
-`protectorIssues_function` (`AArch64Asm.Frame.Proof.ProtectorCheck`) says that the generated
-functions pass it.
+`FrameConfig.stackProtector` (`AArch64Asm.Frame.Code`, "The stack protector"), whose meaning is step
+21.7's contracts (`function_correct_sp`, `function_correct_dyn_sp`); this check is the syntactic
+side only, and `protectorIssues_function` (`AArch64Asm.Frame.Proof.ProtectorCheck`) says that the
+generated functions pass it.
 
 **`ProtectorSpec p`**:
 1. *returns* (`rets`): in every code section entry, every return instruction item (`ret`,
    `retaa`, `retab`, through any register; `isRet`) is `Guarded` by the items around it:
-   * before it, the canary check of some slot `co` (`checkItems co ok`, the exact code of
-     `canaryCheckProg co ok`: the canary at `sp + co` into `x17`, the guard through its GOT slot
-     into `x16`, `cmp x17, x16`, both registers cleared, `b.eq ok; bl __stack_chk_fail; ok:`),
-     for an early exit `.cfi_remember_state` (`exitOpen`), then only the epilogue (`epiItem`, the
-     64-bit forms `Frame`'s epilogue emits: `add sp, sp, #imm`, `add sp, sp, x16, uxtx`,
-     `add sp, x29, #0`, the reloads of `x19`–`x28` (`ldr Xn, [sp, #imm]` and
-     `ldp Xn, Xm, [sp, #imm]`, no writeback), the frame record's `ldp x29, x30, [sp], #imm`
-     (post-index only), `movz`/`movk x16`, `autiasp`/`autibsp`, and notes, `noteItem`: CFI
-     other than `.cfi_startproc`, `.cfi_endproc`, `.cfi_remember_state` and `.cfi_restore_state`,
-     comments, `.loc` and TLS-descriptor call markers). So no label, store or branch is between
-     the check and the return; `ok` has the reserved prefix `.Lssp_ok` (`isOkName`);
+   * before it, the canary check of some slot `sl` (`checkItems sl ok`, the exact code of
+     `canaryCheckProg sl ok`: the canary at `sp + co` (`CanarySlot.sp co`), or in a dynamic frame at
+     `x29 − 8` (`CanarySlot.fp`, through `ldur`), into `x17`, the guard through its GOT slot into
+     `x16`, `cmp x17, x16`, both registers cleared, `b.eq ok; bl __stack_chk_fail; ok:`), for an
+     early exit `.cfi_remember_state` (`exitOpen`), then only the epilogue (`epiItem`, the 64-bit
+     forms `Frame`'s epilogue emits: `add sp, sp, #imm`, `add sp, sp, x16, uxtx`, `add sp, x29, #0`,
+     the reloads of `x19`–`x28` (`ldr Xn, [sp, #imm]` and `ldp Xn, Xm, [sp, #imm]`, no writeback),
+     the frame record's `ldp x29, x30, [sp], #imm` (post-index only), `movz`/`movk x16`,
+     `autiasp`/`autibsp`, and notes, `noteItem`: CFI other than `.cfi_startproc`, `.cfi_endproc`,
+     `.cfi_remember_state` and `.cfi_restore_state`, comments, `.loc` and TLS-descriptor call
+     markers). So no label, store or branch is between the check and the return; `ok` has the
+     reserved prefix `.Lssp_ok` (`isOkName`);
    * after it, notes and then `.cfi_restore_state` for an early exit, `.cfi_endproc` for the
      last (`exitClose`). So an early exit restores, after its return, the unwind row it saved
      before its epilogue. That this row is the body's, and that it is still in effect at a later
@@ -46,8 +47,8 @@ functions pass it.
      `sub` into `sp` or `x16`, `add x29, sp, …`, `and sp, x16, …`, the probe `ldr xzr, [sp]`
      (8 bytes at offset 0, `probeInstr`), `movz`/`movk x16`, `cbnz x16` to a probe loop label
      and the label, `paciasp`/`pacibsp`, the BTI entry pad `bti c`, all 64-bit, and notes)
-     and then the canary store of the same slot (`StoredIn`: `storeItems co`, the exact code
-     of `canaryStoreProg co`), with `co < 2 ^ 64`;
+     and then the canary store of the same slot (`StoredIn`: `storeItems sl`, the exact code
+     of `canaryStoreProg sl`), with `sl.Fits` (`co < 2 ^ 64`);
 2. *references* (`refs`): in every section, every item that names a reserved skip label `ok`
    (`mentions`: an instruction's or a data word's labels and relocation symbols, and a
    TLS-descriptor call marker's symbol) is
@@ -70,8 +71,9 @@ every local, at the `sp` the store used, so a sequential overwrite from the loca
 frame record crosses the slot before it reaches the record, and the check detects it only if it
 leaves a value `v ≠ G` there, the guard `G`), and that the check is reached only after the
 store, are step 21.7's: `function_correct_sp` for generated frames, not for arbitrary code that
-happens to have this shape. Not checked here:
-* that `sp` is the same at the store and at the check (a generated body does not move it);
+happens to have this shape (`function_correct_dyn_sp` with a dynamic area). Not checked here:
+* that `sp` (or for the `x29` slot, `x29`) is the same at the store and at the check (a
+  generated static body does not move `sp`, and no generated body moves `x29`);
 * branches by literal displacement, which name no label (`Frame.function` refuses them in a
   body), and jumps out of the function: a `br` (a tail call or a table dispatch) or a `b` to
   another function is not a return here;
@@ -84,11 +86,12 @@ happens to have this shape. Not checked here:
 current one in reverse (`rev`: a return's window is read from its head, and the reversed list
 shares its cells), the items after it (`post`), and the procedure's state (`PState`, updated
 item by item by `stepState`): outside a procedure; in one, `k` items after the first that is not
-a prologue item; or after its prologue's canary store of `co`. The store is recognised only
+a prologue item; or after its prologue's canary store of `sl`. The store is recognised only
 where it began at that first item, and no store is a proper prefix of another
 (`storeItems_prefix`), so there is at most one slot to compare. A store or a check is recognised
-from its last item: its slot is decoded from the access (`slotCo`: `[sp, #co]`, or `[x16]` after
-`movz` and at most three `movk x16, #co` and `add x16, sp, x16, uxtx`) and the items are then
+from its last item: its slot is decoded from the access (`strSlot`, `ldrSlot`: `stur`/`ldur` at
+`[x29, #-8]`, or through `slotCo`, `[sp, #co]` or `[x16]` after `movz` and at most three
+`movk x16, #co` and `add x16, sp, x16, uxtx`) and the items are then
 compared with the code `Frame` emits for that slot (`matchAt`), so the decoding needs no proof
 for soundness. Each return costs its epilogue and window before it and its notes after it, which
 for different returns do not overlap, and each item before a store one recognition of a few
@@ -941,8 +944,8 @@ theorem storeItems_init (sl : CanarySlot) : ∃ I, storeItems sl = I ++ [.kraken
   · simp at hd; subst hd; cases sl <;> simp [canaryStr, movZero, Emit.ins, xz] at he
 
 /-- **No canary store is a proper prefix of another.** -/
-theorem storeItems_prefix {sl sl' : CanarySlot} {u : List Item} (h : storeItems sl = storeItems sl' ++ u) :
-    u = [] := by
+theorem storeItems_prefix {sl sl' : CanarySlot} {u : List Item}
+    (h : storeItems sl = storeItems sl' ++ u) : u = [] := by
   obtain ⟨I, hI, hn⟩ := storeItems_init sl
   obtain ⟨I', hI', -⟩ := storeItems_init sl'
   rcases List.eq_nil_or_concat u with rfl | ⟨u', y, rfl⟩
@@ -954,8 +957,9 @@ theorem storeItems_prefix {sl sl' : CanarySlot} {u : List Item} (h : storeItems 
     rw [h'.1]
     simp
 
-theorem storeEnd_unique {sl sl' : CanarySlot} (h : (storeItems sl).reverse = (storeItems sl').reverse)
-    (h1 : sl.Fits) (h2 : sl'.Fits) : sl = sl' := by
+theorem storeEnd_unique {sl sl' : CanarySlot}
+    (h : (storeItems sl).reverse = (storeItems sl').reverse) (h1 : sl.Fits) (h2 : sl'.Fits) :
+    sl = sl' := by
   have e1 : storeEnd ((storeItems sl).reverse ++ []) = some sl := storeEnd_eq_some.mpr ⟨h1, _, rfl⟩
   have e2 : storeEnd ((storeItems sl').reverse ++ []) = some sl' :=
     storeEnd_eq_some.mpr ⟨h2, _, rfl⟩
@@ -1247,7 +1251,8 @@ theorem window_iff {pre post : List Item} {sl : CanarySlot} :
     exact ⟨t.reverse, ok, early, E.reverse, by simp [ht', checkItems], hok,
       fun x hx => hE x (List.mem_reverse.mp hx), hp⟩
 
-theorem storedIn_iff {pre : List Item} {sl : CanarySlot} : StoredIn pre sl ↔ StoredInR pre.reverse sl := by
+theorem storedIn_iff {pre : List Item} {sl : CanarySlot} :
+    StoredIn pre sl ↔ StoredInR pre.reverse sl := by
   constructor
   · rintro ⟨h64, a, b, c, rfl, hb, hc⟩
     exact ⟨h64, c.reverse, b.reverse, a.reverse, by simp,

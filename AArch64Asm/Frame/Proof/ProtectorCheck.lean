@@ -24,21 +24,23 @@ well as one that defines one, and a TLS-descriptor call marker of one (`FnPart.m
 
 The proof follows `Frame.functionWith`'s items (`functionWith_eq`, `AArch64Asm.Frame.Bti`):
 `name:`, `.cfi_startproc`, the entry pad, the signing and the prologue, the canary store of the
-slot `sl = bodyBase + canaryOff`, the body (`bodyItems`) and the final exit, then
-`.cfi_endproc`.
+slot `sl = FrameConfig.canarySlot` (`sp + canaryOff`, or `x29 − 8` in a dynamic frame), the body
+(`bodyItems`) and the final exit, then `.cfi_endproc`.
 * The entry pad (`bti c` or nothing, `pad_props`), the signing and the prologue are prologue
   items (`head_pro`: `stepProg_pro`, `storesProg_pro` and their CFI, which has no bound,
   `NoBound`) with no return (`sign_plain`, `enter_plain`).
 * After the store, the code is `TailOk sl`: no procedure bound, and every return an exit checking
   `sl` (`Wins`, `Window`). `TailOk` is closed under `++` (`TailOk.append`). A code part has no
   return (`directiveProblem_noRet`), no CFI (`markProblem_cfi`) and no reserved label
-  (`directiveProblem_okFree`). A protected frame has no
-  dynamic-area part (`dyn_problem`). An exit's items are the check, the notes at its end (an
-  early exit's `.cfi_remember_state` first, `exitFrag_cfi`, `atItems_eq`), the epilogue's
-  directives (`leaveProg_epi`, `retProg_eq`) and notes, the return and the notes after it (an
-  early exit's `.cfi_restore_state` last) (`items_split`, `exit_ok`); the last exit is followed by
-  `.cfi_endproc`. So the body (`body_ok`) is `TailOk sl`, and with the final exit and
-  `.cfi_endproc` the whole function's returns are guarded (`retsOk_proc`).
+  (`directiveProblem_okFree`). A dynamic-area part is the frame's own code, with no return
+  (`dynAllocProg_noRet`, `markProg_noRet`, `releaseProg_noRet`), and `FnPart.dynProblem`
+  refuses its CFI, its markers and a mention of a reserved label (`dynPart_ok`). An exit's items
+  are the check, the notes at its end (an early exit's `.cfi_remember_state` first,
+  `exitFrag_cfi`, `atItems_eq`), the epilogue's directives (`leaveProg_epi`, `retProg_eq`) and
+  notes, the return and the notes after it (an early exit's `.cfi_restore_state` last)
+  (`items_split`, `exit_ok`); the last exit is followed by `.cfi_endproc`. So the body
+  (`body_ok`) is `TailOk sl`, and with the final exit and `.cfi_endproc` the whole function's
+  returns are guarded (`retsOk_proc`).
 * Each check names its skip label only in its `b.eq` (`checkItems_refsOk`), and nothing else
   of the frame code names one (`mentions_of_safe`, `isOkName_probeLabel`, `okFree_of`).
 
@@ -351,8 +353,8 @@ theorem Window.append_right {pre post : List Item} {sl : CanarySlot} (B : List I
   obtain ⟨q, ok, early, E, hpre, hok, hE, R, post', rfl, hR⟩ := h
   exact ⟨q, ok, early, E, hpre, hok, hE, R, post' ++ B, by simp, hR⟩
 
-theorem StoredIn.append_left {pre : List Item} {sl : CanarySlot} (A : List Item) (h : StoredIn pre sl) :
-    StoredIn (A ++ pre) sl := by
+theorem StoredIn.append_left {pre : List Item} {sl : CanarySlot} (A : List Item)
+    (h : StoredIn pre sl) : StoredIn (A ++ pre) sl := by
   obtain ⟨hco, a, b, c, rfl, hb, hc⟩ := h
   exact ⟨hco, A ++ a, b, c, by simp, hb, hc⟩
 
@@ -1700,7 +1702,8 @@ theorem dynPart_ok {cfg : FrameConfig} {name : String} {parts : List FnPart} {p 
       exact this.2)
   exact ⟨tailOk_of_plain hr hp, ho.refsOk⟩
 
-theorem nil_ok (sl : CanarySlot) : TailOk sl (#[] : Array Item).toList ∧ RefsOk (#[] : Array Item).toList :=
+theorem nil_ok (sl : CanarySlot) :
+    TailOk sl (#[] : Array Item).toList ∧ RefsOk (#[] : Array Item).toList :=
   ⟨tailOk_of_plain (fun _ h => by cases h) (fun _ h => by cases h),
     OkFree.refsOk fun _ h => by cases h⟩
 

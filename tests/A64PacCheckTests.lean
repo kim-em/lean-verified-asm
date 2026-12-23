@@ -117,6 +117,12 @@ def dynBody (cfg : FrameConfig) : Except String (List FnPart) := do
   let c := { dyn with pacRet := some pr, alloca := true }
   fnWhy c (do return [← FnPart.allocaOf c (.reg .X0) .X1 ".La", code [bl "g"]]) == some []
 
+-- A protected dynamic frame: the canary stored and checked at `x29 − 8`, below the record's
+-- `x30` cell, with and without the BTI pad.
+#guard [PacRet.adjacent, .combined].all fun pr =>
+  let c := { dyn with pacRet := some pr, stackProtector := true }
+  fnWhy c (dynBody c) == some [] && fnWhy c (dynBody c) {} { bti := true } == some []
+
 -- The table's specifications are stated at any `PACFunction`; Kraken's `unimplemented` will do.
 attribute [local instance] PACFunction.unimplemented
 

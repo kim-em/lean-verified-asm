@@ -3803,12 +3803,12 @@ declarative description, a layout from which everything else is generated, and t
 CFI and the contracts over it. The prologue, the epilogue, the CFI, `va_start` ("Calls and
 varargs on AArch64") and the contracts all read the layout's `Geometry`, and none recomputes an
 address. This section covers frames for integer code, with their stack-clash probes (step 21.3),
-the stack protector of static frames (step 21.7) and the dynamic area's blocks in a function
-body with their frame invariant and the function's contracts of a dynamic frame (steps 21.4,
-21.5a and 21.5b, "Dynamic frames"), return-address signing's code and contracts (step 21.8a,
-"Return-address signing"), and the BTI entry pad and check (step 21.9, "BTI"): the stack
-protector of dynamic frames, signed unwinding and PAC integrity are milestone 21's later steps,
-and the saves of `d8`–`d15` milestone 18's.
+the stack protector of static and dynamic frames (step 21.7) and the dynamic area's blocks in a
+function body with their frame invariant and the function's contracts of a dynamic frame (steps
+21.4, 21.5a and 21.5b, "Dynamic frames"), return-address signing's code and contracts (step
+21.8a, "Return-address signing"), and the BTI entry pad and check (step 21.9, "BTI"): signed
+unwinding and PAC integrity are milestone 21's later steps, and the saves of `d8`–`d15`
+milestone 18's.
 
 | Module | Contents |
 |---|---|
@@ -3821,12 +3821,13 @@ and the saves of `d8`–`d15` milestone 18's.
 | `AArch64Asm.Frame.Function` | `FnPart`, `FnPart.ok`, the function's code and unwind rows (`fnProg`, `fnFrag`, `fnRows`, `bodyIdx`, `cieIdx`, `signedIdx`), the guard's code check (`guardCheck`, step 21.6), the boundary rows' check (`boundaryRows`, step 21.8b) and `Frame.function` |
 | `AArch64Asm.Frame.Pac` | return-address signing's values and premises: `Pac.lr`, `Pac.Signable`, `Pac.ValidRanges`, `FrameConfig.lr`, `PacReady` (with platform assumption A8, PACM clear), `KeysKept`, `exitClobbers` (step 21.8a) |
 | `AArch64Asm.Frame.Bti` | what `Frame.functionWith` emits (`functionWith_eq`, `function_eq`) and its BTI entry pad (`functionWith_entry_compat`) (step 21.9) |
-| `AArch64Asm.Frame.Proof.BtiFunction` | the frame contracts for the BTI-padded function, total (`FunctionContractB`, `FunctionContractDB`, `functionWith_correct`, `functionWith_correct_dyn`, `functionWith_correct_sp`, `functionWith_correct_sp_intact`) and trace-level (`FunctionContractPB`, `FunctionContractPKB`, `FunctionContractPDB`, with `PadSegments`), through the pad's step (`btiC_run`, `pad_guarantee`) (step 21.9) |
+| `AArch64Asm.Frame.Proof.BtiFunction` | the frame contracts for the BTI-padded function, total (`FunctionContractB`, `FunctionContractDB`, `functionWith_correct`, `functionWith_correct_dyn`, `functionWith_correct_sp`, `functionWith_correct_sp_intact`, `functionWith_correct_dyn_sp`, `functionWith_correct_dyn_sp_intact`) and trace-level (`FunctionContractPB`, `FunctionContractPKB`, `FunctionContractPDB`, with `PadSegments`), through the pad's step (`btiC_run`, `pad_guarantee`) (step 21.9) |
 | `AArch64Asm.Frame.Proof.BoundaryBti` | the signed entry boundary of the BTI-padded function, along the pad's step (`FnStates.boundary_pad`, `FnStates.staysOut_pad`, `FnStates.within_pad`) (steps 21.8b, 21.9) |
 | `AArch64Asm.Frame.Spec` | the aligned machine (`alignedMachine`), the frame invariants and the frame, call and `va_start` contracts |
 | `AArch64Asm.Frame.Proof.Pac` | the authentication lemmas over Kraken's PAuth model (`Pac.auth_lr`, `Pac.failedTarget_ne`), the signing's and the return's runs and the split states (step 21.8a) |
 | `AArch64Asm.Frame.Proof.PacIntegrity` | the signed epilogue from an arbitrary record value (`pacEpilogue_integrity`: a `pac_fail` at the authenticating instruction, `Pac.autisp_fail_step`/`Pac.reta_fail_step`, or a return to the authenticated value), a failed authentication's non-canonical target (`pacEpilogue_failed`, `pacEpilogue_failed_outside`), the genuine return (`pacEpilogue_genuine`) and the canonical-code premise (`Pac.CodeCanonical`, `Pac.codeCanonical_of_lt`) (step 21.8b) |
 | `AArch64Asm.Frame.Proof.Step`, `Proof.Mem`, `Proof.Enter`, `Proof.Varargs`, `Proof.Call`, `Proof.Function`, `Proof.Protector`, `Proof.CallExample` | the contracts' proofs, and `Frame.enterVerified`/`leaveVerified` (see "Frame and call proofs") |
+| `AArch64Asm.Frame.Proof.ProtectorDyn` | the protected dynamic frame's contract (`function_correct_dyn_sp`, `function_correct_dyn_sp_intact`), with the protected body's traps (`DynTrapAtSP`) (step 21.7) |
 | `AArch64Asm.Program.Protector`, `AArch64Asm.Frame.Proof.ProtectorCheck` | the stack-protector check (`protectorIssues`, its specification `ProtectorSpec`, `protectorIssues_eq_nil_iff`) and the theorem that generated protected functions pass it (`protectorIssues_function`) (step 21.11, "The stack-protector check" under "The frame code and the CFI") |
 | `AArch64Asm.Frame.Trace` | the contracts over raw runs (`CalleeContractP`, `CallRuleP`, `ReturnsOnce`, `FunctionContractP`, and `FunctionContractPK`, whose body premise also has what the prologue keeps, `EnterKeeps`), for bodies and callees that retry (see "Trace-level frame contracts") |
 | `AArch64Asm.Frame.Proof.Falls`, `Proof.CallP`, `Proof.FunctionP` | their proofs (`callRuleP_correct`, `functionP_correct`) and adapters from the total contracts |
@@ -3846,15 +3847,12 @@ and the saves of `d8`–`d15` milestone 18's.
 (`AArch64Asm.Call.Start`: NGRN and the named stack arguments' size), which sizes the
 general-purpose save area; `FrameConfig.ofSignature` sets it from a `Signature`. `x29` and `x30`
 are not `CalleeSaved`: they are saved together as the frame record, in every function with a
-frame pointer or that makes calls. There is no red zone. `FrameConfig.checkLayout` holds the
-layout's own rules: it refuses slot alignments above a page, an NGRN above 8, named stack
-arguments that are not a multiple of 8 bytes, a dynamic area with over-aligned slots, `alloca`
-without a dynamic area, and frames of 2 GiB or more with their realignment gap
-(`N + realignMax ≥ 2^31`); `checkLayout_spec` says exactly what it accepts. `FrameConfig.check`
-also refuses a dynamic area with a stack protector (whose dynamic form is not there yet);
-`check_spec` says exactly what it accepts, and
-`valid_layoutValid` that it implies `checkLayout`. `FrameConfig.checked` gives a
-`CheckedFrameConfig`, which the emitters take.
+frame pointer or that makes calls. There is no red zone. `FrameConfig.check` refuses slot
+alignments above a page, an NGRN above 8, named stack arguments that are not a multiple of 8
+bytes, a dynamic area with over-aligned slots, `alloca` without a dynamic area, and frames of
+2 GiB or more with their realignment gap (`N + realignMax ≥ 2^31`); `check_spec` says exactly
+what it accepts. A dynamic area and a stack protector go together (the canary at `x29 − 8`).
+`FrameConfig.checked` gives a `CheckedFrameConfig`, which the emitters take.
 
 **The geometry** (`AArch64Asm.Frame.Layout`). The derived flags are `fp := framePointer ||
 overAligned || dynamic`, `record := fp || !leaf || stackProtector`, `realign := overAligned`
@@ -3925,7 +3923,7 @@ area, so a dynamic block (below `B`) overflowing upwards would reach the saved `
 canary in between, the shape of CVE-2023-4039; protected and dynamic frames are never `onePush`
 (`noOnePush_shape`), so their record is above the body area. A protected frame always has a
 record (`protector_record`) and is `twoStep` or `realigned` (`protected_shape`); a dynamic one
-has a frame pointer (`dynamic_fp`) and, as `checkLayout` refuses it over-aligned slots, is
+has a frame pointer (`dynamic_fp`) and, as `check` refuses it over-aligned slots, is
 `twoStep` (`dynamic_shape`). The canary is the top 8 bytes of the body area, at
 `B + canaryOff` with `canaryOff = A_b − 8` (`canary_top`, `geometry_canaryOff`): above every
 slot and the outgoing area's room (`slot_below_canary`, `outPad_le_canary`), 8-byte aligned
@@ -4030,11 +4028,13 @@ gaps from any `lo₀ ≤ E + m`.
   states are told from its callees' by the contracts' identity, `x29 = F` in a dynamic frame and
   `sp = B` in a static one. `fn_callerGuard` (dynamic) and `fn_callerGuard_static` (static, with
   `sp = B` at every own state derived from the run, not assumed) state it from the entry;
-  `fnSP_failGuard` states it at a protected function's failure call `bl __stack_chk_fail`, the
-  state `function_correct_sp`'s overwritten outcome reaches (`CanaryExit`, at `B`). A protected
-  body's own calls are not covered: no contract describes them at trace level
-  (`function_correct_sp` is an `Eventually` over the body), so there is nothing to derive their
-  `sp` from yet.
+  `fnSP_failGuard` states it at a protected static function's failure call
+  `bl __stack_chk_fail`, the state `function_correct_sp`'s overwritten outcome reaches
+  (`CanaryExit`, at `B`). A protected dynamic function's failure call
+  (`function_correct_dyn_sp`) is told by `x29`, with `sp` wherever the live blocks put it, so
+  its guard is not stated. A protected body's own calls are not covered: no contract describes
+  them at trace level (`function_correct_sp` is an `Eventually` over the body), so there is
+  nothing to derive their `sp` from yet.
 * The code shape the guard reads each step from (`AArch64Asm.Frame.Proof.GuardStep`,
   `Proof.GuardCode`, `Proof.DynGuard`), with no step proof of the body's. `Nexts.op_frame` holds
   for every operation: its fall-through and its branches keep `x29` unless its `Writes.ofOp`
@@ -4119,10 +4119,10 @@ gets no rule. `Frame.epilogue c (last := false)` brackets the epilogue and its `
 `.cfi_remember_state`/`.cfi_restore_state`. CFI correctness is tested, not proved: by the CFI
 rows of `tests/A64FrameTests.lean`, the block-invariants test and `check_cfi.py` (below).
 
-**The stack protector** (step 21.7, static frames). With `stackProtector` the canary is the top
-8 bytes of the body area, `canaryOff` bytes above the body's `sp`. The guard is glibc's
-`__stack_chk_guard`, reached through its GOT slot in every code model. The prologue ends with
-the canary store, and every epilogue starts with the check, before `sp` moves, with its own
+**The stack protector** (step 21.7). With `stackProtector` the canary is the top 8 bytes of the body
+area, `canaryOff` bytes above the body's `sp`, which in a dynamic frame is `x29 − 8`. The guard is
+glibc's `__stack_chk_guard`, reached through its GOT slot in every code model. The prologue ends
+with the canary store, and every epilogue starts with the check, before `sp` moves, with its own
 failure call:
 
     adrp x16, :got:__stack_chk_guard            // the store, after the prologue
@@ -4145,7 +4145,10 @@ failure call:
 
 Neither `x16` nor `x17` is left holding the canary, the guard or their difference. Beyond the
 scaled range of `ldr`/`str` (`co > 32760`) the canary's address is put in `x16` first
-(`movz`/`movk x16`; `add x16, sp, x16, uxtx`) and accessed as `[x16]`. The failure call is
+(`movz`/`movk x16`; `add x16, sp, x16, uxtx`) and accessed as `[x16]`. In a dynamic frame,
+whose body moves `sp`, the store and every check address the canary from `x29` instead:
+`stur x17, [x29, #-8]` and `ldur x17, [x29, #-8]` (`FrameConfig.canarySlot`, `CanarySlot.fp`),
+the check coming before the epilogue's `add sp, x29, #0`. The failure call is
 inline, before the epilogue, so it runs under the body's unwind row. The `b.eq` skips exactly
 the `bl`, to a label of its own just after it: `okLabel name k` for the function's `k`-th exit
 (`.Lssp_ok<k>.name`; the prefix `.Lssp_ok` is reserved, as `.Lprobe` is: `Frame.function`
@@ -4154,8 +4157,8 @@ refuses it as a function name or a body's label, and refuses a body directive th
 every layout, so branch relaxation ("Branch relaxation") never rewrites the `b.eq`, and it stays
 right when other branches of the section are relaxed (a literal `b.eq #8` would be refused
 there). The `bl` reaches any distance through the linker's veneers. The code is `fnProgSP`
-(`AArch64Asm.Frame.Proof.Protector`), and its contract `function_correct_sp` ("Frame and call
-proofs").
+(`AArch64Asm.Frame.Proof.Protector`), and its contracts `function_correct_sp` and, with a
+dynamic area, `function_correct_dyn_sp` ("Frame and call proofs").
 
 **What a protected function needs from the program and the link.** `Frame.function` does not
 declare the two symbols its code references; the program must, for glibc:
@@ -4167,8 +4170,8 @@ program, even with an empty body, and it refuses a weak `__stack_chk_fail`; it a
 guard import, so keeping the guard non-weak is the caller's job (a successful `check` does not
 make the guard load safe). The link must then provide a guard whose value stays the same while
 the function runs and a `__stack_chk_fail` that does not return (assumption A7 of milestone 21).
-Neither is proved: `function_correct_sp` asks for the guard's cells with value `G` only at body
-entry and at the chosen exit, and stops at the call.
+Neither is proved: `function_correct_sp` and `function_correct_dyn_sp` ask for the guard's cells
+with value `G` only at body entry and at the chosen exit, and stop at the call.
 
 **The stack-protector check** (step 21.11, `AArch64Asm.Program.Protector`).
 `Protector.protectorIssues p` lists, with their positions, the places where a program's code
@@ -4177,7 +4180,8 @@ lists of the program's sections and its symbol table, and has three clauses:
 
 1. every return instruction item (`ret`, `retaa` or `retab`, through any register) in a code
    section is an exit of a protected procedure (`Guarded`):
-   * before it, a canary check of some slot `co` (`checkItems co ok`: the comparison, then
+   * before it, a canary check of some slot `sl`, `sp + co` or `x29 − 8` (`checkItems sl ok`:
+     the comparison, then
      `b.eq ok; bl __stack_chk_fail; ok:` with `ok` a reserved `.Lssp_ok` label), for an early
      exit `.cfi_remember_state`, then only epilogue items (`epiItem`, the 64-bit forms the
      epilogue emits: `add sp, sp, #imm`, `add sp, sp, x16, uxtx`, `add sp, x29, #0`, the
@@ -4194,7 +4198,7 @@ lists of the program's sections and its symbol table, and has three clauses:
      `and sp, x16, …`, the probe `ldr xzr, [sp]` (8 bytes at offset 0), `movz`/`movk x16`,
      `cbnz x16` to a probe loop label and the label, `paciasp`/`pacibsp`, the BTI entry pad
      `bti c` (`Frame.entryPad`, step 21.9), all 64-bit, and notes) and then the canary store of
-     the same slot (`storeItems co`), with `co < 2^64`;
+     the same slot (`storeItems sl`), with `co < 2^64` (`sl.Fits`);
 2. every item of any section that names a reserved skip label (an operand, a literal load's
    label, a data word's expression, a relocation operator's symbol, a TLS-descriptor call
    marker's symbol) is that label's `b.eq`,
@@ -4209,10 +4213,11 @@ lists of the program's sections and its symbol table, and has three clauses:
 
 `protectorIssues_eq_nil_iff` proves that the check passes exactly when the specification holds.
 `protectorIssues_sound` is its forward direction. The returns' check is linear in the number of
-items: one pass over each section's items, with the reversed items before each point in an accumulator and the procedure's
-state (outside one, before its store, or after its store of `co`). A store or a check is
-recognised by decoding its slot and then comparing the items with `canaryStoreProg co` or
-`canaryCheckProg co ok`. Soundness needs no proof about the decoding. Completeness reads back the
+items: one pass over each section's items, with the reversed items before each point in an
+accumulator and the procedure's state (outside one, before its store, or after its store of
+`sl`). A store or a check is recognised by decoding its slot (`[x29, #-8]` through
+`stur`/`ldur`, or `sp + co`) and then comparing the items with `canaryStoreProg sl` or
+`canaryCheckProg sl ok`. Soundness needs no proof about the decoding. Completeness reads back the
 slots `Frame` emits (`slotCo_canary`, through `movRev_movInto` beyond the scaled range; the
 decoder reads at most three `movk`s). The store is recognised only where it begins right after
 the prologue's items, and no store is a proper prefix of another (`storeItems_prefix`), so each
@@ -4231,8 +4236,11 @@ items with no return that name no skip label, such as data. There is no premise 
 branch's or a call's target, an address (`adr x0, .Lssp_ok0.f`), a literal load's label or a
 relocation operator's symbol (`FnPart.reservedMention`, `directiveProblem_okFree`), as well as
 one that defines one, and a TLS-descriptor call marker of one (`FnPart.markProblem`,
-`markProblem_tls`); a code part has no data words. A protected frame has no dynamic area, so
-its body has no dynamic-area parts (`dyn_problem`).
+`markProblem_tls`); a code part has no data words. A dynamic-area part's code is the frame's
+own, with no return, and `FnPart.dynProblem` refuses its CFI, its markers and a mention of a
+reserved label (a label prefix `.Lssp` would make `.Lssp_ok`; `dynPart_ok`). In a protected
+dynamic frame the store and the checks address the canary as `[x29, #-8]` (`stur`/`ldur`,
+`CanarySlot.fp`), and the check accepts that slot as it does `sp + co`.
 
 What the check does not give:
 
@@ -4506,8 +4514,8 @@ area `FrameInvS` needs back), `CallRule.callee_of_skipped`, `CalleeContract.of_e
 A frame with `FrameConfig.dynamic` has a dynamic area below its static frame, and with
 `FrameConfig.alloca` one whose blocks live until the function returns. Its shape is `twoStep`
 with a frame pointer (`dynamic_shape`, `dynamic_fp`): `x29` holds the record's address `E − P`
-from the end of the prologue. `FrameConfig.check` accepts it, but not with a stack protector
-(the protector's dynamic form is a later step).
+from the end of the prologue. `FrameConfig.check` accepts it, with or without a stack protector
+(whose canary is then at `x29 − 8`, "The stack protector").
 
 **The blocks** (`AArch64Asm.Frame.Dynamic`, step 21.4). `Frame.dynAlloc cfg size dst lbl
 log2Align` allocates `size` bytes (a register other than `x16`/`x17`, or a constant below
@@ -4533,8 +4541,8 @@ enters a dynamic part only at its start. The static frame's cells are addressed 
 dynamic body, whose `sp` moves: the mark slots, the local slots (`Geometry.slotAddr` gives a
 dynamic frame's slot as `x29 − (A_b − slotOff i)`, and an outgoing-argument slot, by its purpose
 (`Geometry.slotOut`) and so even one of no bytes, relative to the current `sp`, where a call reads
-its stack arguments), and `va_start`'s save-area and CFA operands. (The canary is addressed from `sp`, and `check` refuses a protector with a dynamic
-area.) Every epilogue of a dynamic frame
+its stack arguments), `va_start`'s save-area and CFA operands, and the canary (`x29 − 8`). Every
+epilogue of a dynamic frame
 begins `add sp, x29, #0` (`mov sp, x29`), as a realigned one does, so it leaves from whatever
 `sp` the body's blocks left (`epilogue_dyn`, `leave_fromFp_run`).
 
@@ -4701,7 +4709,20 @@ frame pointer, at the body-row code, is its return; the callee's prologue has th
 and it is not the caller's stop: its `sp` is above its entry's only in the frame code, and it
 never traps.
 
-Not yet: the protector's dynamic form (`function_correct_dyn_sp`, with step 21.7's).
+**The protected function** (step 21.7, `AArch64Asm.Frame.Proof.ProtectorDyn`).
+`function_correct_dyn_sp` is `function_correct_sp` with this section's exits and traps: the head
+(`protHead_run`: the signing, the prologue and the canary store) to `FrameInvS` with the canary
+holding the guard `G`, and a body premise that ends at a protected exit in `CanaryExit` (`x29`
+at the record, the guard's cells and the canary's value `v`), in `FrameInvD` with any locals,
+outgoing area and ghost if `v = G`, or at a trap of the protected body (`DynTrapAtSP`, the
+dynamic-area parts' `brk`s in `bodyProgSP`, `DynTrapAtSP.brk_at`) with `Tr t i`. The conclusion
+has three outcomes: `v = G` and the return with `AAPCS64.Ret` (the check keeps `FrameInvD`,
+`FrameInvD.of_regs`, and the epilogue runs from it, `leave_dyn_spec`); `v ≠ G` and the run at
+that exit's `bl __stack_chk_fail`; or the trap. The no-wrap premise is the body premise's, as in
+`FunctionContractD`. `function_correct_dyn_sp_intact` is its case for a body that keeps the
+canary among the locals (`FrameInvD.canaryExit`), and `functionWith_correct_dyn_sp` and its
+`_intact` lift both to the BTI-padded code. As for static frames, there is no trace-level
+protected contract.
 
 **The dynamic-stack harness** (`tests/A64DynStackGen.lean`, `lake exe a64-dynstack-gen`, driven
 by `tests/aarch64/dynstack/run.sh`, step "AArch64: dynamic-stack harness"; milestone 21, step
@@ -4794,7 +4815,8 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   change, while a signed `lr` is live. A callee that changes the keys and restores them before
   it returns is not excluded by the contracts (they see the state at the return only), and
   needs none: the caller's signed `lr` is authenticated only after the return. With
-  `stackProtector` (`function_correct_sp`, `function_correct_sp_intact`) the body premise is a
+  `stackProtector` (`function_correct_sp`, `function_correct_sp_intact`, and for dynamic frames
+  `function_correct_dyn_sp`, `function_correct_dyn_sp_intact`) the body premise is a
   plain `Eventually` run with no call clause, so there the keys are checked only at body entry
   and, with the canary intact (`v = G`), at the body's exit: a callee that changes the keys and
   a later one that restores them are not ruled out. With the canary overwritten the exit asks
@@ -5428,7 +5450,7 @@ early returns, and the unwind cells at every state of a call.
 | `AArch64Asm.Link.Aligned` | the call sequences as aligned guarded runs (`blRel_runs_aligned`, `pageAddr_runs_aligned`, `gotAddr_runs_aligned`, `gotCall_runs_aligned`), `callSeq_always` (a state invariant kept at every state of the call, given at the call sequence's own states and its ends, a boundary `Halt` never stepped from) and `call_correct_aligned` |
 | `AArch64Asm.Frame.Proof.Call` | `callRule_correct : ∀ cfg, cfg.record = true → CallRule cfg`, from `callSeq_always`, `FrameInvS.callArgs` (the callee's `AAPCS64.Call`, with the outgoing arguments at its entry `sp`) and `FrameInvS.of_retArgs` (back in `FrameInvS` at the return); `bodyInv_of_staysOut` (`BodyInv` at every state of a call, for any body), `ownState_of_bodyCode` and `CallRule.cells` (`Own := fun _ => False`) |
 | `AArch64Asm.Frame.Proof.Function` | `function_correct : ∀ c parts, FunctionContract c parts`: the prologue (`enter_correct`), the body premise, then the epilogue it reaches, final or early (`leave_correct`), and its `ret` |
-| `AArch64Asm.Frame.Proof.Protector` | the stack protector of a static frame: `canaryStore_spec` (the store leaves the guard's value in the canary, `x17` cleared), `canaryCheck_spec` (the comparison sets `Z` exactly when the canary equals the guard, `x16` and `x17` cleared, memory unchanged) and `canaryCheck_contract` (with its `b.eq ok`, the failure call and `ok:`: past `ok` when intact, at the call otherwise); `function_correct_sp`: a protected function (`fnProgSP`) from a body premise that ends at an exit in `CanaryExit` (`sp` at the body's, the guard's cells and the canary's value `v` in memory), and in its frame invariant if `v = G`, either returns (`v = G`, `AAPCS64.Ret`) or reaches that exit's `bl __stack_chk_fail` (`v ≠ G`, with nothing else of the frame intact); `function_correct_sp_intact`, its case for a body that keeps the canary and the frame |
+| `AArch64Asm.Frame.Proof.Protector` | the stack protector: `canaryStore_spec` (the store leaves the guard's value in the canary, `x17` cleared), `canaryCheck_spec` (the comparison sets `Z` exactly when the canary equals the guard, `x16` and `x17` cleared, memory unchanged) and `canaryCheck_contract` (with its `b.eq ok`, the failure call and `ok:`: past `ok` when intact, at the call otherwise); `function_correct_sp`: a protected function (`fnProgSP`) from a body premise that ends at an exit in `CanaryExit` (`sp` aligned, the canary's base `CanaryBase`, the guard's cells and the canary's value `v` in memory), and in its frame invariant if `v = G`, either returns (`v = G`, `AAPCS64.Ret`) or reaches that exit's `bl __stack_chk_fail` (`v ≠ G`, with nothing else of the frame intact); `function_correct_sp_intact`, its case for a body that keeps the canary and the frame; the blocks are over the canary's slot (`CanarySlot`: `sp + co`, or `x29 − 8` in a dynamic frame), and `protHead_run` (the signing, the prologue and the store) is shared with `function_correct_dyn_sp` (`AArch64Asm.Frame.Proof.ProtectorDyn`) |
 | `AArch64Asm.Frame.Proof.CallExample` | `CallExample.ex_correct`: a function with a frame pointer whose body is one `bl` to a helper, through `function_correct` with the body premise met by `callRule_correct` and `bodyInv_of_staysOut`, from `BodyInv` at the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`) |
 | `AArch64Asm.Frame.Proof.Falls` | `Reach.falls`: a raw prefix through code that falls through (`fallsB`: the frame code's operations, which continue only to the next directive; `stepProg_falls` for every step but the probe loop, `leave_falls`) is at the address its length gives, up to the code's end |
 | `AArch64Asm.Frame.Proof.CallP` | `callRuleP_correct : ∀ cfg, cfg.record = true → CallRuleP cfg`, from `callSeq_chain` (the call sequence's `callSeqLen` determined steps through `callChain`'s states), `Guarantee.chain_then`, the veneer's guarded derivation cut at its first end (`Always.cutFin`) and `Guarantee.always_then_reach`, with the trace cut by `Reach.chain` and `Reach.split_always_src`; the adapters `CalleeContract.toP`, `EntersValidCallee.toP`, `BodyInv.toP`, `CalleeContractP.routed` (the callee premise at routed entries); `EntersValidCalleeP.of_bl` and `of_blr` (the callee's guarantee at the arrivals the call actually produces, `EntryFrom` after the veneer or the `blr`'s one entry, gives the call's, with `OwnState.of_keeps` for the `blr`'s `x16`, `x17` and `x30`; `CallRouted.of_step` and `CallRouted.entryFrom` relate `EntryFrom` to `CallRouted`); `bodyInvP_of_callSeg` and `bodyInvP_of_calleeSeg` |

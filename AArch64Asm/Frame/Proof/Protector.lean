@@ -11,10 +11,11 @@ import Kraken.SeparationTactics
 import all Kraken.Separation
 
 /-!
-# The stack protector, static frames
+# The stack protector
 
 Milestone 21, step 21.7: the proofs of the stack protector's code (`AArch64Asm.Frame.Code`, "The
-stack protector") in a static frame, and the two-outcome contract of a protected function.
+stack protector"), in any frame, and the two-outcome contract of a protected static function.
+The dynamic form is `AArch64Asm.Frame.Proof.ProtectorDyn`.
 
 **The code.** `fnProgSP c name parts` is the code `Frame.function` emits with a stack protector
 (its label and CFI aside): the signing (`sign`: `paciasp` with `pacRet`, nothing without), the
@@ -37,7 +38,8 @@ with `sp = E`, the canary is the top 8 bytes of the body area (`canaryAddr`, `ca
 **The blocks**, as runs at any index of any unit (`CodeAt`), in continuation style:
 * `gotLoad_run`: `adrp` and `ldr` through a GOT slot; `ldrReg_run`, `movZero_run`;
   `canaryAddr_run`, `canaryStr_run`, `canaryLdr_run`: the canary's address within `ldr`/`str`'s
-  scaled range or, beyond it, in `x16`;
+  scaled range or, beyond it, in `x16`; `slotAddr_run`, `slotStr_run`, `slotLdr_run`: the same
+  for a slot (`CanarySlot`: `sp + co`, or `x29 − 8` through `stur`/`ldur`, at `slotLoc`);
 * **`canaryStore_spec`**: the store leaves the canary holding `G`, `x17 = 0`, and changes only
   `x16` and `x17` (`storeClobbers`);
 * **`canaryCheck_spec`**: the comparison leaves `CheckOut v G`: only `x16`, `x17` and the flags
@@ -50,8 +52,10 @@ with `sp = E`, the canary is the top 8 bytes of the body area (`canaryAddr`, `ca
 **The frame.** `frameInv_canary_mem` and `frameInvS_canary_mem` take the canary's cell out of the
 frame invariant's memory, `bodyArea_canary` puts it back, and `FrameInvS.of_regs` carries the
 invariant over code that changes only `x16`, `x17` and the flags. `CanaryExit` is what the check
-reads: `sp` at the body's, and the guard's cells and the canary's in memory;
-`FrameInvS.canaryExit` gives it from the frame invariant.
+reads: `sp` aligned, the register it addresses the canary from where the frame put it
+(`CanaryBase`: `sp` at the body's, or in a dynamic frame `x29` at the record), and the guard's
+cells and the canary's in memory; `FrameInvS.canaryExit` gives it from the frame invariant, and
+`slotLoc_canary` that the configuration's slot is then the canary's address.
 
 **The function.** `function_correct_sp`: from `AAPCS64.Call` with the guard in the rest of
 memory, and a body that runs from `FrameInvS` with the canary holding `G` to a protected exit in
@@ -67,7 +71,10 @@ that keeps the canary and the frame returns. The linked code (`fnProgSP_linked`)
 code and the protector's hold no call but the failure calls, so linking changes only those
 (`LinkedAs.eq_of_noCall`, `protExit_linked`).
 
-**Not here.** The dynamic form (`function_correct_dyn_sp`) needs the dynamic area (step 21.5b).
+The head (`protHead_run`: the signing, the prologue and the store, to the body's start) is shared
+with the dynamic form.
+
+**Not here.** The dynamic form, `function_correct_dyn_sp` (`AArch64Asm.Frame.Proof.ProtectorDyn`).
 `function_correct_sp`'s body premise is an aligned run, not `FunctionContract`'s `Always` run
 with its body invariant (a run of that kind is one, `Always.toAligned`); the trace-level
 contracts (`FunctionContractP`) are for unprotected frames. That the failure call unwinds under
@@ -319,7 +326,8 @@ theorem slotAt_slotRegs (sl : CanarySlot) (regs : Reg64s) :
   · exact canaryLoc_canaryRegs _ _
   · rfl
 
-@[simp] theorem slotRegs_SP (sl : CanarySlot) (regs : Reg64s) : (slotRegs sl regs).SP = regs.SP := by
+@[simp] theorem slotRegs_SP (sl : CanarySlot) (regs : Reg64s) :
+    (slotRegs sl regs).SP = regs.SP := by
   cases sl <;> simp [slotRegs]
 
 theorem slotRegs_getXReg (sl : CanarySlot) (regs : Reg64s) {r : XReg} (hr : r ≠ .X16) :
@@ -914,6 +922,104 @@ theorem SameArgs.of_regs {t s s' : MachineData} (h : SameArgs t s)
     (hx .X6 (by decide) (by decide)).trans h6, (hx .X7 (by decide) (by decide)).trans h7,
     (hx .X8 (by decide) (by decide)).trans h8⟩
 
+/-- **The head of a protected function**: the signing, the prologue (`enter_correct`) and the
+canary store (`canaryStore_spec`), from `AAPCS64.Call` with the guard in the rest of memory to
+the body's start in `FrameInvS` with the canary holding `G`, the arguments and the keys as at the
+entry. Static and dynamic frames alike: the store addresses the canary from where the prologue
+put `sp` or `x29` (`slotLoc_canary`). -/
+theorem protHead_run [PACFunction] (c : CheckedFrameConfig) (hsp : c.cfg.stackProtector = true)
+    {name : String} {before fl after rest : Code} [WellFormedLayout (before ++ (fl ++ after))]
+    (hfl : fl = (sign c).prog ++ ((enter c (probeLabel name)).prog ++
+      ((canaryStore c).prog ++ rest)))
+    (Rs : SymbolResolver) {slot g : Int64} {G : UInt64} {e : Nat} {R : Mem 64 → Prop}
+    {ra : Int64} {t : MachineData}
+    (hslot : @symbol? Rs (.gotEntry .got) stackChkGuard = some slot)
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
+    (hcall : AAPCS64.Call (stackNeed c.cfg e t) (GuardCells slot g G ⋆ R) ra t)
+    {P : MachineState → Prop}
+    (hbody : ∀ s, FrameInvS c.cfg e (CanaryBody c.cfg t.regs.SP.toBitVec G)
+        (GuardCells slot g G ⋆ R) (c.cfg.lr t.pauth ra t.regs.SP.toBitVec) t s →
+      SameArgs t s → KeysKept c.cfg t s →
+      Eventually (alignedStep Rs (before ++ (fl ++ after)).toExecutable) P
+        ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
+          (before.length + headLen c + (canaryStore c).prog.length)⟩) :
+    Eventually (alignedStep Rs (before ++ (fl ++ after)).toExecutable) P
+      ⟨t, (before ++ (fl ++ after)).toExecutable.addrOf before.length⟩ := by
+  let W := before ++ (fl ++ after)
+  let lr := c.cfg.lr t.pauth ra t.regs.SP.toBitVec
+  subst hfl
+  have hel : (enter c (probeLabel name)).prog.length = (enter c).prog.length :=
+    (geometry c.cfg).enterProg_length _ _
+  have hsl : (sign c).prog.length = (signProg c.cfg.pacRet).length := rfl
+  have hA : c.cfg.A_b ≤ 2 ^ 64 := by
+    have := t.regs.SP.toBitVec.isLt
+    simp only [geometry_N, FrameConfig.N] at hroom
+    omega
+  -- The signing, at `before.length`.
+  have hsc : CodeAt W before.length (sign c).prog :=
+    CodeAt.of_eq (A := before) (C := ((enter c (probeLabel name)).prog ++ ((canaryStore c).prog ++
+      rest)) ++ after) (by simp [W]) rfl
+  refine Pac.sign_run (cfg := c.cfg) hsc hcall.1 hcall.2.1 ?_
+  -- The prologue, after it, entered in the signed state.
+  obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before ++ (sign c).prog)
+    (p := (enter c (probeLabel name)).prog)
+    (C := ((canaryStore c).prog ++ rest) ++
+      after) (by simp [W])
+  have hpro := run_of_fragmentSpec hle (enter_closed c _) (enter_resolverFree c _) Rs
+    (enter_correct c (probeLabel name) e (GuardCells slot g G ⋆ R) lr (Pac.signState c.cfg ra t)
+      (by rw [Pac.signState_sp]; exact hroom)
+      (by rw [Pac.stackNeed_signState]; exact Pac.call_signState hcall))
+    (rfl : Pac.signState c.cfg ra t = _)
+  rw [hel, List.length_append, hsl] at hpro
+  refine eventually_trans _ _ _ _ hpro ?_
+  rintro ⟨s, pc⟩ ⟨hpc, hinv, hargs, -, hag⟩
+  dsimp only at hpc hinv hargs hag
+  subst hpc
+  have hkeys : KeysKept c.cfg t s := fun _ => hag.2.2.2.2.2.1
+  replace hinv := Pac.frameInv_signState.1 hinv
+  -- The canary store.
+  have hcs : CodeAt W (before.length + (signProg c.cfg.pacRet).length + (enter c).prog.length)
+      (canaryStoreProg c.cfg.canarySlot) := by
+    rw [← canaryStore_prog hsp]
+    exact CodeAt.of_eq (A := before ++ (sign c).prog ++ (enter c (probeLabel name)).prog)
+      (C := rest ++ after) (by simp [W])
+      (by simp only [List.length_append, hel, hsl])
+  have ha := FrameInvS.sp_aligned hinv
+  have hNE : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by
+    have := (geometry_N c.cfg) ▸ hroom; omega
+  have hca : canaryAddr c.cfg t.regs.SP.toBitVec = slotLoc c.cfg.canarySlot s.regs :=
+    (slotLoc_canary hsp c.valid hNE (hinv.canaryBase c.valid)).symm
+  have hm := frameInv_canary_mem hsp hinv
+  rw [hca] at hm
+  refine canaryStore_spec (R := Rs) (p := W)
+    (Rest := FrameParts c.cfg lr t ⋆
+      Owned c.cfg.canaryOff ((geometry c.cfg).bodyAddr t.regs.SP.toBitVec) ⋆
+      Reserve e ((geometry c.cfg).bodySp t.regs.SP.toBitVec) ⋆ R) hslot hcs ha
+    (by refine cast (congrFun ?_ _) hm; ac_rfl) fun s' hag _ hm' => ?_
+  have hx : ∀ r, r ≠ .X16 → r ≠ .X17 → s'.regs.getXReg r = s.regs.getXReg r :=
+    fun r h16 h17 => hag.1 r (by simp [storeClobbers, h16, h17])
+  have hF : FrameInvS c.cfg e (CanaryBody c.cfg t.regs.SP.toBitVec G) (GuardCells slot g G ⋆ R)
+      lr t s' := by
+    refine FrameInvS.of_regs hinv hx (hag.2.1 rfl) ?_
+    have h2 : (FrameParts c.cfg lr t ⋆
+        (Owned c.cfg.canaryOff ((geometry c.cfg).bodyAddr t.regs.SP.toBitVec) ⋆
+          Cell G (canaryAddr c.cfg t.regs.SP.toBitVec)) ⋆
+        Reserve e ((geometry c.cfg).bodySp t.regs.SP.toBitVec) ⋆ (GuardCells slot g G ⋆ R))
+        s'.dmem := by
+      rw [hca]
+      refine cast (congrFun ?_ _) hm'; ac_rfl
+    exact sep_mono (fun _ h => sep_mono (fun _ h => sep_mono (fun _ h => h)
+      (fun _ h => bodyArea_canary hsp hA h) h) (fun _ h => h) h) (fun _ h => h) h2
+  have hkeys' : KeysKept c.cfg t s' := fun h => hag.2.2.2.2.2.1.trans (hkeys h)
+  have hbase : before.length + (signProg c.cfg.pacRet).length + (enter c).prog.length +
+      (canaryStoreProg c.cfg.canarySlot).length =
+        before.length + headLen c + (canaryStore c).prog.length := by
+    rw [← canaryStore_prog hsp, ← hsl]
+    simp only [headLen, Nat.add_assoc]
+  rw [hbase]
+  exact hbody s' hF (SameArgs.of_regs hargs hx) hkeys'
+
+
 /-- **A protected static function: the two outcomes.** As `function_correct`, for a checked
 configuration with a stack protector, the code `fnProgSP` linked as `fl` in a unit run under a
 resolver `Rs` that gives `__stack_chk_guard` a GOT slot `slot`; the slot holds the guard's
@@ -985,74 +1091,11 @@ theorem function_correct_sp [PACFunction] (c : CheckedFrameConfig)
   obtain ⟨bfl, i₀, rfl, hb⟩ := fnProgSP_linked hsp hlink
   have hel : (enter c (probeLabel name)).prog.length = (enter c).prog.length :=
     (geometry c.cfg).enterProg_length _ _
-  have hsl : (sign c).prog.length = (signProg c.cfg.pacRet).length := rfl
-  have hA : c.cfg.A_b ≤ 2 ^ 64 := by
-    have := t.regs.SP.toBitVec.isLt
-    simp only [geometry_N, FrameConfig.N] at hroom
-    omega
-  -- The signing, at `before.length`.
-  have hsc : CodeAt W before.length (sign c).prog :=
-    CodeAt.of_eq (A := before) (C := ((enter c (probeLabel name)).prog ++ ((canaryStore c).prog ++
-      (bfl ++ protExitL c (okLabel name (earlyCount parts)) i₀))) ++ after) (by simp [W]) rfl
-  refine Pac.sign_run (cfg := c.cfg) hsc hcall.1 hcall.2.1 ?_
-  -- The prologue, after it, entered in the signed state.
-  obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before ++ (sign c).prog)
-    (p := (enter c (probeLabel name)).prog)
-    (C := ((canaryStore c).prog ++ (bfl ++ protExitL c (okLabel name (earlyCount parts)) i₀)) ++
-      after) (by simp [W])
-  have hpro := run_of_fragmentSpec hle (enter_closed c _) (enter_resolverFree c _) Rs
-    (enter_correct c (probeLabel name) e (GuardCells slot g G ⋆ R) lr (Pac.signState c.cfg ra t)
-      (by rw [Pac.signState_sp]; exact hroom)
-      (by rw [Pac.stackNeed_signState]; exact Pac.call_signState hcall))
-    (rfl : Pac.signState c.cfg ra t = _)
-  rw [hel, List.length_append, hsl] at hpro
-  refine eventually_trans _ _ _ _ hpro ?_
-  rintro ⟨s, pc⟩ ⟨hpc, hinv, hargs, -, hag⟩
-  dsimp only at hpc hinv hargs hag
-  subst hpc
-  have hkeys : KeysKept c.cfg t s := fun _ => hag.2.2.2.2.2.1
-  replace hinv := Pac.frameInv_signState.1 hinv
-  -- The canary store.
-  have hcs : CodeAt W (before.length + (signProg c.cfg.pacRet).length + (enter c).prog.length)
-      (canaryStoreProg c.cfg.canarySlot) := by
-    rw [← canaryStore_prog hsp]
-    exact CodeAt.of_eq (A := before ++ (sign c).prog ++ (enter c (probeLabel name)).prog)
-      (C := (bfl ++ protExitL c (okLabel name (earlyCount parts)) i₀) ++ after) (by simp [W])
-      (by simp only [List.length_append, hel, hsl])
-  have ha := FrameInvS.sp_aligned hinv
   have hNE : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by
     have := (geometry_N c.cfg) ▸ hroom; omega
-  have hca : canaryAddr c.cfg t.regs.SP.toBitVec = slotLoc c.cfg.canarySlot s.regs :=
-    (slotLoc_canary hsp c.valid hNE (hinv.canaryBase c.valid)).symm
-  have hm := frameInv_canary_mem hsp hinv
-  rw [hca] at hm
-  refine canaryStore_spec (R := Rs) (p := W)
-    (Rest := FrameParts c.cfg lr t ⋆
-      Owned c.cfg.canaryOff ((geometry c.cfg).bodyAddr t.regs.SP.toBitVec) ⋆
-      Reserve e ((geometry c.cfg).bodySp t.regs.SP.toBitVec) ⋆ R) hslot hcs ha
-    (by refine cast (congrFun ?_ _) hm; ac_rfl) fun s' hag _ hm' => ?_
-  have hx : ∀ r, r ≠ .X16 → r ≠ .X17 → s'.regs.getXReg r = s.regs.getXReg r :=
-    fun r h16 h17 => hag.1 r (by simp [storeClobbers, h16, h17])
-  have hF : FrameInvS c.cfg e (CanaryBody c.cfg t.regs.SP.toBitVec G) (GuardCells slot g G ⋆ R)
-      lr t s' := by
-    refine FrameInvS.of_regs hinv hx (hag.2.1 rfl) ?_
-    have h2 : (FrameParts c.cfg lr t ⋆
-        (Owned c.cfg.canaryOff ((geometry c.cfg).bodyAddr t.regs.SP.toBitVec) ⋆
-          Cell G (canaryAddr c.cfg t.regs.SP.toBitVec)) ⋆
-        Reserve e ((geometry c.cfg).bodySp t.regs.SP.toBitVec) ⋆ (GuardCells slot g G ⋆ R))
-        s'.dmem := by
-      rw [hca]
-      refine cast (congrFun ?_ _) hm'; ac_rfl
-    exact sep_mono (fun _ h => sep_mono (fun _ h => sep_mono (fun _ h => h)
-      (fun _ h => bodyArea_canary hsp hA h) h) (fun _ h => h) h) (fun _ h => h) h2
-  have hkeys' : KeysKept c.cfg t s' := fun h => hag.2.2.2.2.2.1.trans (hkeys h)
-  have hbase : before.length + (signProg c.cfg.pacRet).length + (enter c).prog.length +
-      (canaryStoreProg c.cfg.canarySlot).length = base := by
-    rw [← canaryStore_prog hsp, ← hsl]
-    simp only [base, headLen, Nat.add_assoc]
-  rw [hbase]
+  refine protHead_run c hsp rfl Rs hslot hroom hcall fun s' hF hargs hkeys' => ?_
   -- The body, to a protected exit.
-  refine eventually_trans _ _ _ _ (hbody s' hF (SameArgs.of_regs hargs hx) hkeys') ?_
+  refine eventually_trans _ _ _ _ (hbody s' hF hargs hkeys') ?_
   rintro ⟨s3, pc⟩ ⟨⟨j, hj, hpc⟩, v, hK, ⟨ha3, hb3, F, hm3⟩, hint⟩
   dsimp only at hpc ha3 hb3 hm3 hint
   subst hpc

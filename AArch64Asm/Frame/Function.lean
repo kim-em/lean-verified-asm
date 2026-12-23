@@ -114,8 +114,8 @@ part's arguments for the frame (`built`): the builder refuses them, or its fragm
 clobbers differ from `f`'s, or `f` has CFI or a TLS-descriptor call marker; the prefix is not a
 `.L` local label or starts with one of the frame code's reserved prefixes; or the code names a
 label with a reserved prefix (`reservedMention`: a prefix such as `.Lssp` is not reserved, but its
-`.Lssp_ok` is the stack protector's); or one of `f`'s labels is the function's entry, or is defined more than once in the body's dynamic-area parts or at all
-in its code parts. -/
+`.Lssp_ok` is the stack protector's); or one of `f`'s labels is the function's entry, or is defined
+more than once in the body's dynamic-area parts or at all in its code parts. -/
 def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except String Fragment)
     (f : Fragment) : Option String :=
   match built with
