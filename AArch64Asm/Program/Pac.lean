@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import AArch64Asm.Interface
+public import AArch64Asm.Program.Bti
 public import AArch64Asm.Frame.Code
 
 /-!
@@ -41,7 +42,7 @@ second placed cell makes that cell the save cell (intended: the reload carries t
 * **no writable code** (`PacSpec.noWx`): no executable section is writable;
 * **coverage**: a callable entry (`entryLabels`: a global, weak or function symbol's label; a
   `bl` target; a label any instruction but a direct branch refers to; a data word's label, but at
-  a verified slot of a declared bounds-checked table (`slotSet`, `Interface.validSlots`); a
+  a verified slot of a declared bounds-checked table (`slotSet`, `Bti.IsTableSlot`); a
   declared branch target) starts at `St.entry`. Every successor of a reachable point is covered
   (`le`); nothing reaches a section entry's first directive but through a label, and nothing
   falls off its end;
@@ -159,7 +160,7 @@ premises:
   hardware premises (no EL2/EL3 trap of the PAuth instructions, BTI-compatible entry to the
   authenticating instruction, FEAT_GCS off or its return check met), are as there.
 
-That the check passes every program `Frame.function` emits with `pacRet`
+That the check passes every program `Frame.functionWith` emits with `pacRet`, under any options
 (`pacIssues_functionWith`) is not proved here: it is step 21.10b (STATUS.md);
 `tests/A64PacCheckTests.lean` runs it on every frame shape.
 -/
@@ -576,19 +577,16 @@ def isJump : Instr → Bool
   | ⟨_, .TBNZ _ _ _⟩ => true
   | _ => false
 
-/-- The cases of the declared bounds-checked tables, whose table words do not make them
-entries. -/
-def checkedCases (t : Target) : List Kraken.Label :=
-  t.jumpTables.flatMap fun d => if d.dflt.isSome then d.cases else []
-
 /-- **The verified table slots**: the positions of the declared bounds-checked tables' words
-that `check`'s table check verifies (`Interface.validSlots`, at the layout `check` uses). Only
-a word at one of these is no escaping address; a word of the same spelling elsewhere is. No
-layout is computed for a program without a declared bounds-checked table. -/
+that `check`'s table check verifies, the BTI check's (`Bti.tableSlotList`, which
+`Bti.mem_tableSlotList` characterizes as `Bti.IsTableSlot`). Only a word at one of these is no
+escaping address; a word of the same spelling elsewhere is. -/
 def slotSet (t : Target) (p : Program) : Std.HashSet Layout.ItemPos :=
-  let ds := t.jumpTables.filter (·.dflt.isSome)
-  if ds.isEmpty then {} else
-    Interface.validSlots p (Layout.finalLayout p) (Layout.relaxedAt (Layout.relaxFlags p)) ds
+  .ofList (Bti.tableSlotList t p)
+
+theorem slotSet_contains {t : Target} {p : Program} {pos : Layout.ItemPos} :
+    (slotSet t p).contains pos = true ↔ Bti.IsTableSlot t p pos := by
+  simp [slotSet, Bti.mem_tableSlotList]
 
 /-- **The callable entries** (see the module documentation), `S` the verified table slots. -/
 def entryLabels (t : Target) (p : Program) (S : Std.HashSet Layout.ItemPos) :

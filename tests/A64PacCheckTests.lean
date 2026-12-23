@@ -64,16 +64,17 @@ def prog (items : List Item) (fns : List String := ["f"]) : AArch64Asm.Program :
 def why (items : List Item) (fns : List String := ["f"]) (t : Target := {}) : List String :=
   (Pac.pacIssues t (prog items fns)).map (·.2)
 
-/-- `Frame.function cfg "f" parts`, then `.Lend`; the check's reasons. -/
-def fnWhy (cfg : FrameConfig) (parts : Except String (List FnPart)) (t : Target := {}) :
-    Option (List String) :=
-  match parts.bind (Frame.function cfg "f") with
+/-- `Frame.functionWith cfg "f" parts opts`, then `.Lend`; the check's reasons. -/
+def fnWhy (cfg : FrameConfig) (parts : Except String (List FnPart)) (t : Target := {})
+    (opts : FnOptions := {}) : Option (List String) :=
+  match parts.bind (Frame.functionWith cfg "f" · opts) with
   | .ok items => some (why (items ++ [lb ".Lend"]) ["f"] t)
   | .error _ => none
 
-def accepted (cfg : FrameConfig) (parts : Except String (List FnPart)) (t : Target := {}) :
-    Bool :=
-  [PacRet.adjacent, .combined].all fun pr => fnWhy { cfg with pacRet := some pr } parts t == some []
+def accepted (cfg : FrameConfig) (parts : Except String (List FnPart)) (t : Target := {})
+    (opts : FnOptions := {}) : Bool :=
+  [PacRet.adjacent, .combined].all fun pr =>
+    fnWhy { cfg with pacRet := some pr } parts t opts == some []
 
 def slot (n : Nat) (a : Nat := 3) : SlotSpec := { size := n, log2Align := a }
 
@@ -122,10 +123,10 @@ def regs : Jump.Regs := ⟨.X9, .X16, by decide⟩
 
 /-- A bounds-checked jump table's dispatch to `.Lc0`, `.Lc1`, default `.Ld`, each case returning
 through the epilogue. -/
-def tableBody : Except String (List FnPart) := do
-  return [← Jump.tableCheckedPart Jump.Bti.off ".LT" ".Ld" [".Lc0", ".Lc1"] regs,
-    code [.label ".Lc0", bl "g"], .earlyReturn, code [.label ".Lc1"], .earlyReturn,
-    code [.label ".Ld"]]
+def tableBody (bti : Jump.Bti := .off) : Except String (List FnPart) := do
+  return [← Jump.tableCheckedPart bti ".LT" ".Ld" [".Lc0", ".Lc1"] regs,
+    code ([.label ".Lc0"] ++ Jump.caseEntry bti ++ [bl "g"]), .earlyReturn,
+    code ([.label ".Lc1"] ++ Jump.caseEntry bti), .earlyReturn, code [.label ".Ld"]]
 
 def tableTarget : Target := { jumpTables := [Jump.checkedDecl ".LT" ".Ld" [".Lc0", ".Lc1"] regs] }
 
@@ -156,6 +157,22 @@ def tableProg (pr : PacRet) (extra : List Item := []) : Except String AArch64Asm
       "a tail call (a branch out of the function) without the authenticated return address in x30" ||
       ((Pac.pacIssues tableTarget p).map (·.2)).contains Pac.authMsg
   | .error _ => false
+
+/-! ## BTI (step 21.9): `Frame.functionWith` with `bti` -/
+
+-- With `pacRet`, `paciasp` is the entry pad and no `bti c` is added (`Frame.entryPad`): accepted
+-- in every shape, both return forms, and with a `bti j`-padded checked dispatch.
+#guard accepted { leaf := true } (pure [code [nop], .earlyReturn, code [nop]]) {} { bti := true }
+#guard accepted { framePointer := true, saved := [.x19] } (pure [code [bl "g"], .earlyReturn])
+  {} { bti := true }
+#guard accepted { slots := [slot 100000] } (pure [code [bl "g"]]) {} { bti := true }
+#guard accepted { stackProtector := true } (pure [code [bl "g"], .earlyReturn]) {} { bti := true }
+#guard accepted {} (tableBody .on) tableTarget { bti := true }
+#guard accepted {} (tableBody .on) tableTarget
+-- Without `pacRet`, `bti c` pads the entry and the function does not sign: refused as without
+-- `bti`, for the same reasons.
+#guard fnWhy {} (pure [code [bl "g"]]) {} { bti := true } == fnWhy {} (pure [code [bl "g"]])
+#guard fnWhy {} (pure [code [bl "g"]]) {} { bti := true } != some []
 
 /-! ## Accepted: hand-written forms -/
 
@@ -201,6 +218,10 @@ def movI (d s : XReg) : Item := ins (.ORR_s (xz d) (.low .XZR .W64) ⟨xz s, 0, 
 #guard why [lb "f", ins (.PACISP .B), push, blI "g", pop, ins (.RETA .B), lb ".Lend"] == []
 -- An unsigned leaf function in no `--pac-ret` object is not this check's concern; in one, its
 -- `ret` is refused (below).
+
+-- A hand-written `bti c` before the signing is straight-line code that writes nothing.
+#guard why [lb "f", ins (.BTI (some .C)), paci, auti, ret, lb ".Lend"] == []
+#guard why [lb "f", ins (.BTI (some .C)), paci, ins (.RETA .A), lb ".Lend"] == []
 
 /-! ## Refused, each with its reason -/
 

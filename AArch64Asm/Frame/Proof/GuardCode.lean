@@ -537,7 +537,7 @@ theorem function_guard {cfg : FrameConfig} {name : String} {parts : List FnPart}
   refine guardCheck_sound ?_
   cases hg : guardCheck c name parts
   · exfalso
-    simp only [Frame.function, hc, hg, Bool.not_false, ↓reduceIte, bind,
+    simp only [Frame.function, Frame.functionWith, hc, hg, Bool.not_false, ↓reduceIte, bind,
       Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at hf
     repeat' split at hf
     all_goals cases hf

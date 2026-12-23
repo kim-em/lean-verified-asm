@@ -43,7 +43,7 @@ registers, and a bounds check that is not exactly `checkCode` for the declared c
 (or one before a declaration without a default). It then requires slot `k` to be exactly `.Lcase_k + 4k - .` at
 `.LJT + 4k` (so its linked value is `case_k - .LJT`, what the dispatch adds to the base it
 loads), keeps those slots when a branch in `.text` grows (`relaxationErrors`: `4k` is the word's
-offset in the table), requires the base to be a non-replaceable label in a non-executable section,
+offset in the table), requires the base to be a non-replaceable label in a read-only section,
 the cases and default to be non-replaceable labels followed by instructions
 (`branchTargetErrors`, whatever BTI says), and the bounds check not to be relaxed (`tableErrors`;
 `AArch64Asm.CheckedProgram.tables_ok` lists what this gives the theorems' premises and what it
@@ -720,7 +720,7 @@ and dispatch registers. `AArch64Asm.check` finds the dispatch the program emits 
 (`Interface.dispatchSites`), requires it to use these registers and not to follow a bounds check
 of its index (that is `checkedDecl`'s; a guard of another shape, such as `cmp xI, xLimit` with
 another register, is not recognized, and the index's bounds are the caller's), the emitted slots to be exactly the entries, the base to
-be a non-replaceable label in a non-executable section, and the cases to be non-replaceable
+be a non-replaceable label in a read-only section, and the cases to be non-replaceable
 labels followed by instructions (`Interface.tableErrors`, `Interface.branchTargetErrors`). -/
 def decl (jt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) : JumpTableDecl :=
   { base := jt, cases, regs := r }
