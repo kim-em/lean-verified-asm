@@ -2792,8 +2792,9 @@ this library at `076f3f98` (the milestone-13 split):
     return that name no skip label has no issues. There is no premise on the body.
   - Changed, intentionally, for frames: `Frame.functionWith` (so `Frame.function`) now refuses a
     body directive that names a label with a reserved prefix, `.Lprobe` or `.Lssp_ok`, in any
-    operand or relocation operator (`FnPart.reservedMention`, in `FnPart.directiveProblem`), not
-    only a definition of one or a call to one. A body that took such a label's address was
+    operand or relocation operator (`FnPart.reservedMention`, in `FnPart.directiveProblem`), or
+    in a TLS-descriptor call marker (`FnPart.markProblem`), not only a definition of one or a
+    call to one. A body that took such a label's address was
     accepted before and is refused now. No other frame statement changes; their proofs are
     unchanged. The prologue's items (`proItem`) include the BTI entry pad `bti c`.
   - The specification is about item lists. It does not see a return encoded as bytes or data,
@@ -2817,8 +2818,8 @@ this library at `076f3f98` (the milestone-13 split):
     `.cfi_restore_state` or `.cfi_remember_state`, a `__stack_chk_fail` that is weak, defined
     in the object or undeclared (also with only `bl __stack_chk_fail + 0`), a non-`ldr xzr, [sp]`
     probe or a pad other than `bti c` before the store, raw code's `adr` of a skip label, a
-    data word naming one; and `Frame.function` refusing a body's `adr` of a `.Lssp_ok` or
-    `.Lprobe` label).
+    data word naming one, a TLS-descriptor call marker naming one; and `Frame.function`
+    refusing a body's `adr` of a `.Lssp_ok` or `.Lprobe` label, and a body's marker of one).
 - **The signed entry boundary (milestone 21, step 21.8b).** Earlier statements change only as
   listed here.
   - Changed, intentionally, for signed frames: `NestedAt` and `OwnState` take the row's signing

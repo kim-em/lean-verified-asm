@@ -19,7 +19,8 @@ options (with or without 21.9's BTI entry pad), and of items with no return that
 reserved skip label (`ProtPiece`), has no `Protector.protectorIssues`, so it meets
 `Protector.ProtectorSpec`. There is no premise on the body: `Frame.functionWith` refuses a body
 directive that names a reserved label (`FnPart.reservedMention`, `directiveProblem_okFree`), as
-well as one that defines one.
+well as one that defines one, and a TLS-descriptor call marker of one (`FnPart.markProblem`,
+`markProblem_tls`). The frame code's fragments carry no such marker (`NoBound`'s `TlsOk`).
 
 The proof follows `Frame.functionWith`'s items (`functionWith_eq`, `AArch64Asm.Frame.Bti`):
 `name:`, `.cfi_startproc`, the entry pad, the signing and the prologue, the canary store of the
@@ -118,11 +119,11 @@ theorem mem_tlsBuckets {f : Fragment} {k : Nat} {l : Kraken.Label}
 /-- Every note before a directive is a CFI directive of the fragment or a TLS-descriptor call
 marker. -/
 theorem mem_atItems {f : Fragment} {k : Nat} {it : Item} (h : it ∈ atItems f k) :
-    (∃ c, (k, c) ∈ f.cfi ∧ it = .cfi c) ∨ ∃ l, it = .tlsdescCall l := by
+    (∃ c, (k, c) ∈ f.cfi ∧ it = .cfi c) ∨ ∃ l, (k, l) ∈ f.tlsdescCalls ∧ it = .tlsdescCall l := by
   simp only [atItems, List.mem_append, List.mem_map] at h
-  rcases h with ⟨c, hc, rfl⟩ | ⟨l, -, rfl⟩
+  rcases h with ⟨c, hc, rfl⟩ | ⟨l, hl, rfl⟩
   · exact .inl ⟨c, mem_cfiBuckets hc, rfl⟩
-  · exact .inr ⟨l, rfl⟩
+  · exact .inr ⟨l, mem_tlsBuckets hl, rfl⟩
 
 theorem atItems_nil {f : Fragment} {k : Nat} (hc : ∀ e ∈ f.cfi, e.1 ≠ k)
     (ht : ∀ e ∈ f.tlsdescCalls, e.1 ≠ k) : atItems f k = [] := by
@@ -137,13 +138,14 @@ theorem atItems_nil {f : Fragment} {k : Nat} (hc : ∀ e ∈ f.cfi, e.1 ≠ k)
 /-- An item's directive is a `Fragment`'s, or the item is one of its notes: a CFI directive of the
 fragment, or a TLS-descriptor call marker. -/
 def NoteOf (f : Fragment) (it : Item) : Prop :=
-  (∃ c, c ∈ f.cfi.map (·.2) ∧ it = .cfi c) ∨ ∃ l, it = .tlsdescCall l
+  (∃ c, c ∈ f.cfi.map (·.2) ∧ it = .cfi c) ∨ ∃ l, l ∈ f.tlsdescCalls.map (·.2) ∧
+    it = .tlsdescCall l
 
 theorem noteOf_of_mem_atItems {f : Fragment} {k : Nat} {it : Item} (h : it ∈ atItems f k) :
     NoteOf f it := by
-  rcases mem_atItems h with ⟨c, hc, rfl⟩ | ⟨l, rfl⟩
+  rcases mem_atItems h with ⟨c, hc, rfl⟩ | ⟨l, hl, rfl⟩
   · exact .inl ⟨c, List.mem_map.mpr ⟨_, hc, rfl⟩, rfl⟩
-  · exact .inr ⟨l, rfl⟩
+  · exact .inr ⟨l, List.mem_map.mpr ⟨_, hl, rfl⟩, rfl⟩
 
 /-- **A fragment's items** are its directives and its notes. -/
 theorem mem_items {f : Fragment} {it : Item} (h : it ∈ f.items) :
@@ -180,7 +182,7 @@ theorem items_split {f : Fragment} {C P : Code} {r : Directive} (hp : f.prog = C
         Item.kraken r :: atItems f f.prog.length ∧
       ∀ x ∈ E, (∃ d ∈ P, x = .kraken d) ∨
         (∃ k c, C.length < k ∧ k ≤ C.length + P.length ∧ (k, c) ∈ f.cfi ∧ x = .cfi c) ∨
-        ∃ l, x = .tlsdescCall l := by
+        ∃ l, l ∈ f.tlsdescCalls.map (·.2) ∧ x = .tlsdescCall l := by
   have hI : f.items = Emit.items C ++ ((P.zipIdx C.length).flatMap
       (fun (d, k) => atItems f k ++ [Item.kraken d]) ++ atItems f (C.length + P.length)) ++
       Item.kraken r :: atItems f f.prog.length := by
@@ -193,11 +195,11 @@ theorem items_split {f : Fragment} {C P : Code} {r : Directive} (hp : f.prog = C
     rw [hp]
   have hat : ∀ {k x}, x ∈ atItems f k → C.length < k → k ≤ C.length + P.length →
       (∃ k c, C.length < k ∧ k ≤ C.length + P.length ∧ (k, c) ∈ f.cfi ∧ x = .cfi c) ∨
-        ∃ l, x = .tlsdescCall l := by
+        ∃ l, l ∈ f.tlsdescCalls.map (·.2) ∧ x = .tlsdescCall l := by
     intro k x hx h1 h2
-    rcases mem_atItems hx with ⟨c, hc, rfl⟩ | ⟨l, rfl⟩
+    rcases mem_atItems hx with ⟨c, hc, rfl⟩ | ⟨l, hl, rfl⟩
     · exact .inl ⟨k, c, h1, h2, hc, rfl⟩
-    · exact .inr ⟨l, rfl⟩
+    · exact .inr ⟨l, List.mem_map.mpr ⟨_, hl, rfl⟩, rfl⟩
   cases P with
   | nil => exact ⟨[], by simpa using hI, by simp⟩
   | cons d0 P' =>
@@ -507,21 +509,31 @@ def isBound : CfiDirective → Bool
   | .startproc | .endproc | .rememberState | .restoreState => true
   | _ => false
 
-/-- **A fragment's CFI has no bound.** -/
-def NoBound (f : Fragment) : Prop := ∀ p ∈ f.cfi, isBound p.2 = false
+/-- **A fragment's TLS-descriptor call markers name no reserved skip label.** -/
+def TlsOk (f : Fragment) : Prop := ∀ p ∈ f.tlsdescCalls, isOkName p.2 = false
+
+/-- **A fragment's CFI has no bound**, and its markers name no reserved skip label (`TlsOk`). -/
+def NoBound (f : Fragment) : Prop := (∀ p ∈ f.cfi, isBound p.2 = false) ∧ TlsOk f
 
 theorem noBound_append {a b : Fragment} (ha : NoBound a) (hb : NoBound b) : NoBound (a ++ b) := by
-  intro p hp
-  have hp' : p ∈ a.cfi ++ b.cfi.map (fun x => (x.fst + a.prog.length, x.snd)) := hp
-  rw [List.mem_append, List.mem_map] at hp'
-  rcases hp' with hp | ⟨q, hq, rfl⟩
-  · exact ha p hp
-  · exact hb q hq
+  refine ⟨fun p hp => ?_, fun p hp => ?_⟩
+  · have hp' : p ∈ a.cfi ++ b.cfi.map (fun x => (x.fst + a.prog.length, x.snd)) := hp
+    rw [List.mem_append, List.mem_map] at hp'
+    rcases hp' with hp | ⟨q, hq, rfl⟩
+    · exact ha.1 p hp
+    · exact hb.1 q hq
+  · have hp' : p ∈ a.tlsdescCalls ++
+        b.tlsdescCalls.map (fun x => (x.fst + a.prog.length, x.snd)) := hp
+    rw [List.mem_append, List.mem_map] at hp'
+    rcases hp' with hp | ⟨q, hq, rfl⟩
+    · exact ha.2 p hp
+    · exact hb.2 q hq
 
 theorem concat_noBound_aux : ∀ (l : List Fragment) (a : Array Directive)
     (b : Array (Nat × VerifiedAsm.CfiDirective)) (t : Array (Nat × Kraken.Label))
     (c : Array XReg) (d : Clobbers),
-    (∀ p ∈ b.toList, isBound p.2 = false) → (∀ f ∈ l, NoBound f) →
+    (∀ p ∈ b.toList, isBound p.2 = false) → (∀ p ∈ t.toList, isOkName p.2 = false) →
+    (∀ f ∈ l, NoBound f) →
     let r := List.foldl
       (fun b a =>
         (List.foldl Array.push b.fst a.prog,
@@ -531,29 +543,36 @@ theorem concat_noBound_aux : ∀ (l : List Fragment) (a : Array Directive)
           List.foldl Array.push b.snd.snd.snd.fst a.clobbers.xregs,
           b.snd.snd.snd.snd ∪ { a.clobbers with xregs := [] }))
       (a, b, t, c, d) l
-    ∀ p ∈ r.2.1.toList, isBound p.2 = false
-  | [], _, _, _, _, _, hb, _ => hb
-  | f :: l, a, b, t, c, d, hb, hl => by
+    (∀ p ∈ r.2.1.toList, isBound p.2 = false) ∧ ∀ p ∈ r.2.2.1.toList, isOkName p.2 = false
+  | [], _, _, _, _, _, hb, ht, _ => ⟨hb, ht⟩
+  | f :: l, a, b, t, c, d, hb, ht, hl => by
     simp only [List.foldl_cons]
-    refine concat_noBound_aux l _ _ _ _ _ ?_ fun g hg => hl g (List.mem_cons_of_mem _ hg)
-    intro p hp
-    rw [foldl_push_map_toList (fun x : Nat × CfiDirective => (x.1 + a.size, x.2)), List.mem_append,
-      List.mem_map] at hp
-    rcases hp with hp | ⟨q, hq, rfl⟩
-    · exact hb p hp
-    · exact hl f (List.mem_cons_self ..) q hq
+    refine concat_noBound_aux l _ _ _ _ _ ?_ ?_ fun g hg => hl g (List.mem_cons_of_mem _ hg)
+    · intro p hp
+      rw [foldl_push_map_toList (fun x : Nat × CfiDirective => (x.1 + a.size, x.2)),
+        List.mem_append, List.mem_map] at hp
+      rcases hp with hp | ⟨q, hq, rfl⟩
+      · exact hb p hp
+      · exact (hl f (List.mem_cons_self ..)).1 q hq
+    · intro p hp
+      rw [foldl_push_map_toList (fun x : Nat × Kraken.Label => (x.1 + a.size, x.2)),
+        List.mem_append, List.mem_map] at hp
+      rcases hp with hp | ⟨q, hq, rfl⟩
+      · exact ht p hp
+      · exact (hl f (List.mem_cons_self ..)).2 q hq
 
 theorem noBound_concat {l : List Fragment} (h : ∀ f ∈ l, NoBound f) : NoBound (concat l) := by
-  unfold NoBound concat concatArrays
+  unfold NoBound TlsOk concat concatArrays
   simp only [Id.run, List.forIn_pure_yield_eq_foldl]
-  exact concat_noBound_aux l #[] #[] #[] #[] {} (by simp) h
+  exact concat_noBound_aux l #[] #[] #[] #[] {} (by simp) (by simp) h
 
 theorem noBound_piece {c : Code} {w : Clobbers} {ds : List CfiDirective}
     (h : ∀ d ∈ ds, isBound d = false) : NoBound (piece c w ds) := by
-  intro p hp
-  simp only [piece, List.mem_map] at hp
-  obtain ⟨d, hd, rfl⟩ := hp
-  exact h d hd
+  refine ⟨fun p hp => ?_, fun p hp => ?_⟩
+  · simp only [piece, List.mem_map] at hp
+    obtain ⟨d, hd, rfl⟩ := hp
+    exact h d hd
+  · simp [piece] at hp
 
 theorem cfaChange_noProc {a b : Cfa} : ∀ d ∈ cfaChange a b, isBound d = false := by
   intro d hd
@@ -636,6 +655,10 @@ theorem noBound_enterFrag (g : Geometry) (lbl : Kraken.Label) : NoBound (g.enter
     · exact noBound_gpSaveProg g
     · exact hst _ (List.mem_cons_of_mem _ hf)
 
+/-- The prologue fragment `enter`: its CFI is `enterFrag`'s, and it has no markers. -/
+theorem noBound_enter (g : Geometry) (lbl : Kraken.Label) : NoBound (g.enter lbl) :=
+  ⟨fun p hp => (noBound_enterFrag g lbl).1 p hp, fun p hp => by simp [Geometry.enter] at hp⟩
+
 /-- The epilogue's CFI, without the return: CFA changes and restores. -/
 theorem noBound_leaveFrag (g : Geometry) : NoBound g.leaveFrag := by
   have hst : ∀ f ∈ (g.epilogue.zipIdx.map (fun (s, k) => g.leaveStep k s)).reverse,
@@ -662,17 +685,20 @@ theorem noBound_leaveFrag (g : Geometry) : NoBound g.leaveFrag := by
     · exact hst _ (List.mem_cons_self ..)
 
 theorem noBound_signFrag (p : Option PacRet) : NoBound (signFrag p) := by
-  intro q hq
-  simp only [signFrag] at hq
-  split at hq <;> simp at hq; subst hq; rfl
+  refine ⟨fun q hq => ?_, fun q hq => ?_⟩
+  · simp only [signFrag] at hq
+    split at hq <;> simp at hq; subst hq; rfl
+  · simp [signFrag] at hq
 
 theorem noBound_retFrag (p : Option PacRet) : NoBound (retFrag p) := by
-  intro q hq
-  simp only [retFrag] at hq
-  split at hq <;> simp at hq; subst hq; rfl
+  refine ⟨fun q hq => ?_, fun q hq => ?_⟩
+  · simp only [retFrag] at hq
+    split at hq <;> simp at hq; subst hq; rfl
+  · simp [retFrag] at hq
 
 theorem noBound_epi (g : Geometry) : NoBound (g.leave ++ retFrag g.pacRet) :=
-  noBound_append (noBound_leaveFrag g) (noBound_retFrag g.pacRet)
+  noBound_append ⟨fun p hp => (noBound_leaveFrag g).1 p hp, fun p hp => by
+    simp [Geometry.leave] at hp⟩ (noBound_retFrag g.pacRet)
 
 theorem canaryCheck_eq {cfg : FrameConfig} (hp : cfg.stackProtector = true) (ok : Kraken.Label) :
     (geometry cfg).canaryCheck ok =
@@ -933,20 +959,23 @@ structure NoteProps (x : Item) : Prop where
   pro : proItem x = true
   proc : procItem x = false
   ret : retItem x = false
-  men : mentions x = []
+  men : ∀ l ∈ mentions x, isOkName l = false
 
 theorem cfi_props {c : CfiDirective} (h : isBound c = false) : NoteProps (.cfi c) := by
-  cases c <;> simp [isBound] at h <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  cases c <;> simp [isBound] at h <;> exact ⟨rfl, rfl, rfl, rfl, rfl, nofun⟩
 
-theorem tls_props (l : Kraken.Label) : NoteProps (.tlsdescCall l) := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem tls_props {l : Kraken.Label} (h : isOkName l = false) : NoteProps (.tlsdescCall l) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, fun l' hl => by
+    simp only [mentions, List.mem_singleton] at hl; subst hl; exact h⟩
 
 /-- A note of a fragment with no bound in its CFI. -/
 theorem NoteOf.props {f : Fragment} {x : Item} (hf : NoBound f) (h : NoteOf f x) :
     NoteProps x := by
-  rcases h with ⟨c, hc, rfl⟩ | ⟨l, rfl⟩
+  rcases h with ⟨c, hc, rfl⟩ | ⟨l, hl, rfl⟩
   · obtain ⟨⟨k, c⟩, hk, rfl⟩ := List.mem_map.mp hc
-    exact cfi_props (hf _ hk)
-  · exact tls_props l
+    exact cfi_props (hf.1 _ hk)
+  · obtain ⟨⟨k, l⟩, hk, rfl⟩ := List.mem_map.mp hl
+    exact tls_props (hf.2 _ hk)
 
 theorem retItem_of_epi {x : Item} (h : epiItem x = true) : retItem x = false := by
   cases x with
@@ -989,7 +1018,7 @@ theorem notes_noBound {F : Fragment} (hF : NoBound F) (k : Nat) :
     ∀ c ∈ (F.cfi.filter (·.1 == k)).map (·.2), isBound c = false := by
   intro c hc
   obtain ⟨e, he, rfl⟩ := List.mem_map.mp hc
-  exact hF e (List.mem_filter.mp he).1
+  exact hF.1 e (List.mem_filter.mp he).1
 
 /-- **A protected exit**: its return is an exit checking the frame's canary (`Window`); it has no
 procedure bound and names its skip label only in its check's `b.eq`. -/
@@ -1031,10 +1060,10 @@ theorem exit_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) {ok : Krake
         List.cons_append, List.not_mem_nil, or_false] at hx
       rcases hx with rfl | hx | rfl
       · exact .inr ⟨rfl, .inl ⟨by simp, rfl⟩⟩
-      · exact .inl (hF x hx)
+      · exact .inl (hF.1 x hx)
       · exact .inr ⟨rfl, .inr ⟨by simp; omega, rfl⟩⟩
     · simp only [L, ↓reduceIte] at hx
-      exact .inl (hF x hx)
+      exact .inl (hF.1 x hx)
   have hproc : ∀ c, (∃ k, (k, c) ∈ X.cfi) → procItem (.cfi c) = false := by
     rintro c ⟨k, hk⟩
     rcases (hmem _ hk).2 with h | ⟨-, ⟨-, h⟩ | ⟨-, h⟩⟩
@@ -1048,6 +1077,16 @@ theorem exit_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) {ok : Krake
     rw [hcc, List.nil_append, List.mem_map] at he'
     obtain ⟨x, -, rfl⟩ := he'
     exact Nat.le_add_left _ _
+  have hXt : TlsOk X := by
+    intro e he
+    have he' : e ∈ (g.canaryCheck ok).tlsdescCalls ++ (g.epilogueFrag last).tlsdescCalls.map
+        (fun x => (x.1 + (g.canaryCheck ok).prog.length, x.2)) := he
+    rw [hcc, List.nil_append, List.mem_map] at he'
+    obtain ⟨x, hx, rfl⟩ := he'
+    have hx' : x ∈ F.tlsdescCalls := by
+      unfold Geometry.epilogueFrag at hx
+      split at hx <;> exact hx
+    exact hF.2 x hx'
   obtain ⟨E, hI, hE⟩ := items_split hprog (fun e he => (hmem e he).1) htls
   -- The notes after the check and after the return.
   have hA0 : atItems X C.length = exitOpen (!last) ++
@@ -1070,10 +1109,10 @@ theorem exit_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) {ok : Krake
     · have h0 : (0 == F.prog.length) = false := by simp; omega
       simp [L, h0]
     · simp [L]
-  have hEepi : ∀ x ∈ E, epiItem x = true ∧ retItem x = false ∧ mentions x = [] ∧
-      procItem x = false := by
+  have hEepi : ∀ x ∈ E, epiItem x = true ∧ retItem x = false ∧
+      (∀ l ∈ mentions x, isOkName l = false) ∧ procItem x = false := by
     intro x hx
-    rcases hE x hx with ⟨d, hd, rfl⟩ | ⟨k, c, h1, h2, hk, rfl⟩ | ⟨l, rfl⟩
+    rcases hE x hx with ⟨d, hd, rfl⟩ | ⟨k, c, h1, h2, hk, rfl⟩ | ⟨l, hl, rfl⟩
     · have he := (leaveProg_epi cfg).append hP d hd
       have hsafe : (g.leaveProg ++ P).all frameSafe = true := by
         have h1 := g.leaveProg_safe (by rw [geometry_epilogue]; exact cfg.epilogue_noLoop)
@@ -1082,13 +1121,17 @@ theorem exit_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) {ok : Krake
         rw [List.all_append, h1]
         simp only [Bool.true_and]
         exact (Bool.and_eq_true _ _).mp h2 |>.1
-      exact ⟨he, retItem_of_epi he, mentions_of_safe (List.all_eq_true.mp hsafe d hd), rfl⟩
+      refine ⟨he, retItem_of_epi he, fun l hl => ?_, rfl⟩
+      rw [mentions_of_safe (List.all_eq_true.mp hsafe d hd)] at hl
+      cases hl
     · rcases (hmem _ hk).2 with h | ⟨-, ⟨h, -⟩ | ⟨h, -⟩⟩
       · have := cfi_props h
         exact ⟨this.epi, this.ret, this.men, this.proc⟩
       · simp only at h; omega
       · simp only at h; omega
-    · exact ⟨rfl, rfl, rfl, rfl⟩
+    · obtain ⟨⟨k, l⟩, hk, rfl⟩ := List.mem_map.mp hl
+      have := tls_props (hXt _ hk)
+      exact ⟨this.epi, this.ret, this.men, this.proc⟩
   have hrsafe : mentions (.kraken (.instr r)) = [] := by
     refine mentions_of_safe (List.all_eq_true.mp (retProg_safe g.pacRet) _ ?_)
     rw [hret]; simp
@@ -1099,8 +1142,8 @@ theorem exit_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) {ok : Krake
   have hT : ∀ k : Nat, ∀ x ∈ (X.tlsdescCallBuckets[k]?.getD []).map Item.tlsdescCall,
       NoteProps x := by
     intro k x hx
-    obtain ⟨l, -, rfl⟩ := List.mem_map.mp hx
-    exact tls_props l
+    obtain ⟨l, hl, rfl⟩ := List.mem_map.mp hx
+    exact tls_props (hXt _ (mem_tlsBuckets hl))
   refine ⟨?_, ?_, ?_⟩
   · -- the window
     have hw : Window (Emit.items C ++ atItems X C.length ++ E)
@@ -1129,27 +1172,29 @@ theorem exit_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) {ok : Krake
     refine wins_last hw ?_ ?_
     · refine (((canaryCheckProg_noRet co ok).items).append fun x hx => ?_).append
         fun x hx => (hEepi x hx).2.1
-      rcases mem_atItems hx with ⟨c, -, rfl⟩ | ⟨l, rfl⟩ <;> rfl
+      rcases mem_atItems hx with ⟨c, -, rfl⟩ | ⟨l, -, rfl⟩ <;> rfl
     · intro x hx
       rcases List.mem_append.mp hx with hx | hx
-      · rcases mem_atItems hx with ⟨c, -, rfl⟩ | ⟨l, rfl⟩ <;> rfl
+      · rcases mem_atItems hx with ⟨c, -, rfl⟩ | ⟨l, -, rfl⟩ <;> rfl
       · cases last <;> simp [exitTail] at hx <;> subst hx <;> rfl
   · intro x hx
-    rcases mem_items hx with ⟨d, -, rfl⟩ | ⟨c, hc, rfl⟩ | ⟨l, rfl⟩
+    rcases mem_items hx with ⟨d, -, rfl⟩ | ⟨c, hc, rfl⟩ | ⟨l, -, rfl⟩
     · rfl
     · obtain ⟨⟨k, c⟩, hk, rfl⟩ := List.mem_map.mp hc
       exact hproc _ ⟨k, hk⟩
     · rfl
   · rw [hI, List.append_assoc, List.append_assoc]
     refine (checkItems_refsOk co ok).append (OkFree.refsOk fun x hx l hl => ?_)
-    have hm : mentions x = [] := by
-      simp only [List.mem_append, List.mem_cons] at hx
-      rcases hx with hx | hx | rfl | hx
-      · rcases mem_atItems hx with ⟨c, -, rfl⟩ | ⟨l, rfl⟩ <;> rfl
-      · exact (hEepi x hx).2.2.1
-      · exact hrsafe
-      · rcases mem_atItems hx with ⟨c, -, rfl⟩ | ⟨l, rfl⟩ <;> rfl
-    rw [hm] at hl; cases hl
+    simp only [List.mem_append, List.mem_cons] at hx
+    rcases hx with hx | hx | rfl | hx
+    · rcases mem_atItems hx with ⟨c, -, rfl⟩ | ⟨l', hl', rfl⟩
+      · cases hl
+      · exact (tls_props (hXt _ hl')).men l hl
+    · exact (hEepi x hx).2.2.1 l hl
+    · rw [hrsafe] at hl; cases hl
+    · rcases mem_atItems hx with ⟨c, -, rfl⟩ | ⟨l', hl', rfl⟩
+      · cases hl
+      · exact (tls_props (hXt _ hl')).men l hl
 
 /-! ## The head: the signing and the prologue -/
 
@@ -1253,7 +1298,7 @@ theorem plain_items {f : Fragment} (hr : NoRet f.prog) (hp : NoBound f)
     · exact (hn.props hp).proc
   · rcases mem_items hx with ⟨d, hd, rfl⟩ | hn
     · exact hm d hd
-    · rw [(hn.props hp).men]; nofun
+    · exact (hn.props hp).men
 
 /-- **The signing**: no return, no procedure bound, no reserved label. -/
 theorem sign_plain (p : Option PacRet) :
@@ -1271,7 +1316,7 @@ theorem enter_plain (g : Geometry) (name : String) :
     RetFree (g.enter (probeLabel name)).items ∧
       (∀ x ∈ (g.enter (probeLabel name)).items, procItem x = false) ∧
       OkFree (g.enter (probeLabel name)).items := by
-  refine plain_items (enterProg_noRet g _) (noBound_enterFrag g _) ?_
+  refine plain_items (enterProg_noRet g _) (noBound_enter g _) ?_
   intro d hd l hl
   rw [mentions_of_safeIn (List.all_eq_true.mp (g.enterProg_safeIn _) d hd) l hl]
   exact isOkName_probeLabel name
@@ -1404,7 +1449,7 @@ theorem head_pro (cfg : FrameConfig) (name : String) :
       first | exact nil_pro | exact one_pro rfl
   · exact pro_items (f := (geometry cfg).enter (probeLabel name))
       (enterProg_pro cfg (isProbeName_probeLabel name))
-      (noBound_enterFrag (geometry cfg) _) x hx
+      (noBound_enter (geometry cfg) _) x hx
 
 /-! ## What `Frame.functionWith` emits (`functionWith_eq`, `AArch64Asm.Frame.Bti`) -/
 
@@ -1456,6 +1501,25 @@ theorem directiveProblem_noRet {cx : FnPart.Ctx} {br : Bool} {d : Directive}
       split at h <;> simp at h
   | _ => rfl
 
+/-- A code part's TLS-descriptor call markers name no reserved label. -/
+theorem markProblem_tls {f : Fragment} (h : FnPart.markProblem f = none) : TlsOk f := by
+  intro e he
+  cases hr : FnPart.isReservedName e.2 with
+  | false =>
+    simp only [FnPart.isReservedName, Bool.or_eq_false_iff] at hr
+    exact hr.2
+  | true =>
+    exfalso
+    obtain ⟨e', he'⟩ : ∃ e', f.tlsdescCalls.find? (FnPart.isReservedName ·.2) = some e' := by
+      cases hfd : f.tlsdescCalls.find? (FnPart.isReservedName ·.2) with
+      | none => exact absurd hr (by simpa using List.find?_eq_none.mp hfd e he)
+      | some e' => exact ⟨e', rfl⟩
+    unfold FnPart.markProblem at h
+    split at h
+    · cases h
+    · rw [he'] at h
+      simp at h
+
 /-- A code part has no CFI. -/
 theorem markProblem_cfi {f : Fragment} (h : FnPart.markProblem f = none) : f.cfi = [] := by
   unfold FnPart.markProblem at h
@@ -1473,7 +1537,8 @@ theorem code_ok {cx : FnPart.Ctx} {br : Bool} {f : Fragment} {co : Nat}
   rw [Option.or_eq_none_iff, List.findSome?_eq_none_iff] at h
   have hc := markProblem_cfi h.2
   obtain ⟨hr, hp, ho⟩ := plain_items (fun d hd => directiveProblem_noRet (h.1 d hd))
-    (by intro q hq; rw [hc] at hq; cases hq) (fun d hd => directiveProblem_okFree (h.1 d hd))
+    ⟨fun q hq => (by rw [hc] at hq; cases hq), markProblem_tls h.2⟩
+    (fun d hd => directiveProblem_okFree (h.1 d hd))
   exact ⟨tailOk_of_plain hr hp, ho.refsOk⟩
 
 theorem checkDynamic_error {d : DynCtx} (h : d.cfg.dynamic = false) (what : String) :

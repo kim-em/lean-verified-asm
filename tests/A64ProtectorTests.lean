@@ -29,7 +29,8 @@ forms and give each refusal's example with its reason.
   a probe other than `ldr xzr, [sp]`, or a pad other than `bti c`, before the store; raw code
   that names a skip label other than by its check (`adr x0, .Lssp_ok0.f`, which
   `Frame.function` refuses in a body: `FnPart.reservedMention`, also for `.Lprobe` labels); a
-  data word naming one.
+  TLS-descriptor call marker naming one (in raw code; in a body `Frame.function` refuses it,
+  `FnPart.markProblem`); a data word naming one.
 -/
 
 namespace A64ProtectorTests
@@ -235,8 +236,36 @@ def failCallPlus0 : Kraken.AArch64.Directive :=
     let raw : List AArch64Asm.Item := [.kraken (ins (.ADR (xr .X0) (lbl ".Lssp_ok0.f")))]
     let p : AArch64Asm.Program :=
       { sections := [{ name := .text, items := items ++ raw }], symbols := [chkGuard, chkFail] }
-    (protectorIssues p).map (·.2) |>.all
-      (·.startsWith "a reference to .Lssp_ok0.f, a stack protector check's skip label")
+    match protectorIssues p with
+    | [(.item 0 k, e)] => k == items.length &&
+        e.startsWith "a reference to .Lssp_ok0.f, a stack protector check's skip label"
+    | _ => false
+  | .error _ => false
+
+-- A TLS-descriptor call marker naming a reserved label: `Frame.function` refuses it in a body
+-- (`FnPart.markProblem`), for `.Lssp_ok` and `.Lprobe` alike, and in raw code after a generated
+-- function the check reports it at the marker.
+#guard match Frame.function prot "f"
+    [.code { prog := [Emit.blr .X1], tlsdescCalls := [(0, ".Lssp_ok0.f")] }] with
+  | .error e => (e.splitOn "a TLS-descriptor call marker of .Lssp_ok0.f, whose prefix is \
+      reserved").length == 2
+  | .ok _ => false
+#guard match Frame.function prot "f"
+    [.code { prog := [Emit.blr .X1], tlsdescCalls := [(0, ".Lprobe.f")] }] with
+  | .error e => (e.splitOn "a TLS-descriptor call marker of .Lprobe.f, whose prefix is \
+      reserved").length == 2
+  | .ok _ => false
+-- An ordinary marker on the part's `blr x1` is still accepted and passes the check.
+#guard passes (issues prot [.code { prog := [Emit.blr .X1], tlsdescCalls := [(0, "tv")] }])
+#guard match Frame.function prot "f" [] with
+  | .ok items =>
+    let raw : List AArch64Asm.Item := [.tlsdescCall ".Lssp_ok0.f", .kraken (Emit.blr .X1)]
+    let p : AArch64Asm.Program :=
+      { sections := [{ name := .text, items := items ++ raw }], symbols := [chkGuard, chkFail] }
+    match protectorIssues p with
+    | [(.item 0 k, e)] => k == items.length &&
+        e.startsWith "a reference to .Lssp_ok0.f, a stack protector check's skip label"
+    | _ => false
   | .error _ => false
 
 /-- A data section whose word names a skip label. -/

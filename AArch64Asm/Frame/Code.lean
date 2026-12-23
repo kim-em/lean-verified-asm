@@ -108,7 +108,8 @@ step 17.5, not checked here.
 The function's name may not start with `.Lprobe` (`probePrefix`) or `.Lssp_ok`
 (`okPrefix`), nor may a body define such a label or name one in an instruction (as a branch's
 or a call's target, an address, a literal load's label or a relocation operator's symbol:
-`reservedMention`; a code part has no data words): the prefixes are reserved for the prologues'
+`reservedMention`; a code part has no data words), nor carry a TLS-descriptor call marker of one
+(`FnPart.markProblem`): the prefixes are reserved for the prologues'
 loop labels (`probeLabel`) and the labels the stack protector's checks skip their failure calls
 to (`okLabel`), so two `Frame.function`s of a unit never define the same label, and only the
 frame code names them.

@@ -49,7 +49,8 @@ functions pass it.
      and then the canary store of the same slot (`StoredIn`: `storeItems co`, the exact code
      of `canaryStoreProg co`), with `co < 2 ^ 64`;
 2. *references* (`refs`): in every section, every item that names a reserved skip label `ok`
-   (`mentions`: an instruction's or a data word's labels and relocation symbols) is
+   (`mentions`: an instruction's or a data word's labels and relocation symbols, and a
+   TLS-descriptor call marker's symbol) is
    a `b.eq ok` directly followed by `bl __stack_chk_fail` and the definition `ok:`;
 3. *the failure handler* (`fail`): if any section calls it (`bl __stack_chk_fail`), the symbol
    table declares `__stack_chk_fail` an imported global function (`FailImport`: no definition in
@@ -239,10 +240,12 @@ def epiItem : Item → Bool
 
 /-- **The labels an item names**: a directive's labels (`Directive.usedLabels`: an instruction's
 operands and a literal load's label, a data word's expression) and the symbols under its
-relocation operators (`Directive.usedSymbols`: `:got:`, `:got_lo12:`, the TLS ones). A
-TLS-descriptor call marker or a `.comm` names a symbol, not code. -/
+relocation operators (`Directive.usedSymbols`: `:got:`, `:got_lo12:`, the TLS ones), and a
+TLS-descriptor call marker's symbol (its `R_AARCH64_TLSDESC_CALL` relocation's). A `.comm`
+defines a symbol, it does not name one. -/
 def mentions : Item → List Kraken.Label
   | .kraken d => Directive.usedLabels d ++ (Directive.usedSymbols d).map (·.2)
+  | .tlsdescCall s => [s]
   | _ => []
 
 /-- The directive of an item, if it is one. -/

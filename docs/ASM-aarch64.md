@@ -4104,7 +4104,8 @@ lists of the program's sections and its symbol table, and has three clauses:
      `bti c` (`Frame.entryPad`, step 21.9), all 64-bit, and notes) and then the canary store of
      the same slot (`storeItems co`), with `co < 2^64`;
 2. every item of any section that names a reserved skip label (an operand, a literal load's
-   label, a data word's expression, a relocation operator's symbol) is that label's `b.eq`,
+   label, a data word's expression, a relocation operator's symbol, a TLS-descriptor call
+   marker's symbol) is that label's `b.eq`,
    followed by `bl __stack_chk_fail` and the label;
 3. if any section calls `__stack_chk_fail`, the symbol table declares it an imported global
    function (`FailImport`: no definition in this object, global, of type function). So it is not
@@ -4137,7 +4138,8 @@ items with no return that name no skip label, such as data. There is no premise 
 `Frame.functionWith` refuses a body directive that names a label with a reserved prefix, as a
 branch's or a call's target, an address (`adr x0, .Lssp_ok0.f`), a literal load's label or a
 relocation operator's symbol (`FnPart.reservedMention`, `directiveProblem_okFree`), as well as
-one that defines one; a code part has no data words. A protected frame has no dynamic area, so
+one that defines one, and a TLS-descriptor call marker of one (`FnPart.markProblem`,
+`markProblem_tls`); a code part has no data words. A protected frame has no dynamic area, so
 its body has no dynamic-area parts (`dyn_problem`).
 
 What the check does not give:
@@ -4171,7 +4173,8 @@ post-index); an early exit without its `.cfi_restore_state` or its `.cfi_remembe
 is `bl __stack_chk_fail + 0`;
 a probe other than `ldr xzr, [sp]`, or a pad other than `bti c`, before the store; raw code's
 `adr` of a skip label (in a body, `Frame.function` refuses it, and an `adr` of a `.Lprobe`
-label); and a data word naming one. The check is not yet wired into `check`,
+label); a TLS-descriptor call marker naming one (in a body, `Frame.function` refuses it); and a
+data word naming one. The check is not yet wired into `check`,
 `--stack-protector` or the driver; that is step 21.12.
 
 The public fragments' clobbers are what they *may* change, a conservative summary: the
