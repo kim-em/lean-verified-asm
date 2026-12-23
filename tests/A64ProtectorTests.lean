@@ -9,19 +9,23 @@ import AArch64Asm.Frame.Proof.ProtectorCheck
 # The stack-protector check (milestone 21, step 21.11)
 
 `#guard`s, run at build time, on `AArch64Asm.Protector.protectorIssues`. Its specification
-(`ProtectorSpec`) is decided by the check (`protectorIssues_eq_nil_iff`) and met by every
-protected function `Frame.function` emits (`protectorIssues_function`); these fixtures pin the
-accepted forms and give each refusal's example with its reason.
+(`ProtectorSpec`) is decided by the check (`protectorIssues_eq_nil_iff`) and met by the protected
+functions `Frame.function` emits whose body parts name no skip label (`PartOkFree`), in a
+program whose `__stack_chk_fail` is not nullable (`protectorIssues_function`); these fixtures pin
+the accepted forms and give each refusal's example with its reason.
 
 * Accepted: each protected configuration of `A64FrameTests.protCfgs` (both shapes, a leaf, a
   frame pointer, an outgoing area, a canary beyond `ldr`/`str`'s scaled range, a probe loop),
   with each return form (`ret`, `autiasp; ret`, `retaa`), with bodies with early returns, calls
-  and branches.
-* Refused: a function without the protector (no check); a check whose slot the procedure did not
-  store (the store's `str` removed); a return outside a procedure (`.cfi_startproc` removed); an
-  instruction that is not the epilogue's between the check and the return; a body that names a
-  skip label other than by its check (`adr x0, .Lssp_ok0.f`, which `Frame.function` accepts:
-  the generated theorem's `PartOkFree` premise); a data word naming one.
+  and branches (none naming a skip label, so `PartOkFree` holds).
+* Refused: a function without the protector (no check); a check whose slot the prologue did not
+  store (the store's `str` removed); a store after an instruction that is not the prologue's; a
+  return outside a procedure (`.cfi_startproc` removed); an instruction that is not the
+  epilogue's between the check and the return (a `nop`, an `add` that does not adjust `sp`, an
+  `ldr` not from `[sp, #imm]`); an early exit without its `.cfi_restore_state`, or without its
+  `.cfi_remember_state`; a weak `__stack_chk_fail`; a body that names a skip label other than by
+  its check (`adr x0, .Lssp_ok0.f`, which `Frame.function` accepts: the generated theorem's
+  `PartOkFree` premise); a data word naming one.
 -/
 
 namespace A64ProtectorTests
@@ -72,18 +76,59 @@ def prot : FrameConfig := { stackProtector := true, slots := [{ size := 8 }] }
 #guard refusedWith "a return without the stack protector's canary check"
   (issues { slots := [{ size := 8 }], pacRet := some .combined } [.earlyReturn])
 
--- A check of a slot the procedure did not store: the store's `str` removed.
-#guard refusedWith "a canary check of the slot sp + 8 that the procedure does not store"
+-- A check of a slot the prologue did not store: the store's `str` removed.
+#guard refusedWith "a canary check of the slot sp + 8 in a procedure whose prologue does not end \
+    with the canary store"
   (editedIssues prot [.earlyReturn] (·.filter (itemKey · != "str x17, [sp, #8]")))
+
+/-- `it` inserted before the first item whose key is `k`. -/
+def insertBefore (k : String) (it : AArch64Asm.Item) : List AArch64Asm.Item → List AArch64Asm.Item
+  | [] => []
+  | x :: xs => if itemKey x == k then it :: x :: xs else x :: insertBefore k it xs
+
+-- The store after an instruction that is not the prologue's: a `nop` before its `adrp`.
+#guard refusedWith "a canary check of the slot sp + 8 in a procedure whose prologue does not end \
+    with the canary store"
+  (editedIssues prot [.earlyReturn]
+    (insertBefore "adrp x16, :got:__stack_chk_guard" (.kraken nop)))
+-- A note there is a prologue item.
+#guard passes (editedIssues prot [.earlyReturn]
+  (insertBefore "adrp x16, :got:__stack_chk_guard" (.comment "store")))
 
 -- A return outside a procedure: `.cfi_startproc` removed.
 #guard refusedWith "a return outside a procedure"
   (editedIssues prot [] (·.filter (itemKey · != "\t.cfi_startproc")))
 
--- An instruction that is not the epilogue's between the check and the return.
+/-- `d` inserted after the check's label `.Lssp_ok0.f:`. -/
+def afterOk (d : Kraken.AArch64.Directive) (items : List AArch64Asm.Item) : List AArch64Asm.Item :=
+  items.flatMap fun it => if itemKey it == ".Lssp_ok0.f:" then [it, .kraken d] else [it]
+
+-- An instruction that is not the epilogue's between the check and the return: a `nop`, an `add`
+-- that does not adjust `sp`, an `ldr` not from `[sp, #imm]`.
 #guard refusedWith "a return without the stack protector's canary check"
-  (editedIssues prot [] (·.flatMap fun it =>
-    if itemKey it == ".Lssp_ok0.f:" then [it, .kraken nop] else [it]))
+  (editedIssues prot [] (afterOk nop))
+#guard refusedWith "a return without the stack protector's canary check"
+  (editedIssues prot [] (afterOk (ins (.ADD_e (xs .X0) (xs .X0) (imm12 1)))))
+#guard refusedWith "a return without the stack protector's canary check"
+  (editedIssues prot [] (afterOk (ins (.LDR (xr .X0) (.addr
+    { base := xs .X1, off := .imm { imm := .int64 0, index := none } })))))
+-- The epilogue's own forms there pass: `add sp, sp, #16` (an epilogue moves `sp` up).
+#guard passes (editedIssues prot [] (afterOk (addImm spReg spReg 16)))
+
+-- An early exit without its `.cfi_restore_state`, or without its `.cfi_remember_state`.
+#guard refusedWith "an early exit (.cfi_remember_state after its canary check) whose return is \
+    not followed by .cfi_restore_state"
+  (editedIssues prot [.earlyReturn] (·.filter (itemKey · != "\t.cfi_restore_state")))
+#guard refusedWith "a return after a canary check that is neither an early exit"
+  (editedIssues prot [.earlyReturn] (·.filter (itemKey · != "\t.cfi_remember_state")))
+
+-- A weak `__stack_chk_fail`, the fifth symbol: its call would not be a branch.
+#guard match fnProgram prot [] [chkGuard, { chkFail with binding := .weak }] with
+  | .ok p => match protectorIssues p with
+    | [(.symbol 4, e)] => e.startsWith "__stack_chk_fail, the stack protector's failure handler, \
+        is an undefined weak symbol"
+    | _ => false
+  | .error _ => false
 
 -- A body naming a skip label other than by its check: `Frame.function` accepts it.
 def adrOk : List Frame.FnPart := [code [ins (.ADR (xr .X0) (lbl ".Lssp_ok0.f"))]]

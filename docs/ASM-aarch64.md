@@ -4065,57 +4065,78 @@ entry and at the chosen exit, and stops at the call.
 **The stack-protector check** (step 21.11, `AArch64Asm.Program.Protector`).
 `Protector.protectorIssues p` lists, with their positions, the places where a program's code
 lacks the protector's shape. Its specification `ProtectorSpec` is declarative, over the item
-lists of the program's sections, and has two clauses:
+lists of the program's sections and its symbol table, and has three clauses:
 
-1. every return instruction (`ret`, `retaa` or `retab`, through any register) in a code section
-   comes right after a canary check of some slot `co` (`checkItems co ok`: the comparison, then
-   `b.eq ok; bl __stack_chk_fail; ok:` with `ok` a reserved `.Lssp_ok` label), followed only by
-   items of an epilogue's kinds (`epiItem`: `add`, `ldr`, `ldp`, `movz`, `movk`, `autiasp`/`autibsp`,
-   CFI other than a procedure's bounds, comments, `.loc` and TLS-descriptor call markers).
-   The same procedure, back to its `.cfi_startproc` with no procedure bound in between, stored the
-   guard into that slot (`storeItems co`), with `co < 2^64`;
+1. every return instruction item (`ret`, `retaa` or `retab`, through any register) in a code
+   section is an exit of a protected procedure (`Guarded`):
+   * before it, a canary check of some slot `co` (`checkItems co ok`: the comparison, then
+     `b.eq ok; bl __stack_chk_fail; ok:` with `ok` a reserved `.Lssp_ok` label), for an early
+     exit `.cfi_remember_state`, then only epilogue items (`epiItem`: `add sp, sp, …` and
+     `add sp, x29, …`, `ldr` from `[sp, #imm]`, `ldp` from `[sp, #imm]` or `[sp], #imm`,
+     `movz`/`movk x16`, `autiasp`/`autibsp`, and notes: CFI other than the procedures' and the
+     early exits' bounds, comments, `.loc` and TLS-descriptor call markers);
+   * after it, notes and then `.cfi_restore_state` for an early exit, `.cfi_endproc` for the last.
+     An early exit's epilogue CFI is undone before the code after it, so a later check's failure
+     call is under the body's unwind row;
+   * its procedure, from its `.cfi_startproc` with no procedure bound since, begins with prologue
+     items (`proItem`: stores to `[sp, #imm]`, `sub` into `sp` or `x16`, `add x29, sp, …`,
+     `and sp, x16, …`, the probe `ldr xzr, [sp]`, `movz`/`movk x16`, `cbnz x16` to a probe loop
+     label and the label, `paciasp`/`pacibsp`, and notes) and then the canary store of the same
+     slot (`storeItems co`), with `co < 2^64`;
 2. every item of any section that names a reserved skip label (an operand, a literal load's
    label, a data word's expression, a relocation operator's symbol) is that label's `b.eq`,
-   followed by `bl __stack_chk_fail` and the label.
+   followed by `bl __stack_chk_fail` and the label;
+3. `__stack_chk_fail` is not nullable (`nullableName`: not an undefined weak symbol), so its `bl`
+   is a branch in every code model.
 
 `protectorIssues_eq_nil_iff` proves that the check passes exactly when the specification holds.
 `protectorIssues_sound` is its forward direction. The check is linear: one pass over each
-section's items, with the reversed items before each point in an accumulator. A store or a check
-is recognised by decoding its slot and then comparing the items with `canaryStoreProg co` or
+section's items, with the reversed items before each point in an accumulator and the procedure's
+state (outside one, before its store, or after its store of `co`). A store or a check is
+recognised by decoding its slot and then comparing the items with `canaryStoreProg co` or
 `canaryCheckProg co ok`. Soundness needs no proof about the decoding. Completeness reads back the
-slots `Frame` emits (`slotCo_canary`, through `movRev_movInto` beyond the scaled range).
+slots `Frame` emits (`slotCo_canary`, through `movRev_movInto` beyond the scaled range; the
+decoder reads at most three `movk`s). The store is recognised only where it begins right after
+the prologue's items, and no store is a proper prefix of another (`storeItems_prefix`), so each
+procedure has at most one stored slot.
 
 `protectorIssues_function` (`AArch64Asm.Frame.Proof.ProtectorCheck`) proves that the generated
-code passes. A program each of whose sections is a sequence of pieces (`ProtPiece`) has no
-issues. A piece is either a function `Frame.function` emits with `FrameConfig.stackProtector`,
-whose body's code parts name no skip label (`PartOkFree`), or items with no return that name no
-skip label, such as data. The premise is needed because `Frame.function` refuses a body that
-defines a skip label, or branches to one, but not one that calls one, takes its address or loads
-from it (`adr x0, .Lssp_ok0.f` passes `Frame.function` and fails the check). A protected frame has
-no dynamic area, so its body has no dynamic-area parts (`dyn_problem`).
+code passes. A program whose `__stack_chk_fail` is not nullable and each of whose sections is a
+sequence of pieces (`ProtPiece`) has no issues. A piece is either a function `Frame.function`
+emits with `FrameConfig.stackProtector` whose body's code parts name no skip label
+(`PartOkFree`), or items with no return that name no skip label, such as data. The `PartOkFree`
+premise is needed because `Frame.function` refuses a body that defines a skip label, branches to
+one or calls one (`FnPart.callProblem`), but not one that takes its address or loads from it
+(`adr x0, .Lssp_ok0.f` passes `Frame.function` and fails the check). A protected frame has no
+dynamic area, so its body has no dynamic-area parts (`dyn_problem`).
 
 What the check does not give:
 
-* the semantics. That the check, when reached, compares the canary the prologue stored, and that
-  the failure path does not return, are 21.7's `function_correct_sp` and assumption A7. The
-  specification is about shape only;
-* that the store dominates the check. The store must come earlier in the same procedure's items,
-  not on every path to the check, and `sp` is not shown to be the same at the store and the
-  check. In `Frame.function`'s output the store is straight-line code before the body, and the
-  body cannot write `sp`;
+* the semantics. The clauses are about return instruction items and about items that name the
+  skip labels, not about runs: a return encoded as raw bytes or a data word in a code section is
+  not seen, and no path is followed. That the check is reached only after the store, that it
+  compares the canary the prologue stored, and that the failure path does not return, are 21.7's
+  `function_correct_sp` and assumption A7;
+* an unchanged `sp` between the store and the check. In `Frame.function`'s output the body
+  cannot write `sp`;
 * tail calls and `br`. Only return instructions are checked. A function that leaves by `b` or
   `br` has no return to guard; the frame code emits neither as an exit;
+* the guard. That `__stack_chk_guard` is declared, and not weak, is the caller's, as for
+  `Frame.function`;
 * symbols. The skip labels are local labels. A reference that names one through a symbol table
   entry is outside the item lists the check reads.
 
 `tests/A64ProtectorTests.lean` has a fixture for each accepted form: each protected configuration
 of the frame tests, both shapes, a leaf, a frame pointer, an outgoing area, a canary beyond the
 scaled range and a probe loop. Each is tested with every return form and with bodies that have
-early returns, calls and branches. Each refusal has an example and its reason: no check, a check
-of a slot the procedure did not store, a return outside a procedure, an instruction that is not
-the epilogue's between the check and the return, a body's `adr` of a skip label, and a data
-word naming one. The check is not yet wired into `check`, `--stack-protector` or the driver; that
-is step 21.12.
+early returns, calls and branches; these bodies name no skip label, so they meet `PartOkFree`.
+Each refusal has an example and its reason: no check; a check of a slot the prologue did not
+store; a store after an instruction that is not the prologue's; a return outside a procedure;
+an instruction that is not the epilogue's between the check and the return (a `nop`, an `add`
+that does not adjust `sp`, an `ldr` not from `[sp, #imm]`); an early exit without its
+`.cfi_restore_state` or its `.cfi_remember_state`; a weak `__stack_chk_fail`; a body's `adr` of a
+skip label; and a data word naming one. The check is not yet wired into `check`,
+`--stack-protector` or the driver; that is step 21.12.
 
 The public fragments' clobbers are what they *may* change, a conservative summary: the
 prologue's are `sp`, `x16` and, with a record, `x29` (`enterClobbers`), and the epilogue's

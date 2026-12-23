@@ -11,32 +11,36 @@ public import AArch64Asm.Frame.Proof.Boundary
 /-!
 # Generated functions pass the stack-protector check: `protectorIssues_function`
 
-Milestone 21, step 21.11. A program each of whose sections is a sequence of functions
-`Frame.function` emits with `FrameConfig.stackProtector`, and of items with no return that name
-no reserved skip label (`ProtPiece`), has no `Protector.protectorIssues`, so it meets
-`Protector.ProtectorSpec`. The one premise is what `Frame.function` does not check: that no
-body code part names a skip label (`PartOkFree`; a body may not define one or branch to one,
-but may call one, take its address or load from it).
+Milestone 21, step 21.11. A program whose `__stack_chk_fail` is not nullable and each of whose
+sections is a sequence of functions `Frame.function` emits with `FrameConfig.stackProtector`,
+and of items with no return that name no reserved skip label (`ProtPiece`), has no
+`Protector.protectorIssues`, so it meets `Protector.ProtectorSpec`. The premise on the functions
+is what `Frame.function` does not check: that no body code part names a skip label
+(`PartOkFree`). A body may not define one, branch to one or call one (`FnPart.callProblem`), but
+it may take one's address (`adr`) or load from it (a literal `ldr`).
 
 The proof follows `Frame.function`'s items (`function_eq`): `name:`, `.cfi_startproc`, the
 signing and the prologue, the canary store of the slot `co = bodyBase + canaryOff`, the body
 (`bodyItems`) and the final exit, then `.cfi_endproc`.
-* The signing and the prologue have no return, no procedure bound and no skip label
-  (`sign_plain`, `enter_plain`, from `stepProg_noRet`, `NoProc` and `frameSafeIn`).
-* After the store, the code is `TailOk co`: no procedure bound, and every return preceded by the
-  check of `co` and an epilogue (`Window`). `TailOk` is closed under `++` (`TailOk.append`).
-  A code part has no return (`directiveProblem_noRet`) and no CFI (`markProblem_cfi`). A
-  protected frame has no dynamic-area part (`dyn_problem`). An exit's items are the check, the
-  epilogue's directives (`leaveProg_epi`, `retProg_eq`) and notes, and the return
-  (`items_split`, `exit_ok`). So the body (`body_ok`) is `TailOk co`, and so are the final exit
-  and the whole function (`retsOk_proc`).
+* The signing and the prologue are prologue items (`head_pro`: `stepProg_pro`, `storesProg_pro`
+  and their CFI, which has no bound, `NoBound`) with no return (`sign_plain`, `enter_plain`).
+* After the store, the code is `TailOk co`: no procedure bound, and every return an exit checking
+  `co` (`Wins`, `Window`). `TailOk` is closed under `++` (`TailOk.append`). A code part has no
+  return (`directiveProblem_noRet`) and no CFI (`markProblem_cfi`). A protected frame has no
+  dynamic-area part (`dyn_problem`). An exit's items are the check, the notes at its end (an
+  early exit's `.cfi_remember_state` first, `exitFrag_cfi`, `atItems_eq`), the epilogue's
+  directives (`leaveProg_epi`, `retProg_eq`) and notes, the return and the notes after it (an
+  early exit's `.cfi_restore_state` last) (`items_split`, `exit_ok`); the last exit is followed by
+  `.cfi_endproc`. So the body (`body_ok`) is `TailOk co`, and with the final exit and
+  `.cfi_endproc` the whole function's returns are guarded (`retsOk_proc`).
 * Each check names its skip label only in its `b.eq` (`checkItems_refsOk`), and nothing else
   of the frame code names one (`mentions_of_safe`, `isOkName_probeLabel`, `okFree_of`).
 
-Guarded returns stay guarded with anything before them (`Guarded.append_left`), and right
-references stay right with anything after them (`FailRef.append_right`), so the clauses hold for
-a section's sequence of pieces (`RetsOk.append`, `RefsOk.append`). `NoProc` mirrors `NoNegate`
-(`AArch64Asm.Frame.Proof.Boundary`) for `.cfi_startproc` and `.cfi_endproc`.
+Guarded returns stay guarded with anything before and after them (`Guarded.append_left`,
+`Guarded.append_right`), and right references stay right with anything after them
+(`FailRef.append_right`), so the clauses hold for a section's sequence of pieces
+(`RetsOk.append`, `RefsOk.append`). `NoBound` mirrors `NoNegate`
+(`AArch64Asm.Frame.Proof.Boundary`) for the procedures' and the early exits' bounds.
 -/
 
 @[expose] public section
@@ -163,30 +167,123 @@ theorem flatMap_atItems {f : Fragment} {n : Nat} (hc : ∀ e ∈ f.cfi, n ≤ e.
     rfl
 
 /-- **The items of an exit**: of a fragment whose code is `C`, then `P`, then the directive `r`,
-with no notes before `C`'s end: `C`'s directives, then `P`'s directives and notes (`E`), `r`, and
-notes (`R`). -/
+with no notes before `C`'s end: `C`'s directives, the notes at `C`'s end, then `P`'s directives
+and the notes after its first (`E`), `r`, and the notes at the end. -/
 theorem items_split {f : Fragment} {C P : Code} {r : Directive} (hp : f.prog = C ++ (P ++ [r]))
     (hc : ∀ e ∈ f.cfi, C.length ≤ e.1) (ht : ∀ e ∈ f.tlsdescCalls, C.length ≤ e.1) :
-    ∃ E R, f.items = Emit.items C ++ E ++ Item.kraken r :: R ∧
-      (∀ x ∈ E, (∃ d ∈ P, x = .kraken d) ∨ NoteOf f x) ∧ ∀ x ∈ R, NoteOf f x := by
-  refine ⟨(P.zipIdx C.length).flatMap (fun (d, k) => atItems f k ++ [Item.kraken d]) ++
-    atItems f (C.length + P.length), atItems f f.prog.length, ?_, ?_, ?_⟩
-  · rw [items_eq]
+    ∃ E, f.items = Emit.items C ++ atItems f C.length ++ E ++
+        Item.kraken r :: atItems f f.prog.length ∧
+      ∀ x ∈ E, (∃ d ∈ P, x = .kraken d) ∨
+        (∃ k c, C.length < k ∧ k ≤ C.length + P.length ∧ (k, c) ∈ f.cfi ∧ x = .cfi c) ∨
+        ∃ l, x = .tlsdescCall l := by
+  have hI : f.items = Emit.items C ++ ((P.zipIdx C.length).flatMap
+      (fun (d, k) => atItems f k ++ [Item.kraken d]) ++ atItems f (C.length + P.length)) ++
+      Item.kraken r :: atItems f f.prog.length := by
+    rw [items_eq]
     conv => lhs; rw [hp]
     rw [List.zipIdx_append, List.zipIdx_append, List.flatMap_append, List.flatMap_append,
       flatMap_atItems hc ht C 0 (by omega)]
     simp only [List.zipIdx_cons, List.zipIdx_nil, List.flatMap_cons, List.flatMap_nil,
       List.append_nil, Nat.zero_add, List.append_assoc, List.cons_append, List.nil_append]
     rw [hp]
-  · intro x hx
-    rcases List.mem_append.mp hx with hx | hx
-    · obtain ⟨⟨d, k⟩, hk, hx⟩ := List.mem_flatMap.mp hx
-      rcases List.mem_append.mp hx with hx | hx
-      · exact .inr (noteOf_of_mem_atItems hx)
-      · rw [List.mem_singleton] at hx
-        exact .inl ⟨d, List.fst_mem_of_mem_zipIdx hk, hx⟩
-    · exact .inr (noteOf_of_mem_atItems hx)
-  · exact fun x hx => noteOf_of_mem_atItems hx
+  have hat : ∀ {k x}, x ∈ atItems f k → C.length < k → k ≤ C.length + P.length →
+      (∃ k c, C.length < k ∧ k ≤ C.length + P.length ∧ (k, c) ∈ f.cfi ∧ x = .cfi c) ∨
+        ∃ l, x = .tlsdescCall l := by
+    intro k x hx h1 h2
+    rcases mem_atItems hx with ⟨c, hc, rfl⟩ | ⟨l, rfl⟩
+    · exact .inl ⟨k, c, h1, h2, hc, rfl⟩
+    · exact .inr ⟨l, rfl⟩
+  cases P with
+  | nil => exact ⟨[], by simpa using hI, by simp⟩
+  | cons d0 P' =>
+    refine ⟨[Item.kraken d0] ++ (P'.zipIdx (C.length + 1)).flatMap
+      (fun (d, k) => atItems f k ++ [Item.kraken d]) ++ atItems f (C.length + (P'.length + 1)),
+      ?_, ?_⟩
+    · rw [hI]
+      simp [List.zipIdx_cons, List.flatMap_cons, List.append_assoc]
+    · intro x hx
+      simp only [List.mem_append, List.mem_singleton] at hx
+      rcases hx with (rfl | hx) | hx
+      · exact .inl ⟨d0, List.mem_cons_self, rfl⟩
+      · obtain ⟨⟨d, k⟩, hk, hx⟩ := List.mem_flatMap.mp hx
+        have h1 := List.le_snd_of_mem_zipIdx hk
+        have h2 := List.snd_lt_add_of_mem_zipIdx hk
+        rcases List.mem_append.mp hx with hx | hx
+        · exact .inr (hat hx (by omega) (by simp; omega))
+        · rw [List.mem_singleton] at hx
+          exact .inl ⟨d, List.mem_cons_of_mem _ (List.fst_mem_of_mem_zipIdx hk), hx⟩
+      · exact .inr (hat hx (by omega) (by simp))
+
+/-- **A bucket of notes**: the CFI directives at `k`, in order. -/
+theorem buckets_get {α : Type} (l : List (Nat × α)) (n k : Nat) (hk : k < n) :
+    ((l.foldl (init := Array.replicate n ([] : List α)) fun b (k, c) =>
+      if k < n then b.modify k (c :: ·) else b).map List.reverse)[k]?.getD [] =
+      (l.filter (·.1 == k)).map (·.2) := by
+  suffices H : ∀ (l₀ : List (Nat × α)) (b : Array (List α)), b.size = n →
+      (l₀.foldl (init := b) fun b (k, c) => if k < n then b.modify k (c :: ·) else b).size = n ∧
+      (l₀.foldl (init := b) fun b (k, c) =>
+        if k < n then b.modify k (c :: ·) else b)[k]?.getD [] =
+        ((l₀.filter (·.1 == k)).map (·.2)).reverse ++ b[k]?.getD [] by
+    obtain ⟨h1, h2⟩ := H l (Array.replicate n []) (by simp)
+    revert h1 h2
+    generalize (l.foldl (init := Array.replicate n ([] : List α)) fun b (k, c) =>
+      if k < n then b.modify k (c :: ·) else b) = B
+    intro h1 h2
+    have h0 : (Array.replicate n ([] : List α))[k]?.getD [] = [] := by
+      simp [hk]
+    rw [h0, List.append_nil] at h2
+    have hkB : k < B.size := by omega
+    rw [Array.getElem?_map, Array.getElem?_eq_getElem hkB]
+    rw [Array.getElem?_eq_getElem hkB] at h2
+    simp only [Option.map_some, Option.getD_some] at h2 ⊢
+    rw [h2, List.reverse_reverse]
+  intro l₀
+  induction l₀ with
+  | nil => intro b hb; simp [hb]
+  | cons e l₀ ih =>
+    intro b hb
+    obtain ⟨k', c⟩ := e
+    rw [List.foldl_cons]
+    have hb' : (if k' < n then b.modify k' (c :: ·) else b).size = n := by
+      split <;> simp [hb]
+    obtain ⟨h1, h2⟩ := ih _ hb'
+    refine ⟨h1, ?_⟩
+    rw [h2]
+    have hk' : (if k' < n then b.modify k' (c :: ·) else b)[k]?.getD [] =
+        if k' = k then c :: b[k]?.getD [] else b[k]?.getD [] := by
+      split
+      · rw [Array.getElem?_modify]
+        split
+        · rename_i he; subst he
+          rw [Array.getElem?_eq_getElem (by omega)]
+          simp
+        · simp
+      · rename_i hn
+        have : k' ≠ k := by omega
+        simp [this]
+    rw [hk']
+    by_cases e : k' = k
+    · subst e; simp
+    · simp [e]
+
+theorem cfiBucket_eq (f : Fragment) {k : Nat} (hk : k ≤ f.prog.length) :
+    f.cfiBuckets[k]?.getD [] = (f.cfi.filter (·.1 == k)).map (·.2) :=
+  buckets_get f.cfi _ k (by omega)
+
+theorem atItems_eq (f : Fragment) {k : Nat} (hk : k ≤ f.prog.length) :
+    atItems f k = ((f.cfi.filter (·.1 == k)).map (·.2)).map .cfi ++
+      (f.tlsdescCallBuckets[k]?.getD []).map .tlsdescCall := by
+  rw [atItems, cfiBucket_eq f hk]
+
+theorem snd_filter_shift {α : Type} (n k : Nat) : ∀ l : List (Nat × α),
+    ((l.map fun x => (x.1 + n, x.2)).filter (·.1 == k + n)).map (·.2) =
+      (l.filter (·.1 == k)).map (·.2)
+  | [] => rfl
+  | x :: l => by
+    simp only [List.map_cons, List.filter_cons]
+    by_cases h : x.1 = k
+    · simp [h, snd_filter_shift n k l]
+    · simp [h, snd_filter_shift n k l]
 
 /-- The items of a fragment with no notes: its directives. -/
 theorem items_of_nil {f : Fragment} (hc : f.cfi = []) (ht : f.tlsdescCalls = []) :
@@ -203,7 +300,7 @@ def retItem : Item → Bool
 
 /-- **Every return of `L` is guarded** (`ProtectorSpec.rets`, for one list of items). -/
 def RetsOk (L : List Item) : Prop :=
-  ∀ pre i post, L = pre ++ .kraken (.instr i) :: post → isRet i = true → Guarded pre
+  ∀ pre i post, L = pre ++ .kraken (.instr i) :: post → isRet i = true → Guarded pre post
 
 /-- **Every item of `L` names the reserved labels only as their check does**
 (`ProtectorSpec.refs`, for one list of items). -/
@@ -215,11 +312,13 @@ def RetFree (L : List Item) : Prop := ∀ x ∈ L, retItem x = false
 /-- No item of `L` names a reserved label. -/
 def OkFree (L : List Item) : Prop := ∀ x ∈ L, ∀ l ∈ mentions x, isOkName l = false
 
+/-- **Every return of `L` is an exit checking `co`** (`Window`, within `L`). -/
+def Wins (co : Nat) (L : List Item) : Prop :=
+  ∀ pre i post, L = pre ++ .kraken (.instr i) :: post → isRet i = true → Window pre post co
+
 /-- **A protected procedure's code after its canary store of `co`**: no procedure bound, and
-before every return the check of `co` and an epilogue (`Window`). -/
-def TailOk (co : Nat) (L : List Item) : Prop :=
-  (∀ x ∈ L, procItem x = false) ∧
-    ∀ pre i post, L = pre ++ .kraken (.instr i) :: post → isRet i = true → Window pre co
+every return an exit checking `co`. -/
+def TailOk (co : Nat) (L : List Item) : Prop := (∀ x ∈ L, procItem x = false) ∧ Wins co L
 
 /-- Where an item of `A ++ B` is: in `B`, after all of `A`, or in `A`. -/
 theorem split_append {α : Type} {A B pre post : List α} {x : α}
@@ -235,21 +334,32 @@ theorem split_append {α : Type} {A B pre post : List α} {x : α}
       obtain ⟨rfl, rfl⟩ := h2
       exact .inr ⟨c', h1, rfl⟩
 
-theorem Window.append_left {pre : List Item} {co : Nat} (A : List Item) (h : Window pre co) :
-    Window (A ++ pre) co := by
-  obtain ⟨q, ok, E, rfl, hok, hE⟩ := h
-  exact ⟨A ++ q, ok, E, by simp, hok, hE⟩
+theorem Window.append_left {pre post : List Item} {co : Nat} (A : List Item)
+    (h : Window pre post co) : Window (A ++ pre) post co := by
+  obtain ⟨q, ok, early, E, rfl, hok, hE, hp⟩ := h
+  exact ⟨A ++ q, ok, early, E, by simp, hok, hE, hp⟩
+
+theorem Window.append_right {pre post : List Item} {co : Nat} (B : List Item)
+    (h : Window pre post co) : Window pre (post ++ B) co := by
+  obtain ⟨q, ok, early, E, hpre, hok, hE, R, post', rfl, hR⟩ := h
+  exact ⟨q, ok, early, E, hpre, hok, hE, R, post' ++ B, by simp, hR⟩
 
 theorem StoredIn.append_left {pre : List Item} {co : Nat} (A : List Item) (h : StoredIn pre co) :
     StoredIn (A ++ pre) co := by
-  obtain ⟨hco, a, b, c, rfl, hbc⟩ := h
-  exact ⟨hco, A ++ a, b, c, by simp, hbc⟩
+  obtain ⟨hco, a, b, c, rfl, hb, hc⟩ := h
+  exact ⟨hco, A ++ a, b, c, by simp, hb, hc⟩
 
-/-- **A guarded return stays guarded with anything before it.** -/
-theorem Guarded.append_left {pre : List Item} (A : List Item) (h : Guarded pre) :
-    Guarded (A ++ pre) := by
+/-- **A guarded return stays guarded with anything before it**, -/
+theorem Guarded.append_left {pre post : List Item} (A : List Item) (h : Guarded pre post) :
+    Guarded (A ++ pre) post := by
   obtain ⟨co, hw, hs⟩ := h
   exact ⟨co, Window.append_left A hw, StoredIn.append_left A hs⟩
+
+/-- **and with anything after it.** -/
+theorem Guarded.append_right {pre post : List Item} (B : List Item) (h : Guarded pre post) :
+    Guarded pre (post ++ B) := by
+  obtain ⟨co, hw, hs⟩ := h
+  exact ⟨co, Window.append_right B hw, hs⟩
 
 /-- **And a reference to a reserved label stays right with anything after it.** -/
 theorem FailRef.append_right {it : Item} {post : List Item} (B : List Item) (h : FailRef it post) :
@@ -260,9 +370,9 @@ theorem FailRef.append_right {it : Item} {post : List Item} (B : List Item) (h :
 
 theorem RetsOk.append {A B : List Item} (ha : RetsOk A) (hb : RetsOk B) : RetsOk (A ++ B) := by
   intro pre i post h hr
-  rcases split_append h with ⟨pre', rfl, h'⟩ | ⟨post', h', -⟩
+  rcases split_append h with ⟨pre', rfl, h'⟩ | ⟨post', h', rfl⟩
   · exact Guarded.append_left A (hb pre' i post h' hr)
-  · exact ha pre i post' h' hr
+  · exact Guarded.append_right B (ha pre i post' h' hr)
 
 theorem RefsOk.append {A B : List Item} (ha : RefsOk A) (hb : RefsOk B) : RefsOk (A ++ B) := by
   intro pre it post h
@@ -270,15 +380,19 @@ theorem RefsOk.append {A B : List Item} (ha : RefsOk A) (hb : RefsOk B) : RefsOk
   · exact hb pre' it post h'
   · exact FailRef.append_right B (ha pre it post' h')
 
+theorem Wins.append {co : Nat} {A B : List Item} (ha : Wins co A) (hb : Wins co B) :
+    Wins co (A ++ B) := by
+  intro pre i post h hr
+  rcases split_append h with ⟨pre', rfl, h'⟩ | ⟨post', h', rfl⟩
+  · exact Window.append_left A (hb pre' i post h' hr)
+  · exact Window.append_right B (ha pre i post' h' hr)
+
 theorem TailOk.append {co : Nat} {A B : List Item} (ha : TailOk co A) (hb : TailOk co B) :
     TailOk co (A ++ B) := by
-  refine ⟨fun x hx => ?_, fun pre i post h hr => ?_⟩
-  · rcases List.mem_append.mp hx with hx | hx
-    · exact ha.1 x hx
-    · exact hb.1 x hx
-  · rcases split_append h with ⟨pre', rfl, h'⟩ | ⟨post', h', -⟩
-    · exact Window.append_left A (hb.2 pre' i post h' hr)
-    · exact ha.2 pre i post' h' hr
+  refine ⟨fun x hx => ?_, ha.2.append hb.2⟩
+  rcases List.mem_append.mp hx with hx | hx
+  · exact ha.1 x hx
+  · exact hb.1 x hx
 
 theorem RetFree.append {A B : List Item} (ha : RetFree A) (hb : RetFree B) :
     RetFree (A ++ B) := by
@@ -352,11 +466,12 @@ theorem canaryCheckProg_noRet (co : Nat) (ok : Kraken.Label) : NoRet (canaryChec
     (repeat' rcases hd with rfl | hd) <;> first | rfl | (subst hd; rfl)
 
 /-- **A protected procedure**: its returns are guarded when it is entered at `.cfi_startproc`, then
-code with no return and no procedure bound (`b`), the canary store of `co`, the code `T` after
-the store (`TailOk co T`), and code with no return. -/
-theorem retsOk_proc {co : Nat} (hco : co < 2 ^ 64) {a b T Z : List Item} (ha : RetFree a)
-    (hb : RetFree b) (hbp : ∀ x ∈ b, procItem x = false) (hT : TailOk co T) (hZ : RetFree Z) :
-    RetsOk (a ++ .cfi .startproc :: (b ++ storeItems co) ++ (T ++ Z)) := by
+prologue items with no return (`b`), the canary store of `co`, and code `M` with no procedure
+bound, `.cfi_endproc` after it, whose returns are exits checking `co`. -/
+theorem retsOk_proc {co : Nat} (hco : co < 2 ^ 64) {a b M : List Item} (ha : RetFree a)
+    (hb : RetFree b) (hbp : ∀ x ∈ b, proItem x = true) (hM : ∀ x ∈ M, procItem x = false)
+    (hW : Wins co (M ++ [.cfi .endproc])) :
+    RetsOk (a ++ .cfi .startproc :: (b ++ storeItems co) ++ (M ++ [.cfi .endproc])) := by
   have hH : RetFree (a ++ .cfi .startproc :: (b ++ storeItems co)) := by
     refine ha.append fun x hx => ?_
     rcases List.mem_cons.mp hx with rfl | hx
@@ -365,33 +480,32 @@ theorem retsOk_proc {co : Nat} (hco : co < 2 ^ 64) {a b T Z : List Item} (ha : R
       · exact hb x hx
       · exact (canaryStoreProg_noRet co).items x hx
   intro pre i post h hr
-  rcases split_append h with ⟨pre', rfl, h'⟩ | ⟨post', h', -⟩
-  · rcases split_append h' with ⟨pre'', rfl, h''⟩ | ⟨post'', h'', -⟩
-    · have := hZ (.kraken (.instr i)) (by rw [h'']; simp)
-      simp [retItem, hr] at this
-    · refine ⟨co, Window.append_left _ (hT.2 pre' i post'' h'' hr), hco, a, b, pre', ?_, ?_⟩
-      · simp
-      · intro x hx
-        rcases List.mem_append.mp hx with hx | hx
-        · exact hbp x hx
-        · exact hT.1 x (by rw [h'']; simp [hx])
-  · exact hH.retsOk pre i post' h' hr
+  rcases split_append h with ⟨pre', rfl, h'⟩ | ⟨post', h', rfl⟩
+  · refine ⟨co, Window.append_left _ (hW pre' i post h' hr), hco, a, b, pre', by simp, hbp, ?_⟩
+    rcases split_append h' with ⟨pre'', rfl, h''⟩ | ⟨post'', h'', -⟩
+    · cases pre'' with
+      | nil => cases h''
+      | cons y pre'' => simp at h''
+    · intro x hx
+      exact hM x (by rw [h'']; simp [hx])
+  · exact Guarded.append_right _ (hH.retsOk pre i post' h' hr)
 
-/-! ## The frame code's CFI has no procedure bound
+/-! ## The frame code's CFI has no bound
 
-As `NoNegate` (`AArch64Asm.Frame.Proof.Boundary`), for `.cfi_startproc` and `.cfi_endproc`: the
-frame code's CFI is CFA changes, the saves' and the record's rules and restores, the signing
-state's toggles and the remember and restore of an early epilogue. -/
+As `NoNegate` (`AArch64Asm.Frame.Proof.Boundary`), for `.cfi_startproc`, `.cfi_endproc`,
+`.cfi_remember_state` and `.cfi_restore_state`: the CFI of the prologue, of the epilogue and of
+the return is CFA changes, the saves' and the record's rules and restores and the signing
+state's toggles. An early exit adds its remember and restore (`exitCfi_mem`). -/
 
-/-- A procedure's bound, as a CFI directive. -/
-def isProc : CfiDirective → Bool
-  | .startproc | .endproc => true
+/-- A procedure's or an early exit's bound, as a CFI directive. -/
+def isBound : CfiDirective → Bool
+  | .startproc | .endproc | .rememberState | .restoreState => true
   | _ => false
 
-/-- **A fragment's CFI has no procedure bound.** -/
-def NoProc (f : Fragment) : Prop := ∀ p ∈ f.cfi, isProc p.2 = false
+/-- **A fragment's CFI has no bound.** -/
+def NoBound (f : Fragment) : Prop := ∀ p ∈ f.cfi, isBound p.2 = false
 
-theorem noProc_append {a b : Fragment} (ha : NoProc a) (hb : NoProc b) : NoProc (a ++ b) := by
+theorem noBound_append {a b : Fragment} (ha : NoBound a) (hb : NoBound b) : NoBound (a ++ b) := by
   intro p hp
   have hp' : p ∈ a.cfi ++ b.cfi.map (fun x => (x.fst + a.prog.length, x.snd)) := hp
   rw [List.mem_append, List.mem_map] at hp'
@@ -399,10 +513,10 @@ theorem noProc_append {a b : Fragment} (ha : NoProc a) (hb : NoProc b) : NoProc 
   · exact ha p hp
   · exact hb q hq
 
-theorem concat_noProc_aux : ∀ (l : List Fragment) (a : Array Directive)
+theorem concat_noBound_aux : ∀ (l : List Fragment) (a : Array Directive)
     (b : Array (Nat × VerifiedAsm.CfiDirective)) (t : Array (Nat × Kraken.Label))
     (c : Array XReg) (d : Clobbers),
-    (∀ p ∈ b.toList, isProc p.2 = false) → (∀ f ∈ l, NoProc f) →
+    (∀ p ∈ b.toList, isBound p.2 = false) → (∀ f ∈ l, NoBound f) →
     let r := List.foldl
       (fun b a =>
         (List.foldl Array.push b.fst a.prog,
@@ -412,11 +526,11 @@ theorem concat_noProc_aux : ∀ (l : List Fragment) (a : Array Directive)
           List.foldl Array.push b.snd.snd.snd.fst a.clobbers.xregs,
           b.snd.snd.snd.snd ∪ { a.clobbers with xregs := [] }))
       (a, b, t, c, d) l
-    ∀ p ∈ r.2.1.toList, isProc p.2 = false
+    ∀ p ∈ r.2.1.toList, isBound p.2 = false
   | [], _, _, _, _, _, hb, _ => hb
   | f :: l, a, b, t, c, d, hb, hl => by
     simp only [List.foldl_cons]
-    refine concat_noProc_aux l _ _ _ _ _ ?_ fun g hg => hl g (List.mem_cons_of_mem _ hg)
+    refine concat_noBound_aux l _ _ _ _ _ ?_ fun g hg => hl g (List.mem_cons_of_mem _ hg)
     intro p hp
     rw [foldl_push_map_toList (fun x : Nat × CfiDirective => (x.1 + a.size, x.2)), List.mem_append,
       List.mem_map] at hp
@@ -424,19 +538,19 @@ theorem concat_noProc_aux : ∀ (l : List Fragment) (a : Array Directive)
     · exact hb p hp
     · exact hl f (List.mem_cons_self ..) q hq
 
-theorem noProc_concat {l : List Fragment} (h : ∀ f ∈ l, NoProc f) : NoProc (concat l) := by
-  unfold NoProc concat concatArrays
+theorem noBound_concat {l : List Fragment} (h : ∀ f ∈ l, NoBound f) : NoBound (concat l) := by
+  unfold NoBound concat concatArrays
   simp only [Id.run, List.forIn_pure_yield_eq_foldl]
-  exact concat_noProc_aux l #[] #[] #[] #[] {} (by simp) h
+  exact concat_noBound_aux l #[] #[] #[] #[] {} (by simp) h
 
-theorem noProc_piece {c : Code} {w : Clobbers} {ds : List CfiDirective}
-    (h : ∀ d ∈ ds, isProc d = false) : NoProc (piece c w ds) := by
+theorem noBound_piece {c : Code} {w : Clobbers} {ds : List CfiDirective}
+    (h : ∀ d ∈ ds, isBound d = false) : NoBound (piece c w ds) := by
   intro p hp
   simp only [piece, List.mem_map] at hp
   obtain ⟨d, hd, rfl⟩ := hp
   exact h d hd
 
-theorem cfaChange_noProc {a b : Cfa} : ∀ d ∈ cfaChange a b, isProc d = false := by
+theorem cfaChange_noProc {a b : Cfa} : ∀ d ∈ cfaChange a b, isBound d = false := by
   intro d hd
   unfold cfaChange at hd
   repeat' split at hd
@@ -444,8 +558,8 @@ theorem cfaChange_noProc {a b : Cfa} : ∀ d ∈ cfaChange a b, isProc d = false
   all_goals subst hd; rfl
 
 theorem pairs_noProc {regs : List (XReg × Nat × List CfiDirective)}
-    (h : ∀ x ∈ regs, ∀ d ∈ x.2.2, isProc d = false) {x : _} (hx : x ∈ pairs regs) :
-    ∀ d ∈ x.1.2.2 ++ (x.2.map (·.2.2)).getD [], isProc d = false := by
+    (h : ∀ x ∈ regs, ∀ d ∈ x.2.2, isBound d = false) {x : _} (hx : x ∈ pairs regs) :
+    ∀ d ∈ x.1.2.2 ++ (x.2.map (·.2.2)).getD [], isBound d = false := by
   obtain ⟨ha, hb⟩ := mem_pairs hx
   intro d hd
   rcases List.mem_append.mp hd with hd | hd
@@ -456,49 +570,49 @@ theorem pairs_noProc {regs : List (XReg × Nat × List CfiDirective)}
       simp only [hx2, Option.map_some, Option.getD_some] at hd
       exact h y (hb y (by simp [hx2])) d hd
 
-theorem noProc_storesProg {depth : Nat} {regs : List (XReg × Nat × List CfiDirective)}
-    (h : ∀ x ∈ regs, ∀ d ∈ x.2.2, isProc d = false) : NoProc (storesProg depth regs) := by
-  refine noProc_concat fun f hf => ?_
+theorem noBound_storesProg {depth : Nat} {regs : List (XReg × Nat × List CfiDirective)}
+    (h : ∀ x ∈ regs, ∀ d ∈ x.2.2, isBound d = false) : NoBound (storesProg depth regs) := by
+  refine noBound_concat fun f hf => ?_
   obtain ⟨⟨⟨a, ka, ca⟩, b⟩, hp, rfl⟩ := List.mem_map.mp hf
   have := pairs_noProc h hp
   cases b with
-  | none => exact noProc_piece (by simpa using this)
+  | none => exact noBound_piece (by simpa using this)
   | some b =>
     obtain ⟨b, kb, cb⟩ := b
-    exact noProc_piece (by simpa using this)
+    exact noBound_piece (by simpa using this)
 
-theorem noProc_reloadsProg {depth : Nat} {regs : List (XReg × Nat × List CfiDirective)}
-    (h : ∀ x ∈ regs, ∀ d ∈ x.2.2, isProc d = false) : NoProc (reloadsProg depth regs) := by
-  refine noProc_concat fun f hf => ?_
+theorem noBound_reloadsProg {depth : Nat} {regs : List (XReg × Nat × List CfiDirective)}
+    (h : ∀ x ∈ regs, ∀ d ∈ x.2.2, isBound d = false) : NoBound (reloadsProg depth regs) := by
+  refine noBound_concat fun f hf => ?_
   obtain ⟨⟨⟨a, ka, ca⟩, b⟩, hp, rfl⟩ := List.mem_map.mp hf
   have := pairs_noProc h (List.mem_reverse.mp hp)
   cases b with
-  | none => exact noProc_piece (by simpa using this)
+  | none => exact noBound_piece (by simpa using this)
   | some b =>
     obtain ⟨b, kb, cb⟩ := b
-    exact noProc_piece (by simpa using this)
+    exact noBound_piece (by simpa using this)
 
-theorem noProc_saveProg (g : Geometry) : NoProc g.saveProg :=
-  noProc_storesProg fun x hx d hd => by
+theorem noBound_saveProg (g : Geometry) : NoBound g.saveProg :=
+  noBound_storesProg fun x hx d hd => by
     obtain ⟨⟨r, k⟩, -, rfl⟩ := List.mem_map.mp hx
     simp at hd; subst hd; rfl
 
-theorem noProc_gpSaveProg (g : Geometry) : NoProc g.gpSaveProg :=
-  noProc_storesProg fun x hx d hd => by
+theorem noBound_gpSaveProg (g : Geometry) : NoBound g.gpSaveProg :=
+  noBound_storesProg fun x hx d hd => by
     obtain ⟨i, -, rfl⟩ := List.mem_map.mp hx
     simp at hd
 
-theorem noProc_reloadProg (g : Geometry) : NoProc g.reloadProg :=
-  noProc_reloadsProg fun x hx d hd => by
+theorem noBound_reloadProg (g : Geometry) : NoBound g.reloadProg :=
+  noBound_reloadsProg fun x hx d hd => by
     obtain ⟨⟨r, k⟩, -, rfl⟩ := List.mem_map.mp hx
     simp at hd; subst hd; rfl
 
 /-- The prologue's CFI: CFA changes and the record's and saves' rules. -/
-theorem noProc_enterFrag (g : Geometry) (lbl : Kraken.Label) : NoProc (g.enterFrag lbl) := by
-  have hst : ∀ f ∈ g.prologue.zipIdx.map (fun (s, k) => g.enterStep lbl k s), NoProc f := by
+theorem noBound_enterFrag (g : Geometry) (lbl : Kraken.Label) : NoBound (g.enterFrag lbl) := by
+  have hst : ∀ f ∈ g.prologue.zipIdx.map (fun (s, k) => g.enterStep lbl k s), NoBound f := by
     intro f hf
     obtain ⟨⟨s, k⟩, -, rfl⟩ := List.mem_map.mp hf
-    refine noProc_piece fun d hd => ?_
+    refine noBound_piece fun d hd => ?_
     rcases List.mem_append.mp hd with hd | hd
     · exact cfaChange_noProc d hd
     · revert hd
@@ -506,24 +620,24 @@ theorem noProc_enterFrag (g : Geometry) (lbl : Kraken.Label) : NoProc (g.enterFr
   unfold Geometry.enterFrag
   dsimp only
   split
-  · exact noProc_append (noProc_saveProg g) (noProc_gpSaveProg g)
+  · exact noBound_append (noBound_saveProg g) (noBound_gpSaveProg g)
   · rename_i first rest heq
     rw [heq] at hst
-    refine noProc_concat fun f hf => ?_
+    refine noBound_concat fun f hf => ?_
     simp only [List.mem_cons] at hf
     rcases hf with rfl | rfl | rfl | hf
     · exact hst _ (List.mem_cons_self ..)
-    · exact noProc_saveProg g
-    · exact noProc_gpSaveProg g
+    · exact noBound_saveProg g
+    · exact noBound_gpSaveProg g
     · exact hst _ (List.mem_cons_of_mem _ hf)
 
 /-- The epilogue's CFI, without the return: CFA changes and restores. -/
-theorem noProc_leaveFrag (g : Geometry) : NoProc g.leaveFrag := by
+theorem noBound_leaveFrag (g : Geometry) : NoBound g.leaveFrag := by
   have hst : ∀ f ∈ (g.epilogue.zipIdx.map (fun (s, k) => g.leaveStep k s)).reverse,
-      NoProc f := by
+      NoBound f := by
     intro f hf
     obtain ⟨⟨s, k⟩, -, rfl⟩ := List.mem_map.mp (List.mem_reverse.mp hf)
-    refine noProc_piece fun d hd => ?_
+    refine noBound_piece fun d hd => ?_
     rcases List.mem_append.mp hd with hd | hd
     · revert hd
       split <;> simp <;> rintro (rfl | rfl) <;> rfl
@@ -531,50 +645,55 @@ theorem noProc_leaveFrag (g : Geometry) : NoProc g.leaveFrag := by
   unfold Geometry.leaveFrag
   dsimp only
   split
-  · exact noProc_reloadProg g
+  · exact noBound_reloadProg g
   · rename_i last init heq
     rw [heq] at hst
-    refine noProc_concat fun f hf => ?_
+    refine noBound_concat fun f hf => ?_
     simp only [List.mem_append, List.mem_reverse, List.mem_cons, List.not_mem_nil,
       or_false] at hf
     rcases hf with hf | rfl | rfl
     · exact hst _ (List.mem_cons_of_mem _ hf)
-    · exact noProc_reloadProg g
+    · exact noBound_reloadProg g
     · exact hst _ (List.mem_cons_self ..)
 
-theorem noProc_signFrag (p : Option PacRet) : NoProc (signFrag p) := by
+theorem noBound_signFrag (p : Option PacRet) : NoBound (signFrag p) := by
   intro q hq
   simp only [signFrag] at hq
   split at hq <;> simp at hq; subst hq; rfl
 
-/-- An exit's CFI: the epilogue's, the return's toggle, and an early exit's remember and
-restore. -/
-theorem noProc_exitFrag (g : Geometry) (ok : Kraken.Label) (last : Bool) :
-    NoProc (g.exitFrag ok last) := by
-  have hc : NoProc (g.canaryCheck ok) := by
-    intro q hq
-    simp only [Geometry.canaryCheck] at hq
-    split at hq <;> simp at hq
-  have hr : NoProc (retFrag g.pacRet) := by
-    intro q hq
-    simp only [retFrag] at hq
-    split at hq <;> simp at hq; subst hq; rfl
-  have hf : NoProc (g.leave ++ retFrag g.pacRet) := noProc_append (noProc_leaveFrag g) hr
-  refine noProc_append hc ?_
+theorem noBound_retFrag (p : Option PacRet) : NoBound (retFrag p) := by
+  intro q hq
+  simp only [retFrag] at hq
+  split at hq <;> simp at hq; subst hq; rfl
+
+theorem noBound_epi (g : Geometry) : NoBound (g.leave ++ retFrag g.pacRet) :=
+  noBound_append (noBound_leaveFrag g) (noBound_retFrag g.pacRet)
+
+theorem canaryCheck_eq {cfg : FrameConfig} (hp : cfg.stackProtector = true) (ok : Kraken.Label) :
+    (geometry cfg).canaryCheck ok =
+      { prog := canaryCheckProg (cfg.bodyBase + cfg.canaryOff) ok,
+        clobbers := { checkClobbers with xregs := [.X16, .X17, .X30] } } := by
+  simp [Geometry.canaryCheck, hp]
+
+/-- An exit's CFI: the epilogue's and the return's, after the check, and an early exit's
+remember after the check and restore after the return. -/
+theorem exitFrag_cfi {cfg : FrameConfig} (hp : cfg.stackProtector = true) (ok : Kraken.Label)
+    (last : Bool) : ((geometry cfg).exitFrag ok last).cfi =
+      ((if last then (geometry cfg).leave ++ retFrag (geometry cfg).pacRet |>.cfi
+        else (0, .rememberState) :: ((geometry cfg).leave ++ retFrag (geometry cfg).pacRet).cfi ++
+          [(((geometry cfg).leave ++ retFrag (geometry cfg).pacRet).prog.length,
+            .restoreState)])).map
+        fun x => (x.1 + (canaryCheckProg (cfg.bodyBase + cfg.canaryOff) ok).length, x.2) := by
+  show ((geometry cfg).canaryCheck ok).cfi ++ ((geometry cfg).epilogueFrag last).cfi.map
+    (fun x => (x.1 + ((geometry cfg).canaryCheck ok).prog.length, x.2)) = _
+  rw [canaryCheck_eq hp]
+  simp only [List.nil_append]
   unfold Geometry.epilogueFrag
-  dsimp only
-  split
-  · exact hf
-  · intro p hp
-    simp only [List.mem_cons, List.mem_append, List.not_mem_nil, or_false] at hp
-    rcases hp with (rfl | hp) | rfl
-    · rfl
-    · exact hf p hp
-    · rfl
+  cases last <;> rfl
 
 /-! ## The epilogue's directives -/
 
-/-- Code of the epilogue's kinds (`epiItem`: `add`, `ldr`, `ldp`, `movz`, `movk`, `autiasp`). -/
+/-- Code of the epilogue's kinds (`epiOp`). -/
 def EpiCode (C : Code) : Prop := ∀ d ∈ C, epiItem (.kraken d) = true
 
 theorem EpiCode.append {A B : Code} (ha : EpiCode A) (hb : EpiCode B) : EpiCode (A ++ B) := by
@@ -583,7 +702,7 @@ theorem EpiCode.append {A B : Code} (ha : EpiCode A) (hb : EpiCode B) : EpiCode 
   · exact ha d hd
   · exact hb d hd
 
-theorem movInto_epi (r : XReg) (n : Nat) : EpiCode (movInto r n) := by
+theorem movInto_epi (n : Nat) : EpiCode (movInto .X16 n) := by
   intro d hd
   unfold movInto at hd
   split at hd
@@ -621,7 +740,7 @@ theorem stepProg_epi {s : Step} (h : isEpiStep s = true) (lbl : Kraken.Label) :
         · simp only [List.mem_singleton] at hd; subst hd; rfl
       · simp only [List.mem_singleton] at hd; subst hd; rfl
     · rcases List.mem_append.mp hd with hd | hd
-      · exact movInto_epi _ _ d hd
+      · exact movInto_epi _ d hd
       · simp only [List.mem_singleton] at hd; subst hd; rfl
   | pushRecord _ | down _ | setFp | realign _ _ | probe | probeLoop _ => simp [isEpiStep] at h
 
@@ -783,15 +902,28 @@ theorem checkItems_refsOk (co : Nat) (ok : Kraken.Label) : RefsOk (checkItems co
 
 /-! ## An exit -/
 
-/-- A note of a fragment with no procedure bound in its CFI is an epilogue item, not a
-procedure bound, not a return, and names nothing. -/
-theorem NoteOf.props {f : Fragment} {x : Item} (hf : NoProc f) (h : NoteOf f x) :
-    epiItem x = true ∧ procItem x = false ∧ retItem x = false ∧ mentions x = [] := by
+/-- What a note is: a note, so an epilogue and a prologue item, not a procedure bound, not a
+return, and naming nothing. -/
+structure NoteProps (x : Item) : Prop where
+  note : noteItem x = true
+  epi : epiItem x = true
+  pro : proItem x = true
+  proc : procItem x = false
+  ret : retItem x = false
+  men : mentions x = []
+
+theorem cfi_props {c : CfiDirective} (h : isBound c = false) : NoteProps (.cfi c) := by
+  cases c <;> simp [isBound] at h <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem tls_props (l : Kraken.Label) : NoteProps (.tlsdescCall l) := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A note of a fragment with no bound in its CFI. -/
+theorem NoteOf.props {f : Fragment} {x : Item} (hf : NoBound f) (h : NoteOf f x) :
+    NoteProps x := by
   rcases h with ⟨c, hc, rfl⟩ | ⟨l, rfl⟩
   · obtain ⟨⟨k, c⟩, hk, rfl⟩ := List.mem_map.mp hc
-    have := hf _ hk
-    cases c <;> simp [isProc] at this <;> exact ⟨rfl, rfl, rfl, rfl⟩
-  · exact ⟨rfl, rfl, rfl, rfl⟩
+    exact cfi_props (hf _ hk)
+  · exact tls_props l
 
 theorem retItem_of_epi {x : Item} (h : epiItem x = true) : retItem x = false := by
   cases x with
@@ -802,95 +934,199 @@ theorem retItem_of_epi {x : Item} (h : epiItem x = true) : retItem x = false := 
   | _ => rfl
 
 /-- The only return of an exit is its last instruction. -/
-theorem tailOk_last {co : Nat} {A R : List Item} {r : Instr} (hw : Window A co)
-    (hA : RetFree A) (hR : RetFree R) (hAp : ∀ x ∈ A, procItem x = false)
-    (hRp : ∀ x ∈ R, procItem x = false) : TailOk co (A ++ .kraken (.instr r) :: R) := by
-  refine ⟨fun x hx => ?_, fun pre i post h hi => ?_⟩
-  · simp only [List.mem_append, List.mem_cons] at hx
-    rcases hx with hx | rfl | hx
-    · exact hAp x hx
-    · rfl
-    · exact hRp x hx
-  · rcases split_append h with ⟨pre', rfl, h'⟩ | ⟨post', h', -⟩
-    · cases pre' with
-      | nil => simpa using hw
-      | cons y pre' =>
-        simp only [List.cons_append, List.cons.injEq] at h'
-        have := hR (.kraken (.instr i)) (by rw [h'.2]; simp)
-        simp [retItem, hi] at this
-    · have := hA (.kraken (.instr i)) (by rw [h']; simp)
+theorem wins_last {co : Nat} {A B : List Item} {r : Instr} (hw : Window A B co)
+    (hA : RetFree A) (hB : RetFree B) : Wins co (A ++ .kraken (.instr r) :: B) := by
+  intro pre i post h hi
+  rcases split_append h with ⟨pre', rfl, h'⟩ | ⟨post', h', -⟩
+  · cases pre' with
+    | nil =>
+      simp only [List.nil_append, List.cons.injEq] at h'
+      obtain ⟨-, rfl⟩ := h'
+      simpa using hw
+    | cons y pre' =>
+      simp only [List.cons_append, List.cons.injEq] at h'
+      have := hB (.kraken (.instr i)) (by rw [h'.2]; simp)
       simp [retItem, hi] at this
+  · have := hA (.kraken (.instr i)) (by rw [h']; simp)
+    simp [retItem, hi] at this
 
-/-- **A protected exit**: before its return, the check of the frame's canary and the epilogue;
-it names its skip label only in its check's `b.eq`. -/
+/-- What follows an exit in `Frame.function`: `.cfi_endproc` after the last, the body's next
+part after an early one. -/
+def exitTail : Bool → List Item
+  | true => [.cfi .endproc]
+  | false => []
+
+/-- The CFI directives at `k` of a list shifted by `n`, at `k + n`. -/
+theorem notes_at {n : Nat} (L : List (Nat × CfiDirective)) (k : Nat) :
+    ((L.map fun x => (x.1 + n, x.2)).filter (·.1 == k + n)).map (·.2) =
+      (L.filter (·.1 == k)).map (·.2) := snd_filter_shift n k L
+
+/-- The directives of a bound-free fragment's CFI at `k` have no bound. -/
+theorem notes_noBound {F : Fragment} (hF : NoBound F) (k : Nat) :
+    ∀ c ∈ (F.cfi.filter (·.1 == k)).map (·.2), isBound c = false := by
+  intro c hc
+  obtain ⟨e, he, rfl⟩ := List.mem_map.mp hc
+  exact hF e (List.mem_filter.mp he).1
+
+/-- **A protected exit**: its return is an exit checking the frame's canary (`Window`); it has no
+procedure bound and names its skip label only in its check's `b.eq`. -/
 theorem exit_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) {ok : Kraken.Label}
     (hok : isOkName ok = true) (last : Bool) :
-    TailOk (cfg.bodyBase + cfg.canaryOff) ((geometry cfg).exitFrag ok last).items ∧
+    Wins (cfg.bodyBase + cfg.canaryOff)
+        (((geometry cfg).exitFrag ok last).items ++ exitTail last) ∧
+      (∀ x ∈ ((geometry cfg).exitFrag ok last).items, procItem x = false) ∧
       RefsOk ((geometry cfg).exitFrag ok last).items := by
   let g := geometry cfg
   let co := cfg.bodyBase + cfg.canaryOff
+  let C := canaryCheckProg co ok
+  let F := g.leave ++ retFrag g.pacRet
+  let X := g.exitFrag ok last
   obtain ⟨P, r, hret, hP, hr⟩ := retProg_eq g.pacRet
-  have hcc : (g.canaryCheck ok).prog = canaryCheckProg co ok ∧ (g.canaryCheck ok).cfi = [] ∧
-      (g.canaryCheck ok).tlsdescCalls = [] := by
-    simp [g, co, Geometry.canaryCheck, hp]
-  have hprog : (g.exitFrag ok last).prog = canaryCheckProg co ok ++ ((g.leaveProg ++ P) ++
-      [.instr r]) := by
+  have hcc := canaryCheck_eq hp ok
+  have hprog : X.prog = C ++ ((g.leaveProg ++ P) ++ [.instr r]) := by
     show (g.canaryCheck ok).prog ++ (g.epilogueFrag last).prog = _
-    rw [Geometry.epilogueFrag_prog, hret, hcc.1]
-    simp
-  have hcfi : ∀ e ∈ (g.exitFrag ok last).cfi, (canaryCheckProg co ok).length ≤ e.1 := by
+    rw [Geometry.epilogueFrag_prog, hret, hcc]
+    simp only [List.append_assoc]; rfl
+  have hFlen : F.prog.length = (g.leaveProg ++ P).length + 1 := by
+    show (g.leaveProg ++ retProg g.pacRet).length = _
+    rw [hret]; simp only [List.length_append, List.length_singleton]; omega
+  have hXlen : X.prog.length = C.length + F.prog.length := by
+    rw [hprog, hFlen]; simp only [List.length_append, List.length_singleton]
+  let L : List (Nat × CfiDirective) := if last then F.cfi
+    else (0, .rememberState) :: F.cfi ++ [(F.prog.length, .restoreState)]
+  have hcfi : X.cfi = L.map fun x => (x.1 + C.length, x.2) := exitFrag_cfi hp ok last
+  have hF : NoBound F := noBound_epi g
+  have hmem : ∀ e ∈ X.cfi, C.length ≤ e.1 ∧
+      (isBound e.2 = false ∨ (last = false ∧ ((e.1 = C.length ∧ e.2 = .rememberState) ∨
+        (e.1 = C.length + F.prog.length ∧ e.2 = .restoreState)))) := by
     intro e he
-    have he' : e ∈ (g.canaryCheck ok).cfi ++ (g.epilogueFrag last).cfi.map
-        (fun x => (x.1 + (g.canaryCheck ok).prog.length, x.2)) := he
-    rw [hcc.2.1, hcc.1, List.nil_append, List.mem_map] at he'
-    obtain ⟨x, -, rfl⟩ := he'
-    simp
-  have htls : ∀ e ∈ (g.exitFrag ok last).tlsdescCalls, (canaryCheckProg co ok).length ≤ e.1 := by
+    rw [hcfi] at he
+    obtain ⟨x, hx, rfl⟩ := List.mem_map.mp he
+    refine ⟨by simp, ?_⟩
+    cases last
+    · simp only [L, Bool.false_eq_true, ↓reduceIte, List.mem_cons, List.mem_append,
+        List.cons_append, List.not_mem_nil, or_false] at hx
+      rcases hx with rfl | hx | rfl
+      · exact .inr ⟨rfl, .inl ⟨by simp, rfl⟩⟩
+      · exact .inl (hF x hx)
+      · exact .inr ⟨rfl, .inr ⟨by simp; omega, rfl⟩⟩
+    · simp only [L, ↓reduceIte] at hx
+      exact .inl (hF x hx)
+  have hproc : ∀ c, (∃ k, (k, c) ∈ X.cfi) → procItem (.cfi c) = false := by
+    rintro c ⟨k, hk⟩
+    rcases (hmem _ hk).2 with h | ⟨-, ⟨-, h⟩ | ⟨-, h⟩⟩
+    · exact (cfi_props h).proc
+    · simp only at h; subst h; rfl
+    · simp only at h; subst h; rfl
+  have htls : ∀ e ∈ X.tlsdescCalls, C.length ≤ e.1 := by
     intro e he
     have he' : e ∈ (g.canaryCheck ok).tlsdescCalls ++ (g.epilogueFrag last).tlsdescCalls.map
         (fun x => (x.1 + (g.canaryCheck ok).prog.length, x.2)) := he
-    rw [hcc.2.2, hcc.1, List.nil_append, List.mem_map] at he'
+    rw [hcc, List.nil_append, List.mem_map] at he'
     obtain ⟨x, -, rfl⟩ := he'
-    simp
-  obtain ⟨E, R, hI, hE, hR⟩ := items_split hprog hcfi htls
-  have hnp := noProc_exitFrag g ok last
-  have hsafe : (g.leaveProg ++ P ++ [(Kraken.Directive.instr r : Directive)]).all frameSafe =
-      true := by
-    rw [List.append_assoc, ← hret, List.all_append,
-      g.leaveProg_safe (by rw [geometry_epilogue]; exact cfg.epilogue_noLoop), retProg_safe]
-    rfl
-  have hEepi : ∀ x ∈ E, epiItem x = true := by
+    exact Nat.le_add_left _ _
+  obtain ⟨E, hI, hE⟩ := items_split hprog (fun e he => (hmem e he).1) htls
+  -- The notes after the check and after the return.
+  have hA0 : atItems X C.length = exitOpen (!last) ++
+      (((F.cfi.filter (·.1 == 0)).map (·.2)).map .cfi ++
+        (X.tlsdescCallBuckets[C.length]?.getD []).map .tlsdescCall) := by
+    rw [atItems_eq X (by rw [hXlen]; omega), hcfi]
+    have := notes_at (n := C.length) L 0
+    rw [Nat.zero_add] at this
+    rw [this]
+    cases last
+    · have h0 : F.prog.length ≠ 0 := by omega
+      simp [L, exitOpen, h0]
+    · simp [L, exitOpen]
+  have hR : atItems X X.prog.length = ((F.cfi.filter (·.1 == F.prog.length)).map (·.2)).map .cfi ++
+      (if last then [] else [.cfi .restoreState]) ++
+      (X.tlsdescCallBuckets[X.prog.length]?.getD []).map .tlsdescCall := by
+    rw [atItems_eq X (by omega), hcfi, hXlen, Nat.add_comm C.length]
+    rw [notes_at L F.prog.length]
+    cases last
+    · have h0 : (0 == F.prog.length) = false := by simp; omega
+      simp [L, h0]
+    · simp [L]
+  have hEepi : ∀ x ∈ E, epiItem x = true ∧ retItem x = false ∧ mentions x = [] ∧
+      procItem x = false := by
     intro x hx
-    rcases hE x hx with ⟨d, hd, rfl⟩ | hn
-    · exact (leaveProg_epi cfg).append hP d hd
-    · exact (hn.props hnp).1
-  have hEok : OkFree (E ++ .kraken (.instr r) :: R) := by
-    intro x hx l hl
-    have hx' : x ∈ E ∨ x = .kraken (.instr r) ∨ x ∈ R := by simpa using hx
-    rcases hx' with hx | rfl | hx
-    · rcases hE x hx with ⟨d, hd, rfl⟩ | hn
-      · rw [mentions_of_safe (List.all_eq_true.mp hsafe d (List.mem_append_left _ hd))] at hl
-        cases hl
-      · rw [(hn.props hnp).2.2.2] at hl
-        cases hl
-    · rw [mentions_of_safe (List.all_eq_true.mp hsafe _ (by simp))] at hl
-      cases hl
-    · rw [((hR x hx).props hnp).2.2.2] at hl
-      cases hl
-  rw [hI]
-  refine ⟨?_, ?_⟩
-  · refine tailOk_last (A := Emit.items (canaryCheckProg co ok) ++ E) (co := co)
-      ⟨[], ok, E, by simp [checkItems], hok, hEepi⟩ ?_ ?_ ?_ ?_
-    · exact ((canaryCheckProg_noRet co ok).items).append fun x hx => retItem_of_epi (hEepi x hx)
-    · exact fun x hx => ((hR x hx).props hnp).2.2.1
+    rcases hE x hx with ⟨d, hd, rfl⟩ | ⟨k, c, h1, h2, hk, rfl⟩ | ⟨l, rfl⟩
+    · have he := (leaveProg_epi cfg).append hP d hd
+      have hsafe : (g.leaveProg ++ P).all frameSafe = true := by
+        have h1 := g.leaveProg_safe (by rw [geometry_epilogue]; exact cfg.epilogue_noLoop)
+        have h2 := retProg_safe g.pacRet
+        rw [hret, List.all_append] at h2
+        rw [List.all_append, h1]
+        simp only [Bool.true_and]
+        exact (Bool.and_eq_true _ _).mp h2 |>.1
+      exact ⟨he, retItem_of_epi he, mentions_of_safe (List.all_eq_true.mp hsafe d hd), rfl⟩
+    · rcases (hmem _ hk).2 with h | ⟨-, ⟨h, -⟩ | ⟨h, -⟩⟩
+      · have := cfi_props h
+        exact ⟨this.epi, this.ret, this.men, this.proc⟩
+      · simp only at h; omega
+      · simp only at h; omega
+    · exact ⟨rfl, rfl, rfl, rfl⟩
+  have hrsafe : mentions (.kraken (.instr r)) = [] := by
+    refine mentions_of_safe (List.all_eq_true.mp (retProg_safe g.pacRet) _ ?_)
+    rw [hret]; simp
+  have hN : ∀ k, ∀ x ∈ ((F.cfi.filter (·.1 == k)).map (·.2)).map Item.cfi, NoteProps x := by
+    intro k x hx
+    obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hx
+    exact cfi_props (notes_noBound hF k c hc)
+  have hT : ∀ k : Nat, ∀ x ∈ (X.tlsdescCallBuckets[k]?.getD []).map Item.tlsdescCall,
+      NoteProps x := by
+    intro k x hx
+    obtain ⟨l, -, rfl⟩ := List.mem_map.mp hx
+    exact tls_props l
+  refine ⟨?_, ?_, ?_⟩
+  · -- the window
+    have hw : Window (Emit.items C ++ atItems X C.length ++ E)
+        (atItems X X.prog.length ++ exitTail last) co := by
+      rw [hA0, hR]
+      refine ⟨[], ok, !last, ((F.cfi.filter (·.1 == 0)).map (·.2)).map .cfi ++
+        (X.tlsdescCallBuckets[C.length]?.getD []).map .tlsdescCall ++ E, by simp [checkItems, C],
+        hok, ?_, ?_⟩
+      · intro x hx
+        simp only [List.mem_append] at hx
+        rcases hx with (hx | hx) | hx
+        · exact (hN 0 x hx).epi
+        · exact (hT _ x hx).epi
+        · exact (hEepi x hx).1
+      · cases last
+        · refine ⟨((F.cfi.filter (·.1 == F.prog.length)).map (·.2)).map .cfi,
+            (X.tlsdescCallBuckets[X.prog.length]?.getD []).map .tlsdescCall, by simp [exitTail,
+            exitClose], fun x hx => (hN _ x hx).note⟩
+        · refine ⟨((F.cfi.filter (·.1 == F.prog.length)).map (·.2)).map .cfi ++
+            (X.tlsdescCallBuckets[X.prog.length]?.getD []).map .tlsdescCall, [],
+            by simp [exitTail, exitClose], fun x hx => ?_⟩
+          rcases List.mem_append.mp hx with hx | hx
+          · exact (hN _ x hx).note
+          · exact (hT _ x hx).note
+    rw [hI, List.append_assoc _ _ (exitTail last), List.cons_append]
+    refine wins_last hw ?_ ?_
+    · refine (((canaryCheckProg_noRet co ok).items).append fun x hx => ?_).append
+        fun x hx => (hEepi x hx).2.1
+      rcases mem_atItems hx with ⟨c, -, rfl⟩ | ⟨l, rfl⟩ <;> rfl
     · intro x hx
       rcases List.mem_append.mp hx with hx | hx
-      · obtain ⟨d, -, rfl⟩ := List.mem_map.mp hx
-        rfl
-      · exact (hE x hx).elim (fun ⟨d, _, h⟩ => h ▸ rfl) fun hn => (hn.props hnp).2.1
-    · exact fun x hx => ((hR x hx).props hnp).2.1
-  · rw [List.append_assoc]
-    exact (checkItems_refsOk co ok).append hEok.refsOk
+      · rcases mem_atItems hx with ⟨c, -, rfl⟩ | ⟨l, rfl⟩ <;> rfl
+      · cases last <;> simp [exitTail] at hx <;> subst hx <;> rfl
+  · intro x hx
+    rcases mem_items hx with ⟨d, -, rfl⟩ | ⟨c, hc, rfl⟩ | ⟨l, rfl⟩
+    · rfl
+    · obtain ⟨⟨k, c⟩, hk, rfl⟩ := List.mem_map.mp hc
+      exact hproc _ ⟨k, hk⟩
+    · rfl
+  · rw [hI, List.append_assoc, List.append_assoc]
+    refine (checkItems_refsOk co ok).append (OkFree.refsOk fun x hx l hl => ?_)
+    have hm : mentions x = [] := by
+      simp only [List.mem_append, List.mem_cons] at hx
+      rcases hx with hx | hx | rfl | hx
+      · rcases mem_atItems hx with ⟨c, -, rfl⟩ | ⟨l, rfl⟩ <;> rfl
+      · exact (hEepi x hx).2.2.1
+      · exact hrsafe
+      · rcases mem_atItems hx with ⟨c, -, rfl⟩ | ⟨l, rfl⟩ <;> rfl
+    rw [hm] at hl; cases hl
 
 /-! ## The head: the signing and the prologue -/
 
@@ -982,25 +1218,25 @@ theorem enterProg_noRet (g : Geometry) (lbl : Kraken.Label) : NoRet (g.enterProg
 
 /-- A fragment with no return, no procedure bound in its CFI and naming no reserved skip label
 has items with none of them. -/
-theorem plain_items {f : Fragment} (hr : NoRet f.prog) (hp : NoProc f)
+theorem plain_items {f : Fragment} (hr : NoRet f.prog) (hp : NoBound f)
     (hm : ∀ d ∈ f.prog, ∀ l ∈ mentions (.kraken d), isOkName l = false) :
     RetFree f.items ∧ (∀ x ∈ f.items, procItem x = false) ∧ OkFree f.items := by
   refine ⟨fun x hx => ?_, fun x hx => ?_, fun x hx => ?_⟩
   · rcases mem_items hx with ⟨d, hd, rfl⟩ | hn
     · exact hr d hd
-    · exact (hn.props hp).2.2.1
+    · exact (hn.props hp).ret
   · rcases mem_items hx with ⟨d, hd, rfl⟩ | hn
     · rfl
-    · exact (hn.props hp).2.1
+    · exact (hn.props hp).proc
   · rcases mem_items hx with ⟨d, hd, rfl⟩ | hn
     · exact hm d hd
-    · rw [(hn.props hp).2.2.2]; nofun
+    · rw [(hn.props hp).men]; nofun
 
 /-- **The signing**: no return, no procedure bound, no reserved label. -/
 theorem sign_plain (p : Option PacRet) :
     RetFree (signFrag p).items ∧ (∀ x ∈ (signFrag p).items, procItem x = false) ∧
       OkFree (signFrag p).items := by
-  refine plain_items ?_ (noProc_signFrag p) ?_
+  refine plain_items ?_ (noBound_signFrag p) ?_
   · rcases p with _ | _ | _ <;> simp only [signFrag, signProg] <;>
       first | exact nil_noRet | exact one_noRet rfl
   · intro d hd l hl
@@ -1012,10 +1248,140 @@ theorem enter_plain (g : Geometry) (name : String) :
     RetFree (g.enter (probeLabel name)).items ∧
       (∀ x ∈ (g.enter (probeLabel name)).items, procItem x = false) ∧
       OkFree (g.enter (probeLabel name)).items := by
-  refine plain_items (enterProg_noRet g _) (noProc_enterFrag g _) ?_
+  refine plain_items (enterProg_noRet g _) (noBound_enterFrag g _) ?_
   intro d hd l hl
   rw [mentions_of_safeIn (List.all_eq_true.mp (g.enterProg_safeIn _) d hd) l hl]
   exact isOkName_probeLabel name
+
+/-! ### The prologue's items -/
+
+/-- Code of the prologue's kinds (`proItem`). -/
+def ProCode (C : Code) : Prop := ∀ d ∈ C, proItem (.kraken d) = true
+
+theorem ProCode.append {A B : Code} (ha : ProCode A) (hb : ProCode B) : ProCode (A ++ B) := by
+  intro d hd
+  rcases List.mem_append.mp hd with hd | hd
+  · exact ha d hd
+  · exact hb d hd
+
+theorem one_pro {d : Directive} (h : proItem (.kraken d) = true) : ProCode [d] := by
+  intro x hx
+  rw [List.mem_singleton] at hx
+  subst hx
+  exact h
+
+theorem nil_pro : ProCode [] := nofun
+
+theorem movInto_pro (n : Nat) : ProCode (movInto .X16 n) := by
+  intro d hd
+  unfold movInto at hd
+  split at hd
+  · cases hd
+  · simp only [List.mem_cons, List.mem_map] at hd
+    rcases hd with rfl | ⟨_, -, rfl⟩ <;> rfl
+
+theorem subSp_pro (a : Adjust) : ProCode (subSp a) := by
+  cases a with
+  | none => simp only [subSp]; exact nil_pro
+  | imm n => exact one_pro rfl
+  | shifted hi lo =>
+    intro d hd
+    simp only [subSp, List.mem_cons] at hd
+    rcases hd with rfl | hd
+    · rfl
+    · split at hd
+      · cases hd
+      · simp only [List.mem_singleton] at hd; subst hd; rfl
+  | reg n => exact (movInto_pro _).append (one_pro rfl)
+
+theorem realignProg_pro (a : Adjust) (k : Nat) : ProCode (realignProg a k) := by
+  refine ProCode.append ?_ (one_pro rfl)
+  cases a with
+  | none => exact one_pro rfl
+  | imm n => exact one_pro rfl
+  | shifted hi lo =>
+    intro d hd
+    simp only [List.mem_cons] at hd
+    rcases hd with rfl | hd
+    · rfl
+    · split at hd
+      · cases hd
+      · simp only [List.mem_singleton] at hd; subst hd; rfl
+  | reg n => exact (movInto_pro _).append (one_pro rfl)
+
+/-- **A prologue step's code is of the prologue's kinds**, with a probe loop label. -/
+theorem stepProg_pro {lbl : Kraken.Label} (hl : isProbeName lbl = true) {s : Step}
+    (hs : s.IsPro) : ProCode (stepProg lbl s) := by
+  cases s with
+  | pushRecord n => exact one_pro rfl
+  | down n => exact subSp_pro _
+  | setFp => exact one_pro rfl
+  | realign a k => exact realignProg_pro a k
+  | probe => exact one_pro rfl
+  | probeLoop q =>
+    refine (movInto_pro _).append ?_
+    intro d hd
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hd
+    rcases hd with rfl | rfl | rfl | rfl | rfl
+    · exact hl
+    · rfl
+    · rfl
+    · rfl
+    · show isRegZr .X16 (xz .X16) && isProbeName lbl = true
+      rw [hl]; rfl
+  | fromFp | up _ | popRecord _ => exact absurd hs id
+
+theorem storesProg_pro (depth : Nat) (regs : List (XReg × Nat × List CfiDirective)) :
+    ProCode (storesProg depth regs).prog := by
+  intro d hd
+  simp only [storesProg, concat_prog, List.mem_flatMap, List.mem_map] at hd
+  obtain ⟨f, ⟨⟨⟨a, ka, ca⟩, b⟩, -, rfl⟩, hd⟩ := hd
+  cases b with
+  | none => simp [piece] at hd; subst hd; rfl
+  | some b => obtain ⟨b, kb, cb⟩ := b; simp [piece] at hd; subst hd; rfl
+
+theorem isProbeName_probeLabel (name : String) : isProbeName (probeLabel name) = true := by
+  obtain ⟨t, ht⟩ := frameLabel_toList probePrefix name
+  unfold isProbeName probeLabel
+  rw [ht, List.isPrefixOf_iff_prefix]
+  exact List.prefix_append _ _
+
+/-- **The prologue's code is of the prologue's kinds.** -/
+theorem enterProg_pro (cfg : FrameConfig) {lbl : Kraken.Label} (hl : isProbeName lbl = true) :
+    ProCode ((geometry cfg).enterProg lbl) := by
+  have hpro := cfg.prologue_isPro
+  rw [Geometry.enterProg_eq]
+  have hs : ProCode (geometry cfg).saveProg.prog := storesProg_pro _ _
+  have hg : ProCode (geometry cfg).gpSaveProg.prog := storesProg_pro _ _
+  rw [geometry_prologue]
+  split
+  · exact hs.append hg
+  · rename_i s rest heq
+    rw [heq] at hpro
+    refine (stepProg_pro hl (hpro s List.mem_cons_self)).append (hs.append (hg.append ?_))
+    intro d hd
+    obtain ⟨s', hs', hd⟩ := List.mem_flatMap.mp hd
+    exact stepProg_pro hl (hpro s' (List.mem_cons_of_mem _ hs')) d hd
+
+theorem pro_items {f : Fragment} (hpro : ProCode f.prog) (hp : NoBound f) :
+    ∀ x ∈ f.items, proItem x = true := by
+  intro x hx
+  rcases mem_items hx with ⟨d, hd, rfl⟩ | hn
+  · exact hpro d hd
+  · exact (hn.props hp).pro
+
+/-- **The signing's and the prologue's items are prologue items.** -/
+theorem head_pro (cfg : FrameConfig) (name : String) :
+    ∀ x ∈ (signFrag cfg.pacRet).items ++ ((geometry cfg).enter (probeLabel name)).items,
+      proItem x = true := by
+  intro x hx
+  rcases List.mem_append.mp hx with hx | hx
+  · refine pro_items ?_ (noBound_signFrag cfg.pacRet) x hx
+    rcases cfg.pacRet with _ | _ | _ <;> simp only [signFrag, signProg] <;>
+      first | exact nil_pro | exact one_pro rfl
+  · exact pro_items (f := (geometry cfg).enter (probeLabel name))
+      (enterProg_pro cfg (isProbeName_probeLabel name))
+      (noBound_enterFrag (geometry cfg) _) x hx
 
 /-! ## What `Frame.function` emits -/
 
@@ -1091,9 +1457,9 @@ theorem function_eq {cfg : FrameConfig} {name : String} {parts : List FnPart} {i
 /-! ## The body -/
 
 /-- **A body part names no reserved skip label**: what `Frame.function` does not check of a code
-part (it refuses a definition of a skip label, and a branch to one, since the body defines none,
-but not a call to one, its address or a literal load from it). A dynamic-area part is never in
-a protected function's body. -/
+part (it refuses a definition of a skip label, a branch to one, since the body defines none, and
+a call to one, `FnPart.callProblem`, but not its address or a literal load from it). A
+dynamic-area part is never in a protected function's body. -/
 def PartOkFree : FnPart → Prop
   | .code f | .dispatch f _ => ∀ d ∈ f.prog, ∀ l ∈ mentions (.kraken d), isOkName l = false
   | _ => True
@@ -1203,9 +1569,12 @@ theorem body_ok {cfg : FrameConfig} (hp : cfg.stackProtector = true) (hd : cfg.d
         (hm _ hpp)
       simp only [foldl_push_toList]
       exact ⟨h.1.append this.1, h.2.append this.2⟩
-    · have := exit_ok hp (isOkName_okLabel name n) false
+    · obtain ⟨hw, hpr, hrf⟩ := exit_ok hp (isOkName_okLabel name n) false
+      have ht : TailOk (cfg.bodyBase + cfg.canaryOff)
+          ((geometry cfg).exitFrag (okLabel name n) false).items :=
+        ⟨hpr, by simpa [exitTail] using hw⟩
       simp only [foldl_push_toList]
-      exact ⟨h.1.append this.1, h.2.append this.2⟩
+      exact ⟨h.1.append ht, h.2.append hrf⟩
 
 /-! ## The function -/
 
@@ -1214,9 +1583,9 @@ theorem okFree_of_items {L : List Item} (h : ∀ x ∈ L, mentions x = []) : OkF
   rw [h x hx] at hl
   cases hl
 
-/-- **A protected function `Frame.function` emits meets the specification**: every return is
-guarded, and the skip labels are named only by their checks' `b.eq`, given that no body part
-names one (`PartOkFree`). -/
+/-- **A protected function `Frame.function` emits meets the specification's item clauses**: every
+return is guarded, and the skip labels are named only by their checks' `b.eq`, given that no
+body part names one (`PartOkFree`). -/
 theorem function_ok {cfg : FrameConfig} {name : String} {parts : List FnPart} {items : List Item}
     (hf : Frame.function cfg name parts = .ok items) (hp : cfg.stackProtector = true)
     (hm : ∀ p ∈ parts, PartOkFree p) : RetsOk items ∧ RefsOk items := by
@@ -1239,10 +1608,10 @@ theorem function_ok {cfg : FrameConfig} {name : String} {parts : List FnPart} {i
       simp [Geometry.canaryStore, hp]
     rw [this, items_of_nil rfl rfl]
     rfl
-  obtain ⟨hsr, hsp, hso⟩ := sign_plain cfg.pacRet
-  obtain ⟨her, hep, heo⟩ := enter_plain (geometry cfg) name
+  obtain ⟨hsr, -, hso⟩ := sign_plain cfg.pacRet
+  obtain ⟨her, -, heo⟩ := enter_plain (geometry cfg) name
   obtain ⟨hbt, hbr⟩ := body_ok hp hd hprob hm
-  obtain ⟨hxt, hxr⟩ := exit_ok hp (isOkName_okLabel name (bodyItems (geometry cfg) name parts).2)
+  obtain ⟨hxw, hxp, hxr⟩ := exit_ok hp (isOkName_okLabel name (bodyItems (geometry cfg) name parts).2)
     true
   rw [hst]
   refine ⟨?_, ?_⟩
@@ -1258,13 +1627,13 @@ theorem function_ok {cfg : FrameConfig} {name : String} {parts : List FnPart} {i
           ((geometry cfg).exitFrag (okLabel name (bodyItems (geometry cfg) name parts).2)).items) ++
           [.cfi .endproc]) := by simp
     rw [e]
-    refine retsOk_proc hco (fun x hx => ?_) (hsr.append her) (fun x hx => ?_) (hbt.append hxt)
-      (fun x hx => ?_)
+    refine retsOk_proc hco (fun x hx => ?_) (hsr.append her) (head_pro cfg name) (fun x hx => ?_) ?_
     · simp only [List.mem_singleton] at hx; subst hx; rfl
     · rcases List.mem_append.mp hx with hx | hx
-      · exact hsp x hx
-      · exact hep x hx
-    · simp only [List.mem_singleton] at hx; subst hx; rfl
+      · exact hbt.1 x hx
+      · exact hxp x hx
+    · rw [List.append_assoc]
+      exact hbt.2.append hxw
   · refine ((((((okFree_of_items ?_).refsOk.append hso.refsOk).append heo.refsOk).append
       (okFree_of (canaryStoreProg_okFree _)).refsOk).append hbr).append hxr).append
       (okFree_of_items ?_).refsOk
@@ -1304,13 +1673,15 @@ theorem flatten_ok : ∀ {ls : List (List Item)}, (∀ L ∈ ls, ProtPiece L) �
 
 /-- **Generated protected functions pass the stack-protector check** (milestone 21, step 21.11):
 a program each of whose sections is a sequence of pieces the check accepts (`ProtPiece`: in
-particular, functions `Frame.function` emits with `FrameConfig.stackProtector`) has no
-`protectorIssues`, so it meets `ProtectorSpec` (`protectorIssues_eq_nil_iff`). -/
+particular, functions `Frame.function` emits with `FrameConfig.stackProtector` whose body parts
+name no skip label), and whose `__stack_chk_fail` is not nullable, has no `protectorIssues`, so it
+meets `ProtectorSpec` (`protectorIssues_eq_nil_iff`). -/
 theorem protectorIssues_function {p : Program}
-    (h : ∀ s ∈ p.sections, ∃ ls : List (List Item), s.items = ls.flatten ∧ ∀ L ∈ ls, ProtPiece L) :
+    (h : ∀ s ∈ p.sections, ∃ ls : List (List Item), s.items = ls.flatten ∧ ∀ L ∈ ls, ProtPiece L)
+    (hn : nullableName p.symbols stackChkFail = false) :
     protectorIssues p = [] := by
   refine (protectorIssues_eq_nil_iff p).mpr ⟨fun s hs _ pre i post hi hr => ?_,
-    fun s hs pre it post hi => ?_⟩
+    fun s hs pre it post hi => ?_, hn⟩
   · obtain ⟨ls, he, hl⟩ := h s hs
     exact (flatten_ok hl).1 pre i post (he ▸ hi) hr
   · obtain ⟨ls, he, hl⟩ := h s hs

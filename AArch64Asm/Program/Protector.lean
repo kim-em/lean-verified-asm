@@ -10,61 +10,75 @@ public import Kraken.AArch64.LabelSet
 /-!
 # The stack-protector check: `ProtectorSpec` and `protectorIssues`
 
-Milestone 21, step 21.11. Under `--stack-protector` (step 21.12) `check` requires the canary
-check before every return. `ProtectorSpec` is what it requires, stated about the program's items;
-`protectorIssues` decides it (`protectorIssues_eq_nil_iff`: it reports nothing exactly when
-`ProtectorSpec` holds, so `protectorIssues_sound` and its converse). The forms are the ones
-`Frame.function` emits with `FrameConfig.stackProtector` (`AArch64Asm.Frame.Code`, "The stack
-protector"), whose meaning is step 21.7's contract (`function_correct_sp`); this check is the
-syntactic side only, and `protectorIssues_function` (`AArch64Asm.Frame.Proof.ProtectorCheck`)
-says that the generated functions pass it.
+Milestone 21, step 21.11. Under `--stack-protector` (step 21.12) `check` requires the prologue's
+canary store and the canary check before every return. `ProtectorSpec` is what it requires,
+stated about the program's items and symbol table; `protectorIssues` decides it
+(`protectorIssues_eq_nil_iff`: it reports nothing exactly when `ProtectorSpec` holds, so
+`protectorIssues_sound` and its converse). The forms are the ones `Frame.function` emits with
+`FrameConfig.stackProtector` (`AArch64Asm.Frame.Code`, "The stack protector"), whose meaning is
+step 21.7's contract (`function_correct_sp`); this check is the syntactic side only, and
+`protectorIssues_function` (`AArch64Asm.Frame.Proof.ProtectorCheck`) says that the generated
+functions pass it.
 
 **`ProtectorSpec p`**:
-1. *returns* (`rets`): in every code section entry, every return instruction (`ret`, `retaa`,
-   `retab`, through any register; `isRet`) is `Guarded` by the items before it:
-   * they end with the canary check of some slot `co` (`checkItems co ok`, the exact code of
+1. *returns* (`rets`): in every code section entry, every return instruction item (`ret`,
+   `retaa`, `retab`, through any register; `isRet`) is `Guarded` by the items around it:
+   * before it, the canary check of some slot `co` (`checkItems co ok`, the exact code of
      `canaryCheckProg co ok`: the canary at `sp + co` into `x17`, the guard through its GOT slot
-     into `x16`, `cmp x17, x16`, both registers cleared, `b.eq ok; bl __stack_chk_fail; ok:`)
-     followed only by the epilogue (`epiItem`: `add` (immediate or extended), `ldr`, `ldp`,
-     `movz`, `movk`, `autiasp`/`autibsp`, and items that occupy no bytes: CFI other than
-     `.cfi_startproc`/`.cfi_endproc`, comments, `.loc` and TLS-descriptor call markers). So no
-     label, store or branch is between the check and the return; `ok` has the reserved prefix
-     `.Lssp_ok` (`isOkName`);
-   * the return is in a procedure (after a `.cfi_startproc` with no `.cfi_startproc` or
-     `.cfi_endproc` since) that stored the guard into the same slot before it (`StoredIn`:
-     `storeItems co`, the exact code of `canaryStoreProg co`), with `co < 2 ^ 64`;
+     into `x16`, `cmp x17, x16`, both registers cleared, `b.eq ok; bl __stack_chk_fail; ok:`),
+     for an early exit `.cfi_remember_state` (`exitOpen`), then only the epilogue (`epiItem`:
+     `add sp, sp, …` and `add sp, x29, …`, `ldr` from `[sp, #imm]`, `ldp` from `[sp, #imm]` or
+     `[sp], #imm`, `movz`/`movk x16`, `autiasp`/`autibsp`, and notes, `noteItem`: CFI other than
+     `.cfi_startproc`, `.cfi_endproc`, `.cfi_remember_state` and `.cfi_restore_state`,
+     comments, `.loc` and TLS-descriptor call markers). So no label, store or branch is between
+     the check and the return; `ok` has the reserved prefix `.Lssp_ok` (`isOkName`);
+   * after it, notes and then `.cfi_restore_state` for an early exit, `.cfi_endproc` for the
+     last (`exitClose`). So an early exit's epilogue CFI is undone before the code after it, and
+     a later check's failure call is under the body's unwind row;
+   * the return is in a procedure (after a `.cfi_startproc`, with no `.cfi_startproc` or
+     `.cfi_endproc` since) that begins with prologue items (`proItem`: stores to `[sp, #imm]`,
+     `sub` into `sp` or `x16`, `add x29, sp, …`, `and sp, x16, …`, the probe `ldr xzr, [sp]`,
+     `movz`/`movk x16`, `cbnz x16` to a probe loop label and the label, `paciasp`/`pacibsp`, and
+     notes) and then the canary store of the same slot (`StoredIn`: `storeItems co`, the exact
+     code of `canaryStoreProg co`), with `co < 2 ^ 64`;
 2. *references* (`refs`): in every section, every item that names a reserved skip label `ok`
    (`mentions`: an instruction's or a data word's labels and relocation symbols) is
-   a `b.eq ok` directly followed by `bl __stack_chk_fail` and the definition `ok:`. So the only
-   way to the epilogue of a check, by name, is its own `b.eq`, taken when the canary is intact.
+   a `b.eq ok` directly followed by `bl __stack_chk_fail` and the definition `ok:`;
+3. *the failure handler* (`fail`): `__stack_chk_fail` is not nullable (`nullableName`: not an
+   undefined weak symbol), so its `bl` is a branch in every code model (`callAccess`).
 
-**What it gives, and what it does not.** With the bit set, every return of the object's code is
-preceded, on its only named path, by a comparison of the slot that its procedure's store wrote
-with the guard, and the failure call when they differ. What the comparison means (the slot is
-the canary above every local, at the `sp` the store used, so a sequential overflow from below
-changes it before it reaches the record) is step 21.7's: `function_correct_sp` for generated
-frames, not for arbitrary code that happens to have this shape. Not checked here:
-* that the store runs before the check on every path (it is somewhere earlier in the procedure):
-  a path that skips it fails the check, and calls the handler, unless the slot holds the guard
-  already;
+**What it gives, and what it does not.** It is about item lists, not runs: every return
+instruction item of a code section has before it the check of the slot its procedure's prologue
+stored, then only the epilogue, and the only items that name a check's skip label are that
+check's `b.eq`. It does not see a return encoded otherwise (raw bytes or a data word in a code
+section), and it does not follow paths. What the comparison means (the slot is the canary above
+every local, at the `sp` the store used, so a sequential overflow from below changes it before
+it reaches the record), and that the check is reached only after the store, are step 21.7's:
+`function_correct_sp` for generated frames, not for arbitrary code that happens to have this
+shape. Not checked here:
 * that `sp` is the same at the store and at the check (a generated body does not move it);
 * branches by literal displacement, which name no label (`Frame.function` refuses them in a
   body), and jumps out of the function: a `br` (a tail call or a table dispatch) or a `b` to
   another function is not a return here;
-* that `__stack_chk_fail` does not return, and that the guard keeps its value (assumption A7).
+* that `__stack_chk_fail` does not return, and that the guard keeps its value (assumption A7);
+  that `__stack_chk_guard` is declared, and not weak, is the caller's (`AArch64Asm.Frame.Code`).
   Local labels are not symbols (`check` refuses one, `localLabelSymbol`), so no other object
   names `ok`, and `check` refuses a label defined twice.
 
 **The check.** Each code section entry is scanned once, in order, with the items before the
 current one in reverse (`rev`: a return's window is read from its head, and the reversed list
-shares its cells), the procedure's stores (`stores`: the slots whose store has ended since the
-last `.cfi_startproc`, `none` outside a procedure, updated item by item by `stepStores`). A
-store or a check is recognised from its last item: its slot is decoded from the access
-(`slotCo`: `[sp, #co]`, or `[x16]` after `movz`/`movk x16, #co` and `add x16, sp, x16, uxtx`)
-and the items are then compared with the code `Frame` emits for that slot (`matchAt`), so the
-decoding needs no proof for soundness. Each return costs its epilogue and window (a few dozen
-items), each store its window, so the check is linear in the program. The references are a
-second pass over every section, each item looking at the two after it.
+shares its cells), the items after it (`post`), and the procedure's state (`PState`, updated
+item by item by `stepState`): outside a procedure; in one, `k` items after the first that is not
+a prologue item; or after its prologue's canary store of `co`. The store is recognised only
+where it began at that first item, and no store is a proper prefix of another
+(`storeItems_prefix`), so there is at most one slot to compare. A store or a check is recognised
+from its last item: its slot is decoded from the access (`slotCo`: `[sp, #co]`, or `[x16]` after
+`movz` and at most three `movk x16, #co` and `add x16, sp, x16, uxtx`) and the items are then
+compared with the code `Frame` emits for that slot (`matchAt`), so the decoding needs no proof
+for soundness. Each return costs its epilogue and window before it and its notes after it, which
+for different returns do not overlap, and each item before a store one recognition of a few
+dozen items, so the check is linear in the program. The references are a second pass over every
+section, each item looking at the two after it; the failure handler is one lookup.
 -/
 
 @[expose] public section
@@ -94,20 +108,90 @@ def procItem : Item → Bool
   | .cfi .startproc | .cfi .endproc => true
   | _ => false
 
-/-- An operation of an epilogue: `add` (immediate or extended register), `ldr`, `ldp`, `movz`,
-`movk` and `autiasp`/`autibsp`. None of them stores or branches. -/
-def epiOp {w : RegWidth} : Operation w → Bool
-  | .ADD_e .. | .LDR .. | .LDP .. | .MOVZ .. | .MOVK .. | .AUTISP _ => true
-  | _ => false
-
-/-- **An item of an epilogue**: an instruction of an epilogue's kind (`epiOp`), or an item that
-occupies no bytes and is not a label: CFI other than a procedure's bounds, a comment, `.loc` or
-a TLS-descriptor call marker. -/
-def epiItem : Item → Bool
-  | .kraken (.instr ⟨_, op⟩) => epiOp op
-  | .cfi .startproc | .cfi .endproc => false
+/-- **A note**: an item that occupies no bytes and bounds nothing: CFI other than a procedure's
+bounds and an early exit's (`.cfi_remember_state`, `.cfi_restore_state`), a comment, `.loc` or a
+TLS-descriptor call marker. -/
+def noteItem : Item → Bool
+  | .cfi .startproc | .cfi .endproc | .cfi .rememberState | .cfi .restoreState => false
   | .cfi _ | .comment _ | .loc .. | .tlsdescCall _ => true
   | _ => false
+
+/-- `sp`, as a register-or-`sp` operand. -/
+def isSp {w : RegWidth} : RegOrSp w → Bool
+  | .low .SP _ => true
+  | _ => false
+
+/-- The register `r`, as a register-or-`sp` operand. -/
+def isRegSp {w : RegWidth} (r : XReg) : RegOrSp w → Bool
+  | .low (.reg r') _ => r' == r
+  | _ => false
+
+/-- The register `r`, as a register-or-zero operand. -/
+def isRegZr {w : RegWidth} (r : XReg) : RegOrZr w → Bool
+  | .low (.reg r') _ => r' == r
+  | _ => false
+
+/-- The zero register, as a register-or-zero operand. -/
+def isZr {w : RegWidth} : RegOrZr w → Bool
+  | .low .XZR _ => true
+  | _ => false
+
+/-- The writeback of an access `[sp, #imm]` (`none`, `.Pre` or `.Post`), if the access is one. -/
+def spIndex (m : AddrExpr) : Option (Option Index) :=
+  match m with
+  | { base := .low .SP _, off := .imm { index := i, .. } } => some i
+  | _ => none
+
+/-- An access `[sp, #imm]` with no writeback. -/
+def spPlain (m : AddrExpr) : Bool :=
+  match spIndex m with
+  | some none => true
+  | _ => false
+
+/-- An access `[sp, #imm]` with no writeback or with a post-index (`[sp], #imm`). -/
+def spPost (m : AddrExpr) : Bool :=
+  match spIndex m with
+  | some none | some (some .Post) => true
+  | _ => false
+
+/-- **An operation of a prologue**: a store to `[sp, #imm]` (`stp`, `str`, with any writeback),
+`sub` into `sp` or `x16` from `sp` or `x16`, `add x29, sp, …`, `and sp, x16, …`, the probe
+`ldr xzr, [sp, #imm]`, `movz`/`movk x16`, `cbnz x16` to a probe loop label (`isProbeName`) and
+`paciasp`/`pacibsp`. -/
+def proOp {w : RegWidth} : Operation w → Bool
+  | .STP _ _ m | .STR _ m => (spIndex m).isSome
+  | .SUB_e d s _ => (isSp d || isRegSp .X16 d) && (isSp s || isRegSp .X16 s)
+  | .ADD_e d s _ => isRegSp .X29 d && isSp s
+  | .AND_i d s _ => isSp d && isRegZr .X16 s
+  | .LDR d (.addr m) => isZr d && spPlain m
+  | .MOVZ d _ _ | .MOVK d _ _ => isRegZr .X16 d
+  | .CBNZ r (.label l) => isRegZr .X16 r && isProbeName l
+  | .PACISP _ => true
+  | _ => false
+
+/-- **An item of a prologue**: an instruction of a prologue's kind (`proOp`), a probe loop's
+label, or a note. -/
+def proItem : Item → Bool
+  | .kraken (.instr ⟨_, op⟩) => proOp op
+  | .kraken (.label l) => isProbeName l
+  | x => noteItem x
+
+/-- **An operation of an epilogue**: `add sp, sp, …` or `add sp, x29, …` (an adjustment of
+`sp`), the reloads `ldr` from `[sp, #imm]` and `ldp` from `[sp, #imm]` or `[sp], #imm`,
+`movz`/`movk x16` (a large adjustment's amount) and `autiasp`/`autibsp`. None of them stores or
+branches. -/
+def epiOp {w : RegWidth} : Operation w → Bool
+  | .ADD_e d s _ => isSp d && (isSp s || isRegSp .X29 s)
+  | .LDR _ (.addr m) => spPlain m
+  | .LDP _ _ m => spPost m
+  | .MOVZ d _ _ | .MOVK d _ _ => isRegZr .X16 d
+  | .AUTISP _ => true
+  | _ => false
+
+/-- **An item of an epilogue**: an instruction of an epilogue's kind (`epiOp`), or a note. -/
+def epiItem : Item → Bool
+  | .kraken (.instr ⟨_, op⟩) => epiOp op
+  | x => noteItem x
 
 /-- **The labels an item names**: a directive's labels (`Directive.usedLabels`: an instruction's
 operands and a literal load's label, a data word's expression) and the symbols under its
@@ -117,23 +201,39 @@ def mentions : Item → List Kraken.Label
   | .kraken d => Directive.usedLabels d ++ (Directive.usedSymbols d).map (·.2)
   | _ => []
 
+/-- What an exit puts between its check and its epilogue: `.cfi_remember_state` for an early
+exit (`early`), nothing for the last. -/
+def exitOpen : Bool → List Item
+  | true => [.cfi .rememberState]
+  | false => []
+
+/-- What ends an exit, after its return and notes: `.cfi_restore_state` for an early exit,
+`.cfi_endproc` for the last. -/
+def exitClose : Bool → Item
+  | true => .cfi .restoreState
+  | false => .cfi .endproc
+
 /-! ## The specification -/
 
-/-- **The procedure of `pre` stored the guard into the slot `co`**: `pre` ends inside a procedure
-(a `.cfi_startproc`, and no procedure bound since) in which the canary store of `co`
-(`storeItems co`) is complete, and `co < 2 ^ 64`. -/
+/-- **The prologue of the procedure of `pre` stored the guard into the slot `co`**: `pre` ends
+inside a procedure (a `.cfi_startproc`, and no procedure bound since) that begins with prologue
+items (`proItem`) and then the canary store of `co` (`storeItems co`), and `co < 2 ^ 64`. -/
 def StoredIn (pre : List Item) (co : Nat) : Prop :=
   co < 2 ^ 64 ∧ ∃ a b c, pre = a ++ .cfi .startproc :: (b ++ storeItems co ++ c) ∧
-    ∀ x ∈ b ++ c, procItem x = false
+    (∀ x ∈ b, proItem x = true) ∧ ∀ x ∈ c, procItem x = false
 
-/-- **`pre` ends with the canary check of the slot `co` and an epilogue**: the check, skipping to
-a reserved label `ok`, then only epilogue items (`epiItem`). -/
-def Window (pre : List Item) (co : Nat) : Prop :=
-  ∃ q ok E, pre = q ++ checkItems co ok ++ E ∧ isOkName ok = true ∧ ∀ x ∈ E, epiItem x = true
+/-- **A return between `pre` and `post` is an exit checking the slot `co`**: `pre` ends with the
+check, skipping to a reserved label `ok`, then for an early exit `.cfi_remember_state`
+(`exitOpen`), then only epilogue items (`epiItem`); `post` starts with notes and then
+`.cfi_restore_state` for an early exit, `.cfi_endproc` for the last (`exitClose`). -/
+def Window (pre post : List Item) (co : Nat) : Prop :=
+  ∃ q ok early E, pre = q ++ checkItems co ok ++ exitOpen early ++ E ∧ isOkName ok = true ∧
+    (∀ x ∈ E, epiItem x = true) ∧
+    ∃ R post', post = R ++ exitClose early :: post' ∧ ∀ x ∈ R, noteItem x = true
 
-/-- **A return after the items `pre` is guarded**: they end with the check of a slot that their
-procedure stored. -/
-def Guarded (pre : List Item) : Prop := ∃ co, Window pre co ∧ StoredIn pre co
+/-- **A return between the items `pre` and `post` is guarded**: it is an exit checking a slot
+that the prologue of its procedure stored. -/
+def Guarded (pre post : List Item) : Prop := ∃ co, Window pre post co ∧ StoredIn pre co
 
 /-- **An item `it`, followed by `post`, names reserved skip labels only as their check does**:
 every reserved label `l` it names (`isOkName`), it is `b.eq l`, followed by
@@ -146,9 +246,11 @@ def FailRef (it : Item) (post : List Item) : Prop :=
 structure ProtectorSpec (p : Program) : Prop where
   /-- Clause 1: every return in code is guarded. -/
   rets : ∀ s ∈ p.sections, s.name.isCode = true → ∀ pre i post,
-    s.items = pre ++ .kraken (.instr i) :: post → isRet i = true → Guarded pre
+    s.items = pre ++ .kraken (.instr i) :: post → isRet i = true → Guarded pre post
   /-- Clause 2: reserved skip labels are named only by their checks' `b.eq`. -/
   refs : ∀ s ∈ p.sections, ∀ pre it post, s.items = pre ++ it :: post → FailRef it post
+  /-- Clause 3: the failure handler is not nullable, so its call is a branch. -/
+  fail : nullableName p.symbols stackChkFail = false
 
 /-! ## Recognising a store and a check
 
@@ -170,22 +272,23 @@ def shiftOf {w : RegWidth} : MovShift w → Nat
   | .LSL32 => 32
   | .LSL48 => 48
 
-/-- The value a `movz` and the `movk`s after it put in their register, read in reverse from
-the last `movk`: each halfword at its shift, added up. -/
-def movRev : List Item → Option Nat
-  | .kraken (.instr ⟨_, .MOVK _ (.int64 v) sh⟩) :: r =>
-    (movRev r).map (· + v.toBitVec.toNat * 2 ^ shiftOf sh)
-  | .kraken (.instr ⟨_, .MOVZ _ (.int64 v) sh⟩) :: _ => some (v.toBitVec.toNat * 2 ^ shiftOf sh)
-  | _ => none
+/-- The value a `movz` and at most `k` `movk`s after it put in their register, read in reverse
+from the last `movk`: each halfword at its shift, added up. -/
+def movRev : Nat → List Item → Option Nat
+  | k + 1, .kraken (.instr ⟨_, .MOVK _ (.int64 v) sh⟩) :: r =>
+    (movRev k r).map (· + v.toBitVec.toNat * 2 ^ shiftOf sh)
+  | _, .kraken (.instr ⟨_, .MOVZ _ (.int64 v) sh⟩) :: _ => some (v.toBitVec.toNat * 2 ^ shiftOf sh)
+  | _, _ => none
 
 /-- **The slot an access `m` names**, `r` the reversed items before the access: `[sp, #co]`, or
-`[x16]` after `movz`/`movk x16, #co` and `add x16, sp, x16, uxtx` (`canaryAddrProg`). A
-candidate only: the caller compares the items with the code of the slot it gives. -/
+`[x16]` after `movz`/`movk x16, #co` (at most three `movk`s, as `movInto` emits) and
+`add x16, sp, x16, uxtx` (`canaryAddrProg`). A candidate only: the caller compares the items with
+the code of the slot it gives. -/
 def slotCo (m : AddrExpr) (r : List Item) : Option Nat :=
   match m with
   | { base := .low .SP _, off := .imm { imm := .int64 v, index := none } } => some v.toBitVec.toNat
   | _ => match r with
-    | _ :: r' => movRev r'
+    | _ :: r' => movRev 3 r'
     | [] => none
 
 /-- A candidate slot `co`, kept if `co < 2 ^ 64` and `r` starts with `code co`, reversed. -/
@@ -224,61 +327,102 @@ def checkEnd (w : List Item) : Option Nat :=
     else none
   | _ => none
 
-/-- **The slot of the check before a return**, `r` the reversed items before it: after the
-epilogue items, the check. -/
-def retWindow (r : List Item) : Option Nat := checkEnd (r.dropWhile epiItem)
+/-- **The exit before a return**, `r` the reversed items before it: after the epilogue items,
+`.cfi_remember_state` for an early exit (`true`), then the check of the slot. -/
+def retWindow (r : List Item) : Option (Nat × Bool) :=
+  match r.dropWhile epiItem with
+  | .cfi .rememberState :: w => (checkEnd w).map (·, true)
+  | w => (checkEnd w).map (·, false)
 
-/-! ## The procedure's stores -/
+/-- **The end of the exit after a return**, `post` the items after it: after notes,
+`.cfi_restore_state` for an early exit (`true`) or `.cfi_endproc` for the last (`false`). -/
+def closeOf (post : List Item) : Option Bool :=
+  match post.dropWhile noteItem with
+  | .cfi .restoreState :: _ => some true
+  | .cfi .endproc :: _ => some false
+  | _ => none
 
-/-- One item of the procedure's stores, `r` the reversed items up to it (it first): a new
-procedure at `.cfi_startproc`, none after `.cfi_endproc`, otherwise the slot of a store ending
-there added (inside a procedure). -/
-def stepStores (st : Option (List Nat)) (r : List Item) : Option (List Nat) :=
+/-! ## The procedure's state -/
+
+/-- **Where the scan is**: outside a procedure (`out`); in one whose canary store has not
+ended, `k` items after the first that is not a prologue item (`pre k`, `pre 0` while every item
+since `.cfi_startproc` is one); after the procedure's canary store of `co` (`stored co`). -/
+inductive PState
+  | out
+  | pre (k : Nat)
+  | stored (co : Nat)
+
+/-- The state at the `k`-th item after the prologue's items, `r` the reversed items up to it:
+`stored co` if they end with the store of `co` and the store began right after the prologue's
+items. -/
+def afterBody (k : Nat) (r : List Item) : PState :=
+  match storeEnd r with
+  | some co => if (storeItems co).length = k then .stored co else .pre k
+  | none => .pre k
+
+/-- One item of the procedure's state, `r` the reversed items up to it (it first). -/
+def stepState (st : PState) (r : List Item) : PState :=
   match r with
-  | .cfi .startproc :: _ => some []
-  | .cfi .endproc :: _ => none
-  | _ => match st, storeEnd r with
-    | some cs, some co => some (co :: cs)
-    | st, _ => st
+  | .cfi .startproc :: _ => .pre 0
+  | .cfi .endproc :: _ => .out
+  | x :: _ => match st with
+    | .out => .out
+    | .pre 0 => if proItem x then .pre 0 else afterBody 1 r
+    | .pre (k + 1) => afterBody (k + 2) r
+    | .stored co => .stored co
+  | [] => st
 
-/-- **The stores of the procedure the reversed items `r` end in**: the slots of the canary
-stores since its `.cfi_startproc`; `none` outside a procedure. -/
-def stores : List Item → Option (List Nat)
-  | [] => none
-  | x :: r => stepStores (stores r) (x :: r)
+/-- **The state of the procedure the reversed items `r` end in.** -/
+def pstate : List Item → PState
+  | [] => .out
+  | x :: r => stepState (pstate r) (x :: r)
 
-/-- Why the return after the reversed items `r` is not guarded, `st` their procedure's stores. -/
-def retIssue (r : List Item) (st : Option (List Nat)) : Option String :=
-  match retWindow r, st with
-  | none, _ =>
+/-- Why the return between the reversed items `r` and the items `post` is not guarded, `st`
+the state after `r`. -/
+def retIssue (r post : List Item) (st : PState) : Option String :=
+  match retWindow r with
+  | none =>
     some "a return without the stack protector's canary check right before it (the canary \
       compared with __stack_chk_guard, b.eq to a .Lssp_ok label after bl __stack_chk_fail, then \
       only the epilogue)"
-  | some _, none => some "a return outside a procedure (no .cfi_startproc before it)"
-  | some co, some cs =>
-    if co ∈ cs then none
-    else some s!"a canary check of the slot sp + {co} that the procedure does not store the \
-      guard into"
+  | some (co, early) =>
+    if closeOf post = some early then
+      match st with
+      | .stored co' =>
+        if co' = co then none
+        else some s!"a canary check of the slot sp + {co}, but the procedure's prologue stores \
+          the guard into sp + {co'}"
+      | .pre _ =>
+        some s!"a canary check of the slot sp + {co} in a procedure whose prologue does not end \
+          with the canary store"
+      | .out => some "a return outside a procedure (no .cfi_startproc before it)"
+    else if early then
+      some "an early exit (.cfi_remember_state after its canary check) whose return is not \
+        followed by .cfi_restore_state"
+    else
+      some "a return after a canary check that is neither an early exit (.cfi_remember_state \
+        after the check, .cfi_restore_state after the return) nor the last (.cfi_endproc after \
+        the return)"
 
 /-! ## The check -/
 
-/-- Why the item `x` is an unguarded return, `rev` the reversed items before it and `st` their
-procedure's stores. -/
-def itemRetIssue (x : Item) (rev : List Item) (st : Option (List Nat)) : Option String :=
+/-- Why the item `x`, between the reversed items `rev` and the items `post`, is an unguarded
+return, `st` the state after `rev`. -/
+def itemRetIssue (x : Item) (rev post : List Item) (st : PState) : Option String :=
   match x with
-  | .kraken (.instr i) => if isRet i then retIssue rev st else none
+  | .kraken (.instr i) => if isRet i then retIssue rev post st else none
   | _ => none
 
 /-- The returns' issues of the `si`-th section entry, from the item at index `ii`: `rev` the
-items before it, reversed, `st` their procedure's stores, `acc` the issues so far, reversed. -/
-def retScan (si : Nat) : List (Pos × String) → Nat → List Item → Option (List Nat) → List Item →
+items before it, reversed, `st` the state after them, `acc` the issues so far, reversed. -/
+def retScan (si : Nat) : List (Pos × String) → Nat → List Item → PState → List Item →
     List (Pos × String)
   | acc, _, _, _, [] => acc.reverse
   | acc, ii, rev, st, x :: xs =>
-    let acc := match itemRetIssue x rev st with
+    let acc := match itemRetIssue x rev xs st with
       | some e => (Pos.item si ii, e) :: acc
       | none => acc
-    retScan si acc (ii + 1) (x :: rev) (stepStores st (x :: rev)) xs
+    retScan si acc (ii + 1) (x :: rev) (stepState st (x :: rev)) xs
 
 /-- The item `it`, followed by `post`, names the reserved label `l` as its check does. -/
 def refOk (l : Kraken.Label) (it : Item) (post : List Item) : Bool :=
@@ -303,21 +447,32 @@ def refScan (si : Nat) : List (Pos × String) → Nat → List Item → List (Po
 /-- The issues of a section entry, the `si`-th: its returns' if it is code, and its
 references'. -/
 def sectionIssues (si : Nat) (s : Section) : List (Pos × String) :=
-  (if s.name.isCode then retScan si [] 0 [] none s.items else []) ++ refScan si [] 0 s.items
+  (if s.name.isCode then retScan si [] 0 [] .out s.items else []) ++ refScan si [] 0 s.items
 
-/-- **The stack-protector check** (`ProtectorSpec`): every section entry's issues
-(`sectionIssues`). Linear in the program. -/
+/-- The failure handler's issue: `__stack_chk_fail` declared an undefined weak symbol. -/
+def failIssues (syms : List Symbol) : List (Pos × String) :=
+  if nullableName syms stackChkFail then
+    [(.symbol (syms.findIdx (·.name == stackChkFail)), "__stack_chk_fail, the stack protector's \
+      failure handler, is an undefined weak symbol: its call must be a branch (bl), so it must \
+      not be nullable")]
+  else []
+
+/-- **The stack-protector check** (`ProtectorSpec`): the failure handler's issue and every section
+entry's issues (`sectionIssues`). Linear in the program. -/
 def protectorIssues (p : Program) : List (Pos × String) :=
-  p.sections.zipIdx.flatMap fun (s, si) => sectionIssues si s
+  failIssues p.symbols ++ p.sections.zipIdx.flatMap fun (s, si) => sectionIssues si s
 
 /-! ## The check decides the specification
 
 The recognisers first: `endsWith` is a prefix (`endsWith_iff`), `slotCo` decodes the slots
-`Frame` emits (`slotCo_canary`, through `movRev_movInto`), so `storeEnd`, `checkEnd` and
-`retWindow` recognise exactly the reversed store, check and check-and-epilogue
-(`storeEnd_eq_some`, `checkEnd_eq_some`, `retWindow_eq_some`). Then `stores` is the procedure's
-stores (`stores_spec`), so `retIssue` decides `Guarded` (`retIssue_eq_none`, `guarded_iff`), and
-the scans decide the two clauses (`retScan_eq_nil`, `refScan_eq_nil`). -/
+`Frame` emits (`slotCo_canary`, through `movRev_movInto`), so `storeEnd`, `checkEnd`, `retWindow`
+and `closeOf` recognise exactly the reversed store, check, exit and exit's end
+(`storeEnd_eq_some`, `checkEnd_eq_some`, `retWindow_eq_some`, `closeOf_eq_some`). Then the state
+is the procedure's (`pstate_inv`): a store is recognised only where it begins at the first item
+after the prologue's, and no store is a proper prefix of another (`storeItems_prefix`), so the
+state is `stored co` exactly when the prologue stored `co` (`stored_iff`). So `retIssue` decides
+`Guarded` (`retIssue_eq_none`, `guarded_iff`), and the scans decide the clauses
+(`retScan_eq_nil`, `refScan_eq_nil`). -/
 
 theorem dirOf_eq_some {it : Item} {d : Directive} : dirOf it = some d ↔ it = .kraken d := by
   cases it <;> simp [dirOf]
@@ -352,7 +507,6 @@ theorem matchAt_eq_some {cand : Option Nat} {code : Nat → Code} {r : List Item
     · simp only [h, ↓reduceIte, reduceCtorEq, Option.some.injEq, false_iff, not_and]
       rintro rfl h1 h2; exact h ⟨h1, h2⟩
 
-
 theorem shiftOf_movShift {s : Nat} (h : s ∈ [0, 16, 32, 48]) : shiftOf (movShift s) = s := by
   simp only [List.mem_cons, List.not_mem_nil, or_false] at h
   rcases h with rfl | rfl | rfl | rfl <;> rfl
@@ -365,21 +519,25 @@ abbrev movkItem (q : Nat × Nat) : Item :=
   .kraken (Emit.ins (.MOVK (xz .X16) (.int64 (.ofNat q.1)) (movShift q.2)))
 
 theorem movRev_run {v0 s0 : Nat} (hv0 : v0 < 2 ^ 16) (hs0 : s0 ∈ [0, 16, 32, 48]) (t : List Item) :
-    ∀ qs : List (Nat × Nat), (∀ q ∈ qs, q.1 < 2 ^ 16 ∧ q.2 ∈ [0, 16, 32, 48]) →
-    movRev (qs.map movkItem ++
+    ∀ (qs : List (Nat × Nat)) (k : Nat), qs.length ≤ k →
+    (∀ q ∈ qs, q.1 < 2 ^ 16 ∧ q.2 ∈ [0, 16, 32, 48]) →
+    movRev k (qs.map movkItem ++
         .kraken (Emit.ins (.MOVZ (xz .X16) (.int64 (.ofNat v0)) (movShift s0))) :: t) =
       some (v0 * 2 ^ s0 + (qs.map fun q => q.1 * 2 ^ q.2).sum)
-  | [], _ => by
-    simp only [List.map_nil, List.nil_append, Emit.ins, movRev, List.sum_nil, Nat.add_zero]
+  | [], k, _, _ => by
+    cases k <;>
+    simp only [List.map_nil, List.nil_append, Emit.ins, movRev, List.sum_nil, Nat.add_zero] <;>
     rw [toNat_ofNat_half hv0, shiftOf_movShift hs0]
-  | q :: qs, h => by
+  | q :: qs, k + 1, hk, h => by
     have hq := h q List.mem_cons_self
-    have ih := movRev_run hv0 hs0 t qs fun q hq => h q (List.mem_cons_of_mem _ hq)
+    have ih := movRev_run hv0 hs0 t qs k (by simp at hk; omega)
+      fun q hq => h q (List.mem_cons_of_mem _ hq)
     simp only [List.map_cons, List.cons_append, movkItem, Emit.ins, movRev] at ih ⊢
     rw [ih]
     simp only [Option.map_some, List.sum_cons, toNat_ofNat_half hq.1,
       shiftOf_movShift hq.2, Option.some.injEq]
     omega
+  | _ :: _, 0, hk, _ => by simp at hk
 
 theorem movValue_eq_sum : ∀ ps : List (Nat × Nat),
     Adjust.movValue ps = (ps.map fun q => q.1 * 2 ^ q.2).sum
@@ -395,8 +553,12 @@ theorem movPart_ok (n s : Nat) (hs : s ∈ [0, 16, 32, 48]) :
     rintro q rfl
     exact ⟨Nat.mod_lt _ (by decide), by simpa using hs⟩
 
+theorem movPart_length (n s : Nat) : (Adjust.movPart n s).length ≤ 1 := by
+  unfold Adjust.movPart
+  split <;> simp
+
 theorem movRev_movInto {co : Nat} (h : co < 2 ^ 64) (t : List Item) :
-    movRev ((Emit.items (movInto .X16 co)).reverse ++ t) = some co := by
+    movRev 3 ((Emit.items (movInto .X16 co)).reverse ++ t) = some co := by
   have hrest : ∀ q ∈ Adjust.movPart co 16 ++ Adjust.movPart co 32 ++ Adjust.movPart co 48,
       q.1 < 2 ^ 16 ∧ q.2 ∈ [0, 16, 32, 48] := by
     intro q hq
@@ -405,8 +567,15 @@ theorem movRev_movInto {co : Nat} (h : co < 2 ^ 64) (t : List Item) :
     · exact movPart_ok co 16 (by decide) q hq
     · exact movPart_ok co 32 (by decide) q hq
     · exact movPart_ok co 48 (by decide) q hq
+  have hlen : (Adjust.movPart co 16 ++ Adjust.movPart co 32 ++ Adjust.movPart co 48).reverse.length
+      ≤ 3 := by
+    have := movPart_length co 16
+    have := movPart_length co 32
+    have := movPart_length co 48
+    simp only [List.length_reverse, List.length_append]
+    omega
   have e := movRev_run (v0 := co % 2 ^ 16) (s0 := 0) (Nat.mod_lt _ (by decide)) (by decide) t
-    (Adjust.movPart co 16 ++ Adjust.movPart co 32 ++ Adjust.movPart co 48).reverse
+    (Adjust.movPart co 16 ++ Adjust.movPart co 32 ++ Adjust.movPart co 48).reverse 3 hlen
     (fun q hq => hrest q (List.mem_reverse.mp hq))
   have hv := Adjust.movValue_movParts h
   rw [movValue_eq_sum] at hv
@@ -416,7 +585,6 @@ theorem movRev_movInto {co : Nat} (h : co < 2 ^ 64) (t : List Item) :
   simp only [List.map_reverse, List.sum_reverse, List.append_assoc] at e hv
   rw [hv] at e
   exact e
-
 
 theorem toNat_ofInt_small {k : Nat} (h : k ≤ scaledMax) : (Int64.ofInt k).toBitVec.toNat = k := by
   simp [Int64.toBitVec_ofInt]
@@ -509,23 +677,79 @@ theorem mem_takeWhile {p : Item → Bool} {x : Item} :
       · exact hy
       · exact mem_takeWhile h
 
-theorem retWindow_eq_some {r : List Item} {co : Nat} :
-    retWindow r = some co ↔ co < 2 ^ 64 ∧ ∃ ok E t,
-      r = E ++ (checkItems co ok).reverse ++ t ∧ isOkName ok = true ∧ ∀ x ∈ E, epiItem x = true := by
-  unfold retWindow
-  rw [checkEnd_eq_some]
+theorem exitOpen_reverse (early : Bool) : (exitOpen early).reverse = exitOpen early := by
+  cases early <;> rfl
+
+theorem retWindow_eq_some {r : List Item} {co : Nat} {early : Bool} :
+    retWindow r = some (co, early) ↔ co < 2 ^ 64 ∧ ∃ ok E t,
+      r = E ++ exitOpen early ++ (checkItems co ok).reverse ++ t ∧ isOkName ok = true ∧
+        ∀ x ∈ E, epiItem x = true := by
+  have hsplit := (List.takeWhile_append_dropWhile (p := epiItem) (l := r)).symm
   constructor
-  · rintro ⟨h1, ok, t, ht, hok⟩
-    refine ⟨h1, ok, r.takeWhile epiItem, t, ?_, hok, fun x hx => mem_takeWhile hx⟩
-    rw [List.append_assoc, ← ht, List.takeWhile_append_dropWhile]
+  · intro h
+    unfold retWindow at h
+    split at h
+    · rename_i w hw
+      obtain ⟨c, hc, he⟩ := Option.map_eq_some_iff.mp h
+      cases he
+      obtain ⟨h1, ok, t, ht, hok⟩ := checkEnd_eq_some.mp hc
+      refine ⟨h1, ok, r.takeWhile epiItem, t, hsplit.trans ?_, hok, fun x hx => mem_takeWhile hx⟩
+      rw [hw, ht]
+      simp [exitOpen]
+    · rename_i w _
+      obtain ⟨c, hc, he⟩ := Option.map_eq_some_iff.mp h
+      cases he
+      obtain ⟨h1, ok, t, ht, hok⟩ := checkEnd_eq_some.mp hc
+      refine ⟨h1, ok, r.takeWhile epiItem, t, hsplit.trans ?_, hok, fun x hx => mem_takeWhile hx⟩
+      rw [ht]
+      simp [exitOpen]
   · rintro ⟨h1, ok, E, t, rfl, hok, hE⟩
-    refine ⟨h1, ok, t, ?_, hok⟩
-    rw [checkItems_rev]
-    simp only [List.cons_append, List.append_assoc]
-    exact dropWhile_append_of_neg rfl E _ hE
+    have hc : checkEnd ((checkItems co ok).reverse ++ t) = some co :=
+      checkEnd_eq_some.mpr ⟨h1, ok, t, rfl, hok⟩
+    unfold retWindow
+    cases early
+    · have : (E ++ exitOpen false ++ (checkItems co ok).reverse ++ t).dropWhile epiItem =
+          (checkItems co ok).reverse ++ t := by
+        rw [checkItems_rev]
+        simp only [exitOpen, List.append_nil, List.append_assoc, List.cons_append]
+        exact dropWhile_append_of_neg rfl E _ hE
+      rw [this]
+      rw [checkItems_rev] at hc ⊢
+      simp only [List.cons_append, List.append_assoc, List.nil_append] at hc ⊢
+      simp [hc]
+    · have : (E ++ exitOpen true ++ (checkItems co ok).reverse ++ t).dropWhile epiItem =
+          .cfi .rememberState :: ((checkItems co ok).reverse ++ t) := by
+        simp only [exitOpen, List.append_assoc, List.cons_append, List.nil_append]
+        exact dropWhile_append_of_neg rfl E _ hE
+      rw [this]
+      simp [hc]
 
+theorem exitClose_note (early : Bool) : noteItem (exitClose early) = false := by
+  cases early <;> rfl
 
-/-! ## The procedure's stores, characterised -/
+theorem closeOf_eq_some {post : List Item} {early : Bool} :
+    closeOf post = some early ↔ ∃ R post', post = R ++ exitClose early :: post' ∧
+      ∀ x ∈ R, noteItem x = true := by
+  have hsplit := (List.takeWhile_append_dropWhile (p := noteItem) (l := post)).symm
+  constructor
+  · intro h
+    unfold closeOf at h
+    split at h
+    · rename_i post' hw
+      cases h
+      exact ⟨post.takeWhile noteItem, post', hsplit.trans (by rw [hw]; rfl),
+        fun x hx => mem_takeWhile hx⟩
+    · rename_i post' hw
+      cases h
+      exact ⟨post.takeWhile noteItem, post', hsplit.trans (by rw [hw]; rfl),
+        fun x hx => mem_takeWhile hx⟩
+    · cases h
+  · rintro ⟨R, post', rfl, hR⟩
+    unfold closeOf
+    rw [dropWhile_append_of_neg (exitClose_note early) R post' hR]
+    cases early <;> rfl
+
+/-! ## The procedure's state, characterised -/
 
 /-- The reversed items `r` end inside a procedure. -/
 def InProcR (r : List Item) : Prop :=
@@ -534,7 +758,7 @@ def InProcR (r : List Item) : Prop :=
 /-- `StoredIn`, on the reversed items. -/
 def StoredInR (r : List Item) (co : Nat) : Prop :=
   co < 2 ^ 64 ∧ ∃ c b a, r = c ++ (storeItems co).reverse ++ b ++ .cfi .startproc :: a ∧
-    ∀ x ∈ c ++ b, procItem x = false
+    (∀ x ∈ b, proItem x = true) ∧ ∀ x ∈ c, procItem x = false
 
 theorem inProcR_cons {x : Item} {r : List Item} (hx : procItem x = false) :
     InProcR (x :: r) ↔ InProcR r := by
@@ -551,62 +775,6 @@ theorem inProcR_cons {x : Item} {r : List Item} (hx : procItem x = false) :
     · exact hx
     · exact hb z hz
 
-theorem inProcR_append {r : List Item} :
-    ∀ {W : List Item}, (∀ y ∈ W, procItem y = false) → (InProcR (W ++ r) ↔ InProcR r)
-  | [], _ => Iff.rfl
-  | y :: W, h => by
-    rw [List.cons_append, inProcR_cons (h y List.mem_cons_self)]
-    exact inProcR_append fun z hz => h z (List.mem_cons_of_mem _ hz)
-
-theorem storeItems_noProc (co : Nat) : ∀ y ∈ storeItems co, procItem y = false := by
-  intro y hy
-  simp only [storeItems, Emit.items, List.mem_map] at hy
-  obtain ⟨_, _, rfl⟩ := hy
-  rfl
-
-theorem storeItems_rev_ne_nil (co : Nat) : (storeItems co).reverse ≠ [] := by
-  rw [storeItems_rev]; simp
-
-theorem tail_of_cons_eq {x : Item} {r W t : List Item} (hW : W ≠ []) (h : x :: r = W ++ t) :
-    r = W.tail ++ t := by
-  have := congrArg List.tail h
-  rw [List.tail_cons, List.tail_append_of_ne_nil hW] at this
-  exact this
-
-theorem storedInR_cons {x : Item} {r : List Item} {co : Nat} (hx : procItem x = false) :
-    StoredInR (x :: r) co ↔ (storeEnd (x :: r) = some co ∧ InProcR r) ∨ StoredInR r co := by
-  have hS : ∀ y ∈ (storeItems co).reverse.tail, procItem y = false := fun y hy =>
-    storeItems_noProc co y (List.mem_reverse.mp (List.mem_of_mem_tail hy))
-  constructor
-  · rintro ⟨h64, c, b, a, h, hcb⟩
-    cases c with
-    | nil =>
-      simp only [List.nil_append, List.append_assoc] at h
-      refine .inl ⟨storeEnd_eq_some.mpr ⟨h64, _, h⟩, ?_⟩
-      rw [tail_of_cons_eq (storeItems_rev_ne_nil co) h, inProcR_append hS]
-      exact ⟨b, a, rfl, fun z hz => hcb z (by simp [hz])⟩
-    | cons y c =>
-      simp only [List.cons_append, List.cons.injEq] at h
-      exact .inr ⟨h64, c, b, a, h.2, fun z hz => hcb z (List.mem_cons_of_mem _ hz)⟩
-  · rintro (⟨he, hp⟩ | ⟨h64, c, b, a, h, hcb⟩)
-    · obtain ⟨h64, t, ht⟩ := storeEnd_eq_some.mp he
-      rw [tail_of_cons_eq (storeItems_rev_ne_nil co) ht, inProcR_append hS] at hp
-      obtain ⟨b, a, rfl, hb⟩ := hp
-      exact ⟨h64, [], b, a, by simpa using ht, by simpa using hb⟩
-    · refine ⟨h64, x :: c, b, a, by simp [h], fun z hz => ?_⟩
-      rcases List.mem_cons.mp hz with rfl | hz
-      · exact hx
-      · exact hcb z hz
-
-theorem stepStores_noProc {x : Item} {r : List Item} (st : Option (List Nat))
-    (hx : procItem x = false) :
-    stepStores st (x :: r) = match st, storeEnd (x :: r) with
-      | some cs, some co => some (co :: cs)
-      | st, _ => st := by
-  cases x with
-  | cfi c => cases c <;> first | rfl | cases hx
-  | _ => rfl
-
 theorem not_inProcR_endproc (r : List Item) : ¬ InProcR (.cfi .endproc :: r) := by
   rintro ⟨b, a, h, hb⟩
   cases b with
@@ -616,126 +784,374 @@ theorem not_inProcR_endproc (r : List Item) : ¬ InProcR (.cfi .endproc :: r) :=
     have := hb y List.mem_cons_self
     rw [← h.1] at this; cases this
 
-theorem not_storedInR_proc {x : Item} (hx : procItem x = true) (r : List Item) (co : Nat) :
-    ¬ StoredInR (x :: r) co := by
-  rintro ⟨-, c, b, a, h, hcb⟩
-  cases c with
-  | nil =>
-    rw [List.nil_append, storeItems_rev] at h
-    simp only [List.cons_append, List.cons.injEq] at h
-    rw [h.1] at hx; cases hx
-  | cons y c =>
-    simp only [List.cons_append, List.cons.injEq] at h
-    have := hcb y List.mem_cons_self
-    rw [← h.1, hx] at this; cases this
+theorem proItem_procItem {x : Item} (h : proItem x = true) : procItem x = false := by
+  cases x with
+  | cfi c => cases c <;> first | rfl | cases h
+  | _ => rfl
 
-/-- **`stores` is the procedure's stores**: defined exactly inside a procedure (`InProcR`), and
-then the slots `StoredInR` names. -/
-theorem stores_spec : ∀ r : List Item, ((stores r).isSome = true ↔ InProcR r) ∧
-    ∀ cs, stores r = some cs → ∀ co, co ∈ cs ↔ StoredInR r co
+theorem storeItems_noProc (co : Nat) : ∀ y ∈ storeItems co, procItem y = false := by
+  intro y hy
+  simp only [storeItems, Emit.items, List.mem_map] at hy
+  obtain ⟨_, _, rfl⟩ := hy
+  rfl
+
+/-- The store's first item, `adrp x16, :got:__stack_chk_guard`. -/
+abbrev adrpItem : Item := .kraken (Emit.adrp .X16 (.got_entry .got stackChkGuard))
+
+theorem storeItems_cons (co : Nat) : ∃ S, storeItems co = adrpItem :: S := ⟨_, rfl⟩
+
+/-- The store's first item is not a prologue item. -/
+theorem adrp_not_pro : proItem adrpItem = false := rfl
+
+theorem storeItems_rev_ne_nil (co : Nat) : (storeItems co).reverse ≠ [] := by
+  rw [storeItems_rev]; simp
+
+/-- The store's items before its last, `mov x17, #0`, are not it. -/
+theorem storeItems_init (co : Nat) : ∃ I, storeItems co = I ++ [.kraken (movZero .X17)] ∧
+    .kraken (movZero .X17) ∉ I := by
+  refine ⟨Emit.items (guardAddrProg ++ [Emit.ldr .X17 .X16 (.int64 0)] ++ canaryAddrProg co ++
+    [Emit.ins (.STR (xz .X17) (canaryMem co))]), by simp [storeItems, canaryStoreProg, Emit.items],
+    ?_⟩
+  intro h
+  simp only [Emit.items, List.map_append, List.mem_append, List.mem_map] at h
+  rcases h with ((⟨d, hd, he⟩ | ⟨d, hd, he⟩) | ⟨d, hd, he⟩) | ⟨d, hd, he⟩
+  · simp [guardAddrProg, Emit.gotLoad, Emit.adrp, Emit.ldr] at hd
+    rcases hd with rfl | rfl <;> simp [movZero, Emit.ins, xz] at he
+  · simp at hd; subst hd; simp [movZero, Emit.ins, Emit.ldr] at he
+  · unfold canaryAddrProg at hd
+    split at hd
+    · cases hd
+    · rcases List.mem_append.mp hd with hd | hd
+      · unfold movInto at hd
+        split at hd
+        · cases hd
+        · simp only [List.mem_cons, List.mem_map] at hd
+          rcases hd with rfl | ⟨_, -, rfl⟩ <;> simp [movZero, Emit.ins, xz] at he
+      · simp at hd; subst hd; simp [movZero, Emit.ins, xz] at he
+  · simp at hd; subst hd; simp [movZero, Emit.ins, xz] at he
+
+/-- **No canary store is a proper prefix of another.** -/
+theorem storeItems_prefix {co co' : Nat} {u : List Item} (h : storeItems co = storeItems co' ++ u) :
+    u = [] := by
+  obtain ⟨I, hI, hn⟩ := storeItems_init co
+  obtain ⟨I', hI', -⟩ := storeItems_init co'
+  rcases List.eq_nil_or_concat u with rfl | ⟨u', y, rfl⟩
+  · rfl
+  · exfalso
+    rw [hI, hI', List.concat_eq_append, ← List.append_assoc] at h
+    have h' := List.append_inj' h rfl
+    apply hn
+    rw [h'.1]
+    simp
+
+theorem storeEnd_unique {co co' : Nat} (h : (storeItems co).reverse = (storeItems co').reverse)
+    (h1 : co < 2 ^ 64) (h2 : co' < 2 ^ 64) : co = co' := by
+  have e1 : storeEnd ((storeItems co).reverse ++ []) = some co := storeEnd_eq_some.mpr ⟨h1, _, rfl⟩
+  have e2 : storeEnd ((storeItems co').reverse ++ []) = some co' :=
+    storeEnd_eq_some.mpr ⟨h2, _, rfl⟩
+  rw [h] at e1
+  rw [e1] at e2
+  exact Option.some.inj e2
+
+/-- The last `.cfi_startproc` of a list is unique. -/
+theorem startproc_unique {X X' a a' : List Item} (hX : ∀ x ∈ X, procItem x = false)
+    (hX' : ∀ x ∈ X', procItem x = false)
+    (h : X ++ .cfi .startproc :: a = X' ++ .cfi .startproc :: a') : X = X' := by
+  rcases List.append_eq_append_iff.mp h with ⟨d, rfl, hd⟩ | ⟨d, rfl, hd⟩
+  · cases d with
+    | nil => simp
+    | cons y d =>
+      simp only [List.cons_append, List.cons.injEq] at hd
+      have := hX' y (by simp [← hd.1])
+      rw [← hd.1] at this; cases this
+  · cases d with
+    | nil => simp
+    | cons y d =>
+      simp only [List.cons_append, List.cons.injEq] at hd
+      have := hX y (by simp [← hd.1])
+      rw [← hd.1] at this; cases this
+
+/-- The prologue part before a procedure's first other item is unique. -/
+theorem pro_unique {x1 b1 x2 b2 : List Item} (h : x1 ++ b1 = x2 ++ b2)
+    (hb1 : ∀ y ∈ b1, proItem y = true) (hb2 : ∀ y ∈ b2, proItem y = true)
+    (hx1 : ∀ m n, x1 = m ++ [n] → proItem n = false)
+    (hx2 : ∀ m n, x2 = m ++ [n] → proItem n = false) : x1 = x2 := by
+  rcases List.append_eq_append_iff.mp h with ⟨d, rfl, hd⟩ | ⟨d, rfl, hd⟩
+  · rcases List.eq_nil_or_concat d with rfl | ⟨d', n, rfl⟩
+    · simp
+    · have h1 := hx2 (x1 ++ d') n (by simp)
+      have h2 := hb1 n (by rw [hd]; simp)
+      rw [h1] at h2; cases h2
+  · rcases List.eq_nil_or_concat d with rfl | ⟨d', n, rfl⟩
+    · simp
+    · have h1 := hx1 (x2 ++ d') n (by simp)
+      have h2 := hb2 n (by rw [hd]; simp)
+      rw [h1] at h2; cases h2
+
+/-- What the state says of the reversed items. -/
+def Inv (r : List Item) : PState → Prop
+  | .out => ¬ InProcR r
+  | .pre k => ∃ m b a, r = m ++ b ++ .cfi .startproc :: a ∧ m.length = k ∧
+      (∀ x ∈ m, procItem x = false) ∧ (∀ x ∈ b, proItem x = true) ∧
+      (∀ m' n, m = m' ++ [n] → proItem n = false) ∧
+      ∀ co t, co < 2 ^ 64 → m ≠ t ++ (storeItems co).reverse
+  | .stored co => StoredInR r co
+
+theorem afterBody_inv {x : Item} {r m b a : List Item} {k : Nat}
+    (hr : x :: r = (x :: m) ++ b ++ .cfi .startproc :: a) (hk : (x :: m).length = k)
+    (hm : ∀ y ∈ x :: m, procItem y = false) (hb : ∀ y ∈ b, proItem y = true)
+    (hl : ∀ m' n, x :: m = m' ++ [n] → proItem n = false)
+    (hs : ∀ co t, co < 2 ^ 64 → m ≠ t ++ (storeItems co).reverse) :
+    Inv (x :: r) (afterBody k (x :: r)) := by
+  unfold afterBody
+  have hpre : Inv (x :: r) (.pre k) ∨
+      ∃ co, co < 2 ^ 64 ∧ x :: m = (storeItems co).reverse := by
+    by_cases hc : ∃ co, co < 2 ^ 64 ∧ x :: m = (storeItems co).reverse
+    · exact .inr hc
+    · refine .inl ⟨x :: m, b, a, hr, hk, hm, hb, hl, fun co t h64 he => ?_⟩
+      cases t with
+      | nil => exact hc ⟨co, h64, by simpa using he⟩
+      | cons y t =>
+        simp only [List.cons_append, List.cons.injEq] at he
+        exact hs co t h64 he.2
+  cases he : storeEnd (x :: r) with
+  | none =>
+    rcases hpre with h | ⟨co, h64, hc⟩
+    · exact h
+    · exfalso
+      have := (storeEnd_eq_some (r := x :: r)).mpr
+        ⟨h64, b ++ .cfi .startproc :: a, by rw [hr, hc]; simp⟩
+      rw [he] at this; cases this
+  | some co =>
+    obtain ⟨h64, t, ht⟩ := storeEnd_eq_some.mp he
+    by_cases hl' : (storeItems co).length = k
+    · simp only [hl', ↓reduceIte]
+      have : x :: m = (storeItems co).reverse := by
+        rw [hr, List.append_assoc] at ht
+        exact (List.append_inj ht (by simp [hk, hl'])).1
+      exact ⟨h64, [], b, a, by rw [hr, this]; simp, hb, by simp⟩
+    · simp only [hl', ↓reduceIte]
+      rcases hpre with h | ⟨co', h64', hc⟩
+      · exact h
+      · exfalso
+        have e : storeEnd (x :: r) = some co' :=
+          (storeEnd_eq_some (r := x :: r)).mpr
+            ⟨h64', b ++ .cfi .startproc :: a, by rw [hr, hc]; simp⟩
+        rw [he] at e
+        cases e
+        apply hl'
+        rw [← hk, hc, List.length_reverse]
+
+theorem stepState_cons {x : Item} {r : List Item} (st : PState) (hx : procItem x = false) :
+    stepState st (x :: r) = match st with
+      | .out => .out
+      | .pre 0 => if proItem x then .pre 0 else afterBody 1 (x :: r)
+      | .pre (k + 1) => afterBody (k + 2) (x :: r)
+      | .stored co => .stored co := by
+  cases x with
+  | cfi c => cases c <;> first | rfl | cases hx
+  | _ => rfl
+
+/-- **The state is the procedure's.** -/
+theorem pstate_inv : ∀ r : List Item, Inv r (pstate r)
   | [] => by
-    refine ⟨?_, fun cs h => by cases h⟩
-    simp only [stores, Option.isSome_none, Bool.false_eq_true, false_iff]
+    show ¬ InProcR []
     rintro ⟨b, a, h, -⟩
     cases b <;> cases h
   | x :: r => by
-    obtain ⟨ih1, ih2⟩ := stores_spec r
+    have ih := pstate_inv r
     by_cases hsp : x = .cfi .startproc
     · subst hsp
-      refine ⟨by simpa [stores, stepStores] using ⟨[], r, rfl, by simp⟩, fun cs h co => ?_⟩
-      simp only [stores, stepStores, Option.some.injEq] at h
-      subst h
-      simpa using not_storedInR_proc rfl r co
+      exact ⟨[], [], r, rfl, rfl, nofun, nofun, fun m n h => by simp at h,
+        fun co t _ h => storeItems_rev_ne_nil co (List.append_eq_nil_iff.mp h.symm).2⟩
     by_cases hep : x = .cfi .endproc
     · subst hep
-      refine ⟨by simpa [stores, stepStores] using not_inProcR_endproc r, fun cs h => ?_⟩
-      simp [stores, stepStores] at h
+      exact not_inProcR_endproc r
     have hx : procItem x = false := by
       cases x with
       | cfi c => cases c <;> first | rfl | simp_all
       | _ => rfl
-    have hst : stores (x :: r) = stepStores (stores r) (x :: r) := rfl
-    rw [hst, stepStores_noProc _ hx, inProcR_cons hx]
-    cases hr : stores r with
-    | none =>
-      have hn : ¬ InProcR r := by rw [← ih1, hr]; simp
-      refine ⟨by simpa using hn, fun cs h => ?_⟩
-      cases h
-    | some cs₀ =>
-      have hp : InProcR r := ih1.mp (by rw [hr]; rfl)
-      refine ⟨by cases storeEnd (x :: r) <;> simpa using hp, fun cs h co => ?_⟩
-      rw [storedInR_cons hx]
-      cases he : storeEnd (x :: r) with
-      | none =>
-        simp only [he, Option.some.injEq] at h
-        subst h
-        rw [ih2 cs₀ hr co]
-        simp
-      | some co₀ =>
-        simp only [he, Option.some.injEq] at h
-        subst h
-        rw [List.mem_cons, ih2 cs₀ hr co]
-        constructor
-        · rintro (rfl | h)
-          · exact .inl ⟨rfl, hp⟩
-          · exact .inr h
-        · rintro (⟨h, -⟩ | h)
-          · exact .inl (Option.some.inj h).symm
-          · exact .inr h
+    have hst : pstate (x :: r) = stepState (pstate r) (x :: r) := rfl
+    rw [hst, stepState_cons _ hx]
+    revert ih
+    cases pstate r with
+    | out =>
+      intro ih
+      exact fun h => ih ((inProcR_cons hx).mp h)
+    | stored co =>
+      rintro ⟨h64, c, b, a, rfl, hb, hc⟩
+      refine ⟨h64, x :: c, b, a, rfl, hb, fun y hy => ?_⟩
+      rcases List.mem_cons.mp hy with rfl | hy
+      · exact hx
+      · exact hc y hy
+    | pre k =>
+      rintro ⟨m, b, a, rfl, hk, hm, hb, hl, hs⟩
+      have hm' : ∀ y ∈ x :: m, procItem y = false := fun y hy => by
+        rcases List.mem_cons.mp hy with rfl | hy
+        · exact hx
+        · exact hm y hy
+      cases k with
+      | zero =>
+        have hm0 : m = [] := List.eq_nil_of_length_eq_zero hk
+        subst hm0
+        dsimp only
+        cases hpx : proItem x
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          refine afterBody_inv (m := []) (b := b) (a := a) rfl rfl hm' hb ?_
+            (fun co t _ h => storeItems_rev_ne_nil co (List.append_eq_nil_iff.mp h.symm).2)
+          intro m' n h
+          rcases List.eq_nil_or_concat m' with rfl | ⟨m'', y, rfl⟩
+          · simp only [List.nil_append, List.cons.injEq] at h
+            rw [← h.1]; exact hpx
+          · have := congrArg List.length h; simp at this
+        · simp only [↓reduceIte]
+          refine ⟨[], x :: b, a, by simp, rfl, nofun, fun y hy => ?_, fun m n h => by simp at h,
+            fun co t _ h => storeItems_rev_ne_nil co (List.append_eq_nil_iff.mp h.symm).2⟩
+          rcases List.mem_cons.mp hy with rfl | hy
+          · exact hpx
+          · exact hb y hy
+      | succ k =>
+        dsimp only
+        refine afterBody_inv (m := m) (b := b) (a := a) (by simp) (by simp [hk]) hm' hb ?_ hs
+        intro m' n h
+        rcases List.eq_nil_or_concat m' with rfl | ⟨m'', y, rfl⟩
+        · simp only [List.nil_append, List.cons.injEq] at h
+          rw [h.2] at hk; simp at hk
+        · cases m'' with
+          | nil =>
+            simp only [List.nil_append, List.concat_eq_append, List.cons_append,
+              List.cons.injEq] at h
+            exact hl [] n (by simp [h.2])
+          | cons z m'' =>
+            simp only [List.concat_eq_append, List.cons_append, List.cons.injEq] at h
+            exact hl (m'' ++ [y]) n (by rw [h.2])
 
-/-- `Window`, on the reversed items. -/
-def WindowR (r : List Item) (co : Nat) : Prop :=
-  ∃ ok E t, r = E ++ (checkItems co ok).reverse ++ t ∧ isOkName ok = true ∧
-    ∀ x ∈ E, epiItem x = true
+theorem storeTail {c : List Item} {co : Nat} :
+    ∀ m n, c ++ (storeItems co).reverse = m ++ [n] → proItem n = false := by
+  intro m n h
+  obtain ⟨S, hS⟩ := storeItems_cons co
+  rw [hS, List.reverse_cons, ← List.append_assoc] at h
+  have := (List.append_inj' h rfl).2
+  simp only [List.cons.injEq, and_true] at this
+  rw [← this]; exact adrp_not_pro
 
-/-- `Guarded`, on the reversed items. -/
-def GuardedR (r : List Item) : Prop := ∃ co, WindowR r co ∧ StoredInR r co
+/-- **The state is `stored co` exactly when the prologue stored `co`.** -/
+theorem stored_iff {r : List Item} {co : Nat} : pstate r = .stored co ↔ StoredInR r co := by
+  have hi := pstate_inv r
+  constructor
+  · intro h; rw [h] at hi; exact hi
+  · intro hS
+    obtain ⟨h64, c, b, a, hr, hb, hc⟩ := hS
+    have hX : ∀ x ∈ c ++ (storeItems co).reverse ++ b, procItem x = false := by
+      intro x hx
+      simp only [List.mem_append, List.mem_reverse] at hx
+      rcases hx with (hx | hx) | hx
+      · exact hc x hx
+      · exact storeItems_noProc co x hx
+      · exact proItem_procItem (hb x hx)
+    revert hi
+    cases pstate r with
+    | out =>
+      intro hi
+      exact absurd ⟨_, a, by rw [hr], hX⟩ hi
+    | pre k =>
+      rintro ⟨m, b', a', hr', -, hm, hb', hl, hs⟩
+      exfalso
+      have hX' : ∀ x ∈ m ++ b', procItem x = false := by
+        intro x hx
+        rcases List.mem_append.mp hx with hx | hx
+        · exact hm x hx
+        · exact proItem_procItem (hb' x hx)
+      have e1 := startproc_unique hX hX' (by rw [← hr, hr'])
+      have e2 := pro_unique e1 hb hb' storeTail hl
+      exact hs co c h64 e2.symm
+    | stored co' =>
+      rintro ⟨h64', c', b', a', hr', hb', hc'⟩
+      have hX' : ∀ x ∈ c' ++ (storeItems co').reverse ++ b', procItem x = false := by
+        intro x hx
+        simp only [List.mem_append, List.mem_reverse] at hx
+        rcases hx with (hx | hx) | hx
+        · exact hc' x hx
+        · exact storeItems_noProc co' x hx
+        · exact proItem_procItem (hb' x hx)
+      have e1 := startproc_unique hX hX' (by rw [← hr, hr'])
+      have e2 := pro_unique e1 hb hb' storeTail storeTail
+      have key : (storeItems co).reverse = (storeItems co').reverse := by
+        rcases List.append_eq_append_iff.mp e2 with ⟨d, rfl, hd⟩ | ⟨d, rfl, hd⟩
+        · have := congrArg List.reverse hd
+          simp only [List.reverse_append, List.reverse_reverse] at this
+          rw [List.reverse_eq_nil_iff.mp (storeItems_prefix this)] at hd
+          simpa using hd
+        · have := congrArg List.reverse hd
+          simp only [List.reverse_append, List.reverse_reverse] at this
+          rw [List.reverse_eq_nil_iff.mp (storeItems_prefix this)] at hd
+          simpa using hd.symm
+      rw [storeEnd_unique key h64 h64']
 
-theorem retIssue_eq_none {r : List Item} : retIssue r (stores r) = none ↔ GuardedR r := by
+/-- `Window`, on the reversed items before the return. -/
+def WindowR (r post : List Item) (co : Nat) : Prop :=
+  ∃ ok early E t, r = E ++ exitOpen early ++ (checkItems co ok).reverse ++ t ∧
+    isOkName ok = true ∧ (∀ x ∈ E, epiItem x = true) ∧
+    ∃ R post', post = R ++ exitClose early :: post' ∧ ∀ x ∈ R, noteItem x = true
+
+/-- `Guarded`, on the reversed items before the return. -/
+def GuardedR (r post : List Item) : Prop := ∃ co, WindowR r post co ∧ StoredInR r co
+
+theorem retIssue_eq_none {r post : List Item} :
+    retIssue r post (pstate r) = none ↔ GuardedR r post := by
   constructor
   · intro h
     unfold retIssue at h
-    cases hw : retWindow r with
-    | none => simp [hw] at h
-    | some co =>
-      cases hs : stores r with
-      | none => simp [hw, hs] at h
-      | some cs =>
-        simp only [hw, hs] at h
-        by_cases hc : co ∈ cs
-        · obtain ⟨-, ok, E, t, ht, hok, hE⟩ := retWindow_eq_some.mp hw
-          exact ⟨co, ⟨ok, E, t, ht, hok, hE⟩, ((stores_spec r).2 cs hs co).mp hc⟩
-        · simp [hc] at h
-  · rintro ⟨co, ⟨ok, E, t, ht, hok, hE⟩, hS⟩
-    have hw : retWindow r = some co := retWindow_eq_some.mpr ⟨hS.1, ok, E, t, ht, hok, hE⟩
-    have hp : InProcR r := by
-      obtain ⟨-, c, b, a, h, hcb⟩ := hS
-      refine ⟨c ++ (storeItems co).reverse ++ b, a, by simp [h], fun z hz => ?_⟩
-      simp only [List.mem_append] at hz
-      rcases hz with (hz | hz) | hz
-      · exact hcb z (by simp [hz])
-      · exact storeItems_noProc co z (List.mem_reverse.mp hz)
-      · exact hcb z (by simp [hz])
-    obtain ⟨cs, hcs⟩ := Option.isSome_iff_exists.mp ((stores_spec r).1.mpr hp)
-    have hc : co ∈ cs := ((stores_spec r).2 cs hcs co).mpr hS
-    simp [retIssue, hw, hcs, hc]
+    split at h
+    · cases h
+    · rename_i co early hw
+      by_cases hc : closeOf post = some early
+      · simp only [hc, ↓reduceIte] at h
+        split at h
+        · rename_i co' hs
+          by_cases he : co' = co
+          · subst he
+            obtain ⟨-, ok, E, t, ht, hok, hE⟩ := retWindow_eq_some.mp hw
+            obtain ⟨R, post', hp, hR⟩ := closeOf_eq_some.mp hc
+            exact ⟨co', ⟨ok, early, E, t, ht, hok, hE, R, post', hp, hR⟩, stored_iff.mp hs⟩
+          · simp [he] at h
+        · cases h
+        · cases h
+      · simp only [hc, ↓reduceIte] at h
+        split at h <;> cases h
+  · rintro ⟨co, ⟨ok, early, E, t, ht, hok, hE, R, post', hp, hR⟩, hS⟩
+    have hw : retWindow r = some (co, early) := retWindow_eq_some.mpr ⟨hS.1, ok, E, t, ht, hok, hE⟩
+    have hc : closeOf post = some early := closeOf_eq_some.mpr ⟨R, post', hp, hR⟩
+    simp [retIssue, hw, hc, stored_iff.mpr hS]
 
-theorem guarded_iff (pre : List Item) : Guarded pre ↔ GuardedR pre.reverse := by
+theorem window_iff {pre post : List Item} {co : Nat} :
+    Window pre post co ↔ WindowR pre.reverse post co := by
   constructor
-  · rintro ⟨co, ⟨q, ok, E, rfl, hok, hE⟩, h64, a, b, c, h, hbc⟩
-    refine ⟨co, ⟨ok, E.reverse, q.reverse, by simp [checkItems], hok,
-      fun x hx => hE x (List.mem_reverse.mp hx)⟩, h64, c.reverse, b.reverse, a.reverse, ?_,
-      fun x hx => hbc x (by simp at hx ⊢; exact hx.symm)⟩
-    rw [h]; simp
-  · rintro ⟨co, ⟨ok, E, t, ht, hok, hE⟩, h64, c, b, a, h, hcb⟩
+  · rintro ⟨q, ok, early, E, rfl, hok, hE, hp⟩
+    refine ⟨ok, early, E.reverse, q.reverse, ?_, hok, fun x hx => hE x (List.mem_reverse.mp hx), hp⟩
+    simp [checkItems, exitOpen_reverse]
+  · rintro ⟨ok, early, E, t, ht, hok, hE, hp⟩
     have ht' := congrArg List.reverse ht
+    simp only [List.reverse_reverse, List.reverse_append, exitOpen_reverse,
+      List.append_assoc] at ht'
+    exact ⟨t.reverse, ok, early, E.reverse, by simp [ht', checkItems], hok,
+      fun x hx => hE x (List.mem_reverse.mp hx), hp⟩
+
+theorem storedIn_iff {pre : List Item} {co : Nat} : StoredIn pre co ↔ StoredInR pre.reverse co := by
+  constructor
+  · rintro ⟨h64, a, b, c, rfl, hb, hc⟩
+    exact ⟨h64, c.reverse, b.reverse, a.reverse, by simp,
+      fun x hx => hb x (List.mem_reverse.mp hx), fun x hx => hc x (List.mem_reverse.mp hx)⟩
+  · rintro ⟨h64, c, b, a, h, hb, hc⟩
     have h' := congrArg List.reverse h
     simp only [List.reverse_reverse, List.reverse_append, List.reverse_cons,
-      List.append_assoc] at ht' h'
-    refine ⟨co, ⟨t.reverse, ok, E.reverse, by simp [ht', checkItems], hok,
-      fun x hx => hE x (List.mem_reverse.mp hx)⟩, h64, a.reverse, b.reverse, c.reverse,
-      by simp [h'], fun x hx => hcb x (by simp at hx ⊢; exact hx.symm)⟩
+      List.append_assoc] at h'
+    exact ⟨h64, a.reverse, b.reverse, c.reverse, by simp [h'],
+      fun x hx => hb x (List.mem_reverse.mp hx), fun x hx => hc x (List.mem_reverse.mp hx)⟩
 
+theorem guarded_iff (pre post : List Item) : Guarded pre post ↔ GuardedR pre.reverse post := by
+  unfold Guarded GuardedR
+  simp only [window_iff, storedIn_iff]
 
 /-! ### The scans -/
 
@@ -750,9 +1166,9 @@ theorem split_cons {x y : Item} {xs pre post : List Item} :
     · rintro ⟨rfl, h⟩; exact ⟨pre, ⟨rfl, rfl⟩, h⟩
     · rintro ⟨pre', ⟨rfl, rfl⟩, h⟩; exact ⟨rfl, h⟩
 
-theorem itemRetIssue_eq_none {x : Item} {rev : List Item} :
-    itemRetIssue x rev (stores rev) = none ↔
-      ∀ i, x = .kraken (.instr i) → isRet i = true → GuardedR rev := by
+theorem itemRetIssue_eq_none {x : Item} {rev post : List Item} :
+    itemRetIssue x rev post (pstate rev) = none ↔
+      ∀ i, x = .kraken (.instr i) → isRet i = true → GuardedR rev post := by
   unfold itemRetIssue
   split
   · rename_i i
@@ -765,18 +1181,18 @@ theorem itemRetIssue_eq_none {x : Item} {rev : List Item} :
     exact absurd rfl (h i)
 
 theorem retScan_eq_nil (si : Nat) : ∀ (xs : List Item) (acc : List (Pos × String)) (ii : Nat)
-    (rev : List Item), retScan si acc ii rev (stores rev) xs = [] ↔ acc = [] ∧
+    (rev : List Item), retScan si acc ii rev (pstate rev) xs = [] ↔ acc = [] ∧
       ∀ pre i post, xs = pre ++ .kraken (.instr i) :: post → isRet i = true →
-        GuardedR (pre.reverse ++ rev)
+        GuardedR (pre.reverse ++ rev) post
   | [], acc, ii, rev => by simp [retScan]
   | x :: xs, acc, ii, rev => by
-    have e : stores (x :: rev) = stepStores (stores rev) (x :: rev) := rfl
+    have e : pstate (x :: rev) = stepState (pstate rev) (x :: rev) := rfl
     simp only [retScan, ← e]
     rw [retScan_eq_nil si xs]
-    have hacc : (match itemRetIssue x rev (stores rev) with
+    have hacc : (match itemRetIssue x rev xs (pstate rev) with
         | some e => (Pos.item si ii, e) :: acc
-        | none => acc) = [] ↔ acc = [] ∧ itemRetIssue x rev (stores rev) = none := by
-      cases itemRetIssue x rev (stores rev) <;> simp
+        | none => acc) = [] ↔ acc = [] ∧ itemRetIssue x rev xs (pstate rev) = none := by
+      cases itemRetIssue x rev xs (pstate rev) <;> simp
     rw [hacc, itemRetIssue_eq_none, and_assoc]
     refine and_congr_right fun _ => ?_
     constructor
@@ -838,7 +1254,7 @@ theorem refScan_eq_nil (si : Nat) : ∀ (L : List Item) (acc : List (Pos × Stri
 
 theorem sectionIssues_eq_nil (si : Nat) (s : Section) : sectionIssues si s = [] ↔
     (s.name.isCode = true → ∀ pre i post, s.items = pre ++ .kraken (.instr i) :: post →
-      isRet i = true → Guarded pre) ∧
+      isRet i = true → Guarded pre post) ∧
     ∀ pre it post, s.items = pre ++ it :: post → FailRef it post := by
   unfold sectionIssues
   rw [List.append_eq_nil_iff, refScan_eq_nil]
@@ -847,27 +1263,33 @@ theorem sectionIssues_eq_nil (si : Nat) (s : Section) : sectionIssues si s = [] 
   cases hc : s.name.isCode
   · simp
   · have := retScan_eq_nil si s.items [] 0 []
-    simp only [stores, true_and, List.append_nil] at this
+    simp only [pstate, true_and, List.append_nil] at this
     simp only [↓reduceIte, this, forall_const, guarded_iff]
+
+theorem failIssues_eq_nil (syms : List Symbol) :
+    failIssues syms = [] ↔ nullableName syms stackChkFail = false := by
+  unfold failIssues
+  cases nullableName syms stackChkFail <;> simp
 
 /-- **The check decides the specification**: `protectorIssues p` is empty exactly when
 `ProtectorSpec p` holds. -/
 theorem protectorIssues_eq_nil_iff (p : Program) :
     protectorIssues p = [] ↔ ProtectorSpec p := by
   unfold protectorIssues
-  rw [List.flatMap_eq_nil_iff]
+  rw [List.append_eq_nil_iff, failIssues_eq_nil, List.flatMap_eq_nil_iff]
   constructor
-  · intro h
+  · rintro ⟨hn, h⟩
     have h' : ∀ s ∈ p.sections, ∃ si, sectionIssues si s = [] := by
       intro s hs
       obtain ⟨i, hi⟩ := List.getElem?_of_mem hs
       exact ⟨i, h (s, i) (List.mem_zipIdx_iff_getElem?.mpr hi)⟩
-    refine ⟨fun s hs hc pre i post he hr => ?_, fun s hs pre it post he => ?_⟩
+    refine ⟨fun s hs hc pre i post he hr => ?_, fun s hs pre it post he => ?_, hn⟩
     · obtain ⟨si, h1⟩ := h' s hs
       exact ((sectionIssues_eq_nil si s).mp h1).1 hc pre i post he hr
     · obtain ⟨si, h1⟩ := h' s hs
       exact ((sectionIssues_eq_nil si s).mp h1).2 pre it post he
-  · rintro ⟨hr, hf⟩ ⟨s, si⟩ hm
+  · rintro ⟨hr, hf, hn⟩
+    refine ⟨hn, fun ⟨s, si⟩ hm => ?_⟩
     have hs : s ∈ p.sections := List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp hm)
     exact (sectionIssues_eq_nil si s).mpr ⟨hr s hs, hf s hs⟩
 

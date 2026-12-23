@@ -2753,21 +2753,24 @@ this library at `076f3f98` (the milestone-13 split):
   `AArch64Asm.Program.Protector` and `AArch64Asm.Frame.Proof.ProtectorCheck`
   (`docs/ASM-aarch64.md`, "The stack-protector check").
   - `Protector.protectorIssues p` checks the protector's shape in one linear pass. Every return
-    in code comes right after a canary check of a slot (`b.eq` to a reserved `.Lssp_ok` label
-    past `bl __stack_chk_fail`), followed only by epilogue items, and its procedure (back to
-    `.cfi_startproc`) stored the guard into that slot. Every item naming a skip label is that
-    label's `b.eq`, before the failure call and the label. The specification is the declarative
-    `ProtectorSpec`, and `protectorIssues_eq_nil_iff` proves that the check passes exactly when
-    the specification holds (`protectorIssues_sound` is the forward direction).
-  - `protectorIssues_function`: a program whose sections are sequences of protected functions
-    `Frame.function` emits and of items with no return that name no skip label has no issues.
-    It has one premise, that no body code part names a skip label (`PartOkFree`). `Frame.function`
-    refuses a definition of a skip label, or a branch to one, but not a call to one, its address
-    or a literal load from it.
-  - The specification is shape only. The semantic claim is 21.7's `function_correct_sp` with
-    assumption A7. Store dominance and an unchanged `sp` between the store and the check are not
-    checked: the store must come earlier in the procedure, not on every path. Tail calls and `br`
-    are not returns.
+    instruction item in code comes right after a canary check of a slot (`b.eq` to a reserved
+    `.Lssp_ok` label past `bl __stack_chk_fail`), for an early exit `.cfi_remember_state`, and
+    then only epilogue items (`add sp`, reloads from `[sp]`, `movz`/`movk x16`, `autiasp`,
+    notes). After it come notes and then `.cfi_restore_state` (an early exit) or `.cfi_endproc`
+    (the last). Its procedure begins, after `.cfi_startproc`, with prologue items and then the
+    canary store of that slot. Every item naming a skip label is that label's `b.eq`, before
+    the failure call and the label. `__stack_chk_fail` is not nullable. The specification is the
+    declarative `ProtectorSpec`, and `protectorIssues_eq_nil_iff` proves that the check passes
+    exactly when the specification holds (`protectorIssues_sound` is the forward direction).
+  - `protectorIssues_function`: a program whose `__stack_chk_fail` is not nullable and whose
+    sections are sequences of protected functions `Frame.function` emits and of items with no
+    return that name no skip label has no issues, given that no body code part names a skip
+    label (`PartOkFree`). `Frame.function` refuses a definition of a skip label, a branch to one
+    and a call to one, but not its address or a literal load from it.
+  - The specification is about item lists. It does not see a return encoded as bytes or data,
+    and it follows no path. The semantic claim, including that the check runs only after the
+    store, is 21.7's `function_correct_sp` with assumption A7. An unchanged `sp` between the
+    store and the check is not checked. Tail calls and `br` are not returns.
   - Follows the code 21.7 emits, `b.eq ok; bl __stack_chk_fail; ok:` before each epilogue, not
     the plan's `b.ne fail` to a shared failure block.
   - Not here: the check in `check`, `CheckedProgram` and `--stack-protector` (21.12). The
@@ -2776,9 +2779,11 @@ this library at `076f3f98` (the milestone-13 split):
     x86-64's `Hardening.protectorIssues` is not.
   - Tests: `tests/A64ProtectorTests.lean` (every protected configuration of the frame tests
     with every return form and four bodies, plus the call bodies under each code model,
-    accepted; one refusal each, with its reason: no check, a check of a slot the procedure did
-    not store, a return outside a procedure, a non-epilogue instruction before the return, a
-    body's `adr` of a skip label, a data word naming one).
+    accepted; one refusal each, with its reason: no check, a check of a slot the prologue did
+    not store, a store after a non-prologue instruction, a return outside a procedure,
+    non-epilogue instructions before the return, an early exit without its
+    `.cfi_restore_state` or `.cfi_remember_state`, a weak `__stack_chk_fail`, a body's `adr` of
+    a skip label, a data word naming one).
 - **The signed entry boundary (milestone 21, step 21.8b).** Earlier statements change only as
   listed here.
   - Changed, intentionally, for signed frames: `NestedAt` and `OwnState` take the row's signing
