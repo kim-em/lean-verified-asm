@@ -1051,6 +1051,10 @@ def deepLayout (W : Code) : Kraken.Layout W where
   instrSize _ := 4
   instrSize_pos _ := by decide
 
+-- `OwnState`'s signed boundary takes a PAC algorithm; the frame below is unsigned, so none is
+-- computed.
+attribute [local instance] Kraken.AArch64.PACFunction.unimplemented
+
 /-- **A deep body is classified, and its addresses decided, without exhausting the stack or
 quadratic work**: a body of 300,000 one-instruction parts, which `Frame.function` emits, in a
 frame with a frame pointer and in a leaf frame, and whose guard check (`guardCheck`, every pass a
@@ -1081,11 +1085,13 @@ def deepBodyFailures : List String :=
     let at_ (k : Nat) : Int64 := W.toExecutable.addrOf k
     let inFn := Frame.fnCode c parts W 0
     let inCie := Frame.cieCode c parts W 0
+    let inSg := Frame.signedCode c parts W 0
     let ret' : Int64 := 0x9000
     let s : MachineData := { regs := { X19 := 0x1919, X29 := 0x7f00 } }
     let nested : MachineData := { s with regs := { s.regs with X30 := ret'.toUInt64 } }
     let other : MachineData := { s with regs := { s.regs with X30 := 0x9004 } }
-    let own (d : MachineData) (k : Nat) : Bool := decide (Frame.OwnState inFn inCie s ret' ⟨d, at_ k⟩)
+    let own (d : MachineData) (k : Nat) : Bool :=
+      decide (Frame.OwnState inFn inCie inSg s ret' ⟨d, at_ k⟩)
     let checks : List (Bool × String) :=
       [((Frame.function c.cfg "deep" parts) matches .ok _, "Frame.function refuses the deep body"),
        ((Frame.function { leaf := true } "deep" parts) matches .ok _,
@@ -1252,6 +1258,14 @@ def manyParts : List Frame.FnPart :=
     items.length == 2 + (Frame.enter (ck many)).items.length + 2000 * (1 + early) +
       (Frame.epilogue (ck many)).items.length + 1
   | .error _ => false
+
+-- A frame near the checker's limit (`N + realignMax < 2 ^ 31`): its prologue's loop probes
+-- about `2 ^ 19` pages. `Frame.function` checks its boundary rows over the prologue's code, the
+-- loop's pages from its ends (`Frame.proItems`), not once per page probed (2.5 s before, 3 ms).
+def huge : FrameConfig := { slots := [{ size := 2 ^ 31 - 4096 }] }
+#guard huge.N + huge.realignMax ≥ 2 ^ 31 - 8192 && huge.checked.isOk
+#guard [none, some PacRet.adjacent, some PacRet.combined].all fun pr =>
+  (Frame.function { huge with pacRet := pr } "huge_fn" [code [nop], .earlyReturn]).isOk
 
 /-! ### Body CFI -/
 

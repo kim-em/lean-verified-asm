@@ -159,10 +159,13 @@ theorem rd_problem : ∀ p ∈ rdParts,
 /-- The emission's guard check accepts the body (`guardCheck`, evaluated). -/
 theorem rd_guard : guardCheck exsCfg rdName rdParts = true := by decide +kernel
 
+/-- The emission's boundary-rows check accepts the function (`boundaryRows`, evaluated). -/
+theorem rd_rows : boundaryRows exsCfg rdParts = true := by decide +kernel
+
 theorem rd_function : ∃ items, Frame.function exsCfg.cfg rdName rdParts = .ok items := by
   have h := rd_problem
   simp only [Frame.function, Frame.functionWith, FrameConfig.checked_cfg, bind, Except.bind,
-    rd_guard, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    rd_guard, rd_rows, Bool.or_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   generalize FnPart.Ctx.of exsCfg.cfg rdName rdParts = cx at h ⊢
   simp only [rdParts, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
     forall_eq] at h
@@ -1292,12 +1295,16 @@ def cxsParts : List FnPart :=
 `x29` (its activation is told by `sp = B`), and it does not move `sp`. -/
 theorem cxs_guard : guardCheck cxsCfg cxName cxsParts = true := by decide +kernel
 
+/-- The emission's boundary-rows check accepts the function (`boundaryRows`, evaluated). -/
+theorem cxs_rows : boundaryRows cxsCfg cxsParts = true := by decide +kernel
+
 theorem cxs_function : ∃ items, Frame.function cxsCfg.cfg cxName cxsParts = .ok items := by
   have hl : FnPart.bodyLabels cxsParts = ∅ := rfl
   have hd : FnPart.bodyDynCount cxsParts = ∅ := rfl
   have h : (Frame.function cxsCfg.cfg cxName cxsParts).isOk = true := by
     simp only [Frame.function, Frame.functionWith, FrameConfig.checked_cfg, bind, Except.bind,
-      FnPart.Ctx.of, hl, hd, cxs_guard, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      FnPart.Ctx.of, hl, hd, cxs_guard, cxs_rows, Bool.or_true, Bool.not_true, Bool.false_eq_true,
+      ↓reduceIte]
     simp [cxsParts, FnPart.problem?, Emit.ins, addImm]
     decide
   revert h
@@ -1331,7 +1338,8 @@ theorem cxs_callerGuard [PACFunction] {before fl after : Code}
         Rs (before ++ (fl ++ after)).toExecutable
         (bodyCode cxsCfg cxsParts (before ++ (fl ++ after)) before.length)
         (OwnState (fnCode cxsCfg cxsParts (before ++ (fl ++ after)) before.length)
-          (cieCode cxsCfg cxsParts (before ++ (fl ++ after)) before.length)) VE
+          (cieCode cxsCfg cxsParts (before ++ (fl ++ after)) before.length)
+          (signedCode cxsCfg cxsParts (before ++ (fl ++ after)) before.length)) VE
         (dynTargets cxsCfg cxsParts (before ++ (fl ++ after)) before.length) u ∧ Jb u)
       post ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter cxsCfg).prog.length)⟩)

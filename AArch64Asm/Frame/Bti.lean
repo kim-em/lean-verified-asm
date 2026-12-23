@@ -92,7 +92,8 @@ theorem functionWith_eq {cfg : FrameConfig} {name : String} {parts : List FnPart
       · exact .inr ⟨_, rfl⟩
     cases hp : isProbeName name <;> cases ho : isOkName name <;>
       cases hg : guardCheck c name parts <;>
-      simp only [hp, ho, hg, throw, throwThe, MonadExceptOf.throw, pure, Except.pure,
+      cases hb : ((geometry c.cfg).N == 0 || c.cfg.stackProtector || boundaryRows c parts) <;>
+      simp only [hp, ho, hg, hb, throw, throwThe, MonadExceptOf.throw, pure, Except.pure,
         Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte, reduceCtorEq,
         Except.ok.injEq] at hf
     exact hf.symm

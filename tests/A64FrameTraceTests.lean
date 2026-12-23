@@ -88,10 +88,13 @@ abbrev exBack [WellFormedLayout (exUnit off)] (e : Nat) (R : Mem 64 → Prop) (r
       (LinkModel.CallReady (CodeModel.callAccess .nonPic false) 0 (addr (off := off) 5) R) ra t)
 
 /-- The body's own states for the call from `s`. -/
-abbrev exOwn [l : WellFormedLayout (exUnit off)] (s : MachineData) : MachineState → Prop :=
+abbrev exOwn [PACFunction] [l : WellFormedLayout (exUnit off)] (s : MachineData) :
+    MachineState → Prop :=
   OwnState
     (@fnCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout (exUnit_eq off) l).toLayout 0)
     (@cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout (exUnit_eq off) l).toLayout 0)
+    (@signedCode exCfg exParts ([] ++ (exFl off ++ helper))
+      (castLayout (exUnit_eq off) l).toLayout 0)
     s (exRet (off := off))
 
 /-- A prefix from an `F` state none of whose sources is an `F` state is empty. -/
@@ -209,6 +212,9 @@ theorem ex_rule (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel
     @fnCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout ([] : Code).length
   let inCie : Int64 → Prop :=
     @cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout ([] : Code).length
+  let inSg : Int64 → Bool :=
+    @signedCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout
+      ([] : Code).length
   have hin : ∀ pc, inFn pc → ∃ k, k ≤ 4 ∧ pc = addr (off := off) k := by
     rintro pc ⟨j, hj, hpc⟩
     rw [toExecutable_cast hU l] at hpc
@@ -216,11 +222,11 @@ theorem ex_rule (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel
     rw [hlen, List.mem_range] at hj
     rw [hpc, List.length_nil, Nat.zero_add]
     exact ⟨j, by omega, rfl⟩
-  have hout : ∀ d' ret u, ¬OwnState inFn inCie d' ret ⟨u, addr (off := off) 5⟩ := by
+  have hout : ∀ d' ret u, ¬OwnState inFn inCie inSg d' ret ⟨u, addr (off := off) 5⟩ := by
     intro _ _ _ hown
     obtain ⟨k, hk, h⟩ := hin _ hown.1
     exact addr_ne h4 (by omega) (by omega) (by omega) h
-  let own : MachineState → Prop := OwnState inFn inCie s (addr (off := off) 2 + 4)
+  let own : MachineState → Prop := OwnState inFn inCie inSg s (addr (off := off) 2 + 4)
   have hal5 : (addr (off := off) 5).toBitVec.toNat % 4 = 0 := by
     rw [← addr6]
     exact h4.2 6 _ get6
@@ -332,7 +338,8 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
       (@bodyCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
       (OwnState
         (@fnCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
-        (@cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0))
+        (@cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
+        (@signedCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0))
       (· = addr (off := off) 5)
       (fun brPc pc => ∃ b ∈ dispatchBrs exCfg exParts,
         brPc = (exUnit off).toExecutable.addrOf (0 + headLen exCfg + b.1) ∧
@@ -406,6 +413,7 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
   have hout : ∀ d' ret u, ¬OwnState
       (@fnCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
       (@cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
+      (@signedCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
       d' ret ⟨u, addr (off := off) 5⟩ := by
     intro _ _ _ hown
     obtain ⟨k, hk, h⟩ := hin _ hown.1
@@ -414,7 +422,7 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
   have hIn : ∀ u : MachineState,
       @bodyCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout
         ([] : Code).length u.pc → exOwn (off := off) s u :=
-    fun _ h => @ownState_of_bodyCode exCfg exParts _ (castLayout hU l).toLayout _ _ _ _ h
+    fun _ h => @ownState_of_bodyCode _ exCfg exParts _ (castLayout hU l).toLayout _ _ _ _ h
   have hnsk : ¬(false = true ∧ addr (off := off) 5 = 0) := fun h => absurd h.1 (by decide)
   refine hrule.1.weaken ?_ ?_
   · intro u h
@@ -705,7 +713,8 @@ theorem ex_bodyStart (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
         (@bodyCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
         (OwnState
           (@fnCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
-          (@cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0))
+          (@cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
+          (@signedCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0))
         (· = addr (off := off) 5)
         (fun brPc pc => ∃ b ∈ dispatchBrs exCfg exParts,
           brPc = (exUnit off).toExecutable.addrOf (0 + headLen exCfg + b.1) ∧

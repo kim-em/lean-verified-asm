@@ -683,12 +683,13 @@ theorem savedRegs_symm {a b : MachineData} (h : AAPCS64.SavedRegs a b) : AAPCS64
     h10.symm, h11.symm⟩
 
 /-- **`OwnState` does not see the call sequence's scratch registers**: a nested activation's
-boundary (`NestedAt`) reads only `x30` and `x19`–`x29` of the call-site state, so the own states
-for a call from a state `d` that differs from `s` only in `x16`, `x17` and `x30` (the `blr`'s,
-where `x16 = a`) are own states for the call from `s`. -/
-theorem OwnState.of_keeps {InFn InCie : Int64 → Prop} {s d : MachineData} {ret : Int64}
-    {u : MachineState} (hk : Keeps [.X16, .X17, .X30] s d)
-    (h : OwnState InFn InCie d ret u) : OwnState InFn InCie s ret u :=
+boundary (`NestedAt`) reads only `x19`–`x29` of the call-site state (its `x30` and its signing
+are the nested state's), so the own states for a call from a state `d` that differs from `s`
+only in `x16`, `x17` and `x30` (the `blr`'s, where `x16 = a`) are own states for the call
+from `s`. -/
+theorem OwnState.of_keeps [PACFunction] {InFn InCie : Int64 → Prop} {Signed : Int64 → Bool}
+    {s d : MachineData} {ret : Int64} {u : MachineState} (hk : Keeps [.X16, .X17, .X30] s d)
+    (h : OwnState InFn InCie Signed d ret u) : OwnState InFn InCie Signed s ret u :=
   ⟨h.1, fun ⟨hc, h30, hsr⟩ =>
     h.2 ⟨hc, h30, savedRegs_trans (savedRegs_symm (savedRegs_of_keeps hk)) hsr⟩⟩
 

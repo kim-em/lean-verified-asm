@@ -148,13 +148,17 @@ abbrev exUnit (off : Int64) : Code :=
 theorem exUnit_eq (off : Int64) : exUnit off = [] ++ (exFl off ++ helper) := by
   simp [exFl, linkedCall, CodeModel.callAccess]
 
+/-- The emission's boundary-rows check accepts the function (`boundaryRows`, evaluated). -/
+theorem ex_rows : boundaryRows exCfg exParts = true := by decide +kernel
+
 theorem exParts_function : ∃ items, Frame.function exCfg.cfg "ex_fn" exParts = .ok items := by
   have hl : FnPart.bodyLabels exParts = ∅ := rfl
   have hd : FnPart.bodyDynCount exParts = ∅ := rfl
   have hg : guardCheck exCfg "ex_fn" exParts = true := by decide +kernel
   have h : (Frame.function exCfg.cfg "ex_fn" exParts).isOk = true := by
     simp only [Frame.function, Frame.functionWith, FrameConfig.checked_cfg, bind, Except.bind,
-      FnPart.Ctx.of, hl, hd, hg, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      FnPart.Ctx.of, hl, hd, hg, ex_rows, Bool.or_true, Bool.not_true, Bool.false_eq_true,
+      ↓reduceIte]
     simp [exParts, FnPart.problem?, FnPart.directiveProblem, FnPart.callProblem, CodeModel.call,
       Emit.callSeq, CodeModel.callAccess, Std.HashSet.contains_empty,
       Std.HashMap.contains_empty, Emit.bl, Emit.ins]
@@ -378,6 +382,9 @@ theorem ex_correct [PACFunction] (off : Int64) [l : WellFormedLayout (exUnit off
     @fnCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout ([] : Code).length
   let inCie : Int64 → Prop :=
     @cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout ([] : Code).length
+  let inSg : Int64 → Bool :=
+    @signedCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout
+      ([] : Code).length
   have hin : ∀ pc, inFn pc → ∃ k, k ≤ 4 ∧ pc = addr (off := off) k := by
     rintro pc ⟨j, hj, hpc⟩
     rw [toExecutable_cast hU l] at hpc
@@ -385,11 +392,11 @@ theorem ex_correct [PACFunction] (off : Int64) [l : WellFormedLayout (exUnit off
     rw [hlen, List.mem_range] at hj
     rw [hpc, List.length_nil, Nat.zero_add]
     exact ⟨j, by omega, rfl⟩
-  have hout : ∀ d' ret u, ¬OwnState inFn inCie d' ret ⟨u, addr (off := off) 5⟩ := by
+  have hout : ∀ d' ret u, ¬OwnState inFn inCie inSg d' ret ⟨u, addr (off := off) 5⟩ := by
     intro _ _ _ hown
     obtain ⟨k, hk, h⟩ := hin _ hown.1
     exact addr_ne h4 (by omega) (by omega) (by omega) h
-  let own : MachineState → Prop := OwnState inFn inCie s (addr (off := off) 2 + 4)
+  let own : MachineState → Prop := OwnState inFn inCie inSg s (addr (off := off) 2 + 4)
   let Stop : MachineState → Prop := fun st => st.pc = addr (off := off) 3 ∧
     st.data.regs.SP.toBitVec = (geometry exCfg.cfg).bodySp t.regs.SP.toBitVec
   have hrule := callRule_correct exCfg.cfg rfl .nonPic false "ex_helper" ".Lex_skip" off
@@ -476,7 +483,7 @@ theorem ex_correct [PACFunction] (off : Int64) [l : WellFormedLayout (exUnit off
   have hIn : ∀ u : MachineState,
       @bodyCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout
         ([] : Code).length u.pc → own u :=
-    fun _ h => @ownState_of_bodyCode exCfg exParts _ (castLayout hU l).toLayout _ _ _ _ h
+    fun _ h => @ownState_of_bodyCode _ exCfg exParts _ (castLayout hU l).toLayout _ _ _ _ h
   refine bodyInv_of_staysOut hrule hIn (fun _ h => h) (fun _ h => .inl h) hStop
     (fun u _ hu => by
       subst hu

@@ -496,8 +496,11 @@ The conclusion, from `AAPCS64.Call`: from the entry, a raw-run guarantee to the 
 first return (`Returned ra E`), aligned with `AAPCS64.Ret`, `Q` and `KeysKept` there, with the
 activation's invariant by phase (`FnSegInv`) at every state, every run with finitely many
 failures in the whole invocation reaching it; and the trace decomposition (`FnSegments`).
-As for `FunctionContract`, a signed recursive function is not yet covered (step 21.8b): its
-recursive call's `EntersValidCalleeP` cannot be discharged under `OwnState`. -/
+The contract does not by itself discharge a recursive call's `StaysOut`, as `Jb` is arbitrary:
+`FnStates.staysOut` discharges the `StaysOut` part of `EntersValidCalleeP`, signed (`pacRet`) or
+not, from the callee's trace decomposition given a body invariant `Jb` that excludes states at
+the callee's entry `sp` (its `hJb`; `tests/A64PacRecursionTests.lean`'s `pr_calleeAt` supplies
+it). -/
 def FunctionContractP (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
   ∀ (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
@@ -515,6 +518,7 @@ def FunctionContractP (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     let inBody : Int64 → Prop := bodyCode c parts W before.length
     let own : MachineData → Int64 → MachineState → Prop :=
       OwnState (fnCode c parts W before.length) (cieCode c parts W before.length)
+        (signedCode c parts W before.length)
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
@@ -554,7 +558,8 @@ frame and body: `functionPK_correct`, in `AArch64Asm.Frame.Proof.FunctionP`):
 `FunctionContractP`, with the body premise asked only from body starts that also keep the entry's
 thread pointer and UNKNOWN bytes (`EnterKeeps`), as the signing and the prologue do.
 `FunctionContractP` is the case of a body premise that does not use them (`functionP_correct`).
-As for `FunctionContract`, a signed recursive function is not yet covered (step 21.8b). -/
+As for `FunctionContractP`, `FnStates.staysOut` discharges a recursive call's `StaysOut`, signed
+or not, given a body invariant `Jb` that excludes states at the callee's entry `sp`. -/
 def FunctionContractPK (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
   ∀ (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
@@ -572,6 +577,7 @@ def FunctionContractPK (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     let inBody : Int64 → Prop := bodyCode c parts W before.length
     let own : MachineData → Int64 → MachineState → Prop :=
       OwnState (fnCode c parts W before.length) (cieCode c parts W before.length)
+        (signedCode c parts W before.length)
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc

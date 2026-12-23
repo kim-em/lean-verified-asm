@@ -81,6 +81,7 @@ theorem functionWith_eq_map (cfg : FrameConfig) (name : String) (parts : List Fn
     rcases L with e | u
     · rfl
     cases isProbeName name <;> cases isOkName name <;> cases guardCheck c name parts <;>
+      cases ((geometry c.cfg).N == 0 || c.cfg.stackProtector || boundaryRows c parts) <;>
       simp [throw, throwThe, MonadExceptOf.throw, pure, Except.pure, Except.map]
 
 /-- **Without `pacRet`, the padded function is `function`'s with `bti c` first**: right after
@@ -162,6 +163,7 @@ def FunctionContractB [PACFunction] (c : CheckedFrameConfig) (parts : List FnPar
     let inBody : Int64 → Prop := bodyCode c parts W before.length
     let own : MachineData → Int64 → MachineState → Prop :=
       OwnState (fnCode c parts W before.length) (cieCode c parts W before.length)
+        (signedCode c parts W before.length)
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
@@ -441,6 +443,7 @@ def FunctionContractPB [PACFunction] (c : CheckedFrameConfig) (parts : List FnPa
     let inBody : Int64 → Prop := bodyCode c parts W before.length
     let own : MachineData → Int64 → MachineState → Prop :=
       OwnState (fnCode c parts W before.length) (cieCode c parts W before.length)
+        (signedCode c parts W before.length)
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
@@ -496,6 +499,7 @@ def FunctionContractPKB [PACFunction] (c : CheckedFrameConfig) (parts : List FnP
     let inBody : Int64 → Prop := bodyCode c parts W before.length
     let own : MachineData → Int64 → MachineState → Prop :=
       OwnState (fnCode c parts W before.length) (cieCode c parts W before.length)
+        (signedCode c parts W before.length)
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc

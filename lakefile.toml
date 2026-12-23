@@ -171,6 +171,13 @@ srcDir = "tests"
 name = "A64DynRecursionTests"
 srcDir = "tests"
 
+# The signed dynamic self-call with a live block (milestone 21, step 21.8b):
+# `A64DynRecursionTests`'s recursive function with `pacRet`, both return forms, at every depth
+# and PAuth state.
+[[lean_lib]]
+name = "A64DynPacRecursionTests"
+srcDir = "tests"
+
 # The AArch64 block copy and block set code (milestone 19, step 19.4).
 [[lean_lib]]
 name = "A64BlockTests"
@@ -325,6 +332,13 @@ moreLeanArgs = ["--tstack=8192"]
 # local-exec TLS access and a retry block, proved at every depth through `functionPK_correct`.
 [[lean_lib]]
 name = "A64FunctionProgressingTests"
+srcDir = "tests"
+
+# The signed recursive acceptance proof (milestone 21, step 21.8b): a recursive function with
+# `pacRet`, proved at every depth and under every PAuth state through `functionPK_correct`, its
+# callee kept out of the caller's own states by `FnStates.staysOut`.
+[[lean_lib]]
+name = "A64PacRecursionTests"
 srcDir = "tests"
 
 # The atomic step lemmas and the retry rule (milestone 20, step 20.14): an end-to-end retry

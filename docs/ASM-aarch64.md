@@ -491,8 +491,31 @@ Step 21.8a meets these obligations as follows. It relies neither on `pac_fail` n
   PAuth state (`KeysKept`) and `sp`, so the authentication succeeds (`Pac.auth_lr`) and no run
   of theirs reaches a failed authentication at all; their one successful stop is `pc = ra` after
   it. The premise that the unit's instructions are at canonical addresses belongs to the theorem
-  in which a failed authentication is reachable, step 21.8b's `pacEpilogue_integrity` (from an
-  arbitrary restored `x30`), whose successful stops must exclude the failed target.
+  in which a failed authentication is reachable and its target must be excluded from the unit:
+  step 21.8b's `pacEpilogue_failed_outside`. `pacEpilogue_integrity` (from an arbitrary record
+  value) needs no such premise: its `Guarantee` stops first at the authenticating instruction,
+  and explicit determined steps describe what follows.
+
+Step 21.8b keeps the code placement a contract premise, `Pac.CodeCanonical pa W` (every address
+of the unit canonical under `pa`), rather than a layout check. Canonicity depends on the runtime
+translation regime, `bottomPACBit` (from `TCR_ELx.TxSZ`), which the layout cannot know: a layout
+check would need an assumed minimum VA size, a premise again. A unit laid out below
+`2 ^ bottomPACBit` meets it (`Pac.codeCanonical_of_lt`). Under it a failed authentication that
+returns a value branches to no address of the unit (`pacEpilogue_failed_outside`), and one that
+faults (`pac_fail`, FPAC or FPACCOMBINE) has no successor (`Pac.autiasp_fail_stuck`,
+`Pac.retaa_fail_stuck`).
+
+The hardware reading of these theorems holds on platforms where the return's checks Kraken does not
+model are off or met: PSTATE.PACM clear (A8), so FEAT_PAuth_LR's second modifier is unused; the
+PAuth instructions not trapped to EL2 or EL3 (`HCR_EL2.API` and `SCR_EL3.API` set, which Kraken
+assumes: with key A enabled, `HCR_EL2.API = 0` in a non-host EL0 guest traps `autiasp` and `retaa`
+before they authenticate); entry to `autiasp` and `retaa` that passes the BTI check (on a guarded
+page with `PSTATE.BTYPE` nonzero they take a Branch Target exception before authenticating, and
+Kraken's PAuth model leaves the BTYPE checks out; the epilogue reaches them in sequence, with `BTYPE
+= 0`); and FEAT_GCS off, or its check met. With the Guarded Control Stack on, `ret` and `retaa` also
+fault when their target is not the GCS's top entry, so a tampered target faults there even when the
+authentication succeeds; Kraken models no GCS. The emitted objects never mark GCS (the property
+note's GCS bit is clear).
 
 ## Refusals
 
@@ -3701,12 +3724,15 @@ and the saves of `d8`–`d15` milestone 18's.
 | `AArch64Asm.Frame.Reserved` | the frame code's reserved label prefixes (`Frame.probePrefix`, `Frame.okPrefix`), which `Frame.function` and `check` both refuse (step 21.9) |
 | `AArch64Asm.Frame.Code` | `Frame.enter`, `leave` and `epilogue`, with the CFI, and the body's directive checks (`FnPart.directiveProblem`) |
 | `AArch64Asm.Frame.Dynamic` | the dynamic area's blocks: `Frame.dynAlloc`, `alloca`, `mark` and `release` (step 21.4) |
-| `AArch64Asm.Frame.Function` | `FnPart`, `FnPart.ok`, the function's code and unwind rows (`fnProg`, `fnFrag`, `fnRows`, `bodyIdx`), the guard's code check (`guardCheck`, step 21.6) and `Frame.function` |
+| `AArch64Asm.Frame.Ghost` | the frame code's ghosts, where `sp` and `x29` are at each executed instruction of the prologue and the epilogue (`SpAt`, `ProGhost`, `proGhost`, `proGhosts`, `EpiGhost`, `epiGhost`), syntactic, read by `boundaryRows` and by `AArch64Asm.Frame.States` |
+| `AArch64Asm.Frame.Function` | `FnPart`, `FnPart.ok`, the function's code and unwind rows (`fnProg`, `fnFrag`, `fnRows`, `bodyIdx`, `cieIdx`, `signedIdx`), the guard's code check (`guardCheck`, step 21.6), the boundary rows' check (`boundaryRows`, step 21.8b) and `Frame.function` |
 | `AArch64Asm.Frame.Pac` | return-address signing's values and premises: `Pac.lr`, `Pac.Signable`, `Pac.ValidRanges`, `FrameConfig.lr`, `PacReady` (with platform assumption A8, PACM clear), `KeysKept`, `exitClobbers` (step 21.8a) |
 | `AArch64Asm.Frame.Bti` | what `Frame.functionWith` emits (`functionWith_eq`, `function_eq`) and its BTI entry pad (`functionWith_entry_compat`) (step 21.9) |
 | `AArch64Asm.Frame.Proof.BtiFunction` | the frame contracts for the BTI-padded function, total (`FunctionContractB`, `FunctionContractDB`, `functionWith_correct`, `functionWith_correct_dyn`, `functionWith_correct_sp`, `functionWith_correct_sp_intact`) and trace-level (`FunctionContractPB`, `FunctionContractPKB`, `FunctionContractPDB`, with `PadSegments`), through the pad's step (`btiC_run`, `pad_guarantee`) (step 21.9) |
+| `AArch64Asm.Frame.Proof.BoundaryBti` | the signed entry boundary of the BTI-padded function, along the pad's step (`FnStates.boundary_pad`, `FnStates.staysOut_pad`, `FnStates.within_pad`) (steps 21.8b, 21.9) |
 | `AArch64Asm.Frame.Spec` | the aligned machine (`alignedMachine`), the frame invariants and the frame, call and `va_start` contracts |
 | `AArch64Asm.Frame.Proof.Pac` | the authentication lemmas over Kraken's PAuth model (`Pac.auth_lr`, `Pac.failedTarget_ne`), the signing's and the return's runs and the split states (step 21.8a) |
+| `AArch64Asm.Frame.Proof.PacIntegrity` | the signed epilogue from an arbitrary record value (`pacEpilogue_integrity`: a `pac_fail` at the authenticating instruction, `Pac.autisp_fail_step`/`Pac.reta_fail_step`, or a return to the authenticated value), a failed authentication's non-canonical target (`pacEpilogue_failed`, `pacEpilogue_failed_outside`), the genuine return (`pacEpilogue_genuine`) and the canonical-code premise (`Pac.CodeCanonical`, `Pac.codeCanonical_of_lt`) (step 21.8b) |
 | `AArch64Asm.Frame.Proof.Step`, `Proof.Mem`, `Proof.Enter`, `Proof.Varargs`, `Proof.Call`, `Proof.Function`, `Proof.Protector`, `Proof.CallExample` | the contracts' proofs, and `Frame.enterVerified`/`leaveVerified` (see "Frame and call proofs") |
 | `AArch64Asm.Frame.Trace` | the contracts over raw runs (`CalleeContractP`, `CallRuleP`, `ReturnsOnce`, `FunctionContractP`, and `FunctionContractPK`, whose body premise also has what the prologue keeps, `EnterKeeps`), for bodies and callees that retry (see "Trace-level frame contracts") |
 | `AArch64Asm.Frame.Proof.Falls`, `Proof.CallP`, `Proof.FunctionP` | their proofs (`callRuleP_correct`, `functionP_correct`) and adapters from the total contracts |
@@ -4113,6 +4139,21 @@ syntactic obligations (`FnPart.ok`):
   or post-indexed access, and `x30` for `bl`, `blr` (a TLS descriptor call's included), `pacisp`
   and `autisp`.
 
+After these, `Frame.function` runs two whole-function checks, each read back as a theorem from the
+function's emission: the body's code is in the shape the caller's guard is proved for (`guardCheck`,
+`function_guard`; see "Probe coverage"), and a frame with a stack (`N > 0`) and no stack protector
+is at the unwind rows the signed entry boundary is proved for (`boundaryRows`,
+`function_boundaryRows`: unsigned CIE rows at the entry and, with `autiasp; ret`, the `ret`; CIE
+rows signed as `pacRet` says where the prologue has `sp` at the entry's and has not set `x29`, and
+at each epilogue's return instruction; `sp` strictly below the entry's, by at most `N + realignMax`,
+at every other prologue and epilogue instruction). A frame with no stack (`N = 0`, a leaf) has no
+such rows to check, and neither does a protected one here: `boundaryRows` reads the code without a
+protector (`fnFrag`), a protected function's code (`fnProgSP`) has the canary store and checks at
+other indices, and the protected trace-level contract, which would use the rows, is deferred (step
+21.6). Neither check refuses a function the checks above accept, in the tests (for `boundaryRows`,
+every configuration of `tests/A64FrameTests.lean` with each `pacRet`, `dynamic` and
+`stackProtector`, three bodies each); that they refuse none at all is not proved.
+
 Two obligations are semantic, and are the body's premises in the frame contracts below rather
 than checks: the body leaves the frame record and the saved registers' slots in memory alone
 (the row says they hold the caller's values, and the epilogue reloads them), and every other
@@ -4203,7 +4244,7 @@ body area is just owned (`frameInv_eq`).
   every guarded aligned run returns, aligned, with `x19`–`x29` as at the entry (`ReturnsFrom`), the caller's
   unwind cells kept throughout, and none of the function's own states entered at `sp = B`
   before the return (`StaysOut`, with `Own` the function's `OwnState` for that call: a state at
-  its code, but at a CIE-row address one that unwinds there to the call site, `NestedAt`).
+  its code, but at a CIE-row address one with the call site's registers, `NestedAt`).
   Proved (milestone 19): `function_correct`, for every frame and parts, in
   `AArch64Asm.Frame.Proof.Function`; `AArch64Asm.Frame.Proof.CallExample` applies it to a
   function with a frame pointer whose body is a `bl`, with the body premise discharged from
@@ -4565,16 +4606,64 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   a later one that restores them are not ruled out. With the canary overwritten the exit asks
   no keys, as that run stops at the failure call before any authentication. The per-return
   obligation comes with the trace-level protected contract (a recorded 21.6 deferral);
-* **signed nested activations are not yet admitted** (step 21.8b): in a signed recursive
-  function, the recursive activation is at its caller's `sp` just after `paciasp` and, in its
-  epilogue, after `sp` is restored and before `autiasp`. Those rows are signed rows, not the
-  CIE row, so `OwnState` takes those states for the caller's own, and `StaysOut`, so
-  `EntersValidCallee`, cannot be discharged for the call. A signed recursive function is
-  therefore not yet covered by `FunctionContract`, `FunctionContractP` and
-  `FunctionContractPK` (the `OwnState`-based static contracts; the dynamic ones use
-  `StaysOutD`, by `x29`, and the protected ones no `OwnState`). The premise is too strong, so the
-  contract is inapplicable there, not unsound (`tests/A64CallAlignedTests.lean`, `recSCfg`,
-  records the case). 21.8b's signed entry boundary (`NestedAt`, `OwnState`) is to admit it;
+* **signed nested activations** (step 21.8b, the signed entry boundary): in a signed recursive
+  function the recursive activation is at its caller's `sp` at its entry, just after `paciasp`,
+  and, once its epilogue has restored `sp`, at the epilogue's return instructions (`autiasp`
+  and `ret`, or `retaa`). Each is at a CIE row: the CIE's CFA (`sp + 0`) and saved-register
+  rules, with the return address signed after `paciasp` and before `autiasp` or at `retaa`
+  (`UnwindRow.raSigned`, toggled by `.cfi_negate_ra_state`). `cieIdx` matches the CFA and
+  saved-register rules and ignores the RA bit; `signedIdx` (`signedCode`, by address) is the
+  bit. `NestedAt signed s ret st` is a register equality at that row: `x30` is
+  `ret` under an unsigned row and `Pac.lr pauth .A ret C` under a signed one (`NestedLr`), with
+  `pauth` the state's PAuth state and `C` its `sp`, the CFA, which is the call site's `sp` where
+  `StaysOut` asks, and `x19`–`x29` are the call site's. A real unwinder (libgcc, with
+  `RA_SIGN_STATE`) authenticates `x30` with key A and the CFA as modifier there; for a signable
+  `ret` under valid translation parameters that authentication of `Pac.lr pauth .A ret C` is
+  `ret` (`Pac.auth_lr`; from `NestedAt`, `NestedAt.auth_signed`), and it is what the
+  activation's `paciasp` left. `FnStates.boundary` proves the rows' classification and
+  `NestedAt`, not recovery: an unwinder's recovery of `ret` at a signed row needs FEAT_PAuth
+  present, valid translation parameters in that state's PAuth configuration and a signable
+  `ret` besides (`Pac.ValidRanges`, `Pac.Signable`), which neither `StaysOut` nor the caller's
+  `PacReady` (about its own return address) gives. Without FEAT_PAuth
+  `Pac.lr none` is `ret`, and without `pacRet` no row is signed, so the unsigned boundary is
+  unchanged (proved: `signedIdx_nil`, for every function `Frame.function` emits, and
+  `ownState_unsigned`). `OwnState InFn InCie Signed s ret` exempts a CIE-row state that is
+  `NestedAt` under its row's signing state. For a signed frame that is more than before signed
+  rows, when a signed CIE row was no CIE row and every state at it was own: `StaysOut` is a
+  weaker premise, so signed recursion is admitted, and a weaker conclusion, so the trace
+  contracts' invariant (`FunctionContractP`, `FunctionContractPK`, through `BodyInvP`) no longer
+  excludes a callee state at the caller's `sp` at a signed CIE row with `x30` the signed
+  continuation. At an address whose row is unsigned `OwnState` is the old one
+  (`OwnState.iff_of_unsigned`). `boundaryRows` checks the rows at the states where an activation is
+  at its entry `sp`; `Frame.function` runs it for every frame with a stack (`N > 0`) and no
+  stack protector (its code without one, `fnFrag`), in one
+  pass linear in the function's length, and `function_boundaryRows` reads it back from a
+  function's emission. `FnStates.boundary`
+  (`AArch64Asm.Frame.Proof.Boundary`) proves from the trace decomposition with its frame states that
+  every such state of a function `Frame.function` emits with a stack and no stack protector is the
+  return or a `NestedAt` boundary at a CIE-row address (with any `FnOptions`: the emission
+  premises are `Frame.functionWith`'s, and the BTI entry pad comes before `fnProg`, so for the
+  padded code the theorems hold at `before := pre ++ [bti c]`, and
+  `AArch64Asm.Frame.Proof.BoundaryBti` lifts them along the pad's step, `PadSegments`, to the run
+  from the pad: `FnStates.boundary_pad`, whose states at the entry `sp` add the pad's own,
+  `FnStates.staysOut_pad` and `FnStates.within_pad`);
+  `FnStates.staysOut` discharges the `StaysOut` part of a recursive call's `EntersValidCalleeP`,
+  given a body invariant `Jb` that excludes states at the callee's entry `sp` (the acceptance
+  proof's `pr_calleeAt` supplies it), and `FnStates.within` keeps the
+  callee's `sp` at or below its entry's and its memory frame at every state
+  (`tests/A64CallAlignedTests.lean`: `recSCfg`, `autiasp; ret`, with and without FEAT_PAuth;
+  `recRCfg`, `retaa`, only with it, as `PacReady` excludes `retaa` without FEAT_PAuth; and the
+  row-sensitive negatives). The acceptance proof is
+  `tests/A64PacRecursionTests.lean`: a recursive function with `pacRet = some .adjacent` proved
+  at every depth through `functionPK_correct`, for every PAuth state the frame can sign in
+  (`pr_correct`; `pr_correct_none` and `pr_correct_some` for FEAT_PAuth absent and present,
+  present with key A enabled or not), its callee kept out of the caller's own states by these
+  two theorems. The dynamic contracts use
+  `StaysOutD`, by `x29`, so they need no further theorem: `tests/A64DynPacRecursionTests.lean`
+  proves `tests/A64DynRecursionTests.lean`'s function, its block live across the call, signed
+  with either return form at every depth (`sd_correct`; `sd_correct_none`, `sd_correct_some`),
+  a signed callee at its caller's `sp` being in its frame code, not body-row code. The
+  protected contracts use no `OwnState`;
 * `Q` must be disjoint from `exitClobbers`, which adds `x30` (written by `autiasp`) to
   `leaveClobbers`.
 
@@ -4589,8 +4678,8 @@ state's (`EpiStateAt`) is `EpiAt` with `lr`, the state after `autiasp` with `x30
 return. `exitRetAt_of` (`AArch64Asm.Frame.Proof.FunctionP`) runs an epilogue and its return from
 the epilogue's guarantee; `exitRetAt` (static) and `exitRetAtD` (dynamic) are its instances.
 
-Signed unwinding (the RA-state bit in the unwind rows, `NestedAt` at a signed boundary) and the
-integrity of a tampered return address are step 21.8b's.
+The integrity of a tampered return address is `pacEpilogue_integrity`
+(`AArch64Asm.Frame.Proof.PacIntegrity`, step 21.8b).
 
 ### BTI
 
@@ -4741,9 +4830,13 @@ Four assumptions carry the rest. They are premises, and nothing here discharges 
   address is the function's, which other code calls indirectly, so each such entry needs a
   compatible pad. `ld` gives one in its BTI PLT (`-z force-bti`, or every input marked BTI).
 * **BT3**, return-address integrity: every return goes to the instruction after a call (`bl`,
-  `blr`). This is a premise for signed functions too: their return-address integrity is step
-  21.8b's. `Jump.checked_runs` covers a dispatch entered at its first instruction only, and a
-  checked dispatch holds no call (`Bti.dispatch_noCall`), so under BT3 no return enters it past
+  `blr`). This is a premise for signed functions too. Step 21.8b covers only the failed case: a
+  return whose authentication fails reaches no address of a unit whose code is canonical
+  (`pacEpilogue_failed_outside`, under its platform conditions), so it enters no dispatch. When
+  authentication succeeds the theorem says nothing about the destination (a genuine signature
+  replayed from another call at the same `sp` passes), so BT3 stays an explicit assumption for
+  signed returns. `Jump.checked_runs` covers a dispatch entered at its first instruction only,
+  and a checked dispatch holds no call (`Bti.dispatch_noCall`), so under BT3 no return enters it past
   that instruction. A return to a forged address inside a dispatch breaks BT3.
 * **BT4**, no interior entry from the rest of the link: no other link input branches into a
   checked dispatch past its first instruction. `check` refuses this program's own direct

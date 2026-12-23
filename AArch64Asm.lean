@@ -29,12 +29,14 @@ public import AArch64Asm.Frame.Spec
 public import AArch64Asm.Frame.DynSpec
 public import AArch64Asm.Frame.DynFunction
 public import AArch64Asm.Frame.Trace
+public import AArch64Asm.Frame.Ghost
 public import AArch64Asm.Frame.States
 public import AArch64Asm.Frame.Proof.Step
 public import AArch64Asm.Frame.Proof.Mem
 public import AArch64Asm.Frame.Proof.Varargs
 public import AArch64Asm.Frame.Proof.Enter
 public import AArch64Asm.Frame.Proof.Pac
+public import AArch64Asm.Frame.Proof.PacIntegrity
 public import AArch64Asm.Frame.Proof.Dynamic
 public import AArch64Asm.Frame.Proof.Call
 public import AArch64Asm.Frame.Proof.Function
@@ -47,6 +49,7 @@ public import AArch64Asm.Frame.Proof.States
 public import AArch64Asm.Frame.Proof.EnterStates
 public import AArch64Asm.Frame.Proof.LeaveStates
 public import AArch64Asm.Frame.Proof.FnStates
+public import AArch64Asm.Frame.Proof.Boundary
 public import AArch64Asm.Frame.Proof.CallExample
 public import AArch64Asm.Frame.Proof.Protector
 public import AArch64Asm.Frame.Proof.DynFrame
@@ -67,6 +70,7 @@ public import AArch64Asm.Frame.Proof.GuardCode
 public import AArch64Asm.Frame.Proof.DynGuard
 public import AArch64Asm.Frame.Proof.Bti
 public import AArch64Asm.Frame.Proof.BtiFunction
+public import AArch64Asm.Frame.Proof.BoundaryBti
 public import AArch64Asm.Block.Code
 public import AArch64Asm.Builtin
 public import AArch64Asm.Builtin.Spec

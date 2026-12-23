@@ -87,7 +87,9 @@ The rest is the assumptions (`docs/ASM-aarch64.md`, *BTI*), each a premise, none
   entry (`Target.assumeCanonicalPlt`), whose address is the function's: such an entry is reached
   indirectly and needs a compatible pad, `ld`'s BTI PLT (`-z force-bti`);
 * **BT3**, return-address integrity: every return goes to the instruction after a call (`bl`,
-  `blr`), for signed functions too (their return-address integrity is step 21.8b's). A checked
+  `blr`), for signed functions too (step 21.8b's `pacEpilogue_failed_outside` gives that a failed
+  authentication returns to no address of a unit whose code is canonical, but a replayed genuine
+  signature is not excluded). A checked
   dispatch holds no call (`dispatch_noCall`), so under BT3 no return enters it past its first
   instruction, the entry `Jump.checked_runs` covers;
 * **BT4**, no interior entry from the rest of the link: no other link input branches into a

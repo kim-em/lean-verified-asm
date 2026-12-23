@@ -6,6 +6,7 @@ module
 
 public import AArch64Asm.Bti
 public import AArch64Asm.Frame.Dynamic
+public import AArch64Asm.Frame.Ghost
 
 /-!
 # AArch64 function bodies
@@ -475,11 +476,26 @@ def bodyIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
   let br := bodyRow c
   idxWhere c parts (· == br)
 
-/-- The instructions of `fnProg c name parts` whose row is the CIE's but not the body's: in a frame
-with a record, the entry and each epilogue's `ret`. -/
+/-- **A CIE row, signed or not**: the CIE's CFA rule (`sp + 0`) and saved-register rules (none),
+whatever the return address's signing state (`raSigned`). -/
+def UnwindRow.isCie (r : UnwindRow) : Bool := { r with raSigned := false } == cieRow
+
+/-- The instructions of `fnProg c name parts` whose row is a CIE row (`UnwindRow.isCie`: the
+CIE's CFA and saved-register rules, the return address signed or not) but not the body's: in a
+frame with a record, the entry and each epilogue's return instruction, and with `pacRet` the
+instruction after `paciasp` and, with `autiasp; ret`, each `autiasp`. Their signing state is
+`signedIdx`'s. -/
 def cieIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
   let br := bodyRow c
-  idxWhere c parts fun r => r == cieRow && r != br
+  idxWhere c parts fun r => r.isCie && r != br
+
+/-- **The instructions of `fnProg c name parts` whose row has the return address signed**
+(`raSigned`, AADWARF64's `RA_SIGN_STATE`): with `pacRet`, every instruction from the one after
+`paciasp` up to each epilogue's `autiasp` (included) or `retaa`. Without `pacRet`, none for a
+body `Frame.function` accepted (`signedIdx_nil`): the rows are read from `parts` as given, and a
+fragment's `.cfi_negate_ra_state`, which `Frame.function` refuses, would sign one. -/
+def signedIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
+  idxWhere c parts (·.raSigned)
 
 /-! ## The guard's code check
 
@@ -824,6 +840,141 @@ theorem FrameConfig.checked_cfg (c : CheckedFrameConfig) : c.cfg.checked = .ok c
   · rename_i e h
     simp [FrameConfig.valid, h] at hv
 
+/-! ## The activation's boundary rows
+
+Milestone 21, step 21.8b: the rows where a recursive activation is at its caller's `sp`, which
+`Frame.function` checks (`boundaryRows`), as it checks the guard's code shape (`guardCheck`). -/
+
+
+/-- **Instruction `i` of `fnProg c name parts` is at a CIE row** (`cieIdx`) whose return address
+is signed exactly when `b` (`signedIdx`). -/
+def cieRowAt (c : CheckedFrameConfig) (parts : List FnPart) (i : Nat) (b : Bool) : Bool :=
+  (cieIdx c parts).contains i && ((signedIdx c parts).contains i == b)
+
+/-- **`sp` strictly below the entry's**, by at most `m`, or at the body's `sp`. -/
+def SpAt.strictlyBelow (m : Nat) : SpAt → Bool
+  | .depth d => 0 < d && d ≤ m
+  | .body => true
+
+/-- **`cieRowAt`, from the function's code `p` and rows `rows`**, each built once, and the body's
+row `br`: two array lookups. With `p` and `rows` `fnFrag c parts`'s, it is `cieRowAt c parts`
+(`cieRowIn_eq`). -/
+def cieRowIn (p : Array Directive) (rows : Array UnwindRow) (br : UnwindRow) (i : Nat)
+    (b : Bool) : Bool :=
+  let r := rows[i]?.getD cieRow
+  (match p[i]? with | some (.instr _) => true | _ => false) && (r.isCie && r != br) &&
+    (r.raSigned == b)
+
+/-! ### The prologue's run, its probe loop compressed
+
+The prologue's run executes the probe loop's four instructions once per page, so its ops
+(`Geometry.proOps`) and executed indices (`Geometry.proPcs`) are as long as the pages it probes,
+up to `2 ^ 19` iterations for a frame near 2 GiB. `Geometry.proItems` is the same run with each
+loop's iterations as one item (`ProItem.loop`): as long as the prologue's code. -/
+
+/-- **One item of the prologue's run**: an executed instruction, its op and its index in
+`enterProg`; or a probe loop's `q` iterations, from the index `base` of the instruction after its
+head (`iterOps q`, at `iterPcs q` from `base`). -/
+inductive ProItem where
+  | one (o : ProOp) (pc : Nat)
+  | loop (q base : Nat)
+  deriving Repr, Inhabited
+
+/-- An item's ops. -/
+def ProItem.ops : ProItem → List ProOp
+  | .one o _ => [o]
+  | .loop q _ => iterOps q
+
+/-- An item's executed indices. -/
+def ProItem.pcs : ProItem → List Nat
+  | .one _ pc => [pc]
+  | .loop q b => (iterPcs q).map (b + ·)
+
+/-- Straight-line ops, at consecutive indices from `off`. -/
+def lineItems : Nat → List ProOp → List ProItem
+  | _, [] => []
+  | off, o :: ops => .one o off :: lineItems (off + 1) ops
+
+/-- A prologue step's items, from `sp = E − d`, its code at index `off`: its ops, but for the
+probe loop, its `movz`/`movk x16`s and then its iterations as one item. -/
+def stepItems (d off : Nat) : Step → List ProItem
+  | .probeLoop q => lineItems off ((movScratch q).map .scratch) ++
+      [.loop q (off + (movInto .X16 q).length + 1)]
+  | s => lineItems off (ProOp.ofStep d s)
+
+/-- Consecutive steps' items, as `stepsOps` (each step's at the depth the steps before it
+leave), their code from index `off`. -/
+def stepsItems : Nat → Nat → List Step → List ProItem
+  | _, _, [] => []
+  | d, off, s :: rest => stepItems d off s ++
+      stepsItems (d + s.amount) (off + (stepProg defaultProbeLabel s).length) rest
+
+/-- **The prologue's run, compressed**, in `proOps`' order: its ops are `proOps` and its
+executed indices `proPcs` (`proItems_ops`, `proItems_pcs`). -/
+def Geometry.proItems (g : Geometry) : List ProItem :=
+  let sv := g.saveProg.prog.length
+  let gp := g.gpSaveProg.prog.length
+  match g.prologue with
+  | [] => lineItems 0 (storeOps .saves g.saveSlots) ++ lineItems sv (storeOps .gps g.gpRegs)
+  | s :: rest =>
+    let l := (stepProg defaultProbeLabel s).length
+    stepItems g.storeDepth 0 s ++ (lineItems l (storeOps .saves g.saveSlots) ++
+      (lineItems (l + sv) (storeOps .gps g.gpRegs) ++ stepsItems g.storeDepth (l + sv + gp) rest))
+
+/-- The ghost after a probe loop's `q` iterations (`iterOps q`, `afterLoop_eq`): `sp` down `q`
+pages, `x16` at `0`. -/
+def ProGhost.afterLoop (q : Nat) (g : ProGhost) : ProGhost :=
+  if q = 0 then g else { g with sp := g.sp.down (4096 * q), x16 := some (.const 0) }
+
+/-- **The items' check**, from the ghost `g`: `ok` at each executed instruction, with its ghost
+before it and its index; a probe loop's `q > 0` iterations have `sp` strictly below the entry's,
+by at most `m`, at their first and last page, so at each (`SpAt.strictlyBelow` is an interval,
+and the iterations move `sp` down a page at a time). -/
+def proItemsOk (ok : ProGhost → Nat → Bool) (m : Nat) : ProGhost → List ProItem → Bool
+  | _, [] => true
+  | g, .one o pc :: rest => ok g pc && proItemsOk ok m (o.apply g) rest
+  | g, .loop q _ :: rest =>
+    (q == 0 || (g.sp.strictlyBelow m && (g.sp.down (4096 * q)).strictlyBelow m)) &&
+      proItemsOk ok m (g.afterLoop q) rest
+
+/-- **The rows where an activation is at its entry `sp`** (milestone 21, step 21.8b), checked
+over the function's code and its frame code's ghosts, at the indices of `fnProg c name parts`:
+the frame has a positive size; with `pacRet`, the entry, before the signing, is at an unsigned
+CIE row (`cieRowAt`); every executed instruction of the prologue whose ghost has `sp` at the
+entry's (`.depth 0`) has not set `x29` and is at a CIE row whose signing state is `pacRet`'s
+(signed after `paciasp`), and every other one has `sp` strictly below the entry's, by at most
+`N + realignMax`, or at the body's; and at every exit, every instruction of the epilogue before
+its end has `sp` so below, its end (the first return instruction: `autiasp`, `retaa` or `ret`)
+is at a CIE row whose signing state is `pacRet`'s, and with `autiasp; ret` the `ret` is at an
+unsigned CIE row. `Frame.function` checks it for every frame with a stack (`N > 0`) and no stack
+protector (a protected frame is not checked: this reads the code without the protector, not the
+emitted `fnProgSP`), in one pass: the function's code and rows built once (`fnFrag`, `fragRows`) and
+each row query two array lookups (`cieRowIn`, which is `cieRowAt`: `cieRowIn_eq`), the prologue's
+run walked once with its probe loop's iterations as one item each (`proItems`, `proItemsOk`: the
+loop's pages checked at their ends), the epilogue's ghosts read once for all the exits, and the
+exits with the early epilogue built once (`exitsW`): linear in the function's code, not in the pages
+its prologue probes. `boundaryRows_spec` unpacks it, and `FnStates.boundary` reads from it that
+every state of the activation at the entry's `sp` is the return or a nested activation's boundary
+(`NestedAt`). -/
+def boundaryRows (c : CheckedFrameConfig) (parts : List FnPart) : Bool :=
+  let G := geometry c.cfg
+  let S := (sign c).prog.length
+  let L := (leave c).prog.length
+  let sg := c.cfg.pacRet.isSome
+  let m := G.N + c.cfg.realignMax
+  let f := fnFrag c parts
+  let p := f.prog.toArray
+  let rows := fragRows f
+  let br := bodyRow c
+  let n0 := headLen c
+  0 < G.N && (S == 0 || cieRowIn p rows br 0 false) &&
+    proItemsOk (fun g pc => if g.sp = .depth 0 then g.fp.isNone && cieRowIn p rows br (S + pc) sg
+      else g.sp.strictlyBelow m) m {} G.proItems &&
+    (List.range L).all (fun k => (G.epiGhost k).sp.strictlyBelow m) &&
+    (exitsW (epilogue c false).prog.length 0 parts).all fun j =>
+      cieRowIn p rows br (n0 + j + L) sg &&
+        (c.cfg.pacRet != some .adjacent || cieRowIn p rows br (n0 + j + L + 1) false)
+
 /-! ## The whole function -/
 
 /-- How `Frame.functionWith` emits a function besides its frame (the default options are
@@ -849,7 +1000,14 @@ def entryPad (opts : FnOptions) (pacRet : Option PacRet) : List Item :=
 protector, the prologue is followed by the canary store and each epilogue is preceded by the
 canary check with its failure call (`Geometry.canaryStore`, `Geometry.exitFrag`), the `k`-th
 skipping to `okLabel name k`. The configuration must pass `FrameConfig.check`, and the body its
-control-flow obligations (`FnPart.ok`). -/
+control-flow obligations (`FnPart.ok`); the body must be in the shape the caller's guard is
+proved for (`guardCheck`, read back by `function_guard`), and a frame with a stack (`N > 0`) and
+no stack protector must be at the unwind rows the signed entry boundary is proved for
+(`boundaryRows`, read back by `function_boundaryRows`). The entry pad does not change them:
+`boundaryRows` reads the indices of `fnProg`, the code after the pad (`bti c` comes only
+without `pacRet`, before the prologue, at the CIE row). `boundaryRows` reads `fnFrag`, the code
+without a protector; a protected function's code (`fnProgSP`, with the canary store and checks)
+is not checked, as its trace-level contract is deferred. -/
 def functionWith (cfg : FrameConfig) (name : String) (parts : List FnPart) (opts : FnOptions) :
     Except String (List Item) := do
   let c ← cfg.checked
@@ -868,6 +1026,9 @@ def functionWith (cfg : FrameConfig) (name : String) (parts : List FnPart) (opts
   if !guardCheck c name parts then
     throw s!"Frame.function {name}: the body is not in the shape the caller's guard is proved \
       for (Frame.guardCheck)"
+  if !((geometry c.cfg).N == 0 || c.cfg.stackProtector || boundaryRows c parts) then
+    throw s!"Frame.function {name}: the frame's code is not at the unwind rows the signed entry \
+      boundary is proved for (Frame.boundaryRows)"
   let (body, n) := parts.foldl (init := ((#[] : Array Item), 0)) fun (acc, n) p => match p with
     | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
     | .release _ _ f => (f.items.foldl Array.push acc, n)
