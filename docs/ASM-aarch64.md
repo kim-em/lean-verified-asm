@@ -2413,8 +2413,11 @@ after relaxation, and the positions are those of the program given to `check`:
    does not scan direct branch operands in raw assembly, and the frame code itself branches to
    its reserved labels.
 10. under `Target.stackProtector`, the stack-protector check `Protector.protectorIssues`
-   (`Error.stackProtector`; `CheckedProgram.stackProtected`, `protectorSpec`): every return is a
-   protected procedure's exit after its canary check ("The stack-protector check"). The BTI and
+   (`Error.stackProtector`; `CheckedProgram.stackProtected`, `protectorSpec`): a property of the
+   item lists, not of runs: in every code section each return instruction item (`ret`, `retaa`,
+   `retab`) is preceded by a canary check and only the epilogue, inside a procedure
+   (`ProtectorSpec.rets`, "The stack-protector check"); it does not see returns encoded as data,
+   and does not prove that a run executes the check. The BTI and
    PAC checks refuse nothing: they set the property note's bits ("The property note's bits").
 
 ## The encoder

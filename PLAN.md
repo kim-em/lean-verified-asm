@@ -602,10 +602,12 @@ alias for the word, not necessarily the one a caller had in mind
       unchecked dispatch gets no exemption;
     - code holds no data.
 
-    The bit's promise for transfers this object does not make rests on
-    four assumptions, BT1–BT4 (`docs/ASM-aarch64.md`, "BTI"):
-    - BT1: every other indirect transfer targets an escaping address, and
-      reaches it only by `blr` or `br x16`/`br x17` (GCC's convention);
+    The bit's promise for the transfers the check does not follow rests
+    on four assumptions, BT1–BT4 (`docs/ASM-aarch64.md`, "BTI"):
+    - BT1: every other indirect transfer, including this object's own
+      `blr`s and non-dispatch `br x16`/`br x17`, whose targets the check
+      does not prove, targets an escaping address, and reaches it only
+      by `blr` or `br x16`/`br x17` (GCC's convention);
     - BT2: `ld`'s PLT header and its far-branch veneers to padless targets
       in the same link unit are padded, and so is each canonical PLT entry;
     - BT3: every return goes to the instruction after a call;
@@ -831,11 +833,17 @@ the scratch registers it is given, plus the ones its specification names.
   - from a 64 KiB body area the descent is a counted loop. That forces
     a frame pointer, so a body of 64 KiB or more that writes `x29` is
     refused (decision 45, Q7 a);
-  - at every call, `sp` is at most 1 KiB below an address the caller
-    has touched (GCC's convention, decision 45, Q5 a). The probes rely
-    on the same of their own callers, so the first new lowest touch of
-    a prologue is at most 1024 + 4096 bytes below the caller's, and
-    every later one at most 4096 below the one before.
+  - the calling convention is that at every call, `sp` is at most
+    1 KiB below an address the caller has touched (GCC's convention,
+    decision 45, Q5 a). The probes rely on it of their own callers, so
+    the first new lowest touch of a prologue is at most 1024 + 4096
+    bytes below the caller's, and every later one at most 4096 below the
+    one before. That generated code keeps the convention is proved only
+    at the call states `fn_callerGuard` and `fn_callerGuard_static`
+    cover (the activation's own calls under the unprotected body
+    contracts) and at a protected static function's failure call
+    (`fnSP_failGuard`); a protected body's calls and a protected
+    dynamic frame's failure call are open (*Milestones*, 21).
 - The stack protector loads the canary from the global
   `__stack_chk_guard` (glibc's AArch64 convention). It is external data
   defined by the C library, so it is always reached through the GOT,
@@ -1470,7 +1478,9 @@ Prove these with it:
   excluded, because Kraken checks no landing pad (`docs/KRAKEN.md`, L4).
   Milestone 21 narrows the gap in this repository with the BTI check's
   soundness against its specification (`btiIssues_sound`), the entry
-  pad of every generated function (`functionWith_entry_compat`) and the
+  pad of every function `Frame.functionWith` emits with `opts.bti`
+  (`functionWith_entry_compat`; the default `Frame.function` has none)
+  and the
   checked dispatch's landing on a `bti j` already after the selected
   case's label, in linked code with the table image resolved
   (`Jump.dispatch_lands_compatible`), under BT1–BT4.
@@ -1645,8 +1655,10 @@ one.
   - the protected and dynamic compositions, which have normal and
     terminal outcomes: a protected function returns when the canary is
     intact and reaches its `bl __stack_chk_fail` otherwise (on x86-64
-    for dynamic frames only), and a dynamic body, protected or not, may
-    stop at an allocation's or a release's trap. The
+    for dynamic frames only). On AArch64 a dynamic body, protected or
+    not, may also stop at an allocation's or a release's trap; x86-64's
+    compositions have no trap outcome, and its release does not check
+    the mark. The
     normal outcome takes the no-wrap premise: the caller's reservation
     holds the frame, the live blocks and the callees' needs. On
     AArch64 the dynamic function contract has a trace-level form too.
@@ -1658,8 +1670,10 @@ one.
     `Frame.function` emits, under its body contract;
   - on AArch64, that a signed epilogue reaches its authenticating
     instruction from whatever `x30` it restored, and that a failed
-    authentication returns to no address of a unit whose code is at
-    canonical addresses;
+    authentication, under the translation-range premise
+    (`Pac.ValidRanges`), faults at once or returns to no address of a
+    unit whose code is at canonical addresses
+    (`pacEpilogue_failed_outside`);
   - `Varargs.start` produces a `va_list` that matches the classification
     of the named parameters;
   - `Block.copy` and `Block.set` are correct for every size and
@@ -2278,7 +2292,8 @@ its plan; they are done.
       record's `x30` cell nor of a still-signed `x30` anywhere. At every
       instruction of those parts, reached or not: every `adrp` paired,
       and the check's operand forms. Each reached dispatch `br` ends an
-      exact declared dispatch. And label bindings: no label a body
+      exact declared dispatch, and every case it may go to is among the
+      part's declared targets (`ts`). And label bindings: no label a body
       defines is a callable entry or names a symbol without a callable
       binding. Of the frame's reserved names, an emitted probe-loop label
       must be no callable entry, and the canary checks' skip labels no
