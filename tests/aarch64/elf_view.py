@@ -77,6 +77,15 @@ loader's relocation tables with the sections whose dump (`readelf -r`) the harne
           instruction replaced).
         These are the harnesses' negative controls. Exits 1 if there is no single such entry,
         no spare slot, no such header, or no PT_LOAD's file bytes hold the word.
+    elf_view.py property IMAGE
+        Prints the AArch64 feature set (GNU_PROPERTY_AARCH64_FEATURE_1_AND) as the loader reads
+        it: from the one PT_GNU_PROPERTY segment's bytes at its address, mapped through the
+        PT_LOAD segments (and at its p_offset in the file, which must agree), parsed as
+        NT_GNU_PROPERTY_TYPE_0 notes named "GNU". The set is printed as `readelf -n` prints it
+        (`BTI, PAC`, `BTI`, `PAC`, `GCS` ..., comma-separated), `none` when the image has no
+        PT_GNU_PROPERTY or the segment has no such property. Exits 1, printing `FAIL: IMAGE:
+        ...`, for two or more PT_GNU_PROPERTY headers, a segment no PT_LOAD maps, a malformed
+        note or property, or the property twice.
     elf_view.py stacknote OBJ...
         Each relocatable object OBJ (ET_REL, read through its section headers) has exactly one
         .note.GNU-stack section, an empty SHT_PROGBITS one with no flags (sh_flags 0, sh_size
@@ -430,6 +439,67 @@ def show(path):
     return 0
 
 
+PT_GNU_PROPERTY, NT_GNU_PROPERTY_TYPE_0, AARCH64_FEATURE_1_AND = 0x6474E553, 5, 0xC0000000
+FEATURE_BITS = ((1, "BTI"), (2, "PAC"), (4, "GCS"))
+
+
+def prop_features(path):
+    """The AArch64 feature set PT_GNU_PROPERTY gives the loader, or a list of failures."""
+    v = View(path)
+    hs = [p for p in v.phdrs if p[1] == PT_GNU_PROPERTY]
+    if not hs:
+        return "none"
+    if len(hs) > 1:
+        return [f"{len(hs)} PT_GNU_PROPERTY headers"]
+    _, _, off, va, fsz, msz = hs[0]
+    at = v.offset(va, msz)
+    if at is None or fsz != msz:
+        return [f"PT_GNU_PROPERTY at {va:#x} ({msz:#x} bytes) is not in a PT_LOAD's file bytes"]
+    if at != off:
+        return [f"PT_GNU_PROPERTY's p_offset {off:#x} is not where its address maps ({at:#x})"]
+    d, end, masks = v.data, at + msz, []
+    while at < end:
+        if at + 12 > end:
+            return ["a truncated note header in PT_GNU_PROPERTY"]
+        nsz, dsz, typ = struct.unpack_from("<III", d, at)
+        name_end = at + 12 + ((nsz + 3) & ~3)
+        desc_end = name_end + ((dsz + 7) & ~7)
+        if desc_end > end:
+            return ["a note overruns PT_GNU_PROPERTY"]
+        if typ == NT_GNU_PROPERTY_TYPE_0 and d[at + 12:at + 12 + nsz] == b"GNU\0":
+            q, qend = name_end, name_end + dsz
+            while q < qend:
+                if q + 8 > qend:
+                    return ["a truncated property"]
+                pt, psz = struct.unpack_from("<II", d, q)
+                if q + 8 + psz > qend:
+                    return ["a property overruns its note"]
+                if pt == AARCH64_FEATURE_1_AND:
+                    if psz != 4:
+                        return [f"GNU_PROPERTY_AARCH64_FEATURE_1_AND of {psz} bytes"]
+                    masks.append(struct.unpack_from("<I", d, q + 8)[0])
+                q += 8 + ((psz + 7) & ~7)
+        at = desc_end
+    if len(masks) > 1:
+        return ["GNU_PROPERTY_AARCH64_FEATURE_1_AND twice"]
+    if not masks:
+        return "none"
+    names = [n for b, n in FEATURE_BITS if masks[0] & b]
+    if masks[0] & ~7:
+        names.append(f"{masks[0] & ~7:#x}")
+    return ", ".join(names) or "none"
+
+
+def property_cmd(path):
+    r = prop_features(path)
+    if isinstance(r, list):
+        for m in r:
+            print(f"FAIL: {path}: {m}")
+        return 1
+    print(r)
+    return 0
+
+
 def patch(path, out, what):
     v = View(path)
     d = bytearray(v.data)
@@ -736,6 +806,8 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "tls":
         print(*tls_records(argv[1]), sep="\n")
         return 0
+    if len(argv) == 2 and argv[0] == "property":
+        return property_cmd(argv[1])
     if len(argv) >= 2 and argv[0] == "stacknote":
         return stacknote(argv[1:])
     if len(argv) == 3 and argv[0] == "tlscheck":

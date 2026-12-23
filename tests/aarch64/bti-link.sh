@@ -24,7 +24,9 @@
 # printer, so each note is the one the checks justify; `readelf -n` of each object must show it):
 #   1. The far `bl` (local QEMU gate only). far.s's bti_main calls lx_bt_far, a local label
 #      without a pad (it does not escape, so the BTI check needs none, and the object is marked
-#      BTI), placed 512 MiB away (--section-start=.lx_far=0x20000000), linked -static with
+#      BTI): far.o's R_AARCH64_CALL26 at the bl is to lx_bt_far (or .lx_far plus its offset), so
+#      the object brings no veneer of its own. It is placed 512 MiB away, beyond the linked bl's
+#      +-128 MiB (--section-start=.lx_far=0x20000000), linked -static with
 #      tests/aarch64/hardening/bti_start.S (marked BTI and PAC). In the image the bl goes to a
 #      veneer, `adrp x16; add x16; br x16` (BTYPE 01), whose target is ld's stub in the same
 #      link unit, `bti c; b lx_bt_far`, and lx_bt_far still starts with its own `mov x0, #42`
@@ -37,9 +39,10 @@
 #      cortex-a57, which has no BTI, the control must exit 42 (not run).
 #   2. BTI PLT shapes, with no -z option: every input is marked BTI, so each link is (BTI, one
 #      PT_GNU_PROPERTY, and DT_AARCH64_BTI_PLT where there is a PLT); ext.s is in libext.so,
-#      the one DT_NEEDED of each link below. Each ext@plt is, after its pad if any,
-#      `adrp x16; ldr x17, [x16, #OFF]; add x16; br x17`, loading the slot of ext's
-#      R_AARCH64_JUMP_SLOT:
+#      the one DT_NEEDED of each link below. Each image's relocation tables are the loader's
+#      (elf_view.py check rels), and each ext@plt is, after its pad if any,
+#      `adrp x16; ldr x17, [x16, #OFF]; add x16; br x17`, loading the slot of the one
+#      R_AARCH64_JUMP_SLOT for ext among the rows the loader processes (elf_view.py rows):
 #      - the PLT header's first instruction is `bti c`, in every link with a PLT;
 #      - a PIE (call-pie.s's bti_main, `bl ext`): the bl targets ext@plt, which starts with
 #        `bti c` in 2.45.1 and 2.46 and is unpadded (`adrp x16`) in 2.42;
@@ -58,7 +61,11 @@
 #      both orders, so that no input's position explains it): bp + bp2 is "BTI, PAC"; bp + b
 #      (BTI only) is "BTI"; bp + u has no note and no PT_GNU_PROPERTY; with -z force-bti, bp + u
 #      is "BTI" (forced, with a warning naming u.o; PAC stays the AND) and bp + bp2 is
-#      "BTI, PAC" (force-bti keeps the AND's PAC). u.o has no .note.gnu.property section.
+#      "BTI, PAC" (force-bti keeps the AND's PAC); bp + p (PAC only) is "PAC", and with
+#      -z force-bti "BTI, PAC" (a warning naming p.o), so PAC's AND does not depend on BTI.
+#      u.o has no .note.gnu.property section.
+# Every linked output's feature set is checked twice: `readelf -n`'s, and the loader's, read
+# from the one PT_GNU_PROPERTY segment at its address (elf_view.py property).
 # Prints the claims x profiles table, then "a64-bti-link: ok".
 set -uo pipefail
 export LC_ALL=C
@@ -131,11 +138,14 @@ features() {
   echo "${f:-none}"
 }
 # marked FILE WANT KIND [RULE...]: FILE is a KIND image (elf_view.py check, with the RULEs) whose
-# AArch64 feature property is WANT with one PT_GNU_PROPERTY, or, for WANT none, no
+# AArch64 feature property is WANT with one PT_GNU_PROPERTY, which itself gives the loader WANT
+# (elf_view.py property: the note at the segment's address), or, for WANT none, no
 # .note.gnu.property section and no PT_GNU_PROPERTY. Prints the failure and fails.
 marked() {
-  local o=$1 want=$2 got gp v; shift 2
+  local o=$1 want=$2 got gp v lp; shift 2
   v=$(python3 -I "$view" check "$o" "$@" 2>&1) || { echo "$(tr '\n' ' ' <<< "$v")"; return 1; }
+  lp=$(python3 -I "$view" property "$o" 2>&1) || { echo "$(tr '\n' ' ' <<< "$lp")"; return 1; }
+  [ "$lp" = "$want" ] || { echo "$o: PT_GNU_PROPERTY gives the loader '$lp', expected '$want'"; return 1; }
   got=$(features "$o"); gp=$(readelf -lW "$o" | grep -c GNU_PROPERTY)
   if [ "$want" = none ]; then
     [ "$got" = none ] && [ "$gp" = 0 ] && ! readelf -SW "$o" | grep -q '\.note\.gnu\.property' ||
@@ -195,6 +205,26 @@ if ld -o far start.o far.o --section-start=.lx_far=0x20000000 2> far.err; then
     blv=$(awk -v f="<bti_main>:" '$2 == f { on = 1; next } on && /^[0-9a-f]+ </ { on = 0 }
       on && $2 == "bl" { print $3; exit }' far.dis)
     V=$blv
+    # far.o enters the link with a direct call: the R_AARCH64_CALL26 at bti_main's bl is to
+    # lx_bt_far, or to the section symbol .lx_far plus lx_bt_far's offset in it; and in the image
+    # the target is beyond the bl's reach (+-128 MiB), so the veneer is ld's.
+    objdump -d --no-show-raw-insn far.o > far.o.dis
+    ob=$(awk -v f="<bti_main>:" '$2 == f { s = $1; on = 1; next } on && /^[0-9a-f]+ </ { on = 0 }
+      on && $2 == "bl" { a = $1; sub(":", "", a); print s, a; exit }' far.o.dis |
+      { read -r s a && hex $((16#$a - 16#$s)); })
+    tv=$(readelf -sW far.o | awk '$8 == "lx_bt_far" { v = $2; sub(/^0+/, "", v); print (v == "" ? 0 : v); exit }')
+    rr=$(readelf -rW far.o | awk -v o="$ob" '$3 == "R_AARCH64_CALL26" { x = $1; sub(/^0+/, "", x)
+      if (x == "") x = "0"; if (x == o) { r = $5 " " $6 " " $7; n++ } } END { print (n == 1 ? r : "count " n + 0) }')
+    case "$rr" in
+      "lx_bt_far + 0"|".lx_far + ${tv:-?}") ;;
+      *) static_fail 1 "far.o: the CALL26 at bti_main's bl (+${ob:-?}) is '$rr', not to lx_bt_far"; rr="" ;;
+    esac
+    bs=$(awk -v f="<bti_main>:" '$2 == f { on = 1; next } on && /^[0-9a-f]+ </ { on = 0 }
+      on && $2 == "bl" { a = $1; sub(":", "", a); print a; exit }' far.dis)
+    dist=$((16#${T:-0} - 16#${bs:-0}))
+    if [ -n "$rr" ] && [ -n "$bs" ] && { [ $dist -ge $((1 << 27)) ] || [ $dist -lt $((-(1 << 27))) ]; }; then
+      echo "  far.o: bti_main's bl at +$ob has R_AARCH64_CALL26 $rr; lx_bt_far is linked $(printf '%#x' $dist) from it, beyond bl's reach"
+    elif [ -n "$rr" ]; then static_fail 1 "far: lx_bt_far $T is $dist bytes from the bl at $bs, within bl's reach"; fi
     i1=$(insn far "$V"); i2=$(insn far "$(hex $((16#$V + 4)))"); i3=$(insn far "$(hex $((16#$V + 8)))")
     page=$(sed -nE 's/^adrp x16, ([0-9a-f]+)$/\1/p' <<< "$i1")
     imm=$(sed -nE 's/^add x16, x16, #0x([0-9a-f]+)$/\1/p' <<< "$i2")
@@ -229,10 +259,15 @@ slot() {
   [ -n "$page" ] && [ -n "$off" ] && [ -n "$off2" ] && [ "$i4" = "br x17" ] &&
     [ "$off" = $((16#$off2)) ] && hex $((16#$page + off))
 }
-# jumpslot FILE ADDR: FILE has an R_AARCH64_JUMP_SLOT for ext at ADDR (hex).
+# jumpslot FILE ADDR: among the rows the loader processes (elf_view.py rows: DT_RELA's, then
+# DT_JMPREL's, read through PT_DYNAMIC; the link's `rels` rule ties them to the dumps), exactly
+# one R_AARCH64_JUMP_SLOT (1026) at ADDR (hex), for ext's dynamic symbol, with addend 0.
 jumpslot() {
-  readelf -rW "$1" | awk -v a="$2" '$3 == "R_AARCH64_JUMP_SLOT" && $5 == "ext" {
-    o = $1; sub(/^0+/, "", o); if (o == a) f = 1 } END { exit !f }'
+  local i
+  i=$(readelf -W --dyn-syms "$1" | awk '$8 == "ext" { sub(":", "", $1); print $1; exit }')
+  [ -n "$i" ] && python3 -I "$view" rows "$1" | awk -v a="$2" -v i="$i" '
+    { o = $1; sub(/^0+/, "", o) } o == a && $2 == 1026 && $3 == i && $4 == 0 { n++ }
+    END { exit n != 1 }'
 }
 plt() {
   local o=$1 kind=$2 want_pad=$3 h e what
@@ -256,14 +291,14 @@ if ld -shared -o libext.so ext.o 2> libext.err && why=$(marked libext.so BTI sha
     echo "  libext.so: the resolved destination ext ($ev) lands on bti c"
   else static_fail 2 "libext.so: ext ($ev, $en) lands on '$ep', not bti c"; fi
   if ld -pie "${dl[@]}" -o pie start.o call-pie.o libext.so 2> pie.err &&
-      why=$(marked pie BTI pie has=AARCH64_BTI_PLT needed=libext.so); then
+      why=$(marked pie BTI pie has=AARCH64_BTI_PLT needed=libext.so rels); then
     plt pie PIE $pie_pad
     b=$(awk -v f="<bti_main>:" '$2 == f { on = 1; next } on && /^[0-9a-f]+ </ { on = 0 }
       on && $2 == "bl" { print $3; exit }' pie.dis)
     [ -n "$b" ] && [ "$b" = "$(sym pie ext@plt)" ] || static_fail 2 "pie: bti_main's bl goes to '$b', not ext@plt"
   else static_fail 2 "pie: ${why:-$(head -3 pie.err)}"; fi
   if ld -shared -o libshl.so call-pic.o libext.so 2> shl.err &&
-      why=$(marked libshl.so BTI shared has=AARCH64_BTI_PLT needed=libext.so); then
+      why=$(marked libshl.so BTI shared has=AARCH64_BTI_PLT needed=libext.so rels); then
     plt libshl.so -shared 0
     b=$(awk -v f="<lx_bt_shl>:" '$2 == f { on = 1; next } on && /^[0-9a-f]+ </ { on = 0 }
       on && $2 == "bl" { print $3; exit }' libshl.so.dis)
@@ -271,7 +306,7 @@ if ld -shared -o libext.so ext.o 2> libext.err && why=$(marked libext.so BTI sha
       static_fail 2 "libshl.so: lx_bt_shl's bl goes to '$b', not ext@plt"
   else static_fail 2 "libshl.so: ${why:-$(head -3 shl.err)}"; fi
   if ld -no-pie "${dl[@]}" -o exec start.o canon.o libext.so 2> exec.err &&
-      why=$(marked exec BTI exec has=AARCH64_BTI_PLT needed=libext.so); then
+      why=$(marked exec BTI exec has=AARCH64_BTI_PLT needed=libext.so rels); then
     plt exec ET_EXEC 1
     read -r cv cn <<< "$(dynsym exec ext)"
     [ "${cn:-}" = UND ] && [ -n "${cv:-}" ] && [ "$cv" = "$(sym exec ext@plt)" ] ||
@@ -299,19 +334,21 @@ shlink() {
   while [ "$1" != -- ]; do fl+=("$1"); shift; done; shift
   st=0; ld -shared ${fl[@]+"${fl[@]}"} -o "$o" "$@" 2> "$o.err" || st=$?
 }
-# andlink CLAIM OUT WANT WARN FLAGS... -- OBJ...: links, with WANT (marked), and stderr empty
-# (WARN 0) or a warning naming u.o (WARN 1).
+# andlink CLAIM OUT WANT [NAME] WARN FLAGS... -- OBJ...: links, with WANT (marked), and stderr
+# empty (WARN 0) or a BTI warning naming NAME.o (WARN 1; NAME defaults to u).
 andlink() {
-  local c=$1 o=$2 want=$3 warn=$4; shift 4
+  local c=$1 o=$2 want=$3 w=u warn; shift 3
+  case $1 in 0|1) ;; *) w=$1; shift ;; esac
+  warn=$1; shift
   shlink "$o" "$@"
   if [ $st -ne 0 ]; then static_fail "$c" "$o: ld failed ($st): $(head -2 "$o.err")"; return; fi
   why=$(marked "$o" "$want" shared) || { static_fail "$c" "$why"; return; }
   if [ "$warn" = 1 ]; then
-    grep -q 'u\.o: warning: BTI' "$o.err" || { static_fail "$c" "$o: no warning naming u.o: $(head -2 "$o.err")"; return; }
+    grep -qE "(^|[ /])$w\\.o: warning: BTI" "$o.err" || { static_fail "$c" "$o: no warning naming $w.o: $(head -2 "$o.err")"; return; }
   else
     [ ! -s "$o.err" ] || { static_fail "$c" "$o: stderr: $(head -2 "$o.err")"; return; }
   fi
-  echo "  $o: $(features "$o")$([ "$warn" = 1 ] && echo " (warning: $(grep -o 'u\.o: warning: .*' "$o.err" | head -1))")"
+  echo "  $o: $(features "$o")$([ "$warn" = 1 ] && echo " (warning: $(grep -o "$w\\.o: warning: .*" "$o.err" | head -1))")"
 }
 andlink 4 and-bp-bp2.so "BTI, PAC" 0 -- bp.o bp2.o
 andlink 4 and-bp-b.so BTI 0 -- bp.o b.o
@@ -321,6 +358,11 @@ andlink 4 and-u-bp.so none 0 -- u.o bp.o
 andlink 4 force-bp-u.so BTI 1 -z force-bti -- bp.o u.o
 andlink 4 force-u-bp.so BTI 1 -z force-bti -- u.o bp.o
 andlink 4 force-bp-bp2.so "BTI, PAC" 0 -z force-bti -- bp.o bp2.o
+# PAC without BTI: the AND keeps PAC when an input lacks BTI, and -z force-bti adds BTI to it.
+andlink 4 and-bp-p.so PAC 0 -- bp.o p.o
+andlink 4 and-p-bp.so PAC 0 -- p.o bp.o
+andlink 4 force-bp-p.so "BTI, PAC" p 1 -z force-bti -- bp.o p.o
+andlink 4 force-p-bp.so "BTI, PAC" p 1 -z force-bti -- p.o bp.o
 shlink report-bp-u.so -z force-bti -z bti-report=error -- bp.o u.o
 if [ $report = 1 ]; then
   if [ $st -eq 1 ] && grep -q 'u\.o: error: BTI is required by -z force-bti' report-bp-u.so.err &&

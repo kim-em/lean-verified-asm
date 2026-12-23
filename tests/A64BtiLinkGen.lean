@@ -23,13 +23,13 @@ under `--pac-ret` too:
 * `call-pic.s` (`pic`, `--bti`): `lx_bt_shl` calls `ext` the same way, for a `-shared` link;
 * `canon.s` (`nonPic`, `--bti`, `assumeCanonicalPlt`): `bti_main` takes `ext`'s address
   (`adrp`/`add :lo12:`, which forces a canonical PLT entry) and calls it with `blr`;
-* `bp.s` and `bp2.s` (`pic`, `--bti --pac-ret`), `b.s` (`--bti`) and `u.s` (no option, so no note):
-  leaves `lx_bt_bp`, `lx_bt_bp2`, `lx_bt_b` and `lx_bt_u`, for the links of the AND and of
-  `-z force-bti`.
+* `bp.s` and `bp2.s` (`pic`, `--bti --pac-ret`), `b.s` (`--bti`), `p.s` (`--pac-ret`) and `u.s`
+  (no option, so no note): leaves `lx_bt_bp`, `lx_bt_bp2`, `lx_bt_b`, `lx_bt_p` and `lx_bt_u`,
+  for the links of the AND and of `-z force-bti`.
 
 `masks.txt` has one line per program, `NAME MASK`, the mask `check` gave it as `readelf -n`
-prints it (`BTI, PAC`, `BTI`, or `none`); the generator fails if a mask is not the one stated
-here, printing the check's reasons. The `#guard`s below establish the same at build time, and
+prints it (`BTI, PAC`, `BTI`, `PAC`, or `none`); the generator fails if a mask is not the one
+stated here, printing the check's reasons. The `#guard`s below establish the same at build time, and
 that `lx_bt_far` is padless.
 -/
 
@@ -96,6 +96,7 @@ def leafProgram (t : Target) (name : String) (k : Nat) : Except String AArch64As
 
 def tB (cm : CodeModel) : Target := { bti := true, codeModel := cm }
 def tBP : Target := { bti := true, pacRet := some .adjacent, codeModel := .pic }
+def tP : Target := { pacRet := some .adjacent, codeModel := .pic }
 
 /-- Name, target, program, and the mask `check` must give it (as `readelf -n` prints it). -/
 def programs : List (String × Target × Except String AArch64Asm.Program × String) :=
@@ -108,6 +109,7 @@ def programs : List (String × Target × Except String AArch64Asm.Program × Str
    ("bp", tBP, leafProgram tBP "lx_bt_bp" 1, "BTI, PAC"),
    ("bp2", tBP, leafProgram tBP "lx_bt_bp2" 2, "BTI, PAC"),
    ("b", tB .pic, leafProgram (tB .pic) "lx_bt_b" 3, "BTI"),
+   ("p", tP, leafProgram tP "lx_bt_p" 5, "PAC"),
    ("u", { codeModel := .pic }, leafProgram { codeModel := .pic } "lx_bt_u" 4, "none")]
 
 /-- The mask as `readelf -n` prints it. -/
