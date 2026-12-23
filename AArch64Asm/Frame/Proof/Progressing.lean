@@ -109,7 +109,7 @@ theorem leaveRet (c : CheckedFrameConfig) (R : SymbolResolver) {W : Code} [WellF
       (fun s st => st.pc = g.ra ∧ AfterLeave c.cfg g.e g.R g.ra g.entry st.data ∧
         SpAligned st.data ∧ memory st.data = memory s ∧
         (leave c).clobbers.Agree s st.data) := by
-  have h₁ := (leaveProgressing c).atConfined (by exact leave_closed (R := R) c) (R := R) trivial
+  have h₁ := (leaveProgressing c).atConfined (by exact leave_closed c) (R := R) trivial
     hsub g
   have hend : ∀ st, (leaveProgressing c).stop lv g st →
       st.pc = W.toExecutable.addrOf (i + (leave c).prog.length) := fun st h => by

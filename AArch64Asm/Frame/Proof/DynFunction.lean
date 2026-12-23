@@ -340,7 +340,7 @@ theorem exitAtD [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W 
       (fun st => AfterLeave c.cfg e R' ra t st.data ∧ SpAligned st.data ∧
         memory st.data = memory s ∧ (leave c).clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ := ((Progressing.«at» (leaveDynProgressing c)
-    (by exact leave_closed (R := Rs) c)
+    (by exact leave_closed c)
     (R := Rs) trivial hsub ⟨e, R', ra, t⟩ s hs).congrStop (atEnd_sub hsub)).weaken
       (fun _ h => h) fun _ _ ⟨⟨_, hal, hsa, hm⟩, hag⟩ => ⟨hal, hsa, hm, hag⟩
   have hL' := hL.strengthen (P := fun (st : MachineState) => st.data.dmem = s.dmem ∧
