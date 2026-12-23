@@ -1038,7 +1038,8 @@ def deepLayout (W : Code) : Kraken.Layout W where
 /-- **A deep body is classified, and its addresses decided, without exhausting the stack or
 quadratic work**: a body of 300,000 one-instruction parts, which `Frame.function` emits, in a
 frame with a frame pointer and in a leaf frame, and whose guard check (`guardCheck`, every pass a
-fold) accepts it, and the same with every other part an early return.
+fold) accepts it, and the same with every other part an early return; and `.Ldeep:` then
+300,000 `dispatch` parts, each `br x0` declaring `.Ldeep` (`FnPart.brTargets`, a fold).
 - Its rows and indices are computed in tail-recursive passes (`bodyFrags` is a `List.map`,
   `concat` and `rowsScan` loops, the indices read from the assembled fragment).
 - Linked alone, `fnCode` membership is decided at the entry, at the final `ret` and past the end,
@@ -1053,6 +1054,9 @@ def deepBodyFailures : List String :=
   let parts := List.replicate 300000 (Frame.FnPart.code { prog := [nop] })
   let mixed := (List.range 150000).flatMap fun _ =>
     [Frame.FnPart.code { prog := [nop] }, Frame.FnPart.earlyReturn]
+  let dispatches := Frame.FnPart.code { prog := [.label ".Ldeep", nop] } ::
+    List.replicate 300000
+      (Frame.FnPart.dispatch { prog := [ins (.BR (xr .X0))] } [".Ldeep"])
   match (FrameConfig.checked { framePointer := true, saved := [.x19] }) with
   | .ok c =>
     let W := (Frame.fnFrag c parts).prog
@@ -1071,6 +1075,8 @@ def deepBodyFailures : List String :=
        ((Frame.function { leaf := true } "deep" parts) matches .ok _,
         "Frame.function refuses the deep body in a leaf frame"),
        (Frame.guardCheck c "deep" mixed, "guardCheck refuses the deep body with early returns"),
+       ((Frame.function c.cfg "deep" dispatches) matches .ok _,
+        "Frame.function refuses the deep body of dispatch parts"),
        ((Frame.cieIdx c parts).length == 2, "cieIdx of the deep body"),
        ((Frame.bodyIdx c parts).length == 300001, "bodyIdx of the deep body"),
        (decide (inFn (at_ 0)), "fnCode at the entry"),
