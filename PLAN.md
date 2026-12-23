@@ -581,13 +581,15 @@ alias for the word, not necessarily the one a caller had in mind
     whether the stack becomes executable depends on the linker and the
     target;
   - on x86-64 under `--cet`, `.note.gnu.property` declares IBT. It
-    declares SHSTK only when every function in the object is shadow-stack
-    compatible, which the checker establishes;
+    declares SHSTK only when the shadow-stack check (`shstkIssues`, a
+    conservative syntactic check with no soundness theorem yet) passes
+    for every function in the object;
   - on AArch64, `--bti` and `--pac-ret` select the BTI and PAC bits of
-    `GNU_PROPERTY_AARCH64_FEATURE_1_AND`. Each bit is set only when the
-    checker establishes its meaning for the whole object, including raw
-    and inline assembly. BTI: every address that can be reached
-    indirectly has a compatible landing instruction. Concretely:
+    `GNU_PROPERTY_AARCH64_FEATURE_1_AND`. Each bit is set only when its
+    check, over the object's items, passes for the whole object,
+    including raw and inline assembly. BTI: every address that can be
+    reached indirectly has a compatible landing instruction.
+    Concretely:
     - every label that escapes lands on `bti c`, `bti jc` or
       `paciasp`/`pacibsp`, taken with addend 0. A label escapes when it is
       a global, weak or `@function` symbol, or when anything other than a
@@ -866,9 +868,11 @@ the scratch registers it is given, plus the ones its specification names.
   every instruction.
 - `Frame.enter`/`Frame.leave` refine `AAPCS64` call and return
   predicates through a frame invariant, as on x86-64. The contracts are
-  stated over the link-register value, the return address signed when
-  FEAT_PAuth is present, for every PAC algorithm. Under `--pac-ret` they
-  hold with `PSTATE.PACM` clear (A8, Kraken's model). The unprotected
+  stated over the link-register value: with `pacRet`, the return address
+  signed when FEAT_PAuth is present, for every PAC algorithm. With
+  `pacRet` they ask `PacReady` at entry (valid translation ranges and a
+  signable return address, A4), and hold with `PSTATE.PACM` clear (A8,
+  Kraken's model). The unprotected
   contracts ask each callee to return the PAuth state it was called with
   (A3); the protected compositions ask it only at body entry and at an
   intact exit.
@@ -1479,7 +1483,8 @@ Prove these with it:
   Milestone 21 narrows the gap in this repository with the BTI check's
   soundness against its specification (`btiIssues_sound`), the entry
   pad of every function `Frame.functionWith` emits with `opts.bti`
-  (`functionWith_entry_compat`; the default `Frame.function` has none)
+  (`functionWith_entry_compat`; the default `Frame.function` adds no
+  `bti c`, so its entry is a pad only with `pacRet`'s `paciasp`)
   and the
   checked dispatch's landing on a `bti j` already after the selected
   case's label, in linked code with the table image resolved
@@ -1651,7 +1656,8 @@ one.
       labelled failure outcome only finitely often reaches that state. The
       rely covers the whole invocation;
   - the dynamic area: static slots addressed from the frame pointer are
-    unaffected by allocation, and a release restores the mark;
+    unaffected by allocation, and a release that does not trap restores
+    the mark;
   - the protected and dynamic compositions, which have normal and
     terminal outcomes: a protected function returns when the canary is
     intact and reaches its `bl __stack_chk_fail` otherwise (on x86-64
@@ -1668,12 +1674,15 @@ one.
     allocation (the first gap and the 4 KiB stride), and the caller's
     1 KiB guard at the own calls of every unprotected function
     `Frame.function` emits, under its body contract;
-  - on AArch64, that a signed epilogue reaches its authenticating
-    instruction from whatever `x30` it restored, and that a failed
-    authentication, under the translation-range premise
-    (`Pac.ValidRanges`), faults at once or returns to no address of a
-    unit whose code is at canonical addresses
-    (`pacEpilogue_failed_outside`);
+  - on AArch64, with FEAT_PAuth, that a signed epilogue reaches its
+    authenticating instruction from whatever `x30` it restored, and that
+    a failed authentication, under the translation-range premise
+    (`Pac.ValidRanges`), faults at once or branches to no directive's
+    address of a unit whose code is at canonical addresses
+    (`Pac.CodeCanonical`, `pacEpilogue_failed_outside`). These are
+    Kraken runs. Their hardware reading also needs A6, A8, no EL2 or EL3
+    trap of the PAuth instructions, BTI-compatible entry to the
+    authentication, and GCS off or its check met (`docs/ASM-aarch64.md`);
   - `Varargs.start` produces a `va_list` that matches the classification
     of the named parameters;
   - `Block.copy` and `Block.set` are correct for every size and
@@ -2308,9 +2317,11 @@ its plan; they are done.
     - **Protected frames have no trace-level contract yet** (deferred
       from step 21.6, the probe coverage). The
       protected function's contracts are total-correctness contracts.
-      `function_correct_sp`, for static frames, has two outcomes: a
-      return with the canary intact, or the failure call with `sp` at the
-      body's. `function_correct_dyn_sp`, for dynamic frames, has three:
+      `function_correct_sp`, whose body premise ends an intact exit in
+      the static invariant `FrameInvS`, has two outcomes: a return with
+      the canary intact, or the failure call with `CanaryExit` (`sp` at
+      the body's in a static frame). `function_correct_dyn_sp`, whose
+      intact exits are in `FrameInvD`, has three:
       the return; the failure call, which keeps `CanaryExit` (aligned
       `sp`, `x29` at the record, the guard's and the canary's cells), the
       caller's `K` of the canary's value and the caller's predicate `Sk`

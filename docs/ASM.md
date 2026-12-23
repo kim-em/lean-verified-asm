@@ -1019,11 +1019,13 @@ non-realigned frames, with no contract of this form), the traps `dynAlloc_trap` 
 `function_correct_sp` with `CanaryExit` (x86-64's static protector composition is deferred),
 return-address signing (`Frame.PacRet`, `pacEpilogue_integrity`), and the BTI, PAC and
 stack-protector checks' specifications with their soundness and completeness for generated
-code (`Bti.BtiSpec`, `btiIssues_sound`, `Frame.btiIssues_functionWith`, `Pac.PacSpec`,
-`pacIssues_sound`, `Pac.Gen.pacIssues_functionWith` with its premises `PacProgram` and
-`PacBody`, `Protector.ProtectorSpec`, `protectorIssues_eq_nil_iff`,
-`protectorIssues_function`), where x86-64's checks are tested only. x86-64's shadow-stack check
-`Hardening.shstkIssues` is x86-64's alone; AArch64's return-address bit is PAC's.
+code under premises (`Bti.BtiSpec`, `btiIssues_sound`, `Frame.btiIssues_functionWith` with its
+premises on the escaping labels and the cases, `Pac.PacSpec`, `pacIssues_sound`,
+`Pac.Gen.pacIssues_functionWith` with its premises `PacProgram` and `PacBody`,
+`Protector.ProtectorSpec`, `protectorIssues_eq_nil_iff`, `protectorIssues_function` with its
+premises `ProtPiece` and `FailImport`), where x86-64's checks are tested only. x86-64's
+shadow-stack check `Hardening.shstkIssues` is x86-64's alone; AArch64's return-address bit is
+PAC's.
 A row
 whose two signatures differ says why (`differs: REASON`) and gives each: `Frame.CalleeSaved`'s
 constructors are each ABI's registers, `Frame.enterVerified` and `Frame.leaveVerified` are
