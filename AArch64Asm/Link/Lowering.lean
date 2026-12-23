@@ -787,6 +787,10 @@ theorem Keeps.sp {rs : List XReg} {s s' : MachineData} (h : Keeps rs s s') :
     s'.regs.SP = s.regs.SP :=
   h.1.2.1 rfl
 
+theorem Keeps.pauth {rs : List XReg} {s s' : MachineData} (h : Keeps rs s s') :
+    s'.pauth = s.pauth :=
+  h.1.2.2.2.2.2.1
+
 theorem Keeps.dmem {rs : List XReg} {s s' : MachineData} (h : Keeps rs s s') : s'.dmem = s.dmem :=
   dmem_of_memory h.2
 

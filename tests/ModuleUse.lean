@@ -319,8 +319,8 @@ example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame
     (Q : Kraken.AArch64.MachineData → Kraken.AArch64.MachineData → Prop)
     (d : AArch64Asm.Clobbers) (t : Kraken.AArch64.MachineData) (name : String)
     (ValidEntry : Int64 → Prop) : True := by
-  -- Nine premises, then the run to the return address.
-  have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → Eventually _ _ _ :=
+  -- Ten premises, then the run to the return address.
+  have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → Eventually _ _ _ :=
     h before fl after Rs e R R' ra Q d t name ValidEntry
   trivial
 example (cfg : AArch64Asm.Frame.FrameConfig) (v : AArch64Asm.Frame.VaStart (AArch64Asm.Frame.geometry cfg))
@@ -616,8 +616,8 @@ example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame
     (d : AArch64Asm.Clobbers) (t : Kraken.AArch64.MachineData) (name : String)
     (ValidEntry : Int64 → Prop)
     (Jb : Kraken.AArch64.MachineData → Kraken.AArch64.MachineState → Prop) : True := by
-  -- Ten premises, then the guarantee to the return and the trace decomposition.
-  have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ →
+  -- Eleven premises, then the guarantee to the return and the trace decomposition.
+  have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ →
       VerifiedAsm.Guarantee AArch64Asm.machine _ _ _ _ _ _ ∧
         AArch64Asm.Frame.FnSegments c parts _ _ _ _ _ _ _ _ _ _ _ _ :=
     h before fl after Rs e R R' ra Q d t name ValidEntry Jb

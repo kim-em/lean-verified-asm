@@ -2011,6 +2011,8 @@ structure Geometry where
   /-- The CFA after `k` steps of the prologue, and of the epilogue. -/
   cfaAt : Nat → Cfa
   cfaLeaveAt : Nat → Cfa
+  /-- Return-address signing (`FrameConfig.pacRet`): how the epilogues authenticate. -/
+  pacRet : Option PacRet := none
 
 /-- The geometry of a frame. What walks the slots (the largest alignment, `out`, `A_b`, the
 offset table) is computed once, here, and the shape, the steps and the record and CFA fields
@@ -2068,7 +2070,8 @@ def geometry (cfg : FrameConfig) : Geometry :=
     prologue := pro
     epilogue := epi
     cfaAt := fun k => (Step.run (pro.take k) .entry).cfa
-    cfaLeaveAt := fun k => (Step.run (epi.take k) body).cfa }
+    cfaLeaveAt := fun k => (Step.run (epi.take k) body).cfa
+    pacRet := cfg.pacRet }
 
 /-! The geometry's fields are the configuration's quantities. -/
 
@@ -2080,6 +2083,7 @@ variable (cfg : FrameConfig)
 @[simp] theorem geometry_A_b : (geometry cfg).A_b = cfg.A_b := rfl
 @[simp] theorem geometry_out : (geometry cfg).out = cfg.out := rfl
 @[simp] theorem geometry_outPad : (geometry cfg).outPad = cfg.outPad := rfl
+@[simp] theorem geometry_pacRet : (geometry cfg).pacRet = cfg.pacRet := rfl
 /-- The geometry's canary offset is `canaryOff`, with a stack protector. -/
 @[simp] theorem geometry_canaryOff :
     (geometry cfg).canaryOff = if cfg.stackProtector then some cfg.canaryOff else none := rfl

@@ -42,7 +42,8 @@ the caller's own states by `x29` and aligned, with `ReturnsFrom`'s post). -/
 theorem EntersValidCalleePD.of_bl [PACFunction] (R : SymbolResolver) {W : Code}
     [WellFormedLayout W] {k : Nat}
     {off : Int64} (hk : W[k]? = some (.instr ⟨.W64, .BL (.int64 off)⟩)) {s : MachineData}
-    (ha : SpAligned s) {F : BitVec 64} {ValidEntry : Int64 → Prop} {Cells : MachineData → Prop}
+    (ha : SpAligned s) {cfg : FrameConfig} {F : BitVec 64}
+    {ValidEntry : Int64 → Prop} {Cells : MachineData → Prop}
     {Own : Int64 → MachineState → Prop}
     (hVE : ValidEntry (W.toExecutable.addrOf k + off))
     (hne : W.toExecutable.addrOf k + off ≠ W.toExecutable.addrOf (k + 1))
@@ -52,10 +53,11 @@ theorem EntersValidCalleePD.of_bl [PACFunction] (R : SymbolResolver) {W : Code}
         (W.toExecutable.addrOf (k + 1)) s.regs.SP.toBitVec u ∧ SpAligned u.data)
       (fun u => Returned (W.toExecutable.addrOf (k + 1)) s.regs.SP.toBitVec u ∧ SpAligned u.data ∧
         AAPCS64.SavedRegs
-          { s with regs := s.regs.setXReg .X30 (W.toExecutable.addrOf (k + 1)).toBitVec } u.data)
+          { s with regs := s.regs.setXReg .X30 (W.toExecutable.addrOf (k + 1)).toBitVec } u.data ∧
+        KeysKept cfg s u.data)
       ⟨{ s with regs := s.regs.setXReg .X30 (W.toExecutable.addrOf (k + 1)).toBitVec },
         W.toExecutable.addrOf k + off⟩) :
-    EntersValidCalleePD R W.toExecutable F ValidEntry Cells Own
+    EntersValidCalleePD R W.toExecutable cfg F ValidEntry Cells Own
       ⟨s, W.toExecutable.addrOf k⟩ := by
   refine ⟨ha, ?_⟩
   rw [Step.step1_at R hk]

@@ -215,6 +215,7 @@ theorem exs_body [PACFunction] {before fl after : Code} [WellFormedLayout (befor
       (exsPost before fl after e R ra t)
       ⟨s, (before ++ (fl ++ after)).toExecutable.addrOf
         (before.length + (enter exsCfg).prog.length)⟩ := by
+  rw [show (enter exsCfg).prog.length = headLen exsCfg from rfl]
   have hD0 := FrameInv.toD exs_dynamic hinv
   have hroom := hD0.2.2.1
   have hN0 : exsCfg.cfg.N ≤ t.regs.SP.toBitVec.toNat := by
@@ -239,8 +240,8 @@ theorem exs_body [PACFunction] {before fl after : Code} [WellFormedLayout (befor
     rw [hA, ← Owned.split 8 8 _ (by decide)]
     exact hm
   -- The first scope: 16 bytes.
-  rw [show before.length + (enter exsCfg).prog.length = before.length +
-    (enter exsCfg).prog.length + (bodyProg exsCfg []).length from rfl]
+  rw [show before.length + headLen exsCfg = before.length +
+    headLen exsCfg + (bodyProg exsCfg []).length from rfl]
   refine body_scope (pre := []) hB hlink rfl exs_mark exs_a1 exs_r1 (.ofNat 64 16) hD rfl
     (by simp only [dynSp_nil]; simp; omega) (by rw [hpad]; exact Nat.zero_le _) ?_
     fun u3 hF3 hr3 => ?_
@@ -260,9 +261,9 @@ theorem exs_body [PACFunction] {before fl after : Code} [WellFormedLayout (befor
   have hla2 : exsA2.prog.length = 23 := rfl
   have hlr : exsR1.prog.length = 6 := rfl
   have hlr2 : exsR2.prog.length = 6 := rfl
-  rw [show before.length + (enter exsCfg).prog.length + (bodyProg exsCfg []).length +
+  rw [show before.length + headLen exsCfg + (bodyProg exsCfg []).length +
     exsMark.prog.length + exsA1.prog.length + exsR1.prog.length = before.length +
-      (enter exsCfg).prog.length + (bodyProg exsCfg exsScope1).length by
+      headLen exsCfg + (bodyProg exsCfg exsScope1).length by
     rw [hl1, hlm, hla1, hlr]; rfl]
   rw [dynSp_nil] at hF3
   rcases hx with hfit | hbig
@@ -279,9 +280,9 @@ theorem exs_body [PACFunction] {before fl after : Code} [WellFormedLayout (befor
       generalize t.regs.X0.toBitVec.toNat = x at *
       omega
     -- The exit, at the body's end.
-    rw [show before.length + (enter exsCfg).prog.length + (bodyProg exsCfg exsScope1).length +
+    rw [show before.length + headLen exsCfg + (bodyProg exsCfg exsScope1).length +
       exsMark.prog.length + exsA2.prog.length + exsR2.prog.length = before.length +
-        (enter exsCfg).prog.length + 63 by rw [hl1, hlm, hla2, hlr2]]
+        headLen exsCfg + 63 by rw [hl1, hlm, hla2, hlr2]]
     have h63 : 63 ∈ exits exsCfg exsParts := by rw [exs_exits]; simp
     refine body_exit hB exs_dynamic hlink h63 hF6.frameMem hF6.x29_dynFp hF6.sp_aligned
       hF6.inReserve
@@ -335,12 +336,25 @@ theorem exs_correct [PACFunction] (before after : Code)
         ∃ i, DynTrapAt exsCfg exsParts i ∧
           st.pc = W.toExecutable.addrOf (before.length + (enter exsCfg).prog.length + i) ∧
           exsTr t i st.data)
-      ⟨t, W.toExecutable.addrOf before.length⟩ :=
-  function_correct_dyn exsCfg exsParts before (fnProg exsCfg "exs_fn" exsParts) after Rs e R R ra
-    (exsQ e) exsTr { xregs := [.X0] } t "exs_fn" (fun _ => False) exs_dynamic rfl exs_function
+      ⟨t, W.toExecutable.addrOf before.length⟩ := by
+  intro W
+  have hlr : exsCfg.cfg.lr t.pauth ra t.regs.SP.toBitVec = ra := Pac.lr_noPac rfl _ _ _
+  have hhl : headLen exsCfg = (enter exsCfg).prog.length := rfl
+  have hfn := function_correct_dyn exsCfg exsParts before (fnProg exsCfg "exs_fn" exsParts) after
+    Rs e R R ra (exsQ e) exsTr { xregs := [.X0] } t "exs_fn" (fun _ => False)
+  simp only [hlr, hhl] at hfn
+  refine eventually_weaken _ _ _ _ (fun st h => ?_) (hfn exs_dynamic rfl exs_function
     (LinkedAs.refl _) (fun _ h => h.elim) (by decide) (exsQ_keep e t) hroom
-    (fun _ hinv hargs => exs_body (BodyFrame.D exs_dynamic) (LinkedAs.refl _) he hx hinv hargs)
-    hcall
+    (fun h => absurd h (by decide))
+    (fun _ hinv hargs _ => Always.mono (fun _ h => h) (fun _ _ _ h => h) (fun _ _ h => by
+        rcases h with ⟨h1, h2, h3, h4⟩ | h
+        · exact .inl ⟨h1, h2, h3, h4, fun h => absurd h (by decide)⟩
+        · exact .inr h)
+      (exs_body (BodyFrame.D exs_dynamic) (LinkedAs.refl _) he hx hinv hargs))
+    hcall)
+  rcases h with ⟨h1, h2, h3, h4, -⟩ | h
+  · exact .inl ⟨h1, h2, h3, h4⟩
+  · exact .inr h
 
 theorem exs_bodySp {t : MachineData} {e : Nat}
     (hroom : (geometry exsCfg.cfg).N + exsCfg.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat) :
@@ -437,21 +451,27 @@ theorem exs_correctP [PACFunction] (before after : Code)
     (fun j hj n hn0 hn => by
       rw [exs_exits, List.mem_singleton] at hj
       subst hj
-      have h4 : (enter exsCfg).prog.length = 4 := rfl
-      have h2 : (leave exsCfg).prog.length = 2 := rfl
+      have h4 : headLen exsCfg = 4 := rfl
+      have h2 : epiRet exsCfg = 2 := rfl
       rw [Nat.add_assoc, Nat.add_assoc]
       exact hra _ (by omega) (.inr (by omega)))
-  exact functionP_correct_dyn exsCfg exsParts before (fnProg exsCfg "exs_fn" exsParts) after Rs
-    e R R ra (exsQ e) exsTr { xregs := [.X0] } t "exs_fn" (fun _ => False) (fun _ _ => True)
-    exs_dynamic rfl exs_function (LinkedAs.refl _) (fun _ h => h.elim) (by decide)
-    (exsQ_keep e t) hroom hro
-    (fun _ hinv hargs _ => (Always.toRaw (exs_body (BodyFrame.PD exs_dynamic (by decide)
+  have hlr : exsCfg.cfg.lr t.pauth ra t.regs.SP.toBitVec = ra := Pac.lr_noPac rfl _ _ _
+  have hhl : headLen exsCfg = (enter exsCfg).prog.length := rfl
+  have hfn := functionP_correct_dyn exsCfg exsParts before (fnProg exsCfg "exs_fn" exsParts) after
+    Rs e R R ra (exsQ e) exsTr { xregs := [.X0] } t "exs_fn" (fun _ => False) (fun _ _ => True)
+  simp only [hlr, hhl] at hfn
+  refine (hfn exs_dynamic rfl exs_function (LinkedAs.refl _) (fun _ h => h.elim) (by decide)
+    (exsQ_keep e t) hroom (fun h => absurd h (by decide)) hro
+    (fun _ hinv hargs _ _ => (Always.toRaw (exs_body (BodyFrame.PD exs_dynamic (by decide)
       (by simp only [geometry_N] at hroom ⊢; omega))
       (LinkedAs.refl _) he hx hinv hargs) fun st _ hp => by
         rcases hp with ⟨hex, hF, hq, hsa⟩ | ⟨i, hi, hpc, hT⟩
-        · exact ⟨.inl hex, hsa, .inl ⟨hex, hF, hq⟩⟩
+        · exact ⟨.inl hex, hsa, .inl ⟨hex, hF, hq, fun h => absurd h (by decide)⟩⟩
         · exact ⟨.inr (.inr ⟨i, hi, hpc⟩), hT.2.2.2.2, .inr ⟨i, hi, hpc, hT⟩⟩).weaken
       (fun _ h => ⟨h.1, h.2, trivial⟩) fun _ _ h => h)
-    hcall
+    hcall).weaken (fun _ h => h) fun _ _ h => ?_
+  rcases h with ⟨h1, h2, h3, h4, -⟩ | h
+  · exact .inl ⟨h1, h2, h3, h4⟩
+  · exact .inr h
 
 end AArch64Asm.Frame.DynScopeExample

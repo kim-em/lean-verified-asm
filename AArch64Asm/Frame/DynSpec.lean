@@ -252,7 +252,8 @@ def CalleeSegInvD (cfg : FrameConfig) (ra : Int64) (t : MachineData) (K Own : Ma
 
 /-- **The call at `st` enters a valid callee, from a dynamic frame**: `EntersValidCallee` at
 `st`'s own `sp` (the call site's `C`), with `StaysOutD`. -/
-def EntersValidCalleeD [PACFunction] (R : SymbolResolver) (X : Executable) (F : BitVec 64)
+def EntersValidCalleeD [PACFunction] (R : SymbolResolver) (X : Executable) (cfg : FrameConfig)
+    (F : BitVec 64)
     (ValidEntry : Int64 → Prop) (Cells : MachineData → Prop) (Own : Int64 → MachineState → Prop)
     (st : MachineState) : Prop :=
   let C := st.data.regs.SP.toBitVec
@@ -261,11 +262,12 @@ def EntersValidCalleeD [PACFunction] (R : SymbolResolver) (X : Executable) (F : 
       Always (fun u => Cells u.data ∧
           StaysOutD F (Own t'.data.regs.X30.toInt64) t'.data.regs.X30.toInt64 C u)
         (gstepUntil (alignedMachine R) SpAligned X (Returned t'.data.regs.X30.toInt64 C))
-        (ReturnsFrom t' C)
+        (ReturnsFrom cfg t' C)
         t'
 
 /-- `EntersValidCalleeD` at trace level. -/
-def EntersValidCalleePD [PACFunction] (Rs : SymbolResolver) (X : Executable) (F : BitVec 64)
+def EntersValidCalleePD [PACFunction] (Rs : SymbolResolver) (X : Executable) (cfg : FrameConfig)
+    (F : BitVec 64)
     (ValidEntry : Int64 → Prop) (Cells : MachineData → Prop) (Own : Int64 → MachineState → Prop)
     (st : MachineState) : Prop :=
   let C := st.data.regs.SP.toBitVec
@@ -275,7 +277,7 @@ def EntersValidCalleePD [PACFunction] (Rs : SymbolResolver) (X : Executable) (F 
         (fun u => Cells u.data ∧
           StaysOutD F (Own t'.data.regs.X30.toInt64) t'.data.regs.X30.toInt64 C u ∧
           SpAligned u.data)
-        (ReturnsFrom t' C) t'
+        (ReturnsFrom cfg t' C) t'
 
 /-- **`sp` within the reservation**: from the body's `B` down to `B − e`, the most the caller
 grants (`FrameInvD`'s `B − e ≤ C` at every live block's bottom `C`). Every state of a dynamic
@@ -296,7 +298,7 @@ def BodyInvD [PACFunction] (cfg : FrameConfig) (e : Nat) (ra : Int64) (t : Machi
   InBody st.pc → st.data.regs.X29.toBitVec = F →
     UnwindOk cfg ra t st.data ∧ InReserve cfg e t st.data ∧
       (CallAt X st →
-        EntersValidCalleeD R X F ValidEntry (UnwindCells cfg ra t) (Own st.data) st) ∧
+        EntersValidCalleeD R X cfg F ValidEntry (UnwindCells cfg ra t) (Own st.data) st) ∧
       (BrAt X st → alignedStep R X st fun t' => Targets st.pc t'.pc)
 
 /-- `BodyInvD` at trace level. -/
@@ -308,7 +310,7 @@ def BodyInvPD [PACFunction] (cfg : FrameConfig) (e : Nat) (ra : Int64) (t : Mach
   InBody st.pc → st.data.regs.X29.toBitVec = F →
     UnwindOk cfg ra t st.data ∧ InReserve cfg e t st.data ∧
       (CallAt X st →
-        EntersValidCalleePD Rs X F ValidEntry (UnwindCells cfg ra t) (Own st.data) st) ∧
+        EntersValidCalleePD Rs X cfg F ValidEntry (UnwindCells cfg ra t) (Own st.data) st) ∧
       (BrAt X st → alignedStep Rs X st fun t' => Targets st.pc t'.pc)
 
 /-- **An exit of a dynamic frame's activation**: an epilogue's entry (`isExit`, an address of

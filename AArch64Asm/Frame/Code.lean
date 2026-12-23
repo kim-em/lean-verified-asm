@@ -182,6 +182,28 @@ def movInto (r : XReg) (n : Nat) : Code :=
 /-- `ret`. -/
 def retInstr : Directive := ins (.RET (xz .X30))
 
+/-- `paciasp`: sign `x30` with key A, `sp` the modifier. -/
+def paciaspInstr : Directive := ins (.PACISP .A)
+
+/-- `autiasp`: authenticate `x30` with key A, `sp` the modifier. -/
+def autiaspInstr : Directive := ins (.AUTISP .A)
+
+/-- `retaa`: authenticate `x30` with key A, `sp` the modifier, and return to the result. -/
+def retaaInstr : Directive := ins (.RETA .A)
+
+/-- **The return**, the epilogue's instructions after it has reloaded `x30` and restored `sp`:
+`ret` without signing; with it (`PacRet`), `autiasp; ret`, adjacent, or `retaa`. -/
+def retProg : Option PacRet → Code
+  | none => [retInstr]
+  | some .adjacent => [autiaspInstr, retInstr]
+  | some .combined => [retaaInstr]
+
+/-- **The signing**, the function's first instruction with signing (`paciasp`), nothing
+without. -/
+def signProg : Option PacRet → Code
+  | none => []
+  | some _ => [paciaspInstr]
+
 /-- `ldr xzr, [sp]`: a stack probe, an 8-byte read at `sp` whose value is discarded. -/
 def probeInstr : Directive := ins (.LDR (.low .XZR .W64) (.addr (spAddr 0)))
 
@@ -592,6 +614,21 @@ def leaveClobbers : Clobbers :=
 
 end Geometry
 
+/-- **The return with its CFI**: after `autiasp` the return address is no longer signed
+(`.cfi_negate_ra_state` before the `ret`); `retaa` leaves `x30` signed, so its row stays signed.
+What it writes: `x30`, by `autiasp`. -/
+def retFrag (p : Option PacRet) : Fragment :=
+  { prog := retProg p,
+    cfi := if p = some .adjacent then [(1, .negateRaState)] else [],
+    clobbers := if p = some .adjacent then { xregs := [.X30] } else {} }
+
+/-- **The signing with its CFI**: from the instruction after `paciasp` the return address is
+signed (`.cfi_negate_ra_state`, AADWARF64's `RA_SIGN_STATE`). What it writes: `x30`. -/
+def signFrag (p : Option PacRet) : Fragment :=
+  { prog := signProg p,
+    cfi := if p.isSome then [(1, .negateRaState)] else [],
+    clobbers := if p.isSome then { xregs := [.X30] } else {} }
+
 namespace Geometry
 
 variable (g : AArch64Asm.Frame.Geometry)
@@ -603,10 +640,11 @@ def enter (lbl : Kraken.Label := defaultProbeLabel) : Fragment :=
 /-- The epilogue fragment of the geometry, without the `ret`. -/
 def leave : Fragment := { prog := g.leaveProg, cfi := g.leaveCfi, clobbers := g.leaveClobbers }
 
-/-- The epilogue and `ret`; unless `last`, bracketed by `.cfi_remember_state` and
-`.cfi_restore_state`. -/
+/-- The epilogue and the return (`retFrag`); unless `last`, bracketed by
+`.cfi_remember_state` and `.cfi_restore_state`, which also restore the return address's signing
+state. -/
 def epilogueFrag (last : Bool := true) : Fragment :=
-  let f := g.leave ++ { prog := [retInstr] }
+  let f := g.leave ++ retFrag g.pacRet
   if last then f
   else { f with cfi := (0, .rememberState) :: f.cfi ++ [(f.prog.length, .restoreState)] }
 
@@ -720,12 +758,19 @@ def exitFrag (ok : Kraken.Label) (last : Bool := true) : Fragment :=
 
 end Geometry
 
+/-- The signing at the function's entry (`signFrag`), for a checked configuration. -/
+def sign (c : CheckedFrameConfig) : Fragment := signFrag c.cfg.pacRet
+
 /-- The prologue fragment, for a checked configuration, with `lbl` the label of its probe loop
 (defined by the prologue of a body area `A_b` of 64 KiB or more, which loops; `Frame.function`
 passes `probeLabel name`). Its length,
 CFI and clobbers do not depend on `lbl` (`enter_length`, `enter_cfi`). -/
 def enter (c : CheckedFrameConfig) (lbl : Kraken.Label := defaultProbeLabel) : Fragment :=
   (geometry c.cfg).enter lbl
+
+/-- **The head's length**: the signing's and the prologue's, so the index in the function's code
+(`fnProg`) of the body's first directive. Without `pacRet` it is the prologue's length. -/
+def headLen (c : CheckedFrameConfig) : Nat := (sign c).prog.length + (enter c).prog.length
 
 /-- The epilogue fragment, without the `ret` (for a checked configuration). -/
 def leave (c : CheckedFrameConfig) : Fragment := (geometry c.cfg).leave

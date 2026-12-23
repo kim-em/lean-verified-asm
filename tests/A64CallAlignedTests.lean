@@ -32,6 +32,9 @@ meet, or a conclusion that says nothing about the call, does not build:
   recursive activations at the caller's `sp` only at CIE-row addresses (the entry and both
   `ret`s, by the emitted CFI's rows), unwinding there to the call site; with `x30` clobbered at
   the entry or at the early `ret`, or `x29` at the early `ret`, it fails;
+* `recSUnit`, the same function signed (`recSCfg`, `pacRet`): a recorded limitation lifted by
+  step 21.8b. The run returns, but two of the recursive activation's states at the caller's
+  `sp` are at signed unwind rows, so `Frame.StaysOut` fails there;
 * `leafProg`, a frameless leaf whose first instruction is a dispatch `br`: its row is the
   body's, so its address is `Frame.bodyCode` and `BodyInv` there keeps the `br`'s target
   obligation.
@@ -403,7 +406,7 @@ end Run
 /-- **`StaysOut` along a trace, and the return**: for every call in `tr` (a state at which
 `Frame.CallAt` holds), from the call site `s` with `sp = B` and continuation `ret`, every state
 of the call up to its first return (`Frame.Returned ret B`) satisfies
-`Frame.StaysOut (recOwn s ret) ret B`, and that return satisfies `Frame.ReturnsFrom e B`, for
+`Frame.StaysOut (recOwn s ret) ret B`, and that return satisfies `Frame.ReturnsFrom cfg e B`, for
 the callee's entry `e` (the state the call's step reaches): `EntersValidCallee`'s own
 postcondition, aligned with `x19`–`x29` as at the entry. All decided. Returns each call's
 site index, its return's index, and the addresses at which a state of the call was at the
@@ -422,7 +425,7 @@ def stayOutProblems (tr : Array MachineState) :
     for h : k in [i + 1:tr.size] do
       let u := tr[k]
       if decide (Frame.Returned ret B u) then
-        unless decide (Frame.ReturnsFrom entry B u) do
+        unless decide (Frame.ReturnsFrom recCfg.cfg entry B u) do
           throw s!"the call at {i} returns at {k} without EntersValidCallee's postcondition"
         returned := some k
         break
@@ -490,10 +493,35 @@ def atB0 (j : Nat) : Nat :=
 #guard match recTrace 2, recTraceWith 19 fun d => { d with regs.X19 := 0x5555 } with
   | .ok tr, .ok bad => match tr[12]?, tr[11]?, tr[19]?, bad[19]? with
     | some e, some site, some u, some u' =>
-      decide (Frame.ReturnsFrom e site.data.regs.SP.toBitVec u) &&
-        !decide (Frame.ReturnsFrom e site.data.regs.SP.toBitVec u')
+      decide (Frame.ReturnsFrom recCfg.cfg e site.data.regs.SP.toBitVec u) &&
+        !decide (Frame.ReturnsFrom recCfg.cfg e site.data.regs.SP.toBitVec u')
     | _, _, _, _ => false
   | _, _ => false
+
+/-- The PAuth state with key A `k`, enabled, top-byte-ignore and the bottom PAC bit 48 in both
+address ranges. -/
+def pauthKey (k : BitVec 128) : PAuth :=
+  let r : PAuthRange := { tbi := true, bottomPACBit := 48 }
+  { level := .FPAC, constPACField := false, keyA := k, keyB := 0, enableA := true,
+    enableB := true, lower := r, upper := r }
+
+-- **The keys at each callee return**: for a caller that signs its return address (`pacRet`),
+-- `Frame.ReturnsFrom` also asks the PAuth state at the return to be the callee entry's
+-- (`Frame.KeysKept`), so the return to the middle activation (state 19) with only key A changed
+-- is not one; for the unsigned caller the same state is (the conjunct is vacuous). The run's
+-- states carry key A 1 here, the changed state key A 2.
+#guard match recTrace 2 with
+  | .ok tr => match tr[12]?, tr[11]?, tr[19]? with
+    | some e, some site, some u =>
+      let signed := { recCfg.cfg with pacRet := some .adjacent }
+      let B := site.data.regs.SP.toBitVec
+      let e' := { e with data.pauth := some (pauthKey 1) }
+      let u₁ := { u with data.pauth := some (pauthKey 1) }
+      let u₂ := { u with data.pauth := some (pauthKey 2) }
+      decide (Frame.ReturnsFrom signed e' B u₁) && !decide (Frame.ReturnsFrom signed e' B u₂) &&
+        decide (Frame.ReturnsFrom recCfg.cfg e' B u₂)
+    | _, _, _ => false
+  | .error _ => false
 
 -- **`NestedAt` checks `x19`–`x28` too**: at the middle activation's early `ret` (state 21, a
 -- CIE-row address at the first call's `B`), `x19` changed with `x30` and `x29` intact makes the
@@ -509,6 +537,73 @@ def atB0 (j : Nat) : Nat :=
         (stayOutProblems bad matches .error _)
     | _, _ => false
   | _, _ => false
+
+/-! ## The signed recursive function: a recorded limitation, lifted by step 21.8b -/
+
+/-- `recCfg` with return-address signing (`autiasp; ret`). -/
+def recSCfg : Frame.CheckedFrameConfig :=
+  ⟨{ framePointer := true, saved := [.x19], pacRet := some .adjacent }, by decide⟩
+
+#guard (Frame.function recSCfg.cfg "ex_rec" recParts).isOk
+
+abbrev recSUnit : Code := .label "ex_rec" :: Frame.fnProg recSCfg "ex_rec" recParts
+
+@[instance_reducible]
+def recSLayout : Kraken.WellFormedLayout recSUnit where
+  start := 0x4000
+  instrSize _ := 4
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+attribute [local instance] recSLayout
+
+abbrev recSX : Executable := recSUnit.toExecutable
+
+abbrev recSOwn (s : MachineData) (ret : Int64) : MachineState → Prop :=
+  Frame.OwnState (Frame.fnCode recSCfg recParts recSUnit 1)
+    (Frame.cieCode recSCfg recParts recSUnit 1) s ret
+
+instance (st : MachineState) : Decidable (Frame.CallAt recSX st) :=
+  inferInstanceAs (Decidable (∃ c ∈ _, _))
+
+section RunS
+
+attribute [local instance] PACFunction.unimplemented SymbolResolver.empty
+
+/-- The signed function's run from `x0 = x0`, to the outer return (no FEAT_PAuth: `paciasp`
+and `autiasp` are `nop`s). -/
+def recSTrace (x0 : UInt64) : Except String (Array MachineState) := do
+  let mut st : MachineState := ⟨(recInit x0).data, recSX.addrOf 0⟩
+  let mut acc := #[st]
+  for _ in [0:500] do
+    if st.pc == recRa then return acc
+    st ← (recSX.step st .done).run 0
+    acc := acc.push st
+  throw "out of fuel"
+
+end RunS
+
+-- **Signed nested activations are not yet admitted** (step 21.8b): from `x0 = 1` the signed
+-- function runs to its outer return, but at its recursive call (state 6) two of the callee's
+-- states at the caller's `sp` are at a signed unwind row, not a CIE row: just after `paciasp`
+-- (state 8, `0x4004`) and after the final epilogue restores `sp`, before `autiasp` (state 14,
+-- `0x4034`). `Frame.OwnState` takes them for the caller's own, so `Frame.StaysOut` fails and the
+-- static contracts' `EntersValidCallee` cannot be discharged for this valid run. The gap makes
+-- the contract inapplicable (its body premise too strong), never unsound. 21.8b's signed entry
+-- boundary (`NestedAt`, `OwnState`) is to admit them; this check then flips.
+#guard match recSTrace 1 with
+  | .ok tr => match tr[6]?, tr[8]?, tr[14]?, tr.back? with
+    | some site, some u, some v, some last =>
+      let ret := site.pc + 4
+      let B := site.data.regs.SP.toBitVec
+      decide (Frame.CallAt recSX site) && last.pc == recRa &&
+        u.pc == 0x4004 && u.data.regs.SP.toBitVec == B &&
+        !decide (Frame.StaysOut (recSOwn site.data ret) ret B u) &&
+        v.pc == 0x4034 && v.data.regs.SP.toBitVec == B &&
+        !decide (Frame.StaysOut (recSOwn site.data ret) ret B v)
+    | _, _, _, _ => false
+  | .error _ => false
 
 /-! ## A frameless function's first instruction is its body-row code -/
 

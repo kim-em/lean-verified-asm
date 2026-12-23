@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import AArch64Asm.Frame.Proof.Enter
+public import AArch64Asm.Frame.Proof.Pac
 
 /-!
 # The function's contract
@@ -15,18 +15,24 @@ checked configuration, every body and every unit the function is linked in. `Fun
 statement is proved as it stands.
 
 The run, from the entry state `t` at the function's first instruction:
-* **the linked code** (`fnProg_linked`): the frame code (the prologue, every epilogue, the `ret`s)
-  holds no `bl`, so linking leaves it unchanged (`LinkedAs.eq_of_safeIn`), and `fl` is the prologue,
-  a linked body `bfl` (`LinkedAs (bodyProg c parts) bfl`) and the final epilogue. Each early
-  epilogue of the body is in `bfl` at its own index (`exit_split`, from `exitsFrom_mem`).
-* **the prologue**, `enter_correct` (`EnterContract`), on the prologue as the part of the unit it
-  is (`sub_of_eq`, a `VerifiedAsm.Sub` at the layout the unit induces on it);
+* **the linked code** (`fnProg_linked`): the frame code (the signing, the prologue, every
+  epilogue and its return) holds no `bl`, so linking leaves it unchanged
+  (`LinkedAs.eq_of_safeIn`), and `fl` is the signing, the prologue, a linked body `bfl`
+  (`LinkedAs (bodyProg c parts) bfl`) and the final epilogue. Each early epilogue of the body is
+  in `bfl` at its own index (`exit_split`, from `exitsFrom_mem`).
+* **the signing** (`Pac.sign_run`): with `pacRet`, `paciasp` leaves `x30 = lr` (`Pac.signState`);
+* **the prologue**, `enter_correct` (`EnterContract`) for `lr` from the signed state, on the
+  prologue as the part of the unit it is (`sub_of_eq`, a `VerifiedAsm.Sub` at the layout the unit
+  induces on it); `FrameInv` does not read the entry's `x30` (`Pac.frameInv_signState`), and the
+  prologue keeps the PAuth state (`Clobbers.Agree`);
 * **the body**, the body premise: its `Always` run under `gstepUntil` is an aligned run
-  (`Always.toAligned`), which stops at an epilogue's entry with `sp` at `B`, in `FrameInv`;
-* **the epilogue** at that entry, final or early, `leave_correct` (`LeaveContract`) on the
-  epilogue at that index, then its `ret` (`ret_step`), to `pc = x30 = ra`. `AfterLeave` is
-  `AAPCS64.Ret` with `x30 = ra`; `Q` survives because the epilogue changes only `leaveClobbers`,
-  disjoint from `d`, and no memory.
+  (`Always.toAligned`), which stops at an epilogue's entry with `sp` at `B`, in `FrameInv`, with
+  the entry's PAuth state;
+* **the epilogue** at that entry, final or early, `leave_correct` (`LeaveContract`) for `lr` on
+  the epilogue at that index, then its return (`Pac.ret_run`: `ret`, `autiasp; ret` or `retaa`)
+  to `pc = ra`: authentication with the entry's PAuth state gives `ra` back (`Pac.auth_lr`).
+  `AfterLeave` is `AAPCS64.Ret` with `x30 = lr`; `Q` survives because the epilogue and the return
+  change only `exitClobbers`, disjoint from `d`, and no memory.
 
 **Resolver independence.** The unit runs linked against `Rs`, the frame contracts unlinked
 (`SymbolResolver.empty`). The frame code has no relocation modifier (`enter_resolverFree`,
@@ -35,9 +41,9 @@ run of a part is one of the linked unit (`alignedRun_of_sub`).
 
 **What the proof uses, and what the user supplies.** Three kinds of hypothesis:
 * **Used:** the link (`LinkedAs`), the room on the stack, `AAPCS64.Call`, the body premise's
-  run and its postcondition at the epilogue's entry (`atExit`, `FrameInv … R'`, `Q`), and `Q`'s
-  preservation premise with `d`'s disjointness from `leaveClobbers`, which carry `Q` through
-  the epilogue.
+  run and its postcondition at the epilogue's entry (`atExit`, `FrameInv … R'`, `Q`,
+  `KeysKept`), `PacReady`, and `Q`'s preservation premise with `d`'s disjointness from
+  `exitClobbers`, which carry `Q` through the epilogue and the return.
 * **Separate premises, unused here:** `Frame.function` accepting `parts`, and `ValidEntry`
   excluding the function's own code past its entry. The user supplies them directly; proving
   the body premise does not establish them.
@@ -85,16 +91,32 @@ theorem LinkedAs.eq_of_safe {p q : Code} (h : LinkedAs p q) (hs : p.all frameSaf
     q = p :=
   LinkedAs.eq_of_safeIn (lbl := defaultProbeLabel) h (all_safeIn_of_safe hs)
 
-/-- The linked code of a function is the prologue, a linked body and the final epilogue. -/
+/-- The linked code of a function is the signing, the prologue, a linked body and the final
+epilogue. -/
 theorem fnProg_linked {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
     {fl : Code} (h : LinkedAs (fnProg c name parts) fl) :
-    ∃ bfl, fl = (enter c (probeLabel name)).prog ++ (bfl ++ (epilogue c).prog) ∧
+    ∃ bfl, fl = (sign c).prog ++ ((enter c (probeLabel name)).prog ++ (bfl ++ (epilogue c).prog)) ∧
       LinkedAs (bodyProg c parts) bfl := by
-  obtain ⟨r₁, r₂, rfl, h₁, h₂⟩ := LinkedAs.split h
+  obtain ⟨r₀, r₁', rfl, h₀, h₁'⟩ := LinkedAs.split h
+  obtain ⟨r₁, r₂, rfl, h₁, h₂⟩ := LinkedAs.split h₁'
   obtain ⟨b, e, rfl, hb, he⟩ := LinkedAs.split h₂
-  rw [LinkedAs.eq_of_safeIn h₁ ((geometry c.cfg).enterProg_safeIn (probeLabel name)),
+  rw [LinkedAs.eq_of_safe h₀ (sign_safe c),
+    LinkedAs.eq_of_safeIn h₁ ((geometry c.cfg).enterProg_safeIn (probeLabel name)),
     LinkedAs.eq_of_safe he ((geometry c.cfg).epilogueFrag_safe (geometry_epilogue_noLoop c) true)]
   exact ⟨b, rfl, hb⟩
+
+/-- **A signing function signs first**: with `pacRet`, the first instruction of every function,
+the empty frame's included (Q6 a), is `paciasp`. -/
+theorem fnProg_head_signed {c : CheckedFrameConfig} (name : String) (parts : List FnPart)
+    (h : c.cfg.pacRet.isSome) : (fnProg c name parts).head? = some paciaspInstr := by
+  obtain ⟨p, hp⟩ := Option.isSome_iff_exists.1 h
+  simp [fnProg, sign, signFrag, hp, signProg]
+
+/-- **Every epilogue ends in the return**: `ret` without `pacRet`, `autiasp; ret` or `retaa`
+with it, after `leave`. -/
+theorem epilogue_ends (c : CheckedFrameConfig) (last : Bool) :
+    ∃ pre, (epilogue c last).prog = pre ++ retProg c.cfg.pacRet :=
+  ⟨(leave c).prog, epilogue_prog c last⟩
 
 /-- **Where the epilogues are**: an index of `exitsFrom c k parts` is the end of the body, or the
 start of an early epilogue in it. -/
@@ -128,27 +150,29 @@ theorem exitsFrom_mem (c : CheckedFrameConfig) (parts : List FnPart) : ∀ {k j 
       · exact step _ rfl h
 
 /-- **An epilogue in the linked function**: at each exit `j`, the linked function `fl`, in its
-unit, holds the epilogue (`leave` and `ret`) from index `before.length + |enter| + j`. -/
+unit, holds the epilogue (`leave` and the return, `retProg`) from index
+`before.length + headLen c + j`. -/
 theorem exit_split {c : CheckedFrameConfig} {parts : List FnPart} {before after bfl : Code}
     {lbl : Kraken.Label} (hb : LinkedAs (bodyProg c parts) bfl) {j : Nat}
     (hj : j ∈ exits c parts) :
-    ∃ A C, before ++ (((enter c lbl).prog ++ (bfl ++ (epilogue c).prog)) ++ after) =
-        A ++ ((leave c).prog ++ ([retInstr] ++ C)) ∧
-      A.length = before.length + (enter c).prog.length + j := by
+    ∃ A C, before ++ (((sign c).prog ++ ((enter c lbl).prog ++ (bfl ++ (epilogue c).prog))) ++
+        after) = A ++ ((leave c).prog ++ (retProg c.cfg.pacRet ++ C)) ∧
+      A.length = before.length + headLen c + j := by
   have hlen : (enter c lbl).prog.length = (enter c).prog.length :=
     (geometry c.cfg).enterProg_length lbl defaultProbeLabel
   rcases exitsFrom_mem c parts hj with h | ⟨pre, post, he, hj⟩
-  · refine ⟨before ++ ((enter c lbl).prog ++ bfl), after, ?_, ?_⟩
+  · refine ⟨before ++ ((sign c).prog ++ ((enter c lbl).prog ++ bfl)), after, ?_, ?_⟩
     · simp [epilogue_prog]
-    · simp [h, ← LinkedAs.length_eq hb, Nat.add_assoc, hlen]
+    · simp [h, ← LinkedAs.length_eq hb, Nat.add_assoc, hlen, headLen]
   · rw [he] at hb
     obtain ⟨b₁, b₂, rfl, h₁, h₂⟩ := LinkedAs.split hb
     obtain ⟨b₃, b₄, rfl, h₃, -⟩ := LinkedAs.split h₂
     rw [LinkedAs.eq_of_safe h₃
       ((geometry c.cfg).epilogueFrag_safe (geometry_epilogue_noLoop c) false)]
-    refine ⟨before ++ ((enter c lbl).prog ++ b₁), b₄ ++ ((epilogue c).prog ++ after), ?_, ?_⟩
+    refine ⟨before ++ ((sign c).prog ++ ((enter c lbl).prog ++ b₁)),
+      b₄ ++ ((epilogue c).prog ++ after), ?_, ?_⟩
     · simp [epilogue_prog]
-    · simp [hj, ← LinkedAs.length_eq h₁, Nat.add_assoc, hlen]
+    · simp [hj, ← LinkedAs.length_eq h₁, Nat.add_assoc, hlen, headLen]
 
 /-! ## Runs of a part of the unit, linked -/
 
@@ -211,26 +235,6 @@ theorem run_of_fragmentSpec [PACFunction] {p W : Code} {lp : WellFormedLayout p}
   rw [show lp.start = W.toExecutable.addrOf i from h0] at this
   exact this
 
-/-! ## `ret` -/
-
-/-- `ret` branches to `x30`. -/
-theorem interp_ret [PACFunction] {L : Kraken.Labels} {R : SymbolResolver} {s : MachineData}
-    {q : Std.Rco Int64} {next : MachineData → Effects} {jmp : Int64 → MachineData → Effects}
-    {P : MachineState → Prop} :
-    (@Directive.interp L _ R (.instr ⟨.W64, .RET (xz .X30)⟩) s q next jmp).All P =
-      (jmp (Int64.ofBitVec (s.regs.getRegOrZr (xz .X30))) s).All P := by
-  simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All, ofInt_signed]
-
-/-- **The `ret` at index `k`** of a unit linked against any resolver: an aligned step to
-`x30`, changing nothing else. -/
-theorem ret_step [PACFunction] (R : SymbolResolver) {W : Code} [WellFormedLayout W] {k : Nat}
-    (hk : W[k]? = some retInstr) {s : MachineData} (ha : SpAligned s) {post : MachineState → Prop}
-    (h : post ⟨s, Int64.ofBitVec (s.regs.getRegOrZr (xz .X30))⟩) :
-    Eventually (alignedStep R W.toExecutable) post ⟨s, W.toExecutable.addrOf k⟩ :=
-  .step _ (· = ⟨s, Int64.ofBitVec (s.regs.getRegOrZr (xz .X30))⟩)
-    ⟨ha, by rw [Step.step1_at R hk]; exact (interp_ret (P := (· = _))).symm ▸ rfl⟩
-    (fun _ h' => h' ▸ .done _ h)
-
 /-! ## The body -/
 
 /-- An `Always` run under `gstepUntil` over the aligned machine is an aligned run. -/
@@ -244,52 +248,74 @@ theorem Always.toAligned [PACFunction] {R : SymbolResolver} {I : MachineState �
 /-! ## `FunctionContract` -/
 
 /-- **The function meets its contract** (`FunctionContract`, stated in `AArch64Asm.Frame.Spec`),
-for every checked configuration and every body. -/
+for every checked configuration and every body. With `pacRet`, a signed recursive function is
+not yet covered (step 21.8b): its recursive call's `EntersValidCallee` cannot be discharged
+under `OwnState` (`FunctionContract`'s docstring). -/
 theorem function_correct [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart) :
     FunctionContract c parts := by
-  intro before fl after _ Rs e R R' ra Q d t name ValidEntry W X base B atExit inBody own targets I
-    _hsp _hok hlink _hvalid hd hQ hroom hbody hcall
+  intro before fl after _ Rs e R R' ra Q d t name ValidEntry W X lr base B atExit inBody own
+    targets I _hsp _hok hlink _hvalid hd hQ hroom hready hbody hcall
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
-  -- The prologue, at `before.length`.
-  obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before) (p := (enter c (probeLabel name)).prog)
-    (C := bfl ++ (epilogue c).prog ++ after) (by simp [W])
+  -- The signing, at `before.length`.
+  have hsc : CodeAt W before.length (signProg c.cfg.pacRet) := by
+    show CodeAt (before ++ (((sign c).prog ++ _) ++ after)) _ _
+    rw [List.append_assoc]
+    exact CodeAt.mid before (sign c).prog _
+  refine Pac.sign_run hsc hcall.1 hcall.2.1 ?_
+  -- The prologue, after it, entered in the signed state `t₁`.
+  obtain ⟨le, hle⟩ := sub_of_eq (W := W) (A := before ++ (sign c).prog)
+    (p := (enter c (probeLabel name)).prog) (C := bfl ++ (epilogue c).prog ++ after) (by simp [W])
   have hpro := run_of_fragmentSpec hle (enter_closed c _) (enter_resolverFree c _) Rs
-    (enter_correct c (probeLabel name) e R ra t hroom hcall) (rfl : t = t)
+    (enter_correct c (probeLabel name) e R lr (Pac.signState c.cfg ra t)
+      (by rw [Pac.signState_sp]; exact hroom)
+      (by rw [Pac.stackNeed_signState]; exact Pac.call_signState hcall))
+    (rfl : Pac.signState c.cfg ra t = _)
   rw [show (enter c (probeLabel name)).prog.length = (enter c).prog.length from
-    (geometry c.cfg).enterProg_length _ _] at hpro
+    (geometry c.cfg).enterProg_length _ _,
+    show (before ++ (sign c).prog).length = before.length + (signProg c.cfg.pacRet).length by
+      simp [sign, signFrag]] at hpro
   refine eventually_trans _ _ _ _ hpro ?_
-  rintro ⟨s, pc⟩ ⟨hpc, hinv, hargs, -, -⟩
-  dsimp only at hpc hinv hargs
+  rintro ⟨s, pc⟩ ⟨hpc, hinv, hargs, -, hag⟩
+  dsimp only at hpc hinv hargs hag
   subst hpc
+  have hkeys : KeysKept c.cfg t s := fun _ => hag.2.2.2.2.2.1
   -- The body, to an epilogue's entry.
-  refine eventually_trans _ _ _ _ (Always.toAligned (hbody s hinv hargs)) ?_
-  rintro ⟨s', pc⟩ ⟨⟨⟨j, hj, hpc⟩, hsp⟩, hinv', hq, -⟩
-  dsimp only at hpc hsp hinv' hq
+  have hbase : before.length + (signProg c.cfg.pacRet).length + (enter c).prog.length = base := by
+    simp [base, headLen, sign, signFrag, Nat.add_assoc]
+  rw [hbase]
+  refine eventually_trans _ _ _ _
+    (Always.toAligned (hbody s (Pac.frameInv_signState.1 hinv) hargs hkeys)) ?_
+  rintro ⟨s', pc⟩ ⟨⟨⟨j, hj, hpc⟩, hsp⟩, hinv', hq, -, hkeys'⟩
+  dsimp only at hpc hsp hinv' hq hkeys'
   subst hpc
   -- The epilogue there, final or early.
   obtain ⟨A, C, hW, hA⟩ := exit_split (before := before) (after := after) hb hj
-  obtain ⟨ll, hll⟩ := sub_of_eq (W := W) (A := A) (p := (leave c).prog) (C := [retInstr] ++ C) hW
+  obtain ⟨ll, hll⟩ := sub_of_eq (W := W) (A := A) (p := (leave c).prog)
+    (C := retProg c.cfg.pacRet ++ C) hW
   have hepi := run_of_fragmentSpec hll (leave_closed c) (leave_resolverFree c) Rs
-    (leave_correct c e R' ra t) hinv'
+    (leave_correct c e R' lr t) hinv'
   rw [hA] at hepi
   refine eventually_trans _ _ _ _ hepi ?_
-  rintro ⟨u, pc⟩ ⟨hpc, ⟨hsp', hsaved, h30, hm⟩, hal, hag, hdm⟩
-  dsimp only at hpc hsp' hsaved h30 hm hal hag hdm
+  rintro ⟨u, pc⟩ ⟨hpc, ⟨hsp', hsaved, h30, hm⟩, hal, hag', hdm⟩
+  dsimp only at hpc hsp' hsaved h30 hm hal hag' hdm
   subst hpc
-  -- Its `ret`, to `x30 = ra`.
-  have hk : W[before.length + (enter c).prog.length + j + (leave c).prog.length]? =
-      some retInstr := by
-    show (before ++ (((enter c (probeLabel name)).prog ++ (bfl ++ (epilogue c).prog)) ++
-      after))[_]? = _
-    rw [hW, ← hA, List.getElem?_append_right (by omega), Nat.add_sub_cancel_left]
-    simp
-  refine ret_step Rs hk hal ⟨?_, hal, ⟨hsp', hsaved, hm⟩,
-    hQ _ _ (Clobbers.agreeOn_of_agree hd hag) hdm hq⟩
-  show Int64.ofBitVec (u.regs.getRegOrZr (xz .X30)) = ra
-  have : u.regs.getRegOrZr (xz .X30) = ra.toBitVec := by
-    simp only [xz, getRegOrZr_low_reg, RegWidth.bits, BitVec.setWidth_eq]
-    exact h30
-  rw [this]
-  rfl
+  -- The return, to `pc = ra`.
+  have hku : KeysKept c.cfg t u := fun h => hag'.2.2.2.2.2.1.trans (hkeys' h)
+  have hspu : u.regs.SP = t.regs.SP := UInt64.toBitVec_inj.1 hsp'
+  have hcr : CodeAt W (before.length + headLen c + j + (leave c).prog.length)
+      (retProg c.cfg.pacRet) := by
+    show CodeAt (before ++ (((sign c).prog ++ ((enter c (probeLabel name)).prog ++
+      (bfl ++ (epilogue c).prog))) ++ after)) _ _
+    rw [hW, ← hA, ← List.length_append, ← List.append_assoc]
+    exact CodeAt.mid _ _ _
+  refine Pac.ret_run Rs hcr hal (by rw [Pac.lr_congr hku hspu]; exact h30)
+    (Pac.PacReady.congr hready hku) ⟨rfl, ?_, ⟨?_, Pac.savedRegs_retState hsaved, ?_⟩, ?_, ?_⟩
+  · show (Pac.retState c.cfg ra u).regs.SP.toBitVec.toNat % 16 = 0
+    rw [Pac.retState_sp]; exact hal
+  · rw [Pac.retState_sp]; exact hsp'
+  · rw [Pac.retState_dmem]; exact hm
+  · refine hQ _ _ (Clobbers.agreeOn_of_agree hd (hag'.trans Pac.retState_agree)) ?_ hq
+    rw [Pac.retState_memory]; exact hdm
+  · intro h; rw [Pac.retState_pauth]; exact hku h
 
 end AArch64Asm.Frame

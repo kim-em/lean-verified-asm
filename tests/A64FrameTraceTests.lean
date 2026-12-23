@@ -335,10 +335,10 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
         (@cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0))
       (· = addr (off := off) 5)
       (fun brPc pc => ∃ b ∈ dispatchBrs exCfg exParts,
-        brPc = (exUnit off).toExecutable.addrOf (0 + (enter exCfg).prog.length + b.1) ∧
+        brPc = (exUnit off).toExecutable.addrOf (0 + headLen exCfg + b.1) ∧
           ∃ l ∈ b.2, (exUnit off).toExecutable.labels.label? l = some pc)
     Guarantee machine M.resolver X (Returned ra E)
-        (@FnSegInv exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0 e R R
+        (@FnSegInv _ exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0 e R R
           ra (fun _ _ => True) t I (fun _ _ => True))
         (fun st => Returned ra E st ∧ SpAligned st.data ∧
           AAPCS64.Ret (stackNeed exCfg.cfg e t) R ra t st.data ∧ True)
@@ -357,7 +357,8 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
   have hexits : exits exCfg exParts = [1] := rfl
   have hfn := @functionP_correct _ exCfg exParts [] (exFl off) helper (castLayout hU l) M.resolver
     e R R ra (fun _ _ => True) {} t "ex_fn" (· = addr (off := off) 5) (fun _ _ => True)
-  simp only [toExecutable_cast hU l] at hfn
+  have hlr : exCfg.cfg.lr t.pauth ra t.regs.SP.toBitVec = ra := Pac.lr_noPac rfl _ _ _
+  simp only [toExecutable_cast hU l, hlr] at hfn
   -- `ReturnsOnce`, from the addresses: `ra` is none of the function's.
   have hroom' :
       (geometry exCfg.cfg).N + exCfg.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat := by
@@ -367,18 +368,19 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
     M.resolver e R ra t "ex_fn" R hroom' hcall (exParts_linked off) (by decide)
     (fun n hn => by
       rw [toExecutable_cast hU l, List.length_nil, Nat.zero_add]
-      exact hra n (by have : (enter exCfg).prog.length = 2 := rfl; omega))
+      exact hra n (by have : headLen exCfg = 2 := rfl; omega))
     (fun j hj n hn hn' => by
       rw [toExecutable_cast hU l]
       rw [hexits, List.mem_singleton] at hj
       subst hj
-      have : (leave exCfg).prog.length = 1 := rfl
+      have : epiRet exCfg = 1 := rfl
       have : n = 1 := by omega
       subst this
       exact hra 4 (by omega))
   simp only [toExecutable_cast hU l] at hro
-  refine hfn rfl exParts_function (exParts_linked off) ?_ rfl (fun _ _ _ _ _ => trivial) ?_ hro ?_
-    hcall
+  refine (fun h => ⟨h.1.weaken (fun _ h => h) fun _ _ h => ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩,
+    h.2⟩) (hfn rfl exParts_function (exParts_linked off) ?_ rfl (fun _ _ _ _ _ => trivial) ?_
+      (fun h => absurd h (by decide)) hro ?_ hcall)
   · -- The helper is not inside the function.
     rintro pc rfl j hj0 hj
     have : (exFl off).length = 5 := rfl
@@ -386,7 +388,7 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
     exact addr_ne h4 (Nat.le_refl 5) (by omega) (by omega)
   · exact hroom'
   -- The body premise, by the call rule at trace level.
-  intro s hinv _
+  intro s hinv _ _
   have hst := exStop_facts off h4 ra t hra
   have hrule := ex_rule off M null T e R ra t h4 hnull hval hsite hT hinv _ hst.1 (hst.2.1 _)
     (hst.2.2 _)
@@ -433,7 +435,8 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
     obtain ⟨_, m, -, ⟨-, -, hb⟩, hum⟩ := h
     rw [hum]
     obtain ⟨⟨hpc, hsp⟩, -, hinv', -⟩ := hb hnsk
-    exact ⟨⟨⟨1, by rw [hexits]; simp, hpc.trans h3.symm⟩, hsp⟩, hinv'.toFrameInv, trivial⟩
+    exact ⟨⟨⟨1, by rw [hexits]; simp, hpc.trans h3.symm⟩, hsp⟩, hinv'.toFrameInv, trivial,
+      fun h => absurd h (by decide)⟩
 
 /-- **The total case**: under `ex_contractP`'s premises, every run of the function that passes no
 `false` label before its first return reaches it (`Guarantee.total`), with no rely. -/
@@ -664,17 +667,17 @@ theorem bodyInv_at_bodyStart {c : CheckedFrameConfig} {parts : List FnPart} {W :
     {ra : Int64} {Q : MachineData → MachineData → Prop} {t : MachineData} {I : MachineState → Prop}
     {Jb : MachineData → MachineState → Prop}
     (h : FnSegments c parts W start Rs X e R R' ra Q t I Jb)
-    (hepi : ∀ j ∈ exits c parts, ∀ n ≤ (leave c).prog.length,
-      W.toExecutable.addrOf (start + (enter c).prog.length + j + n) ≠
-        W.toExecutable.addrOf (start + (enter c).prog.length))
-    (hra : ra ≠ W.toExecutable.addrOf (start + (enter c).prog.length))
+    (hepi : ∀ j ∈ exits c parts, ∀ n ≤ epiRet c,
+      W.toExecutable.addrOf (start + headLen c + j + n) ≠
+        W.toExecutable.addrOf (start + headLen c))
+    (hra : ra ≠ W.toExecutable.addrOf (start + headLen c))
     {tr : List (MachineState × List Bool)} {u : MachineState}
     (hr : Reach machine Rs X (Returned ra t.regs.SP.toBitVec) ⟨t, W.toExecutable.addrOf start⟩ tr u)
-    (hu : u.pc = W.toExecutable.addrOf (start + (enter c).prog.length)) :
+    (hu : u.pc = W.toExecutable.addrOf (start + headLen c)) :
     ∃ s, I u ∧ Jb s u := by
-  rcases h tr u hr with ⟨-, -, -, hne⟩ | ⟨tr₁, m, tr₂, rfl, -, -, -, -, -, -, hb⟩
+  rcases h tr u hr with ⟨-, -, -, hne⟩ | ⟨tr₁, m, tr₂, rfl, -, -, -, -, -, -, -, hb⟩
   · exact absurd hu hne
-  · rcases hb with ⟨-, -, hB, -⟩ | ⟨tr₂', m', tr₃, rfl, -, -, -, -, -, j, hj, -, -, -, -, hE⟩
+  · rcases hb with ⟨-, -, hB, -⟩ | ⟨tr₂', m', tr₃, rfl, -, -, -, -, -, -, j, hj, -, -, -, -, hE⟩
     · exact ⟨m.data, hB.2.1, hB.2.2⟩
     · rcases hE.2 with ⟨n, hn, hpc⟩ | hret
       · exact absurd (hpc.symm.trans hu) (hepi j hj n hn)
@@ -705,7 +708,7 @@ theorem ex_bodyStart (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
           (@cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0))
         (· = addr (off := off) 5)
         (fun brPc pc => ∃ b ∈ dispatchBrs exCfg exParts,
-          brPc = (exUnit off).toExecutable.addrOf (0 + (enter exCfg).prog.length + b.1) ∧
+          brPc = (exUnit off).toExecutable.addrOf (0 + headLen exCfg + b.1) ∧
             ∃ l ∈ b.2, (exUnit off).toExecutable.labels.label? l = some pc) u := by
   intro hU X tr u hr hu
   have hexits : exits exCfg exParts = [1] := rfl
@@ -715,8 +718,8 @@ theorem ex_bodyStart (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
   · intro j hj n hn
     rw [hexits, List.mem_singleton] at hj
     subst hj
-    have : (leave exCfg).prog.length = 1 := rfl
-    have : (enter exCfg).prog.length = 2 := rfl
+    have : epiRet exCfg = 1 := rfl
+    have : headLen exCfg = 2 := rfl
     rw [toExecutable_cast hU l]
     exact addr_ne h4 (by omega) (by omega) (by omega)
   · rw [toExecutable_cast hU l]

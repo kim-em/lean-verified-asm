@@ -29,6 +29,11 @@ instructions' indices are `Geometry.proPcs`:
 
 The ghosts are computable, so for a concrete configuration each index's ghost evaluates by
 `decide`.
+
+Over the activation's trace (`ProStateAt`, `EpiStateAt`, `FnStates`; milestone 21, step 21.8a,
+for signed frames): the entry before the signing (`paciasp`); the prologue's states from the
+signed entry, whose `x30` is the link-register value `lr`; the epilogue's with `lr` (`x30 = lr`
+at its end); after `autiasp`, `x30 = ra`; and the return.
 -/
 
 open Kraken (Layout)
@@ -429,22 +434,36 @@ def EpiAt (c : CheckedFrameConfig) (ra : Int64) (t s : MachineData) (k : Nat)
 
 /-! ## Over the activation's trace -/
 
-/-- **A prologue state with its description**: after `n` executed instructions, before its end,
-at the `n`-th's index (`proPc`), in `ProAt n`. -/
-def ProStateAt (c : CheckedFrameConfig) (W : Code) [Layout W] (start e : Nat)
+/-- **A prologue state with its description**, for a function entered in `t` with return address
+`ra`: with `pacRet`, the entry, before the signing (`paciasp`, `sign`); or, after the signing,
+after `n` executed instructions of the prologue, before its end, at the `n`-th's index (`proPc`,
+past the signing), in `ProAt n` entered in the signed entry: with `pacRet`, the entry with `x30`
+the link-register value `lr` (`Pac.signState`); without it, the entry itself. -/
+def ProStateAt [PACFunction] (c : CheckedFrameConfig) (W : Code) [Layout W] (start e : Nat)
     (R : Mem 64 → Prop) (ra : Int64) (t : MachineData) (u : MachineState) : Prop :=
-  ∃ n < enterSteps c, u.pc = W.toExecutable.addrOf (start + proPc c n) ∧
-    ProAt c e R ra t n u.data
+  let lr := c.cfg.lr t.pauth ra t.regs.SP.toBitVec
+  (0 < (sign c).prog.length ∧ u.pc = W.toExecutable.addrOf start ∧ u.data = t) ∨
+    ∃ n < enterSteps c, u.pc = W.toExecutable.addrOf (start + (sign c).prog.length + proPc c n) ∧
+      ProAt c e R lr (if c.cfg.pacRet.isSome then { t with regs := t.regs.setXReg .X30 lr.toBitVec }
+        else t) n u.data
 
-/-- **An epilogue state with its description**, at exit `j` entered in `s`: at the epilogue's
-index `k` (its `ret` included), in `EpiAt k`; or the return, after the `ret`, with the `ret`'s
-data. -/
-def EpiStateAt (c : CheckedFrameConfig) (W : Code) [Layout W] (start j : Nat) (ra : Int64)
-    (t s : MachineData) (u : MachineState) : Prop :=
-  (∃ k ≤ (leave c).prog.length,
-      u.pc = W.toExecutable.addrOf (start + (enter c).prog.length + j + k) ∧
-        EpiAt c ra t s k u.data) ∨
-    (Returned ra t.regs.SP.toBitVec u ∧ EpiAt c ra t s (leave c).prog.length u.data)
+/-- **An epilogue state with its description**, at exit `j` entered in `s`, for a function entered
+in `t` with return address `ra`: at the epilogue's index `k` (its first return instruction
+included), in `EpiAt k` with the link-register value `lr` (so `x30 = lr` and `sp` at the entry's
+at its end); with `pacRet = some .adjacent`, after `autiasp`, at the `ret`, with `x30 = ra`; or
+the return, with the data after the authentication (`Pac.retState`: `x30 = ra` after `autiasp`,
+the end's otherwise). -/
+def EpiStateAt [PACFunction] (c : CheckedFrameConfig) (W : Code) [Layout W] (start j : Nat)
+    (ra : Int64) (t s : MachineData) (u : MachineState) : Prop :=
+  let lr := c.cfg.lr t.pauth ra t.regs.SP.toBitVec
+  let L := (leave c).prog.length
+  (∃ k ≤ L, u.pc = W.toExecutable.addrOf (start + headLen c + j + k) ∧ EpiAt c lr t s k u.data) ∨
+    (c.cfg.pacRet = some .adjacent ∧
+      u.pc = W.toExecutable.addrOf (start + headLen c + j + L + 1) ∧
+      ∃ v, EpiAt c lr t s L v ∧ u.data = { v with regs := v.regs.setXReg .X30 ra.toBitVec }) ∨
+    (Returned ra t.regs.SP.toBitVec u ∧ ∃ v, EpiAt c lr t s L v ∧
+      u.data = if c.cfg.pacRet = some .adjacent then
+        { v with regs := v.regs.setXReg .X30 ra.toBitVec } else v)
 
 /-- **The activation's trace decomposition with its frame states**: `FnSegments`
 (`FnSegmentsBy` at `ProState` and `EpiState`), with each prologue state's and each epilogue

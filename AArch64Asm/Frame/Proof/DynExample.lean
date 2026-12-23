@@ -107,23 +107,28 @@ theorem exd_correct [PACFunction] (before after : Code)
         AAPCS64.Ret (stackNeed exdCfg.cfg e t) R ra t st.data ∧ st.data.regs.X0 = t.regs.X0)
       ⟨t, W.toExecutable.addrOf before.length⟩ := by
   intro W
-  have h := function_correct_dyn exdCfg [] before (fnProg exdCfg "exd_fn" []) after Rs e R R ra
+  have hlr : exdCfg.cfg.lr t.pauth ra t.regs.SP.toBitVec = ra := Pac.lr_noPac rfl _ _ _
+  have hfn := function_correct_dyn exdCfg [] before (fnProg exdCfg "exd_fn" []) after Rs e R R ra
     (fun t s => s.regs.X0 = t.regs.X0) (fun _ _ _ => False) { xregs := [.X0] } t "exd_fn"
-    (fun _ => False) exd_dynamic rfl exd_function (LinkedAs.refl _) (fun _ h => h.elim)
+    (fun _ => False)
+  simp only [hlr] at hfn
+  have h := hfn exd_dynamic rfl exd_function (LinkedAs.refl _) (fun _ h => h.elim)
     (by decide) (fun s s' hag _ hq => (show s'.regs.getXReg .X0 = s.regs.getXReg .X0 from
-      hag.1 .X0 (by simp)).trans hq) hroom ?_ hcall
+      hag.1 .X0 (by simp)).trans hq) hroom (fun h => absurd h (by decide)) ?_ hcall
   · refine eventually_weaken _ _ _ _ (fun st h => ?_) h
-    rcases h with h | ⟨_, _, _, h⟩
-    · exact h
+    rcases h with ⟨h1, h2, h3, h4, -⟩ | ⟨_, _, _, h⟩
+    · exact ⟨h1, h2, h3, h4⟩
     · exact h.elim
-  · intro s hinv hargs
+  · intro s hinv hargs _
     have hD := FrameInv.toD exd_dynamic hinv
     have hfp : s.regs.X29.toBitVec = dynFp exdCfg.cfg t.regs.SP.toBitVec :=
       hinv.2.2.2.1 _ rfl
     obtain ⟨i, hi, hcl, hbr⟩ := exd_epilogue_head
     have hlen : (enter exdCfg (probeLabel "exd_fn")).prog.length = (enter exdCfg).prog.length :=
       (geometry exdCfg.cfg).enterProg_length (probeLabel "exd_fn") defaultProbeLabel
-    have hk : W[before.length + (enter exdCfg).prog.length]? = some (.instr i) := by
+    have hhl : headLen exdCfg = (enter exdCfg).prog.length := rfl
+    have hk : W[before.length + headLen exdCfg]? = some (.instr i) := by
+      rw [hhl]
       show (before ++ ((enter exdCfg (probeLabel "exd_fn")).prog ++
         (bodyProg exdCfg [] ++ (epilogue exdCfg).prog) ++ after))[_]? = _
       rw [List.getElem?_append_right (by omega), Nat.add_sub_cancel_left,
@@ -138,6 +143,7 @@ theorem exd_correct [PACFunction] (before after : Code)
     refine .done _ ⟨bodyInvD_at_instr hk hcl hbr ⟨hD.unwindCells,
       fun h => absurd h (by decide), fun f hf => hinv.2.2.2.1 f hf⟩ (FrameInvD.inReserve hD),
       .inl ⟨⟨⟨0, by
-        simp [exits, exitsFrom], by simp⟩, hfp⟩, ⟨_, _, _, hD⟩, hargs.1, hD.sp_aligned⟩⟩
+        simp [exits, exitsFrom], by simp⟩, hfp⟩, ⟨_, _, _, hD⟩, hargs.1, hD.sp_aligned,
+        fun h => absurd h (by decide)⟩⟩
 
 end AArch64Asm.Frame.DynExample
