@@ -32,6 +32,9 @@ meet, or a conclusion that says nothing about the call, does not build:
   recursive activations at the caller's `sp` only at CIE-row addresses (the entry and both
   `ret`s, by the emitted CFI's rows), unwinding there to the call site; with `x30` clobbered at
   the entry or at the early `ret`, or `x29` at the early `ret`, it fails;
+* `recSUnit`, the same function signed (`recSCfg`, `pacRet`): a recorded limitation lifted by
+  step 21.8b. The run returns, but two of the recursive activation's states at the caller's
+  `sp` are at signed unwind rows, so `Frame.StaysOut` fails there;
 * `leafProg`, a frameless leaf whose first instruction is a dispatch `br`: its row is the
   body's, so its address is `Frame.bodyCode` and `BodyInv` there keeps the `br`'s target
   obligation.
@@ -534,6 +537,73 @@ def pauthKey (k : BitVec 128) : PAuth :=
         (stayOutProblems bad matches .error _)
     | _, _ => false
   | _, _ => false
+
+/-! ## The signed recursive function: a recorded limitation, lifted by step 21.8b -/
+
+/-- `recCfg` with return-address signing (`autiasp; ret`). -/
+def recSCfg : Frame.CheckedFrameConfig :=
+  ⟨{ framePointer := true, saved := [.x19], pacRet := some .adjacent }, by decide⟩
+
+#guard (Frame.function recSCfg.cfg "ex_rec" recParts).isOk
+
+abbrev recSUnit : Code := .label "ex_rec" :: Frame.fnProg recSCfg "ex_rec" recParts
+
+@[instance_reducible]
+def recSLayout : Kraken.WellFormedLayout recSUnit where
+  start := 0x4000
+  instrSize _ := 4
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+attribute [local instance] recSLayout
+
+abbrev recSX : Executable := recSUnit.toExecutable
+
+abbrev recSOwn (s : MachineData) (ret : Int64) : MachineState → Prop :=
+  Frame.OwnState (Frame.fnCode recSCfg recParts recSUnit 1)
+    (Frame.cieCode recSCfg recParts recSUnit 1) s ret
+
+instance (st : MachineState) : Decidable (Frame.CallAt recSX st) :=
+  inferInstanceAs (Decidable (∃ c ∈ _, _))
+
+section RunS
+
+attribute [local instance] PACFunction.unimplemented SymbolResolver.empty
+
+/-- The signed function's run from `x0 = x0`, to the outer return (no FEAT_PAuth: `paciasp`
+and `autiasp` are `nop`s). -/
+def recSTrace (x0 : UInt64) : Except String (Array MachineState) := do
+  let mut st : MachineState := ⟨(recInit x0).data, recSX.addrOf 0⟩
+  let mut acc := #[st]
+  for _ in [0:500] do
+    if st.pc == recRa then return acc
+    st ← (recSX.step st .done).run 0
+    acc := acc.push st
+  throw "out of fuel"
+
+end RunS
+
+-- **Signed nested activations are not yet admitted** (step 21.8b): from `x0 = 1` the signed
+-- function runs to its outer return, but at its recursive call (state 6) two of the callee's
+-- states at the caller's `sp` are at a signed unwind row, not a CIE row: just after `paciasp`
+-- (state 8, `0x4004`) and after the final epilogue restores `sp`, before `autiasp` (state 14,
+-- `0x4034`). `Frame.OwnState` takes them for the caller's own, so `Frame.StaysOut` fails and the
+-- static contracts' `EntersValidCallee` cannot be discharged for this valid run. The gap makes
+-- the contract inapplicable (its body premise too strong), never unsound. 21.8b's signed entry
+-- boundary (`NestedAt`, `OwnState`) is to admit them; this check then flips.
+#guard match recSTrace 1 with
+  | .ok tr => match tr[6]?, tr[8]?, tr[14]?, tr.back? with
+    | some site, some u, some v, some last =>
+      let ret := site.pc + 4
+      let B := site.data.regs.SP.toBitVec
+      decide (Frame.CallAt recSX site) && last.pc == recRa &&
+        u.pc == 0x4004 && u.data.regs.SP.toBitVec == B &&
+        !decide (Frame.StaysOut (recSOwn site.data ret) ret B u) &&
+        v.pc == 0x4034 && v.data.regs.SP.toBitVec == B &&
+        !decide (Frame.StaysOut (recSOwn site.data ret) ret B v)
+    | _, _, _, _ => false
+  | .error _ => false
 
 /-! ## A frameless function's first instruction is its body-row code -/
 

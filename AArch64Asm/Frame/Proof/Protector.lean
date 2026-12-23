@@ -804,7 +804,11 @@ The body premise is a plain aligned run (a `FunctionContract`-shaped `Always` ru
 and at the chosen exit, not at the states between (an `Eventually` run). That the guard stays
 fixed for the whole run, and that `__stack_chk_fail` does not return, is the link's
 responsibility (assumption A7 of milestone 21), not established here: the run stops at the
-call. -/
+call. For the same reason, with `pacRet` the keys are checked only at body entry and at the
+chosen exit (`KeysKept` there), not at each callee return as the unprotected contracts' call
+clause (`ReturnsFrom`) asks: a body premise with a callee that changed the keys and a later one
+that restored them is not ruled out. The per-return obligation comes with the trace-level
+protected contract (a recorded 21.6 deferral). -/
 theorem function_correct_sp [PACFunction] (c : CheckedFrameConfig)
     (hsp : c.cfg.stackProtector = true)
     (parts : List FnPart) (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
@@ -1005,7 +1009,8 @@ theorem function_correct_sp [PACFunction] (c : CheckedFrameConfig)
 
 /-- **A body that keeps the canary and the frame returns.** `function_correct_sp` with the body
 leaving the canary holding the guard `G` in `FrameInvS`, with the keys kept: the function goes
-from `AAPCS64.Call` to `ra` with `AAPCS64.Ret`, `Q` and the keys kept. -/
+from `AAPCS64.Call` to `ra` with `AAPCS64.Ret`, `Q` and the keys kept. As for
+`function_correct_sp`, with `pacRet` the keys are checked at body entry and exit only. -/
 theorem function_correct_sp_intact [PACFunction] (c : CheckedFrameConfig)
     (hsp : c.cfg.stackProtector = true)
     (parts : List FnPart) (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]

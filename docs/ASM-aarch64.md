@@ -440,10 +440,13 @@ and does not establish it (decision 45, Q2 a; milestone 21's F2):
 * the hint is never emitted (`Frame.function` has none, and 21.10's `pacIssues` refuses it in a
   `--pac-ret` function), so the code itself never sets PACM;
 * an exception return, though, sets PSTATE from SPSR (`SetPSTATEFromPSR`), PACM from bit 35,
-  where the platform permits it: on a FEAT_PAuth_LR processor, at EL0 when `SCTLR2_EL1.EnPACM0`
-  (and `HCRX_EL2.PACMEn` under EL2) is set. That needs no hint in the function, and is what A8
-  assumes away. Linux never sets `EnPACM0`, and strips SPSR bit 35 from user state on
-  `rt_sigreturn` and ptrace, so on Linux the OS does not restore PACM set.
+  where the platform permits it (`IsPACMEnabled`) on a FEAT_PAuth_LR processor. At EL0 that is
+  `SCTLR2_EL1.EnPACM0`, gated by `HCRX_EL2.PACMEn` when EL2 is enabled; at the EL0 of a VHE host
+  (`HCR_EL2.{E2H, TGE} = {1, 1}`) it is `SCTLR2_EL2.EnPACM0`, with no `HCRX_EL2` gate. That
+  needs no hint in the function, and is what A8 assumes away. Linux never sets
+  `SCTLR2_EL1.EnPACM0`, and strips SPSR bit 35 from user state on `rt_sigreturn` and ptrace;
+  on a VHE host the bit that matters is `SCTLR2_EL2.EnPACM0`, which a platform review must
+  check as well (clearing the EL1 bit is not enough there).
 
 The hardware takes an instruction abort at a non-canonical target. Kraken has no fetch fault. At an
 address where the unit has no directive, it stutters: the state does not change, and the effect
@@ -4539,7 +4542,20 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   `PR_PAC_SET_ENABLED_KEYS`) resets or disables the keys, and the address regime does not
   change, while a signed `lr` is live. A callee that changes the keys and restores them before
   it returns is not excluded by the contracts (they see the state at the return only), and
-  needs none: the caller's signed `lr` is authenticated only after the return;
+  needs none: the caller's signed `lr` is authenticated only after the return. With
+  `stackProtector` (`function_correct_sp`, `function_correct_sp_intact`) the body premise is a
+  plain `Eventually` run with no call clause, so there the keys are checked only at body entry
+  and exit: a callee that changes the keys and a later one that restores them are not ruled
+  out. The per-return obligation comes with the trace-level protected contract (a recorded
+  21.6 deferral);
+* **signed nested activations are not yet admitted** (step 21.8b): in a signed recursive
+  function, the recursive activation is at its caller's `sp` just after `paciasp` and, in its
+  epilogue, after `sp` is restored and before `autiasp`. Those rows are signed rows, not the
+  CIE row, so `OwnState` takes those states for the caller's own, and `StaysOut`, so
+  `EntersValidCallee`, cannot be discharged for the call. A signed recursive function is
+  therefore not yet covered by the static contracts. The premise is too strong, so the
+  contract is inapplicable there, not unsound (`tests/A64CallAlignedTests.lean`, `recSCfg`,
+  records the case). 21.8b's signed entry boundary (`NestedAt`, `OwnState`) is to admit it;
 * `Q` must be disjoint from `exitClobbers`, which adds `x30` (written by `autiasp`) to
   `leaveClobbers`.
 
