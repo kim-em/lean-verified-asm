@@ -698,15 +698,22 @@ def directiveProblem (cx : Ctx) (br : Bool := false) : Kraken.AArch64.Directive 
         some s!"a branch whose target is not exactly a label of the body: {Print.directive d}"
 
 /-- The first problem of a fragment's CFI and TLS-descriptor call markers, if any. A code part
-carries no CFI directive (see `problem?`). A marker must mark one of the part's directives
-(`k < prog.length`): `Fragment.items` drops one past the end, and one at the end marks no directive
-of the part, so either would be emitted wrongly or not at all. -/
+carries no CFI directive (see `problem?`). A marker must mark one of the part's own instructions,
+and that instruction must be the descriptor call `blr x1`, as `Emit.descriptorSeq` places it: `as`
+attaches `R_AARCH64_TLSDESC_CALL` to the instruction after `.tlsdesccall`, so a marker on a label
+or past the end of the part would mark whatever instruction comes next, possibly another part's,
+and `Fragment.items` drops one past the end. -/
 def markProblem (f : Fragment) : Option String :=
-  match f.cfi, f.tlsdescCalls.find? (·.1 ≥ f.prog.length) with
+  match f.cfi, f.tlsdescCalls.find? (fun (k, _) => f.prog[k]? != some (Emit.blr .X1)) with
   | (_, d) :: _, _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
   | [], some (k, s) =>
-    some s!"a TLS-descriptor call marker of {s} at position {k}, which marks no directive of \
-      the part (it has {f.prog.length})"
+    match f.prog[k]? with
+    | some d =>
+      some s!"a TLS-descriptor call marker of {s} at position {k}, which marks \
+        {Print.directive d}, not the descriptor call blr x1"
+    | none =>
+      some s!"a TLS-descriptor call marker of {s} at position {k}, which marks no directive of \
+        the part (it has {f.prog.length})"
   | [], none => none
 
 /-- The first problem of a part, if any: a directive's (`directiveProblem`), then CFI or a
