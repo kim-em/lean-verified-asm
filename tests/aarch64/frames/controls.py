@@ -29,10 +29,12 @@ KIND (FORMS is a64-frames-gen's frames_forms.txt, which says which functions hav
   moveslot  in every protected dynamic function, the canary's store and its checks' loads moved
             together from x29 - 8 to x29 - 16 (`stur`/`ldur x17, [x29, #-16]`): every run of
             every protected dynamic case (normal, early return, smash and smash with the early
-            return) must fail first at its protector trap (`the canary at sp + C is ..., not
-            __stack_chk_guard`, x29 - 8 holding no guard, the driver having cleared the stack),
-            the run must finish, and check_cfi.py --forms must report each such function's store
-            not at x29 - 8 and each check's comparison not of a load from there;
+            return; each run delimited by the driver's `run: case N MODE` line, so that every
+            report, tagged with the mode or not, is its run's) must fail first at its protector
+            trap (`the canary at sp + C is ..., not __stack_chk_guard`, x29 - 8 holding no guard,
+            the driver having cleared the stack), the run must finish, and check_cfi.py --forms
+            must report each such function's store not at x29 - 8, and the comparison not of a
+            load from there at every one of its returns (FORMS' `returns`);
   nobti     every `bti c` removed: check_cfi.py --forms must report every function asked to be
             BTI-padded without signing (no run: BTI is not enforced here);
   nopair    in every function signed by `autiasp; ret`, the `paciasp`, the `autiasp`s and their
@@ -119,9 +121,24 @@ def case_lines(text):
     return lines
 
 
-def expect_static(kind, want, cfi_log, errs):
+def runs_of(text):
+    """The driver's runs, in order: (case, mode, the lines after its `run: case N MODE` line up
+    to the next one)."""
+    runs = []
+    for line in text.splitlines():
+        m = re.match(r"^run: case (\d+)(.*)$", line)
+        if m:
+            runs.append((int(m.group(1)), m.group(2), []))
+        elif runs:
+            runs[-1][2].append(line)
+    return runs
+
+
+def expect_static(kind, want, cfi_log, errs, forms):
     """check_cfi.py's report: each function with the feature has the control's errors, and no
-    other function has any (the RA control: a signed rule in each signed function only)."""
+    other function has any (the RA control: a signed rule in each signed function only). For
+    moveslot, a moved comparison is reported at as many distinct returns as the function has
+    (FORMS' `returns`: the early one and the last)."""
     text = open(cfi_log).read()
     if kind == "ra":
         pats, line_re = [r"it holds signed"], r"^(gen_f\d+)\+0x[0-9a-f]+: .*$"
@@ -134,6 +151,13 @@ def expect_static(kind, want, cfi_log, errs):
         for p in pats:
             if not any(re.search(p, x) for x in by.get(n, [])):
                 errs.append(f"check_cfi.py does not report {n} with /{p}/")
+        if kind == "moveslot":
+            at = {m.group(1) for x in by.get(n, []) for m in
+                  [re.search(r"guard comparison of the check of the return at \+(0x[0-9a-f]+) ", x)]
+                  if m}
+            if len(at) != forms[n]["returns"]:
+                errs.append(f"check_cfi.py reports {n}'s moved comparison at {len(at)} returns "
+                            f"({', '.join(sorted(at)) or 'none'}), not its {forms[n]['returns']}")
     for n in sorted(set(by) - want, key=name_key):
         if kind != "ra" or any(re.search(pats[0], x) for x in by[n]):
             errs.append(f"check_cfi.py reports {n}, which does not have the feature: {by[n][0]}")
@@ -144,11 +168,12 @@ def expect(kind, forms, run_log, cfi_log, status):
     errs = []
     if not want:
         errs.append(f"no function has the feature {kind} takes out")
-    expect_static(kind, want, cfi_log, errs)
+    expect_static(kind, want, cfi_log, errs, forms)
     if kind not in ("noalloc", "nocheck", "moveslot", "ra"):
         return errs, len(want)
     text = open(run_log).read()
     lines = case_lines(text)
+    run_list = runs_of(text)
     done = re.search(r"^frames: \d+ cases", text, re.M) is not None
     if status == 124:
         errs.append("the run timed out")
@@ -182,17 +207,19 @@ def expect(kind, forms, run_log, cfi_log, status):
                             f"{got[0] if got else 'no failure'}")
         elif kind == "moveslot":
             # Every run of the case (normal, early return, and both smash runs) must fail first
-            # at its protector trap: the run's own first line.
-            modes = ["", " \\(early return\\)"] if f.get("early") else [""]
-            modes += [" \\(smash\\)"] + ([" \\(smash, early return\\)"] if f.get("early") else [])
-            ps = [rf"^case {i}{MODE}{md}: the canary at sp \+ \d+ is (?:0|0x[0-9a-f]+), "
-                  r"not __stack_chk_guard" for md in modes]
-            for md, p in zip(modes, ps):
-                of = [x for x in got if re.match(rf"^case {i}{MODE}{md}: ", x)]
-                if not of or not re.search(p, of[0]):
-                    run = md.replace("\\", "")
-                    errs.append(f"the run{run} does not fail {n} first at its protector trap's "
-                                f"canary: {of[0] if of else 'no failure'}")
+            # at its protector trap: the first report among the run's own lines (delimited by
+            # the driver's `run: case N MODE`), whatever it is tagged with.
+            modes = ["", " (early return)"] if f.get("early") else [""]
+            modes += [" (smash)"] + ([" (smash, early return)"] if f.get("early") else [])
+            for md in modes:
+                rs = [r for r in run_list if r[0] == i and re.fullmatch(rf"{MODE}{re.escape(md)}",
+                                                                      r[1])]
+                first = next((x for r in rs for x in r[2] if x.startswith("case ")), None)
+                pat = (rf"^case {i}{MODE}{re.escape(md)}: the canary at sp \+ \d+ is "
+                       r"(?:0|0x[0-9a-f]+), not __stack_chk_guard")
+                if len(rs) != 1 or first is None or not re.search(pat, first):
+                    errs.append(f"the run{md} of {n} ({len(rs)} found) does not fail first at its "
+                                f"protector trap's canary: {first or 'no failure'}")
             ps = []
         else:
             modes = ["smash", "smash, early return"] if f.get("early") else ["smash"]

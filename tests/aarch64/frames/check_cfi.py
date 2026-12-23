@@ -2111,6 +2111,48 @@ def check_function(name, insns, fdes, interp, ctx):
     return errors
 
 
+def dests(mnem, ops):
+    """The general registers an instruction writes, as x-names: every destination (both of a
+    pair, the status register of a store-exclusive, the result of an atomic), a written-back
+    base, and for a call x16, x17 (a veneer may clobber them) and x30. Branches, compares and
+    plain stores write none (their writeback aside)."""
+    o = [x.strip() for x in re.split(r",(?![^\[]*\])", ops)] if ops else []
+
+    def x(r):
+        r = r.strip()
+        return "x" + r[1:] if re.fullmatch(r"[wx]\d+", r) else r
+    out = set()
+    m = mnem
+    if m in ("bl", "blr", "blraa", "blrab", "blraaz", "blrabz"):
+        return {"x16", "x17", "x30"}
+    base = re.search(r"\[\s*([wx]\d+|sp)\b[^\]]*\](!|\s*,)", ops or "")
+    if base and (base.group(2) == "!" or re.search(r"\],\s*#?-?\w", ops)):
+        out.add(x(base.group(1)))
+    if re.match(r"^(pac|aut)i[ab]", m):                # PAuth: in place
+        if m.endswith("1716"):
+            return out | {"x17"}
+        if m.endswith(("sp", "z")) and not o:
+            return out | {"x30"}
+        return out | ({x(o[0])} if o else set())
+    if m.startswith(("b", "cb", "tb", "ret", "cmp", "cmn", "tst", "ccmp", "ccmn", "prfm",
+                     "hint", "nop", "brk", "udf", "msr", "dmb", "dsb", "isb")) and \
+            not m.startswith(("bic", "bfi", "bfx", "bfm")):
+        return out
+    if re.match(r"^st(l|n)?(x|ax)?r[bh]?$|^st[l]?xp$|^stlxp$", m):
+        if "x" in m.replace("st", "", 1)[:3]:      # stxr/stlxr/stxp: the status register
+            out.add(x(o[0]))
+        return out
+    if m.startswith("st"):                          # str, stur, stp, stnp, ...: no destination
+        return out
+    if re.match(r"^ld(n?p|psw|xp|axp)$", m) or m in ("casp", "caspa", "caspl", "caspal"):
+        out |= {x(o[0]), x(o[1])}
+    elif re.match(r"^(swp|ld(add|clr|eor|set|smax|smin|umax|umin))", m):
+        out.add(x(o[1]))
+    elif o:
+        out.add(x(o[0]))
+    return out
+
+
 def check_forms(funcs, forms):
     """The forms each function was asked for (`--forms FILE`: lines `NAME bti=B pac=P
     protector=R dynamic=D`), against its instructions: the entry pad (`paciasp` first when
@@ -2124,7 +2166,11 @@ def check_forms(funcs, forms):
     the comparison, after the previous return); with a dynamic area, an allocation's
     descent (`dyn_descent_at`, summarised by `check_function`, which runs first), and none
     without (no `sub sp, sp, x17`); with `pages=1` (an allocation of at least a page), a descent
-    whose probe loop is reached, with a count of at least 1. Every function must have a line."""
+    whose probe loop is reached, with a count of at least 1; with `returns=N`, exactly N returns;
+    with `call=C`, the helper call's form: none (0), one direct `bl` of a helper and no GOT
+    reference or `blr` (1), or one `adrp`/`ldr` pair of a helper's GOT slot and one `blr` of the
+    loaded register, and no direct call (2). The write of `x17` that feeds a comparison is found
+    with `dests`: every register an instruction writes. Every function must have a line."""
     errors = []
     for name in sorted(funcs, key=lambda n: (len(n), n)):
         want = forms.get(name)
@@ -2179,10 +2225,7 @@ def check_forms(funcs, forms):
                 bad.append(f"protected dynamic, but {len(stores)} canary stores at x29 - 8 "
                            f"(stur x17, [x29, #-8]), not one")
             def writes(i, reg):
-                m, o, _ = ins[i]
-                first = o.split(",")[0].strip()
-                return not m.startswith(("st", "cmp", "cmn", "tst", "b", "cb", "tb", "ret")) and \
-                    first in (reg, "w" + reg[1:])
+                return reg in dests(*ins[i][:2])
 
             def compares_canary(j, prev):
                 # cmp x17, x16 (or subs xzr, x17, x16); the two clearing movs; b.eq; then the call.
@@ -2204,6 +2247,36 @@ def check_forms(funcs, forms):
                                f"return at +{4 * k:#x} does not compare the canary loaded from "
                                f"x29 - 8 (ldur x17, [x29, #-8])")
                 prev = k
+        if "returns" in want and len(rets) != want["returns"]:
+            bad.append(f"{len(rets)} returns, not the {want['returns']} asked for")
+        if "call" in want:
+            # The helper call's form: none (0), a direct bl (1), or through its GOT slot (2:
+            # adrp xN, :got:frames_helperK; ldr xN, [xN, :got_lo12:frames_helperK]; ...; blr xN).
+            def helper_relocs(kind):
+                return [k for k, (_, _, r) in enumerate(ins) if any(
+                    t == kind and sy.startswith("frames_helper") for t, sy, _ in r)]
+            direct = helper_relocs("R_AARCH64_CALL26") + helper_relocs("R_AARCH64_JUMP26")
+            page, lo = helper_relocs("R_AARCH64_ADR_GOT_PAGE"), helper_relocs(
+                "R_AARCH64_LD64_GOT_LO12_NC")
+            blrs = [k for k, (m, _, _) in enumerate(ins) if m == "blr"]
+            c = want["call"]
+            if c == 0 and (direct or page or lo or blrs):
+                bad.append("a helper call in a leaf")
+            if c == 1 and (len(direct) != 1 or page or lo or blrs):
+                bad.append(f"a direct call asked for, but {len(direct)} direct calls of a helper, "
+                           f"{len(page)} GOT references, {len(blrs)} blr")
+            if c == 2:
+                ok = len(direct) == 0 and len(page) == 1 and len(lo) == 1 and lo[0] > page[0]
+                if ok:
+                    reg = ins[lo[0]][1].split(",")[0].strip()
+                    ok = ins[lo[0]][0] == "ldr" and \
+                        ins[page[0]][1].split(",")[0].strip() == reg and \
+                        [k for k in blrs if k > lo[0] and ins[k][1].strip() == reg] != [] and \
+                        len(blrs) == 1
+                if not ok:
+                    bad.append(f"a call through the GOT asked for, but {len(page)} GOT page and "
+                               f"{len(lo)} GOT slot references to a helper, {len(blrs)} blr "
+                               f"(through the loaded slot), {len(direct)} direct calls")
         descents = sum(1 for m, o, _ in ins if m == "sub" and o.replace(" ", "") in
                        ("sp,sp,x17", "sp,sp,x17,uxtx"))
         rec = DESCENTS.get(name, [])
@@ -3114,6 +3187,12 @@ DYN_PROT = mutate(mutate(mutate(
     "\tldur x17, [x29, #-8]\n" + GUARD + "\tldr x16, [x16]\n\tsubs xzr, x17, x16\n\tmovz x16, #0\n"
     "\tmovz x17, #0\n\tb.eq .Lssp_ok\n\tbl __stack_chk_fail\n.Lssp_ok:\n\tadd sp, x29, #0\n")
 DYN_PROT_FORM = dict(DYN_FORM, protector=1)
+# DYN with its helper called through the GOT (CodeModel.call with nullable), and the forms
+# asking for the call and the number of returns.
+DYN_GOT = mutate(DYN, "\tbl frames_helper1\n",
+                 "\tadrp x16, :got:frames_helper1\n\tldr x16, [x16, :got_lo12:frames_helper1]\n"
+                 "\tcbz x16, .Lskiph\n\tblr x16\n.Lskiph:\n")
+CALL_FORM = dict(DYN_FORM, call=1, returns=1)
 FORMS_SELF_TESTS = [
     ("forms: clean dynamic frame with its probe loop reached (pages=1)", DYN, DYN_FORM, "clean"),
     ("forms: a dynamic frame's page loop without its probe (not Frame.dynAlloc's descent)",
@@ -3145,6 +3224,31 @@ FORMS_SELF_TESTS = [
             "\tldr x16, [x16]\n\tadd x17, x16, #0\n\tsubs xzr, x17, x16\n"), DYN_PROT_FORM,
      r"form: protected dynamic, but the guard comparison of the check of the return at \+0x\w+ "
      r"does not compare the canary loaded from x29 - 8"),
+    ("forms: a protected dynamic frame whose canary load is replaced by a paired load's second "
+     "register before the comparison",
+     mutate(DYN_PROT, "\tldr x16, [x16]\n\tsubs xzr, x17, x16\n",
+            "\tldr x16, [x16]\n\tldp x9, x17, [sp]\n\tsubs xzr, x17, x16\n"), DYN_PROT_FORM,
+     r"form: protected dynamic, but the guard comparison of the check of the return at \+0x\w+ "
+     r"does not compare the canary loaded from x29 - 8"),
+    ("forms: a protected dynamic frame whose canary register is a written-back base before "
+     "the comparison",
+     mutate(DYN_PROT, "\tldr x16, [x16]\n\tsubs xzr, x17, x16\n",
+            "\tldr x16, [x16]\n\tldr x9, [x17], #0\n\tsubs xzr, x17, x16\n"), DYN_PROT_FORM,
+     r"form: protected dynamic, but the guard comparison of the check of the return at \+0x\w+ "
+     r"does not compare the canary loaded from x29 - 8"),
+    ("forms: clean direct helper call, one return", DYN, CALL_FORM, "clean"),
+    ("forms: clean helper call through the GOT", DYN_GOT, dict(CALL_FORM, call=2), "clean"),
+    ("forms: a direct helper call asked for through the GOT", DYN, dict(CALL_FORM, call=2),
+     r"form: a call through the GOT asked for, but 0 GOT page"),
+    ("forms: a helper call through the GOT asked for as direct", DYN_GOT, CALL_FORM,
+     r"form: a direct call asked for, but 0 direct calls"),
+    ("forms: a GOT call whose blr is not of the loaded slot",
+     mutate(DYN_GOT, "\tblr x16\n", "\tblr x9\n"), dict(CALL_FORM, call=2),
+     r"form: a call through the GOT asked for"),
+    ("forms: a helper call in a frame asked for as a leaf", DYN, dict(CALL_FORM, call=0),
+     r"form: a helper call in a leaf"),
+    ("forms: one return where two are asked for", DYN, dict(CALL_FORM, returns=2),
+     r"form: 1 returns, not the 2 asked for"),
     ("forms: a protected dynamic frame without its check's failure call",
      mutate(DYN_PROT, "\tbl __stack_chk_fail\n", ""), DYN_PROT_FORM,
      r"form: protected, but no __stack_chk_fail check before the return"),

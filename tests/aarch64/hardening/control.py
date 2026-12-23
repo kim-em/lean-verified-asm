@@ -13,10 +13,14 @@ generated program with one feature taken out, on stdout.
                                    canary check no longer calls the handler)
   control.py FILE.s moveslot-d     prot-{cm}.s with sp_copy_d's canary moved from x29 - 8 to
                                    x29 - 16 (its store and its check's load, together)
+  control.py FILE.s freeblock-d    prot-{cm}.s with sp_copy_d's block freed after the probe:
+                                   `sub sp, x29, #A` (the body base, from its buffer's
+                                   `sub x0, x29, #A`: the buffer is the bottom slot) after its
+                                   `bl sp_observe`, so the copy runs with sp off the block
 
 Each must change the program exactly where it says (one pad; every negate directive, at least
-one; sp_copy_d's one failure call; its one canary store and one canary load), or the script
-fails.
+one; sp_copy_d's one failure call; its one canary store and one canary load; its one probe
+call), or the script fails.
 """
 import sys
 
@@ -76,6 +80,16 @@ def main():
         lines, n = in_function(lines, "sp_copy_d", lambda l: moved.get(l, l))
         if n != 2:
             sys.exit(f"control.py: {n} canary accesses at x29 - 8 in sp_copy_d, expected 2")
+    elif kind == "freeblock-d":
+        base = [l for l in in_function(lines, "sp_copy_d", lambda l: l)[0]]
+        i0 = base.index("sp_copy_d:")
+        a = next((l.split("#")[1] for l in base[i0:] if l.startswith("\tsub x0, x29, #")), None)
+        if a is None:
+            sys.exit("control.py: no buffer address (sub x0, x29, #A) in sp_copy_d")
+        lines, n = in_function(lines, "sp_copy_d", lambda l: l + f"\n\tsub sp, x29, #{a}"
+                               if l == "\tbl sp_observe" else l)
+        if n != 1:
+            sys.exit(f"control.py: {n} calls of sp_observe in sp_copy_d, expected 1")
     else:
         sys.exit(f"control.py: unknown control {kind}")
     sys.stdout.write("\n".join(lines))

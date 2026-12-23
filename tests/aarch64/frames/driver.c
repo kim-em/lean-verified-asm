@@ -59,6 +59,9 @@
  * probe's address (entry sp - probe) inaccessible: the descent's `ldr xzr, [sp]` must fault on
  * it exactly once (the handler restores the page and the probe re-executes).
  *
+ * Each run of a case (normal, early return, smash) starts with a line "run: case N MODE", so that
+ * every report is the run's that printed it.
+ *
  * `frames_test --sigbus-selftest` checks instead that a load through a misaligned sp raises
  * SIGBUS (natively only: run.sh skips it under QEMU, saying so).
  */
@@ -384,6 +387,9 @@ static __attribute__((noinline)) void clear_stack(size_t n) {
 }
 
 static __attribute__((noinline)) void run_case(int i, int early, uint64_t *out) {
+  /* Each run starts with its own line, so every report after it, tagged with the run's mode or
+     not, is the run's (controls.py). */
+  printf("run: case %d%s\n", i, cur_mode);
   uint64_t args[9];
   for (int r = 0; r < 8; r++) args[r] = reg_arg(i, r);
   args[8] = 0x8000 + (early ? 1 : 0);

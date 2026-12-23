@@ -16,7 +16,8 @@
 # (the canary at x29 - 8, checked by the driver there and with the block live), BTI-padded and
 # signed ones (`autiasp; ret` and `retaa`), whose unwind rows check_cfi.py checks with the RA
 # state (column 34) and their forms (--forms: the pads, signing, protector checks, the canary at
-# x29 - 8 of protected dynamic frames, and allocations each was asked for, in its instructions);
+# x29 - 8 of protected dynamic frames, allocations, the helper call's form, direct or through
+# the GOT, and the number of returns each was asked for, in its instructions);
 # protected cases also run with the canary smashed, which the exercised epilogue must catch.
 # Then the controls, on the first seed: the RA-state control (without `.cfi_negate_ra_state`,
 # libgcc's unwinder must fail in unwinding at the first signed case whose signed return address
@@ -78,7 +79,7 @@ for seed in "${seeds[@]}"; do
   st=0; timeout "$timeout_s" "${exec_prefix[@]}" "$out/frames_test" > "$out/run.log" 2>&1 || st=$?
   if [ $st -ne 0 ] || ! tail -n 1 "$out/run.log" | grep -Eq '^frames: [0-9]+ cases .*, 0 failures$'; then
     [ $st -eq 124 ] && echo "timed out after $timeout_s s"
-    echo "FAIL (exit $st):"; head -n 30 "$out/run.log"; fail=1
+    echo "FAIL (exit $st):"; grep -v "^run: case " "$out/run.log" | head -n 30; fail=1
   else
     tail -n 1 "$out/run.log"
   fi

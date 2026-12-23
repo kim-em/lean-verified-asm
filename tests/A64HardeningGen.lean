@@ -26,7 +26,8 @@ BTI and PAC checks justify), for `tests/aarch64/hardening/run.sh` (milestone 21,
   the canary at `x29 - 8`), which pass their 32-byte buffer slot's address, the canary slot's
   value and address, and the block's address (`sp_copy_d`; 0 otherwise) to
   `sp_observe(buf, canary, canary_addr, block)`, copy `len` bytes from `src` into the buffer,
-  and return its first 8 bytes.
+  sampling `sp` at each byte, pass the last sample to `sp_copied(sp_at_copy)` (whose own entry
+  `sp` the driver also records), and return the buffer's first 8 bytes.
 
 The functions of a set with prefix `p`:
 
@@ -165,12 +166,17 @@ def copyFn (t : Target) (name : String) (cfg : FrameConfig) : Except String (Lis
     ([code [mov .X19 .X0, mov .X20 .X1]] ++ alloc ++
      [code ([bufInto .X0] ++ canary),
      callC t.codeModel "sp_observe",
-     code [bufInto .X9, mov .X10 .X19, mov .X11 .X20,
+     -- The copy, with `sp` sampled into `x13` in every byte's iteration (and before the loop,
+     -- for a copy of 0 bytes), passed to `sp_copied` after it.
+     code [bufInto .X9, mov .X10 .X19, mov .X11 .X20, addImm (xs .X13) spReg 0,
        ins (.CBZ (xr .X11) (.label s!"{L}_d")), .label s!"{L}_l",
        ins (.LDRB (wr .X12) (at0 .X10)), ins (.STRB (wr .X12) (at0 .X9)),
+       addImm (xs .X13) spReg 0,
        addImm (xs .X9) (xs .X9) 1, addImm (xs .X10) (xs .X10) 1,
        ins (.SUBS_e (xr .X11) (xs .X11) (imm12 1)), ins (.B_cond .NE (.label s!"{L}_l")),
-       .label s!"{L}_d", bufInto .X9, Emit.ldr .X0 .X9 (.int64 0)]])
+       .label s!"{L}_d", mov .X0 .X13],
+     callC t.codeModel "sp_copied",
+     code [bufInto .X9, Emit.ldr .X0 .X9 (.int64 0)]])
 
 def copyCfgs : List (String × FrameConfig) :=
   let slots : List VerifiedAsm.Frame.SlotSpec := [{ size := 32 }]
@@ -188,6 +194,7 @@ def protProgram (t : Target) :
   return ({ sections := [{ name := .text, items }],
             symbols := copyCfgs.map (fnSym ·.1) ++
               [({ name := "sp_observe", type := .function } : Symbol),
+               { name := "sp_copied", type := .function },
                { name := "__stack_chk_fail", type := .function },
                { name := "__stack_chk_guard", type := .object }] }, [])
 

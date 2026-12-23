@@ -15,9 +15,14 @@
  *    in the static frames (no outgoing area) and exactly the block's in sp_copy_d (sp lowered
  *    past the block, which lies below the buffer); sp_copy_d's canary is at exactly x29 - 8.
  *    These layout checks are one check, and the guard value another, made only once the layout
- *    passed: each has its own diagnostic. Before each observation the stack below the driver's
- *    sp is cleared, so a canary left there by an earlier call cannot pass for this one's;
- *  - every copy of len 0..gap (the canary untouched) returns the buffer's first bytes;
+ *    passed: each has its own diagnostic, the guard's giving the word read from the slot.
+ *    Before each observation the stack below the driver's sp is cleared, so a canary left there
+ *    by an earlier call cannot pass for this one's;
+ *  - every copy of len 0..gap (the canary untouched) returns the buffer's first bytes, and ran
+ *    with sp where the probe saw it: the generated code samples sp at each byte it copies and
+ *    passes the last sample to sp_copied, whose entry stub also records its own entry sp; both
+ *    must be the block's address in sp_copy_d (the block live through the copy) and the buffer's
+ *    in the static frames;
  *  - overflowing, in a forked child (len gap + 1, the canary's first byte, and 64): with glibc's
  *    __stack_chk_fail the child must die by SIGABRT with "*** stack smashing detected ***" on
  *    stderr; built with -DOWN_CHK_FAIL the driver defines __stack_chk_fail itself (it reports on
@@ -72,6 +77,24 @@ __asm__(".text\n"
         "\tstr x9, [x10, :lo12:observed_entry_sp]\n"
         "\tb sp_observe_c\n"
         "\t.size sp_observe, .-sp_observe\n"
+        "\t.previous\n");
+
+/* The sp of each copy (sampled by the generated function at every byte it copies, the last
+   sample passed in x0) and the sp of the call of sp_copied after it, stored by this stub. */
+__attribute__((visibility("hidden"))) uintptr_t observed_copy_sp, observed_after_sp;
+__asm__(".text\n"
+        "\t.globl sp_copied\n"
+        "\t.type sp_copied, %function\n"
+        "\t.p2align 2\n"
+        "sp_copied:\n"
+        "\thint #34\n"
+        "\tmov x9, sp\n"
+        "\tadrp x10, observed_after_sp\n"
+        "\tstr x9, [x10, :lo12:observed_after_sp]\n"
+        "\tadrp x10, observed_copy_sp\n"
+        "\tstr x0, [x10, :lo12:observed_copy_sp]\n"
+        "\tret\n"
+        "\t.size sp_copied, .-sp_copied\n"
         "\t.previous\n");
 
 void sp_observe_c(unsigned char *buf, uint64_t canary, uint64_t *canary_addr,
@@ -205,20 +228,31 @@ int main(void) {
     if (!lay_ok) continue;
     long g = gap;
     printf("sp: %s gap %ld\n", fns[k].name, g);
-    CHECK(!guard_bad, "%s: the canary slot at buffer + %ld does not hold __stack_chk_guard "
-          "(passed %#lx, the slot %#lx, the guard %#lx)", fns[k].name, g,
-          (unsigned long)observed_value, (unsigned long)observed_slot,
-          (unsigned long)__stack_chk_guard);
+    CHECK(!guard_bad, "%s: the canary slot at buffer + %ld holds %#lx (passed %#lx), not "
+          "__stack_chk_guard %#lx", fns[k].name, g, (unsigned long)observed_slot,
+          (unsigned long)observed_value, (unsigned long)__stack_chk_guard);
     if (guard_bad) continue;
     for (long len = 0; len <= g; len++) {
       observed = layout_bad = guard_bad = 0;
+      observed_copy_sp = observed_after_sp = 0;
       uint64_t want = 0, got = fns[k].fn(src, len);
       memcpy(&want, src, len < 8 ? len : 8);
       uint64_t mask = len >= 8 ? ~0ull : (1ull << (8 * len)) - 1;
       CHECK((got & mask) == want, "%s(len=%ld) returned %#lx", fns[k].name, len, (unsigned long)got);
-      CHECK(observed == 1 && !layout_bad && !guard_bad && gap == g,
-            "%s(len=%ld): the canary slot moved or does not hold __stack_chk_guard", fns[k].name,
-            len);
+      /* The copy ran, and sp_copied was called, with sp where the probe saw it: at the block
+         (sp_copy_d: the block live through the copy) or at the buffer (the static frames). */
+      uintptr_t at = k == 2 ? observed_block : observed_buf;
+      int sp_ok = observed_copy_sp == at && observed_after_sp == at;
+      char why[160];
+      if (!sp_ok)
+        snprintf(why, sizeof why, "the copy ran with sp %#lx and sp_copied was called with %#lx, "
+                 "not the %s %#lx", (unsigned long)observed_copy_sp,
+                 (unsigned long)observed_after_sp, k == 2 ? "block" : "buffer",
+                 (unsigned long)at);
+      else
+        snprintf(why, sizeof why, "the canary slot moved or does not hold __stack_chk_guard");
+      CHECK(observed == 1 && !layout_bad && !guard_bad && gap == g && sp_ok, "%s(len=%ld): %s",
+            fns[k].name, len, why);
     }
     overflow(k, g + 1);
     overflow(k, 64);

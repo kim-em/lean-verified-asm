@@ -685,12 +685,15 @@ def main (args : List String) : IO UInt32 := do
   IO.FS.writeFile (out ++ "/frames_cases.h") hdr
   -- The forms each function was asked for, which `check_cfi.py --forms` compares with the
   -- assembled instructions: the BTI pad, the signing, the protector, the dynamic area (and
-  -- whether it is of at least a page, so its descent's probe loop runs); and the early return
-  -- (which controls.py expects a run of).
+  -- whether it is of at least a page, so its descent's probe loop runs), the helper call (0
+  -- none, a leaf; 1 a direct `bl`; 2 through the GOT, `blr`), and the number of returns (the
+  -- early one and the last); and the early return (which controls.py expects a run of).
   IO.FS.writeFile (out ++ "/frames_forms.txt") <| String.join <| cases.zipIdx.map fun (c, i) =>
     s!"gen_f{i} bti={if c.bti then 1 else 0} pac={pacCode c} " ++
       s!"protector={if c.cfg.stackProtector then 1 else 0} dynamic={if c.dyn.isSome then 1 else 0} " ++
-      s!"pages={if c.dyn.any (·.size ≥ 4096) then 1 else 0} early={if c.early then 1 else 0}\n"
+      s!"pages={if c.dyn.any (·.size ≥ 4096) then 1 else 0} early={if c.early then 1 else 0} " ++
+      s!"call={if c.cfg.leaf then 0 else if c.got then 2 else 1} " ++
+      s!"returns={if c.early then 2 else 1}\n"
   return 0
 
 end A64FramesGen
