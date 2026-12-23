@@ -14,9 +14,13 @@
 # alignment at every instruction boundary). Milestone 21 (step 21.15): the random and directed
 # frames include protected, dynamic (mark, dynAlloc and release, or alloca), BTI-padded and
 # signed ones (`autiasp; ret` and `retaa`), whose unwind rows check_cfi.py checks with the RA
-# state (column 34); and the RA-state control: the first seed's frames.s without its
-# `.cfi_negate_ra_state` lines must make libgcc's unwinder fail at the first signed case that
-# traps or calls, and check_cfi.py report the rows. Natively (LXA_EXEC unset) the driver's
+# state (column 34) and their forms (--forms: the pads, signing, protector checks and
+# allocations each was asked for, in its instructions); protected cases also run with the canary
+# smashed, which the exercised epilogue must catch. Then the controls, on the first seed: the
+# RA-state control (without `.cfi_negate_ra_state`, libgcc's unwinder must fail at the first
+# signed case whose signed return address differs, and check_cfi.py report the rows), and
+# controls.py's (the allocations, the protector's checks, the BTI pads or the adjacent signing
+# pairs taken out, each caught in every function with it). Natively (LXA_EXEC unset) the driver's
 # --sigbus-selftest must see a load through a misaligned sp fault, so the run's SIGBUS handler
 # would catch one; under QEMU, which never faults on a misaligned sp, that check is skipped
 # and the skip is printed.
@@ -76,38 +80,57 @@ for seed in "${seeds[@]}"; do
   fi
   # Exactly the generated functions, gen_f0 .. gen_f<n-1>, from the case table.
   n=$(sed -n 's/^#define FRAMES_NCASES \([0-9][0-9]*\)$/\1/p' "$out/frames_cases.h")
-  python3 "$dir/check_cfi.py" --expect "${n:?no FRAMES_NCASES in frames_cases.h}" "$out/frames.o" || fail=1
+  python3 "$dir/check_cfi.py" --expect "${n:?no FRAMES_NCASES in frames_cases.h}" \
+    --forms "$out/frames_forms.txt" "$out/frames.o" || fail=1
 done
-# The RA-state control (milestone 21, step 21.15): the first seed's frames.s without its
-# `.cfi_negate_ra_state` lines, so every row says the return address is unsigned. libgcc's
-# unwinder must then fail at the first signed case that traps or calls (the run stops there,
-# by a fault or a reported failure, and no earlier case fails), and check_cfi.py must report the
-# rows (a rule's word or register holding the signed return address).
-s1=$tmp/${seeds[0]}; ctl=$tmp/ra-control; mkdir -p "$ctl"
-first=$(sed -n 's/^  {gen_f\([0-9]*\), "[A-Z][A-Z]*", [0-9]*, [0-9]*ul, [0-9]*, [12]},$/\1/p' \
-  "$s1/frames_cases.h" | awk 'NR == 1')
-if [ -z "$first" ]; then
-  echo "ra-state control: FAIL: seed ${seeds[0]} has no signed case that traps or calls"; fail=1
+# The controls (milestone 21, step 21.15), on the first seed, linked with its driver.
+s1=$tmp/${seeds[0]}; ctl=$tmp/controls; mkdir -p "$ctl"
+n1=$(sed -n 's/^#define FRAMES_NCASES \([0-9][0-9]*\)$/\1/p' "$s1/frames_cases.h")
+link_ctl() { # NAME: assemble and link $ctl/NAME.s
+  as --fatal-warnings -o "$ctl/$1.o" "$ctl/$1.s" &&
+    gcc -pie -o "$ctl/$1.t" "$s1/driver.o" "$tmp/trampoline.o" "$ctl/$1.o"
+}
+# The RA-state control: frames.s without its `.cfi_negate_ra_state` lines, so every row says
+# the return address is unsigned. Run with --ra-control, the driver names the first signed case
+# that traps or calls whose signed return address differs from the unsigned one in that very
+# process; libgcc's unwinder must fail first there (the run stops there, by a fault or a
+# reported failure, and no earlier case fails), and check_cfi.py must report the rows (a rule's
+# word or register holding the signed return address).
+grep -v '^	\.cfi_negate_ra_state$' "$s1/frames.s" > "$ctl/ra.s"
+if link_ctl ra; then
+  st=0; timeout "$timeout_s" "${exec_prefix[@]}" "$ctl/ra.t" --ra-control > "$ctl/ra.log" 2>&1 || st=$?
+  first=$(sed -n 's/^ra-control: case \([0-9]*\) (signed .*$/\1/p' "$ctl/ra.log")
+  got=$(grep -m 1 '^case ' "$ctl/ra.log" || true)
+  if [ -z "$first" ] || [ $st -eq 0 ] || [ $st -eq 124 ] || ! [[ $got =~ ^case\ $first[:\ ] ]]; then
+    echo "ra-state control: FAIL: expected the run to fail first at the case it names (exit $st):"
+    grep -m 3 '^ra-control:\|^case ' "$ctl/ra.log"; fail=1
+  else
+    echo "ra-state control: the unwinder fails at the first signed case whose signed return" \
+      "address differs, $first (exit $st): $got"
+  fi
 else
-  grep -v '^	\.cfi_negate_ra_state$' "$s1/frames.s" > "$ctl/frames.s"
-  as --fatal-warnings -o "$ctl/frames.o" "$ctl/frames.s"
-  gcc -pie -o "$ctl/frames_test" "$s1/driver.o" "$tmp/trampoline.o" "$ctl/frames.o"
-  st=0; timeout "$timeout_s" "${exec_prefix[@]}" "$ctl/frames_test" > "$ctl/run.log" 2>&1 || st=$?
-  got=$(grep -m 1 '^case ' "$ctl/run.log" || true)
-  if [ $st -eq 0 ] || [ $st -eq 124 ] || ! [[ $got =~ ^case\ $first[:\ ] ]]; then
-    echo "ra-state control: FAIL: expected the run to fail first at case $first (exit $st):"
-    head -n 5 "$ctl/run.log"; fail=1
-  else
-    echo "ra-state control: the unwinder fails at the first signed case, $first (exit $st): $got"
-  fi
-  n1=$(sed -n 's/^#define FRAMES_NCASES \([0-9][0-9]*\)$/\1/p' "$s1/frames_cases.h")
-  if python3 "$dir/check_cfi.py" --expect "$n1" "$ctl/frames.o" > "$ctl/cfi.log" 2>&1 ||
-      ! grep -q 'it holds signed' "$ctl/cfi.log"; then
-    echo "ra-state control: FAIL: check_cfi.py does not report the rows:"; tail -n 3 "$ctl/cfi.log"
-    fail=1
-  else
-    echo "ra-state control: check_cfi.py reports the rows ($(tail -n 1 "$ctl/cfi.log"))"
-  fi
+  echo "ra-state control: FAIL: does not assemble or link"; fail=1
 fi
+if python3 "$dir/check_cfi.py" --expect "$n1" "$ctl/ra.o" > "$ctl/ra.cfi" 2>&1 ||
+    ! grep -q 'it holds signed' "$ctl/ra.cfi"; then
+  echo "ra-state control: FAIL: check_cfi.py does not report the rows:"; tail -n 3 "$ctl/ra.cfi"
+  fail=1
+else
+  echo "ra-state control: check_cfi.py reports the rows ($(tail -n 1 "$ctl/ra.cfi"))"
+fi
+# The feature controls (controls.py): the dynamic allocations, the protector's checks, the BTI
+# pads, or the adjacent signing pairs taken out; each must be caught in every function with it.
+for k in noalloc nocheck nobti nopair; do
+  python3 -I "$dir/controls.py" mutate "$k" "$s1/frames_forms.txt" "$s1/frames.s" "$ctl/$k.s"
+  if ! link_ctl "$k"; then echo "$k control: FAIL: does not assemble or link"; fail=1; continue; fi
+  : > "$ctl/$k.run"
+  if [ "$k" = noalloc ] || [ "$k" = nocheck ]; then
+    timeout "$timeout_s" "${exec_prefix[@]}" "$ctl/$k.t" > "$ctl/$k.run" 2>&1 || true
+  fi
+  python3 "$dir/check_cfi.py" --expect "$n1" --forms "$s1/frames_forms.txt" --max-errors 1000000 \
+    "$ctl/$k.o" > "$ctl/$k.cfi" 2>&1 || true
+  python3 -I "$dir/controls.py" expect "$k" "$s1/frames_forms.txt" "$ctl/$k.run" "$ctl/$k.cfi" ||
+    fail=1
+done
 [ $fail -eq 0 ] && echo "frames: ok"
 exit $fail

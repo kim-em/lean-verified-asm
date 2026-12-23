@@ -312,11 +312,70 @@ def callHelper (c : Case) (g : Geometry) (id : Nat) : Gen Code := do
 
 def trap (c : Case) : Code := [if c.udf then ins (.UDF 0x7a2) else ins (.BRK 0x7a1)]
 
-/-- The driver's events, in order: `B` for a `brk` trap, `U` for a `udf` one, `H` for the helper
-call. -/
+/-- The protector trap (`brk #0x7a3`), first in a protected body: there the driver may overwrite
+the canary (its smash runs), which the exercised epilogue must then catch. -/
+def protTrap (c : Case) : Code := if c.cfg.stackProtector then [ins (.BRK 0x7a3)] else []
+
+/-- The driver's events, in order: `P` for the protector trap, `B` for a `brk` trap, `U` for a
+`udf` one, `H` for the helper call. -/
 def events (c : Case) : String :=
   let k (u : Bool) := if u then "U" else "B"
-  if c.cfg.leaf then k c.udf else k c.udf ++ "H" ++ k !c.udf
+  (if c.cfg.stackProtector then "P" else "") ++
+    if c.cfg.leaf then k c.udf else k c.udf ++ "H" ++ k !c.udf
+
+/-- The canary's offset from the body's `sp` (where the protector trap is), or -1. -/
+def canarySp (c : Case) : Int :=
+  match (geometry c.cfg).canaryOff with
+  | some o => (geometry c.cfg).bodyBase + o
+  | none => -1
+
+/-- `x d := x a + x b` and `x d := x a - x b`. -/
+def addR (d a b : XReg) : Kraken.AArch64.Directive :=
+  ins (.ADD_s (xr d) (xr a) { reg := xr b, amount := 0, shift := .LSL })
+def subR (d a b : XReg) : Kraken.AArch64.Directive :=
+  ins (.SUB_s (xr d) (xr a) { reg := xr b, amount := 0, shift := .LSL })
+
+/-- The bytes of a dynamic block written and checked: its first and last (none if empty), and
+their patterns (one byte of a 1-byte block). -/
+def blockBytes (d : DynBlock) (id : Nat) : List (Nat × Nat) :=
+  if d.size == 0 then [] else if d.size == 1 then [(0, (id * 3) % 251 + 1)]
+  else [(0, (id * 3) % 251 + 1), (d.size - 1, (id * 5 + 7) % 251 + 1)]
+
+/-- A byte access to `x10 + off` (through `x11` beyond 4095), with `w9`. -/
+def blockByte (off : Nat) (load : Bool) : Code :=
+  let op (a : AddrExpr) : Kraken.AArch64.Directive :=
+    if load then ins (.LDRB (wr .X9) a) else ins (.STRB (wr .X9) a)
+  if off < 4096 then [op { base := xsp .X10, off := .imm { imm := int off, index := none } }]
+  else movImm .X12 off ++ [addR .X11 .X10 .X12, op (at0 .X11)]
+
+/-- Right after the allocation (`x10` its address): the block is placed exactly as
+`Frame.dynAlloc` places it, so `sp` moved by the size, the alignment gap and the outgoing area.
+`x10 = sp + outPad` (the outgoing area below the block, at the new `sp`), `x10` is aligned to
+`2^k`, and the block's end lies less than `2^k` bytes below the body base `x29 - A_b` (the `sp`
+it was allocated at). Then its first and last bytes get a pattern. -/
+def blockPlaced (c : Case) (d : DynBlock) (id : Nat) : Gen Code := do
+  let g := geometry c.cfg
+  let mut p : Code := [ins (.ADD_e (xsp .X11) Frame.spReg (Frame.imm12 g.outPad)),
+    ins (.SUBS_s xzr (xr .X10) { reg := xr .X11, amount := 0, shift := .LSL })]
+  p := p ++ (← expect id .EQ) ++ [ins (.ANDS_i xzr (xr .X10) (int (2 ^ d.log2Align - 1)))] ++
+    (← expect id .EQ)
+  p := p ++ movImm .X12 d.size ++ [addR .X11 .X10 .X12] ++ movImm .X13 g.A_b ++
+    [subR .X13 .X29 .X13, subR .X14 .X13 .X11] ++ movImm .X12 (2 ^ d.log2Align) ++
+    [ins (.SUBS_s xzr (xr .X14) { reg := xr .X12, amount := 0, shift := .LSL })] ++
+    (← expect id .LO)
+  for (off, v) in blockBytes d id do
+    p := p ++ [ins (.MOVZ (wr .X9) (int v) .LSL0)] ++ blockByte off false
+  return p
+
+/-- After the traps and the call, the block is still where it was (`x10 := sp + outPad` again)
+and holds its pattern. -/
+def blockKept (c : Case) (d : DynBlock) (id : Nat) : Gen Code := do
+  let g := geometry c.cfg
+  let mut p : Code := [ins (.ADD_e (xsp .X10) Frame.spReg (Frame.imm12 g.outPad))]
+  for (off, v) in blockBytes d id do
+    p := p ++ blockByte off true ++ [ins (.SUBS_e wzr (wsp .X9) (Frame.imm12 v))] ++
+      (← expect id .EQ)
+  return p
 
 /-- The dynamic-area parts after the slots are written: the size into `x9` (`DynSize.reg`),
 then `Frame.mark` and `Frame.dynAlloc`, or `Frame.alloca`, its address in `x10`. -/
@@ -344,14 +403,20 @@ def body (c : Case) (id : Nat) : Except String (List Frame.FnPart) := do
   let gen : Gen (List Frame.FnPart) := do
     -- The general-purpose save area is checked again after the slot writes (a slot that
     -- overlapped it would corrupt it), before the early return.
-    let pre := (← checkArgs id) ++ (← checkGpArea g id) ++ clobber g ++ (← writeSlots c g id) ++
+    let pre := protTrap c ++ (← checkArgs id) ++ (← checkGpArea g id) ++ clobber g ++ (← writeSlots c g id) ++
       (← checkGpArea g id)
     let checks (afterCall : Bool) : Gen Code :=
       if isDyn then pure [] else checkSlots c g id afterCall
     let after : Code ← if c.cfg.leaf then pure [] else do
       pure ((← callHelper c g id) ++ (← checks true) ++ trap { c with udf := !c.udf } ++
         (← checks true))
-    let rest := trap c ++ (← checks false) ++ after
+    let placed ← match c.dyn with
+      | some d => blockPlaced c d id
+      | none => pure []
+    let kept ← match c.dyn with
+      | some d => blockKept c d id
+      | none => pure []
+    let rest := trap c ++ (← checks false) ++ after ++ kept
     -- After the release, the slots again (the outgoing ones only before any call).
     let post : List Frame.FnPart ← match rel with
       | some r => do pure [r, .code { prog := ← checkSlots c g id !c.cfg.leaf }]
@@ -363,10 +428,10 @@ def body (c : Case) (id : Nat) : Except String (List Frame.FnPart) := do
       let early ← expectReg id .X8 0x8001
       let normal ← expectReg id .X8 0x8000
       return [.code { prog := pre }] ++ dyn ++
-        [.code { prog := ins (.TBZ (xr .X8) 0 (lbl cont)) :: early }, .earlyReturn,
+        [.code { prog := placed ++ ins (.TBZ (xr .X8) 0 (lbl cont)) :: early }, .earlyReturn,
          .code { prog := .label cont :: normal ++ rest }] ++ post
     else return [.code { prog := pre ++ (← expectReg id .X8 0x8000) }] ++ dyn ++
-      [.code { prog := rest }] ++ post
+      [.code { prog := placed ++ rest }] ++ post
   return (gen.run' 0)
 
 /-! ## The program -/
@@ -535,11 +600,16 @@ def main (args : List String) : IO UInt32 := do
   hdr := hdr ++ "static const struct frames_case frames_cases[] = {\n"
   for (c, i) in cases.zipIdx do
     hdr := hdr ++ s!"  \{gen_f{i}, \"{events c}\", {if c.early then 1 else 0}, {need c}ul, " ++
-      s!"{nStackArgs (geometry c.cfg)}, {pacCode c}},\n"
+      s!"{nStackArgs (geometry c.cfg)}, {pacCode c}, {canarySp c}},\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out
   IO.FS.writeFile (out ++ "/frames.s") src
   IO.FS.writeFile (out ++ "/frames_cases.h") hdr
+  -- The forms each function was asked for, which `check_cfi.py --forms` compares with the
+  -- assembled instructions: the BTI pad, the signing, the protector, the dynamic area.
+  IO.FS.writeFile (out ++ "/frames_forms.txt") <| String.join <| cases.zipIdx.map fun (c, i) =>
+    s!"gen_f{i} bti={if c.bti then 1 else 0} pac={pacCode c} " ++
+      s!"protector={if c.cfg.stackProtector then 1 else 0} dynamic={if c.dyn.isSome then 1 else 0}\n"
   return 0
 
 end A64FramesGen

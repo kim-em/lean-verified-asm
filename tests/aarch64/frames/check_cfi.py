@@ -1412,6 +1412,11 @@ def reg_name(col):
     return {31: "sp", RA_COL: "x30"}.get(col, f"x{col}")
 
 
+# The augmentation string of each FDE's CIE, by the FDE's offset in `.eh_frame` (set by
+# `raw_rows`): a `B` says the return address is signed with key B (`.cfi_b_key_frame`).
+FDE_AUG = {}
+
+
 def raw_rows(text):
     """The rows of `readelf --debug-dump=frames`, of `.eh_frame` only: a list of FDEs
     [lo, hi, racol, rows, undefs, offset], offset the FDE's in `.eh_frame`, undefs the (address
@@ -1452,7 +1457,12 @@ def raw_rows(text):
                    "racol": cie["racol"] if cie else None, "rows": [],
                    "undefs": [("CIE", col) for _, col in (cie["undefs"] if cie else [])]}
             cur["rows"].append((lo, snap(st)))
+            FDE_AUG[off] = cie.get("aug", "") if cie else "?"
             fdes.append([lo, int(m.group(3), 16), cur["racol"], cur["rows"], cur["undefs"], off])
+            continue
+        m = re.match(r'^\s+Augmentation:\s+"([^"]*)"', line)
+        if m and cur is not None and cur["kind"] == "cie":
+            cur["aug"] = m.group(1)
             continue
         m = re.match(r"^\s+Return address column:\s+(\d+)", line)
         if m and cur is not None and cur["kind"] == "cie":
@@ -1845,11 +1855,23 @@ def check_function(name, insns, fdes, interp, ctx):
     # descent carries its summary (`dyn_descent_summary`) of the state at that instruction,
     # which keeps `sp = T` exactly (the dataflow's own state there only bounds the loop's pages
     # and the rest apart, losing that they add up to the distance).
+    # The summary assumes the descent has one entry, the fall-through into its first instruction:
+    # a branch from outside into any other of its instructions (or to `.Ldone`) is an error, and
+    # that descent is not summarised.
     descents = {}
     for i in range(len(code)):
         done = dyn_descent_at(code, i)
-        if done is not None:
-            descents[done] = (code[i].addr, {code[i + k].addr for k in range(11)})
+        if done is None:
+            continue
+        inside = {code[i + k].addr for k in range(11)}
+        bad = [x for x in code if x.addr not in inside and x.target is not None and
+               (x.target in inside - {code[i].addr} or x.target == done)]
+        for x in bad:
+            errors.append(f"{where(x)}: a branch into the dynamic allocation's descent at "
+                          f"{name}+{x.target - start:#x} (its only entry is the fall-through into "
+                          f"{name}+{code[i].addr - start:#x})")
+        if not bad:
+            descents[done] = (code[i].addr, inside)
     while work:
         steps += 1
         if steps > 200000:
@@ -1903,7 +1925,7 @@ def check_function(name, insns, fdes, interp, ctx):
                 # Entering a probe loop (its one entry, joined over the dataflow's updates):
                 # the count must be known, exactly (the prologue's) or within finite bounds
                 # of at least 1 (a dynamic allocation's, `Frame.dynAlloc`, after its `cbz`).
-                ent = st_t if t not in loop_entry else loop_entry[t].join(st_t)
+                ent = st_t if t not in loop_entry else loop_entry[t].join(st_t, widen=False)
                 loop_entry[t] = ent
                 qv = ent.regs.get("x16")
                 q = ((int(qv[1]), int(qv[2])) if is_num(qv, "abs") and qv[1] >= 1 and
@@ -1950,6 +1972,12 @@ def check_function(name, insns, fdes, interp, ctx):
     if fde is None:
         return errors + [f"{name}: no FDE covers the function"]
     lo, hi, racol, rows, undefs, foff, _ = fde
+    # The key the unwinder authenticates a signed return address with is the CIE's: A, unless
+    # its augmentation has `B`. The signing this script models is `paciasp`, key A.
+    if "B" in FDE_AUG.get(foff, "") and any(c.mnem in ("paciasp", "autiasp", "retaa")
+                                             for c in code):
+        errors.append(f"{name}: the CIE's augmentation {FDE_AUG[foff]!r} selects key B, but the "
+                      f"function signs its return address with key A (paciasp)")
     for loc, col in undefs:
         at = f"{name}+{loc - start:#x}" if loc != "CIE" else f"{name} (in the CIE)"
         errors.append(f"{at}: explicit DW_CFA_undefined of r{col} (in the raw stream)")
@@ -2031,8 +2059,82 @@ def check_function(name, insns, fdes, interp, ctx):
     return errors
 
 
+def check_forms(funcs, forms):
+    """The forms each function was asked for (`--forms FILE`: lines `NAME bti=B pac=P
+    protector=R dynamic=D`), against its instructions: the entry pad (`paciasp` first when
+    signed, else `bti c` first with `bti=1`, else neither); the signing (`pac=1`: every return
+    an `autiasp; ret`, `pac=2`: every return a `retaa`, `pac=0`: no PAuth instruction, and with
+    `paciasp` only first); with the protector, a call of `__stack_chk_fail` between each return
+    and the one before it (or the entry), and none without; with a dynamic area, an allocation's
+    descent (`sub sp, sp, x17`), and none without. Every function must have a line."""
+    errors = []
+    for name in sorted(funcs, key=lambda n: (len(n), n)):
+        want = forms.get(name)
+        if want is None:
+            errors.append(f"{name}: form: no line in the forms file")
+            continue
+        ins = [(m, o.strip(), r) for _, m, o, r in funcs[name]]
+        mn = [m for m, _, _ in ins]
+        bad = []
+        first = ins[0][:2] if ins else ("", "")
+        if want["pac"]:
+            if first[0] != "paciasp":
+                bad.append(f"signed (pac={want['pac']}) but the first instruction is not paciasp")
+        elif want["bti"]:
+            if first != ("bti", "c"):
+                bad.append("BTI-padded but the first instruction is not bti c")
+        elif first[0] in ("bti", "paciasp"):
+            bad.append(f"no entry pad asked for, but the function starts with {first[0]}")
+        if mn[1:].count("paciasp") or (not want["pac"] and mn[:1] == ["paciasp"]):
+            bad.append("a paciasp not asked for")
+        rets = [k for k, m in enumerate(mn) if m in ("ret", "retaa", "retab")]
+        if not rets:
+            bad.append("no return")
+        for k in rets:
+            m = mn[k]
+            if want["pac"] == 1 and not (m == "ret" and k > 0 and mn[k - 1] == "autiasp"):
+                bad.append(f"a return ({m}) at +{4 * k:#x} not by autiasp; ret")
+            if want["pac"] == 2 and m != "retaa":
+                bad.append(f"a return ({m}) at +{4 * k:#x} not by retaa")
+            if want["pac"] == 0 and m != "ret":
+                bad.append(f"a return ({m}) at +{4 * k:#x} in an unsigned function")
+        if want["pac"] != 1 and "autiasp" in mn:
+            bad.append("an autiasp not asked for")
+        chk = [k for k, (m, _, r) in enumerate(ins) if m == "bl" and
+               any(t == "R_AARCH64_CALL26" and sy == "__stack_chk_fail" for t, sy, _ in r)]
+        if want["protector"]:
+            prev = -1
+            for k in rets:
+                if not any(prev < j < k for j in chk):
+                    bad.append(f"protected, but no __stack_chk_fail check before the return at "
+                               f"+{4 * k:#x}")
+                prev = k
+        elif chk:
+            bad.append("a __stack_chk_fail call in an unprotected function")
+        descents = sum(1 for m, o, _ in ins if m == "sub" and o.replace(" ", "") in
+                       ("sp,sp,x17", "sp,sp,x17,uxtx"))
+        if want["dynamic"] and not descents:
+            bad.append("dynamic, but no allocation's descent (sub sp, sp, x17)")
+        if not want["dynamic"] and descents:
+            bad.append("an allocation's descent in a function without a dynamic area")
+        errors += [f"{name}: form: {b}" for b in bad]
+    for name in sorted(set(forms) - set(funcs)):
+        errors.append(f"{name}: form: in the forms file, but not a function of the object")
+    return errors
+
+
+def read_forms(path):
+    forms = {}
+    with open(path) as f:
+        for line in f:
+            w = line.split()
+            if w:
+                forms[w[0]] = {k: int(v) for k, v in (x.split("=") for x in w[1:])}
+    return forms
+
+
 def check(obj, select, callees, interp_file=None, frames_file=None, expect=None, results=None,
-          names=None):
+          names=None, forms=None):
     """`expect`: the number of functions there must be, gen_f0 .. gen_f<expect - 1>; `names`:
     the set of their names instead. `callees` and `results` as for `Ctx`."""
     errors = []
@@ -2070,6 +2172,8 @@ def check(obj, select, callees, interp_file=None, frames_file=None, expect=None,
             errors.append(f"FDEs {a0:#x}..{a1:#x} and {b0:#x}..{b1:#x} of {s1} overlap")
     for name in sorted(set(extents) - set(funcs)):
         errors.append(f"{name}: selected but not disassembled")
+    if forms is not None:
+        errors += check_forms(funcs, forms)
     for name in sorted(funcs, key=lambda n: (len(n), n)):
         ctx = Ctx(name, callees, results)
         ctx.extent = extents[name]
@@ -2661,7 +2765,15 @@ SELF_TESTS = [
     ("a rule for column 34 other than the negation (.cfi_same_value 34)",
      mutate(PAC_LEAF, "\tudf #0x7a2\n", "\t.cfi_same_value 34\n\tudf #0x7a2\n"),
      r"unexpected rule same for column 34 \(RA_SIGN_STATE\)"),
+    ("a signed frame whose CIE selects key B (.cfi_b_key_frame)",
+     "\t.cfi_b_key_frame\n" + PAC_LEAF, r"augmentation 'zRB' selects key B"),
     ("clean dynamic frame (mark, dynAlloc with a probe loop, call, release)", DYN, "clean"),
+    ("a branch into a dynamic allocation's descent (past the allocation)",
+     mutate(DYN, "\tmovz x17, #4050\n", "\tmovz x17, #0\n\tcbz x0, .Lrest\n\tmovz x17, #4050\n"),
+     r"a branch into the dynamic allocation's descent"),
+    ("clean dynamic frame with either of two sizes (the probe count joined, not widened)",
+     mutate(DYN, "\tmovz x17, #4050\n",
+            "\tmovz x17, #4096\n\tcbz x0, .Lsize\n\tmovz x17, #8192\n.Lsize:\n"), "clean"),
     ("a dynamic frame with an sp-based CFA",
      mutate(DYN, "\tadd x29, sp, #0\n\t.cfi_def_cfa 29, 32\n\tsub sp, sp, #16\n",
             "\tadd x29, sp, #0\n\tsub sp, sp, #16\n\t.cfi_def_cfa_offset 48\n"),
@@ -3004,7 +3116,8 @@ def main(argv):
         return self_test()
     select = re.compile(r"gen_f\d+")
     callees, results = {}, {}
-    interp_file = frames_file = expect = names = None
+    interp_file = frames_file = expect = names = forms = None
+    max_errors = 50
     args = list(argv)
     obj = None
     while args:
@@ -3037,6 +3150,10 @@ def main(argv):
             frames_file = args.pop(0)
         elif a == "--expect":
             expect = int(args.pop(0))
+        elif a == "--forms":
+            forms = read_forms(args.pop(0))
+        elif a == "--max-errors":
+            max_errors = int(args.pop(0))
         elif obj is None and not a.startswith("--"):
             obj = a
         else:
@@ -3045,8 +3162,9 @@ def main(argv):
     if obj is None:
         print(__doc__.split("Usage:")[1].split("`objdump`")[0], file=sys.stderr)
         return 2
-    n, errors = check(obj, select, callees, interp_file, frames_file, expect, results, names)
-    for e in errors[:50]:
+    n, errors = check(obj, select, callees, interp_file, frames_file, expect, results, names,
+                      forms)
+    for e in errors[:max_errors]:
         print(e)
     print(f"check_cfi: {n} functions, {len(errors)} errors")
     return 1 if errors or not n else 0
