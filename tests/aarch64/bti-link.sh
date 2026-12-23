@@ -27,31 +27,38 @@
 #      BTI), placed 512 MiB away (--section-start=.lx_far=0x20000000), linked -static with
 #      tests/aarch64/hardening/bti_start.S (marked BTI and PAC). In the image the bl goes to a
 #      veneer, `adrp x16; add x16; br x16` (BTYPE 01), whose target is ld's stub in the same
-#      link unit, `bti c; b lx_bt_far`. The image exits 42 in every profile. With BTI enforced
+#      link unit, `bti c; b lx_bt_far`, and lx_bt_far still starts with its own `mov x0, #42`
+#      (no pad). The image exits 42 in every profile. With BTI enforced
 #      (QEMU -cpu max), each instruction traced (-one-insn-per-tb -d nochain,exec): the run goes
 #      veneer, stub, lx_bt_far; and the negative control, the image with the stub's `bti c`
 #      replaced by a `nop` (elf_view.py patch word@), dies of SIGILL with the stub the last
 #      instruction executed. Natively the control's outcome decides whether BTI is enforced
-#      (SIGILL: claim run; exit 42: not run, as on the hosted runner, which hides BTI).
+#      (SIGILL: claim run; exit 42: not run, as on the hosted runner, which hides BTI); on
+#      cortex-a57, which has no BTI, the control must exit 42 (not run).
 #   2. BTI PLT shapes, with no -z option: every input is marked BTI, so each link is (BTI, one
-#      PT_GNU_PROPERTY, and DT_AARCH64_BTI_PLT where there is a PLT); ext.s is in libext.so:
+#      PT_GNU_PROPERTY, and DT_AARCH64_BTI_PLT where there is a PLT); ext.s is in libext.so,
+#      the one DT_NEEDED of each link below. Each ext@plt is, after its pad if any,
+#      `adrp x16; ldr x17, [x16, #OFF]; add x16; br x17`, loading the slot of ext's
+#      R_AARCH64_JUMP_SLOT:
 #      - the PLT header's first instruction is `bti c`, in every link with a PLT;
 #      - a PIE (call-pie.s's bti_main, `bl ext`): the bl targets ext@plt, which starts with
 #        `bti c` in 2.45.1 and 2.46 and is unpadded (`adrp x16`) in 2.42;
 #      - a -shared library (call-pic.s's lx_bt_shl, `bl ext`): ext@plt unpadded, every version;
 #      - a non-PIC ET_EXEC (canon.s's bti_main, `adrp`/`add :lo12: ext` and `blr`): ext's
-#        dynamic symbol is UND with ext@plt's address (the canonical entry, reached by blr),
-#        and the entry starts with `bti c`, every version;
+#        dynamic symbol is UND with ext@plt's address (the canonical entry), the linked
+#        `adrp R; add R; blr R` computes that address, and the entry starts with `bti c`, every
+#        version;
 #      - the resolved destination's own pad: libext.so's dynamic symbol ext lands on `bti c`
 #        (the PLT entries reach it by `br x17`, BTYPE 01).
 #   3. `-z force-bti -z bti-report=error` fails for an unmarked input (u.s: no option, no note),
-#      linked -shared with bp.s, naming u.o in an error (2.45.1, 2.46); 2.42 ignores the option
-#      with a warning and links (BTI). The control: the same options with bp.s and bp2.s link,
+#      linked -shared with bp.s: status 1, an error naming u.o, no output (2.45.1, 2.46); 2.42
+#      ignores the option with a warning and links (BTI). The control: the same options with bp.s and bp2.s link,
 #      BTI and PAC, with nothing on stderr (2.42: only that warning).
-#   4. The PAC bit's AND and `-z force-bti` setting BTI only (-shared links): bp + bp2 is
-#      "BTI, PAC"; bp + b (BTI only) is "BTI"; bp + u has no note and no PT_GNU_PROPERTY; with
-#      -z force-bti, bp + u is "BTI" (forced, with a warning naming u.o; PAC stays the AND) and
-#      bp + bp2 is "BTI, PAC" (force-bti keeps the AND's PAC).
+#   4. The PAC bit's AND and `-z force-bti` setting BTI only (-shared links; each mixed link in
+#      both orders, so that no input's position explains it): bp + bp2 is "BTI, PAC"; bp + b
+#      (BTI only) is "BTI"; bp + u has no note and no PT_GNU_PROPERTY; with -z force-bti, bp + u
+#      is "BTI" (forced, with a warning naming u.o; PAC stays the AND) and bp + bp2 is
+#      "BTI, PAC" (force-bti keeps the AND's PAC). u.o has no .note.gnu.property section.
 # Prints the claims x profiles table, then "a64-bti-link: ok".
 set -uo pipefail
 export LC_ALL=C
@@ -165,6 +172,9 @@ while read -r name mask; do
   v=$(python3 -I "$view" stacknote "$g/$name.o" 2>&1) || bad "$v"
   got=$(features "$g/$name.o")
   [ "$got" = "$mask" ] || bad "$name.o: AArch64 feature '$got', check gave '$mask'"
+  # An object without a bit has no property note at all (not one with another property).
+  [ "$mask" != none ] || ! readelf -SW "$g/$name.o" | grep -q '\.note\.gnu\.property' ||
+    bad "$name.o: a .note.gnu.property section, but check gave no bit"
   nobj=$((nobj + 1))
 done < "$g/masks.txt"
 as --fatal-warnings -o "$g/start.o" "$start" 2> "$g/as.err" || { bad "as rejects bti_start.S"; }
@@ -192,7 +202,7 @@ if ld -o far start.o far.o --section-start=.lx_far=0x20000000 2> far.err; then
       Sb=$(hex $((16#$page + 16#$imm)))
       s1=$(insn far "$Sb"); s2=$(insn far "$(hex $((16#$Sb + 4)))")
       if [ "$Sb" != "$T" ] && [ "$s1" = "bti c" ] && [ "$(target "$s2")" = "$T" ] &&
-          [ "$(insn far "$T")" != "bti c" ]; then
+          [ "$(insn far "$T")" = "mov x0, #0x2a" ]; then
         echo "  far: bti_main's bl -> veneer $V (adrp/add/br x16) -> stub $Sb (bti c; b $T) -> lx_bt_far $T ($(insn far "$T"))"
         python3 -I "$view" patch far far-ctl "word@0x$Sb=0xd503201f" && chmod +x far-ctl &&
           [ "$(objdump -d --no-show-raw-insn far-ctl | grep -E "^ +$Sb:" | awk '{ print $2 }')" = nop ] &&
@@ -203,6 +213,27 @@ if ld -o far start.o far.o --section-start=.lx_far=0x20000000 2> far.err; then
 else static_fail 1 "ld far: $(head -3 far.err)"; fi
 
 # --- Claim 2: the PLT shapes ----------------------------------------------------------------
+# slot FILE: the GOT slot ext@plt loads, if the entry is (after its optional bti c) exactly
+# `adrp x16, PAGE; ldr x17, [x16, #OFF]; add x16, x16, #OFF; br x17` (objdump prints the ldr's
+# offset in decimal, omitted when 0, and the add's in hex), else nothing.
+slot() {
+  local a i1 i2 i3 i4 page off off2
+  a=$(sym "$1" ext@plt); [ -n "$a" ] || return
+  [ "$(insn "$1" "$a")" = "bti c" ] && a=$(hex $((16#$a + 4)))
+  i1=$(insn "$1" "$a"); i2=$(insn "$1" "$(hex $((16#$a + 4)))")
+  i3=$(insn "$1" "$(hex $((16#$a + 8)))"); i4=$(insn "$1" "$(hex $((16#$a + 12)))")
+  page=$(sed -nE 's/^adrp x16, ([0-9a-f]+)$/\1/p' <<< "$i1")
+  if [ "$i2" = "ldr x17, [x16]" ]; then off=0
+  else off=$(sed -nE 's/^ldr x17, \[x16, #([0-9]+)\]$/\1/p' <<< "$i2"); fi
+  off2=$(sed -nE 's/^add x16, x16, #0x([0-9a-f]+)$/\1/p' <<< "$i3")
+  [ -n "$page" ] && [ -n "$off" ] && [ -n "$off2" ] && [ "$i4" = "br x17" ] &&
+    [ "$off" = $((16#$off2)) ] && hex $((16#$page + off))
+}
+# jumpslot FILE ADDR: FILE has an R_AARCH64_JUMP_SLOT for ext at ADDR (hex).
+jumpslot() {
+  readelf -rW "$1" | awk -v a="$2" '$3 == "R_AARCH64_JUMP_SLOT" && $5 == "ext" {
+    o = $1; sub(/^0+/, "", o); if (o == a) f = 1 } END { exit !f }'
+}
 plt() {
   local o=$1 kind=$2 want_pad=$3 h e what
   dis "$o"
@@ -211,7 +242,11 @@ plt() {
   if [ "$want_pad" = 1 ]; then what="bti c"; [ "$e" = "bti c" ]
   else what="unpadded (adrp x16)"; [[ $e == "adrp x16, "* ]]; fi ||
     { static_fail 2 "$o ($kind): ext@plt starts with '$e', expected $what"; return; }
-  echo "  $o ($kind): PLT header bti c; ext@plt $what"
+  # The entry dispatches by br x17 through the slot the loader relocates for ext.
+  local sl; sl=$(slot "$o")
+  [ -n "$sl" ] && jumpslot "$o" "$sl" ||
+    { static_fail 2 "$o ($kind): ext@plt does not load ext's JUMP_SLOT and br x17 (slot '${sl:-}')"; return; }
+  echo "  $o ($kind): PLT header bti c; ext@plt $what, then br x17 through ext's JUMP_SLOT at $sl"
 }
 if ld -shared -o libext.so ext.o 2> libext.err && why=$(marked libext.so BTI shared); then
   dis libext.so
@@ -221,14 +256,14 @@ if ld -shared -o libext.so ext.o 2> libext.err && why=$(marked libext.so BTI sha
     echo "  libext.so: the resolved destination ext ($ev) lands on bti c"
   else static_fail 2 "libext.so: ext ($ev, $en) lands on '$ep', not bti c"; fi
   if ld -pie "${dl[@]}" -o pie start.o call-pie.o libext.so 2> pie.err &&
-      why=$(marked pie BTI pie has=AARCH64_BTI_PLT); then
+      why=$(marked pie BTI pie has=AARCH64_BTI_PLT needed=libext.so); then
     plt pie PIE $pie_pad
     b=$(awk -v f="<bti_main>:" '$2 == f { on = 1; next } on && /^[0-9a-f]+ </ { on = 0 }
       on && $2 == "bl" { print $3; exit }' pie.dis)
     [ -n "$b" ] && [ "$b" = "$(sym pie ext@plt)" ] || static_fail 2 "pie: bti_main's bl goes to '$b', not ext@plt"
   else static_fail 2 "pie: ${why:-$(head -3 pie.err)}"; fi
   if ld -shared -o libshl.so call-pic.o libext.so 2> shl.err &&
-      why=$(marked libshl.so BTI shared has=AARCH64_BTI_PLT); then
+      why=$(marked libshl.so BTI shared has=AARCH64_BTI_PLT needed=libext.so); then
     plt libshl.so -shared 0
     b=$(awk -v f="<lx_bt_shl>:" '$2 == f { on = 1; next } on && /^[0-9a-f]+ </ { on = 0 }
       on && $2 == "bl" { print $3; exit }' libshl.so.dis)
@@ -236,12 +271,24 @@ if ld -shared -o libext.so ext.o 2> libext.err && why=$(marked libext.so BTI sha
       static_fail 2 "libshl.so: lx_bt_shl's bl goes to '$b', not ext@plt"
   else static_fail 2 "libshl.so: ${why:-$(head -3 shl.err)}"; fi
   if ld -no-pie "${dl[@]}" -o exec start.o canon.o libext.so 2> exec.err &&
-      why=$(marked exec BTI exec has=AARCH64_BTI_PLT); then
+      why=$(marked exec BTI exec has=AARCH64_BTI_PLT needed=libext.so); then
     plt exec ET_EXEC 1
     read -r cv cn <<< "$(dynsym exec ext)"
     [ "${cn:-}" = UND ] && [ -n "${cv:-}" ] && [ "$cv" = "$(sym exec ext@plt)" ] ||
       static_fail 2 "exec: ext's dynamic symbol is '$cv' ($cn), not UND at ext@plt $(sym exec ext@plt)"
     [ "${cn:-}" = UND ] && echo "  exec: ext's dynamic symbol: UND at ext@plt ($cv), the canonical entry"
+    # bti_main's call: adrp R, PAGE; add R, R, #IMM; blr R, with PAGE + IMM ext@plt.
+    read -r c1 c2 c3 < <(awk -v f="<bti_main>:" '$2 == f { on = 1; next } on && /^[0-9a-f]+ </ { on = 0 }
+      on && $2 == "adrp" { a = $1; sub(":", "", a); print a; exit }' exec.dis | while read -r a; do
+        echo "$a $(hex $((16#$a + 4))) $(hex $((16#$a + 8)))"; done)
+    ca=$(insn exec "${c1:-none}"); cb=$(insn exec "${c2:-none}"); cc=$(insn exec "${c3:-none}")
+    r=$(sed -nE 's/^adrp (x[0-9]+), [0-9a-f]+$/\1/p' <<< "$ca")
+    cp=$(sed -nE 's/^adrp x[0-9]+, ([0-9a-f]+)$/\1/p' <<< "$ca")
+    ci=$(sed -nE "s/^add $r, $r, #0x([0-9a-f]+)\$/\1/p" <<< "$cb")
+    if [ -n "$r" ] && [ -n "$ci" ] && [ "$cc" = "blr $r" ] &&
+        [ "$(hex $((16#$cp + 16#$ci)))" = "$(sym exec ext@plt)" ]; then
+      echo "  exec: bti_main's adrp/add/blr $r calls ext@plt $(sym exec ext@plt)"
+    else static_fail 2 "exec: bti_main's call is '$ca; $cb; $cc', not adrp/add/blr to ext@plt"; fi
   else static_fail 2 "exec: ${why:-$(head -3 exec.err)}"; fi
 else static_fail 2 "libext.so: ${why:-$(head -3 libext.err)}"; fi
 
@@ -268,15 +315,18 @@ andlink() {
 }
 andlink 4 and-bp-bp2.so "BTI, PAC" 0 -- bp.o bp2.o
 andlink 4 and-bp-b.so BTI 0 -- bp.o b.o
+andlink 4 and-b-bp.so BTI 0 -- b.o bp.o
 andlink 4 and-bp-u.so none 0 -- bp.o u.o
+andlink 4 and-u-bp.so none 0 -- u.o bp.o
 andlink 4 force-bp-u.so BTI 1 -z force-bti -- bp.o u.o
+andlink 4 force-u-bp.so BTI 1 -z force-bti -- u.o bp.o
 andlink 4 force-bp-bp2.so "BTI, PAC" 0 -z force-bti -- bp.o bp2.o
 shlink report-bp-u.so -z force-bti -z bti-report=error -- bp.o u.o
 if [ $report = 1 ]; then
-  if [ $st -ne 0 ] && grep -q 'u\.o: error: BTI is required by -z force-bti' report-bp-u.so.err &&
+  if [ $st -eq 1 ] && grep -q 'u\.o: error: BTI is required by -z force-bti' report-bp-u.so.err &&
       [ ! -e report-bp-u.so ]; then
     echo "  report-bp-u.so: refused ($st): $(grep -o 'u\.o: error: .*' report-bp-u.so.err | head -1)"
-  else static_fail 3 "report-bp-u.so: status $st, no output expected: $(head -2 report-bp-u.so.err)"; fi
+  else static_fail 3 "report-bp-u.so: status $st (expected 1, the error and no output): $(head -2 report-bp-u.so.err)"; fi
 else
   if [ $st -eq 0 ] && grep -q -- '-z bti-report=error ignored' report-bp-u.so.err &&
       why=$(marked report-bp-u.so BTI shared); then
@@ -284,9 +334,10 @@ else
   else static_fail 3 "report-bp-u.so: status $st ($mm ignores the option): ${why:-} $(head -2 report-bp-u.so.err)"; fi
 fi
 shlink report-bp-bp2.so -z force-bti -z bti-report=error -- bp.o bp2.o
-if [ $st -eq 0 ] && why=$(marked report-bp-bp2.so "BTI, PAC" shared) &&
-    ! grep -v -- '-z bti-report=error ignored' report-bp-bp2.so.err | grep -q . &&
-    { [ $report = 0 ] || [ ! -s report-bp-bp2.so.err ]; }; then
+# Its stderr: nothing where the option is implemented; else exactly the ignored-option warning.
+if [ $report = 1 ]; then ctl_err_ok() { [ ! -s report-bp-bp2.so.err ]; }
+else ctl_err_ok() { [ "$(wc -l < report-bp-bp2.so.err)" = 1 ] && grep -q -- 'warning: -z bti-report=error ignored$' report-bp-bp2.so.err; }; fi
+if [ $st -eq 0 ] && why=$(marked report-bp-bp2.so "BTI, PAC" shared) && ctl_err_ok; then
   echo "  report-bp-bp2.so (control): links, $(features report-bp-bp2.so)"
 else static_fail 3 "report-bp-bp2.so (control): status $st: ${why:-} $(head -2 report-bp-bp2.so.err)"; fi
 for c in 2 3 4; do for p in "${profiles[@]}"; do note $c "$p" ok; done; done
@@ -319,7 +370,9 @@ for p in "${profiles[@]}"; do
       { claimfail 1 "$p" "far's trace does not run $seq (veneer's br, stub, lx_bt_far)"; continue; }
   fi
   run "$p" 1 ./far-ctl
-  if [ $st -eq 42 ]; then
+  if [ "$p" = cortex-a57 ] && [ $st -ne 42 ]; then
+    claimfail 1 "$p" "far-ctl exits $st: cortex-a57 has no BTI, so it must exit 42"; continue
+  elif [ $st -eq 42 ]; then
     [ "$p" = max ] && { claimfail 1 "$p" "far-ctl exits 42: BTI is not enforced on -cpu max"; continue; }
     echo "  $p: far exits 42 through the stub; far-ctl too: BTI not enforced, claim 1 not run"
     note 1 "$p" "not run (BTI not enforced)"

@@ -478,8 +478,8 @@ jobs:
         # tests/aarch64/bti-link.sh (milestone 21, step 21.16): what ld does to BTI-marked links
         # of the CLI's output (the BT2 assumption), per ld version (this runner's 2.42; 2.45.1 and
         # 2.46 locally): the PLT header's bti c; PIE entries padded in 2.45.1 and 2.46, unpadded in 2.42;
-        # -shared entries unpadded; ET_EXEC canonical entries padded; the resolved destination's
-        # own pad; -z force-bti -z bti-report=error refusing an unmarked input (2.42 ignores the
+        # -shared entries unpadded; ET_EXEC canonical entries padded; each entry's br x17
+        # through ext's JUMP_SLOT to the resolved destination's own pad; -z force-bti -z bti-report=error refusing an unmarked input (2.42 ignores the
         # option); the PAC bit's AND, and -z force-bti setting BTI only. The far bl's bti c stub
         # is checked in the image here, and run with BTI enforced only on the local QEMU gate
         # (-cpu max, with a padless control that must SIGILL at the stub): this runner hides BTI,
