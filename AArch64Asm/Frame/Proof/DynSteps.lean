@@ -82,7 +82,7 @@ theorem step1_spInv [PACFunction] {p : Code} [l : WellFormedLayout p] (hp : SpSh
   all_goals refine step1_of_nexts h ?_; rw [effOf_at _ hd hpos u]
   · exact @Nexts.interp_of_fallsB _ p.toExecutable.labels SymbolResolver.empty _ d hf _ _ _ _
       fun _ => Nexts.done (Or.inr (by rw [hj]))
-  · exact @Nexts.interp_of_store _ p.toExecutable.labels _ SymbolResolver.empty d hs _ _ _ _
+  · exact @Nexts.interp_of_store _ _ p.toExecutable.labels SymbolResolver.empty d hs _ _ _ _
       fun _ => Nexts.done (Or.inr (by rw [hj]))
 
 /-! ## The descent's steps -/

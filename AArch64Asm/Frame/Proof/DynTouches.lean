@@ -407,7 +407,7 @@ def DescW (W : Code) [Layout W] (i C T : Nat) (log : List Nat)
 
 omit lW lp in
 /-- The table's indices short of the end are instructions. -/
-theorem descT_instr [PACFunction] {j : Nat} {u : MachineData} {log : List Nat}
+theorem descT_instr {j : Nat} {u : MachineData} {log : List Nat}
     (hJ : DescT C T j u log) (hj : j ≠ 14) : ∃ ins, (dynDescent lbl)[j]? = some (.instr ins) := by
   rcases j with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | j <;>
     first | exact ⟨_, rfl⟩ | exact hJ.elim | exact absurd rfl hj

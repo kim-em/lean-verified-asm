@@ -78,9 +78,8 @@ theorem getRegOrZr64_xz (rs : Reg64s) (r : XReg) :
     rs.getRegOrZr64 (xz r).base = (rs.getXReg r).toBitVec := by
   simp [xz, RegOrZr.base]
 
-omit [PACFunction] in
 /-- `subs d, sp, m, uxtx`: `d := sp − m`, and the flags of the subtraction. -/
-theorem subsSpX_interp [PACFunction] (d m : XReg) (s : MachineData) {L : Kraken.Labels}
+theorem subsSpX_interp (d m : XReg) (s : MachineData) {L : Kraken.Labels}
     {R : SymbolResolver}
     (q : Std.Rco Int64) (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
     (P : MachineState → Prop) :
@@ -93,11 +92,10 @@ theorem subsSpX_interp [PACFunction] (d m : XReg) (s : MachineData) {L : Kraken.
   simp only [apply_extend_uxtx, getRegOrZr64_xz]
   simp [xz, spReg]
 
-omit [PACFunction] in
 /-- **`subs` from an `sp` source sets the carry to "no borrow"** (`subs d, sp, m, uxtx`): `d`
 gets `sp − m`, and the flags are those of the subtraction, whose carry is `m ≤ sp` unsigned and
 whose zero flag is `m = sp`. So `b.lo` after it is taken exactly when `sp < m` (`cc_subs`). -/
-theorem subsE_sp_carry [PACFunction] (d m : XReg) (s : MachineData) :
+theorem subsE_sp_carry (d m : XReg) (s : MachineData) :
     ∃ st : StatusFlags,
       st.c = decide ((s.regs.getXReg m).toNat ≤ s.regs.SP.toNat) ∧
       st.z = decide (s.regs.SP = s.regs.getXReg m) ∧

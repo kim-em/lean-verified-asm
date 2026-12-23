@@ -73,7 +73,7 @@ namespace Nexts
 variable {P : MachineState → Prop}
 
 /-- A load hands its continuation the state it started from (a device load never completes). -/
-theorem load_self [PACFunction] {s : MachineData} {addr : BitVec 64} {w : MemWidth}
+theorem load_self {s : MachineData} {addr : BitVec 64} {w : MemWidth}
     {ret : w.type → MachineData → Effects} (h : ∀ v, Nexts P (ret v s)) :
     Nexts P (s.load addr w ret) := by
   unfold MachineData.load
@@ -84,13 +84,13 @@ theorem load_self [PACFunction] {s : MachineData} {addr : BitVec 64} {w : MemWid
     · exact readBytes (fun _ => h _) _ _
     · exact deviceView fun _ => reject (by simp [IsReject])
 
-theorem eval_dmem [Kraken.Labels] [PACFunction] [SymbolResolver] (mem : AddrExpr) (s : MachineData)
+theorem eval_dmem [Kraken.Labels] [SymbolResolver] (mem : AddrExpr) (s : MachineData)
     (q : Std.Rco Int64) : (mem.eval s q).2.dmem = s.dmem := by
   rcases mem with ⟨_, ⟨⟨_, _ | _⟩⟩ | _⟩ <;> simp [AddrExpr.eval]
 
 /-- **A load from an address keeps memory**: its continuation's state has the memory it started
 with (a writeback changes a register only). -/
-theorem interpLoad_mem [Kraken.Labels] [PACFunction] [SymbolResolver] {w : MemWidth}
+theorem interpLoad_mem [Kraken.Labels] [SymbolResolver] {w : MemWidth}
     {mem : AddrExpr} {s : MachineData} {q : Std.Rco Int64} {ret : w.type → MachineData → Effects}
     (h : ∀ v s', s'.dmem = s.dmem → Nexts P (ret v s')) : Nexts P (mem.interpLoad s q ret) := by
   unfold AddrExpr.interpLoad
@@ -100,7 +100,7 @@ theorem interpLoad_mem [Kraken.Labels] [PACFunction] [SymbolResolver] {w : MemWi
   obtain ⟨addr, s'⟩ := e
   exact load_self fun v => h v s' he
 
-theorem unscaledCheckSPAlignment [PACFunction] {mem : UnscaledAddrExpr} {s : MachineData}
+theorem unscaledCheckSPAlignment {mem : UnscaledAddrExpr} {s : MachineData}
     {ok : Unit → Effects} (h : Nexts P (ok ())) : Nexts P (mem.checkSPAlignment s ok) := by
   unfold UnscaledAddrExpr.checkSPAlignment
   split
@@ -110,14 +110,14 @@ theorem unscaledCheckSPAlignment [PACFunction] {mem : UnscaledAddrExpr} {s : Mac
   · exact h
 
 /-- An unscaled load keeps memory. -/
-theorem unscaledLoad_mem [Kraken.Labels] [PACFunction] [SymbolResolver] {w : MemWidth}
+theorem unscaledLoad_mem [Kraken.Labels] [SymbolResolver] {w : MemWidth}
     {mem : UnscaledAddrExpr}
     {s : MachineData} {q : Std.Rco Int64} {ret : w.type → MachineData → Effects}
     (h : ∀ v, Nexts P (ret v s)) : Nexts P (mem.interpLoad s q ret) :=
   unscaledCheckSPAlignment (load_self h)
 
 /-- An unscaled store continues only through its continuation. -/
-theorem unscaledStore [Kraken.Labels] [PACFunction] [SymbolResolver] {w : MemWidth}
+theorem unscaledStore [Kraken.Labels] [SymbolResolver] {w : MemWidth}
     {mem : UnscaledAddrExpr}
     {s : MachineData} {q : Std.Rco Int64} {v : w.type} {ret : MachineData → Effects}
     (h : ∀ s', Nexts P (ret s')) : Nexts P (mem.interpStore s q v ret) :=
@@ -125,7 +125,7 @@ theorem unscaledStore [Kraken.Labels] [PACFunction] [SymbolResolver] {w : MemWid
 
 /-- **A directive that keeps memory** continues, through `next` or a branch, only to states
 with the memory it started with. -/
-theorem interp_of_keepsMem [Kraken.Labels] [PACFunction] [SymbolResolver] {d : Directive}
+theorem interp_of_keepsMem [PACFunction] [Kraken.Labels] [SymbolResolver] {d : Directive}
     (hd : keepsMemB d = true) {s : MachineData} {q : Std.Rco Int64}
     {next : MachineData → Effects} {jmp : Int64 → MachineData → Effects}
     (hn : ∀ s', s'.dmem = s.dmem → Nexts P (next s'))
@@ -154,7 +154,7 @@ theorem interp_of_keepsMem [Kraken.Labels] [PACFunction] [SymbolResolver] {d : D
   | _ => simp [keepsMemB] at hd
 
 /-- A store, from an address or unscaled, continues only through `next`. -/
-theorem interp_of_store [Kraken.Labels] [PACFunction] [SymbolResolver] {d : Directive}
+theorem interp_of_store [PACFunction] [Kraken.Labels] [SymbolResolver] {d : Directive}
     (hd : (∃ r m, d = .instr ⟨.W64, .STR r (m : AddrExpr)⟩) ∨
       ∃ r m, d = .instr ⟨.W64, .STUR r (m : UnscaledAddrExpr)⟩)
     {s : MachineData} {q : Std.Rco Int64}
@@ -242,9 +242,9 @@ theorem nexts_memShape [PACFunction] {p : Code} [l : WellFormedLayout p] (R : Sy
     subst hpc
     rw [effOf_at R hd hpos s]
     rcases hp j d hd with hk | ⟨hj, hs⟩
-    · exact @Nexts.interp_of_keepsMem _ p.toExecutable.labels _ R d hk _ _ _ _
+    · exact @Nexts.interp_of_keepsMem _ _ p.toExecutable.labels R d hk _ _ _ _
         (fun _ h => Nexts.done (.inl h)) (fun _ _ h => Nexts.done (.inl h))
-    · exact @Nexts.interp_of_store _ p.toExecutable.labels _ R d hs _ _ _ _
+    · exact @Nexts.interp_of_store _ _ p.toExecutable.labels R d hs _ _ _ _
         fun _ => Nexts.done (.inr (by rw [hj]))
 
 /-- **The part's step invariant**: memory as at the part's start `m`, or the part's end. -/
@@ -519,7 +519,7 @@ theorem Reach.falls_keepsMem [PACFunction] {W : Code} [WellFormedLayout W] (R : 
     change ResolvesTo (effOf _ _ _) ls _ at hres
     rw [he] at hres
     have := @Nexts.interp_of_keepsMem (fun u => u.data.dmem = st.data.dmem)
-      W.toExecutable.labels _ R d hk st.data _ _ _ (fun _ h => Nexts.done h)
+      _ W.toExecutable.labels R d hk st.data _ _ _ (fun _ h => Nexts.done h)
       (fun _ _ h => Nexts.done h) ls st' hres
     exact this.trans ih
 
@@ -571,7 +571,7 @@ theorem X29_setRegOrZr {w : RegWidth} (rs : Reg64s) (r : RegOrZr w)
   · cases w <;> rfl
 
 /-- An address whose base is not `x29` keeps `x29` (a writeback changes the base only). -/
-theorem eval_X29 [Kraken.Labels] [PACFunction] [SymbolResolver] (mem : AddrExpr)
+theorem eval_X29 [Kraken.Labels] [SymbolResolver] (mem : AddrExpr)
     (h : RegOrSp.isFp mem.base = false) (s : MachineData) (q : Std.Rco Int64) :
     (mem.eval s q).2.regs.X29 = s.regs.X29 := by
   rcases mem with ⟨b, ⟨⟨_, _ | _⟩⟩ | _⟩ <;> simp [AddrExpr.eval] <;> exact X29_setRegOrSp _ _ h _
@@ -580,7 +580,7 @@ namespace Nexts
 variable {P : MachineState → Prop}
 
 /-- A load whose base is not `x29` keeps `x29` (a writeback changes the base only). -/
-theorem interpLoad_fp [Kraken.Labels] [PACFunction] [SymbolResolver] {w : MemWidth} {mem : AddrExpr}
+theorem interpLoad_fp [Kraken.Labels] [SymbolResolver] {w : MemWidth} {mem : AddrExpr}
     (hb : RegOrSp.isFp mem.base = false) {s : MachineData} {q : Std.Rco Int64}
     {ret : w.type → MachineData → Effects}
     (h : ∀ v s', s'.regs.X29 = s.regs.X29 → Nexts P (ret v s')) :
@@ -594,7 +594,7 @@ theorem interpLoad_fp [Kraken.Labels] [PACFunction] [SymbolResolver] {w : MemWid
 
 /-- **A directive that keeps `x29`** continues, through `next` or a branch, only to states with
 the `x29` it started with. -/
-theorem interp_of_keepsFp [Kraken.Labels] [PACFunction] [SymbolResolver] {d : Directive}
+theorem interp_of_keepsFp [PACFunction] [Kraken.Labels] [SymbolResolver] {d : Directive}
     (hd : keepsFpB d = true) {s : MachineData} {q : Std.Rco Int64}
     {next : MachineData → Effects} {jmp : Int64 → MachineData → Effects}
     (hn : ∀ s', s'.regs.X29 = s.regs.X29 → Nexts P (next s'))
@@ -668,9 +668,9 @@ theorem nexts_fpShape [PACFunction] {p : Code} [l : WellFormedLayout p] (R : Sym
     subst hpc
     rw [effOf_at R hd hpos s]
     rcases hp j d hd with hk | ⟨hj, hs⟩
-    · exact @Nexts.interp_of_keepsFp _ p.toExecutable.labels _ R d hk _ _ _ _
+    · exact @Nexts.interp_of_keepsFp _ _ p.toExecutable.labels R d hk _ _ _ _
         (fun _ h => Nexts.done (.inl h)) (fun _ _ h => Nexts.done (.inl h))
-    · exact @Nexts.interp_of_store _ p.toExecutable.labels _ R d hs _ _ _ _
+    · exact @Nexts.interp_of_store _ _ p.toExecutable.labels R d hs _ _ _ _
         fun _ => Nexts.done (.inr (by rw [hj]))
 
 /-- **The part's `x29` invariant**: `x29` as at the part's start, or the part's end. -/

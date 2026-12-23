@@ -104,7 +104,7 @@ theorem bodyPos_of {i : Nat} (hi : OwnIdx c parts i) {pc : Int64}
 
 /-- **The checks after a fall-through**: from an instruction other than a trap, the next
 address is no release's `mov`, and a release's `b.ls` only after its `cmp` (`hcmp`). -/
-theorem relJ_succ [PACFunction] (hq : LinkedAt W b (fnProg c name parts)) {m : Nat} {ins : Instr}
+theorem relJ_succ (hq : LinkedAt W b (fnProg c name parts)) {m : Nat} {ins : Instr}
     (hm : (fnProg c name parts)[m]? = some (.instr ins))
     (hnt : (fnProg c name parts)[m]? ≠ some trapInstr) {st : MachineState}
     (hpc : st.pc = W.toExecutable.addrOf (b + (m + 1)))
@@ -433,7 +433,7 @@ theorem fn_callerGuard [PACFunction] {c : CheckedFrameConfig} {name : String} {p
 
 /-- **A call at an own position is in a frame with a record**: an exit is no call (`ExitOk`),
 and an own call has a record (`InstrOk`). -/
-theorem own_callAt_record [PACFunction] {c : CheckedFrameConfig} {name : String}
+theorem own_callAt_record {c : CheckedFrameConfig} {name : String}
     {parts : List FnPart} {W : Code} [WellFormedLayout W] {b : Nat}
     (hcode : GuardCode c name parts) (hq : LinkedAt W b (fnProg c name parts))
     {st : MachineState} (hp : BodyPos c parts W b st.pc)

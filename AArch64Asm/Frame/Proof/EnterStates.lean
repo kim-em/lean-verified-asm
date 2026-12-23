@@ -121,7 +121,7 @@ variable {cfg : FrameConfig} {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t : 
 
 /-- The chain's step at an op: from the invariant at `g`, one determined step to the invariant at
 `o.apply g`. -/
-private abbrev ProStep [PACFunction] (cfg : FrameConfig) (e : Nat) (Rm : Mem 64 → Prop) (ra : Int64)
+private abbrev ProStep (cfg : FrameConfig) (e : Nat) (Rm : Mem 64 → Prop) (ra : Int64)
     (t : MachineData) (R : SymbolResolver) (W : Code) [Layout W] (k : Nat) (o : ProOp)
     (g : ProGhost) : Prop :=
   ∀ s, ProInv cfg e Rm ra t g s → ∃ s', StepTo R W k s s' ∧ ProInv cfg e Rm ra t (o.apply g) s'
@@ -303,10 +303,9 @@ private theorem decX16_pro {g : ProGhost} {r : Nat}
       omega
   simpa [xs] using h
 
-omit [PACFunction] in
 /-- **The probe loop's `cbnz x16`** at `h + 4`, from `x16 = r`, its head at `h`: back to the
 instruction after the head while `r ≠ 0`, on once `r = 0`. -/
-private theorem cbnz_pro [PACFunction] {g : ProGhost} {r h : Nat} (hr : r < 2 ^ 64)
+private theorem cbnz_pro {g : ProGhost} {r h : Nat} (hr : r < 2 ^ 64)
     (hj : W[h]? = some (.label lbl))
     (hk : W[h + 1 + 3]? = some (Emit.ins (.CBNZ (xz .X16) (.label lbl))))
     (hx : g.x16 = some (.const r)) :
