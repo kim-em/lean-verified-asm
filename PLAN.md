@@ -844,12 +844,13 @@ the scratch registers it is given, plus the ones its specification names.
   area: no single pre-indexed push of the whole frame. A stack
   protector forces the record, and a dynamic area the frame pointer.
 - Stack probes. The proved rule is about touches, not a probe on every
-  descent: from an incoming touch within 1 KiB above the entry `sp`,
-  the prologue's first new lowest touch is at most 1024 + 4096 bytes
-  below it, and every later new lowest touch at most 4096 (the smallest
-  page size Linux supports) below the one before (`enter_gaps`). An
-  allocation's touches keep the 4096 stride from its own starting `sp`
-  (`dynAlloc_touches`). Two such runs chain when the earlier run's
+  descent: under the premises of `enter_gaps`, from an incoming touch
+  within 1 KiB above the entry `sp`, the prologue's first new lowest
+  touch is at most 1024 + 4096 bytes below it, and every later new
+  lowest touch at most 4096 (the smallest page size Linux supports)
+  below the one before. Under the premises of `dynAlloc_touches`, an
+  allocation's touches keep the 4096 stride from its own starting
+  `sp`. Two such runs chain when the earlier run's
   lowest touch is at or below the later one's starting `sp`
   (`Stride.chain`); no theorem composes them for a whole dynamic
   function (*Milestones*, 21). A small static descent may be a bare
@@ -1522,8 +1523,8 @@ Prove these with it:
   pad of its own: with `pacRet` its entry is `paciasp`, an entry pad),
   and the checked dispatch's landing on a `bti j` already after the
   selected case's label, under the premises of
-  `Jump.dispatch_lands_compatible`. The bit's reading on hardware rests
-  on BT1–BT4 (*ELF hygiene*).
+  `Jump.dispatch_lands_compatible`. The bit's reading on hardware is
+  qualified in *ELF hygiene* (BT1–BT4 and the linked-code premises).
 - **Range.** Every relocation is representable under the premises stated
   in the range theorem. The checker's code-model rules establish its
   structural premises: which relocation kinds may appear, and in which
@@ -1697,8 +1698,10 @@ one.
   - the protected and dynamic compositions, which have normal and
     terminal outcomes. On AArch64, under the premises of
     `function_correct_sp` and `function_correct_dyn_sp`, a protected
-    function returns when the canary is intact and reaches the exit's
-    `bl __stack_chk_fail` otherwise. On
+    function whose body reaches a protected exit returns when the canary
+    is intact and reaches the exit's `bl __stack_chk_fail` otherwise; a
+    protected dynamic body may instead stop at a trap (below), canary
+    intact or not, and the function stops there. On
     x86-64, for dynamic frames only, the body must end in `FrameInvD`
     with the guard and the `%fs` base kept and `Q`, on either path; the
     function then returns when the canary is intact and otherwise stops
@@ -1721,10 +1724,12 @@ one.
     `Frame.function` emits, under the premises of `fn_callerGuard`
     (dynamic) and `fn_callerGuard_static` (static);
   - on AArch64, with FEAT_PAuth, that a signed epilogue reaches its
-    authenticating instruction from whatever `x30` it restored, and that
-    a failed authentication faults at once or branches to no directive's
-    address of the unit, under the premises of
-    `pacEpilogue_failed_outside`. These are
+    authenticating instruction whatever return-address value it
+    restores (from the record, or kept in `x30` in a recordless frame),
+    under the premises of `pacEpilogue_integrity`; and that a failed
+    authentication faults at once or branches to no directive's address
+    of the unit, under the premises of `pacEpilogue_failed_outside`.
+    These are
     Kraken runs. Their hardware reading also needs A6, A8, no EL2 or EL3
     trap of the PAuth instructions, BTI-compatible entry to the
     authentication, GCS off or its check met, and the epilogue laid out
@@ -2312,8 +2317,9 @@ its plan; they are done.
       label is a function's entry taken with addend 0 stays the user's,
       so neither generation nor `check` alone guarantees the bit.
       `BtiSpec` is not proved over runs, because Kraken checks no
-      landing pad (gap L4). Its reading on hardware
-      rests on BT1–BT4. Enforcement is tested on the local QEMU gate
+      landing pad (gap L4). Its reading on hardware is qualified in
+      *ELF hygiene* (BT1–BT4 and the linked-code premises). Enforcement
+      is tested on the local QEMU gate
       only, because the hosted runner hides BTI.
     - **The checked dispatch's run is not derived from `check`.**
       `check` establishes the program's items: the dispatch's layout, the

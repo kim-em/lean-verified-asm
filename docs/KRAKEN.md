@@ -405,12 +405,11 @@ met in this repository, as follows.
   label is followed by `bti j` reaches that `bti j`, which is compatible with the dispatch's
   `br`, under the premises of `Jump.dispatch_lands_compatible` (the pad is a premise, not
   derived from `--bti`). What stays open is L4 itself: `BtiSpec` is not proved over Kraken
-  runs, since a run checks no pad. Its
-  reading on hardware rests on the assumptions BT1–BT4 (`docs/ASM-aarch64.md`, "BTI": indirect
-  transfers target escaping entries, `ld`'s stubs, return-address integrity, no interior entry
-  to a checked dispatch): `check` refuses this program's own direct branches and `adr`s into a
-  dispatch past its first instruction (`CheckedProgram.tables_ok`), and BT1, BT3 and BT4 cover
-  indirect transfers, returns and the direct branches of other link inputs. Enforcement is
+  runs, since a run checks no pad. Its reading on hardware is qualified in full in PLAN.md
+  (*ELF hygiene*, the BTI bit): the assumptions BT1–BT4 (`docs/ASM-aarch64.md`, "BTI") and the
+  linked-code premises. `check` refuses this program's own direct branches and `adr`s into a
+  dispatch past its first instruction (`CheckedProgram.tables_ok`); the rest is assumed.
+  Enforcement is
   tested, on the local QEMU gate only (the hosted runner hides BTI): the hardening harness's BTI
   claims and the BTI link oracle, each with a padless negative control that must fault. Kraken's
   PAuth model has no `BTYPE` check at `autiasp` and `retaa` either, and `pacEpilogue_integrity`

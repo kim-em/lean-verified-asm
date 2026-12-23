@@ -2368,7 +2368,8 @@ needs a binding, so a missing lookup is never read as 0.
   in the model and fault in the image (see "What the theorems are, and what the linked image
   adds"; PLAN.md, the BTI bit). For the program's own code the BTI check decides the landing
   rule over the program's items (`Bti.BtiSpec`, not proved against runs); what that gives at run
-  time rests on assumptions BT1–BT4, of which BT2 is `ld`'s stubs ("BTI").
+  time rests on the linked-entry premise and the assumptions BT1–BT4, of which BT2 is `ld`'s
+  stubs ("BTI", "What it gives, and the assumptions").
 * Unaligned run-time accesses: the `ldr [Xd]` of the GOT load and of the `aligned := false`
   direct load need the run-time environment to permit an unaligned access when the binding is
   not 8-aligned.
@@ -5043,13 +5044,15 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   `recRCfg`, `retaa`, only with it, as `PacReady` excludes `retaa` without FEAT_PAuth; and the
   row-sensitive negatives). The acceptance proof is
   `tests/A64PacRecursionTests.lean`: a recursive function with `pacRet = some .adjacent` proved
-  at every depth through `functionPK_correct`, for every PAuth state the frame can sign in
-  (`pr_correct`; `pr_correct_none` and `pr_correct_some` for FEAT_PAuth absent and present,
+  at every depth through `functionPK_correct`, for every PAuth state the frame can sign in with
+  the continuation signable (`pr_correct`; `pr_correct_none` and `pr_correct_some` for FEAT_PAuth
+  absent and present,
   present with key A enabled or not), its callee kept out of the caller's own states by these
   two theorems. The dynamic contracts use
   `StaysOutD`, by `x29`, so they need no further theorem: `tests/A64DynPacRecursionTests.lean`
   proves `tests/A64DynRecursionTests.lean`'s function, its block live across the call, signed
-  with either return form at every depth (`sd_correct`; `sd_correct_none`, `sd_correct_some`),
+  at every depth (`sd_correct`), with either return form when FEAT_PAuth is present
+  (`sd_correct_some`) and the adjacent form when it is absent (`sd_correct_none`),
   a signed callee at its caller's `sp` being in its frame code, not body-row code. The
   protected contracts use no `OwnState`;
 * `Q` must be disjoint from `exitClobbers`, which adds `x30` (written by `autiasp`) to
@@ -5393,6 +5396,11 @@ indirect branches into its code are compatible:
   program past the dispatch's first instruction. `checked_runs`' other premises stay the
   caller's: that the linked code is those items, resolution, and the runtime image (the table
   mapped read-only as loaded).
+
+These are about the linked image of the checked items: that the code a `blr` or `br` reaches at
+run time (the binding the link and the loader select) is a checked label's definition, with the
+pad the check found after it, is a premise (the linked-entry premise; PLAN.md, *ELF hygiene*,
+the BTI bit), and for a checked dispatch so are `Jump.dispatch_lands_compatible`'s.
 
 Four assumptions carry the rest. They are premises, and nothing here discharges them.
 
@@ -6778,7 +6786,8 @@ it. In outline:
     static frame's), and `boundaryRows` and `FnStates.boundary`, `staysOut` and `within` for
     protected code ("Probe coverage", "Return-address signing");
   * BTI over runs: `Bti.BtiSpec` is not proved against runs (Kraken checks no landing pad,
-    [`KRAKEN.md`](KRAKEN.md) gap L4), and rests on the assumptions BT1–BT4 ("BTI"); enforced
+    [`KRAKEN.md`](KRAKEN.md) gap L4), and its hardware reading rests on the linked-code premises
+    and the assumptions BT1–BT4 ("BTI", "What it gives, and the assumptions"); enforced
     runs are the hardening harness's and the BTI link oracle's, on the local QEMU gate only;
   * the checked dispatch's run (`Jump.checked_runs`) is not derived from `check`:
     `CheckedProgram.tables_ok` establishes the program's items, not that the linked code is those
