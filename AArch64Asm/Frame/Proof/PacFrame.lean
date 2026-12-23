@@ -1174,7 +1174,10 @@ theorem canaryStoreSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label �
     fun l hl => ?nolab
   refine frameSeg_ok hplace (fun _ _ _ h => h) ⟨fun i l h => absurd (List.mem_of_getElem? h) (hnl l),
     fun i x h _ σ hb => after_const hTn _ ((hin x (List.mem_of_getElem? h)).1.keep σ hb),
-    fun i x l h ht => (by rw [(hin x (List.mem_of_getElem? h)).2] at ht; cases ht),
+    fun i x l h hl => (by
+      rw [edgeLabels_nil (hin x (List.mem_of_getElem? h)).2
+        (isBr_false (hin x (List.mem_of_getElem? h)).1.ret)] at hl
+      cases hl),
     fun i x h hk => (by
       obtain ⟨r, l, rfl, -⟩ := kind_loop' hk
       have := (hin _ (List.mem_of_getElem? h)).2; cases this),

@@ -73,7 +73,8 @@ theorem frameSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
     {g : Geometry} {off : Nat} {D : List Directive} {T : Nat → St → Prop} {Tn : St → Prop}
     (hplace : ∀ k (h : k < D.length), ds[off + k]? = some D[k])
     (hTB : ∀ i σ, i < D.length → T i σ → Body g σ)
-    (hcl : Closed D T L Tn (fun i x => kind cx (hereOf ds) ds (off + i) x))
+    (hcl : Closed D T L Tn (fun i x => kind cx (hereOf ds) ds (off + i) x)
+      (fun i x => edgeLabels cx (hereOf ds) ds (off + i) x))
     (hlab : ∀ l, Kraken.Directive.label l ∈ D → Inner cx ds l)
     (hadrp : ∀ i x, D[i]? = some (Kraken.Directive.instr x) → adrpPaired D.toArray i x = true)
     (hfi : ∀ x, Kraken.Directive.instr x ∈ D → FrameI g x)
@@ -84,10 +85,10 @@ theorem frameSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
     (fun l hl => (hlab l hl).entry) (fun i x hx => ?_)
   have hm := List.mem_of_getElem? hx
   have hf := hfi x hm
-  refine ⟨adrpPaired_place hplace (hadrp i x hx), hf.sign, hf.auth, ?_⟩
+  refine ⟨adrpPaired_place hplace (hadrp i x hx), fun _ _ => ⟨hf.sign, hf.auth⟩, ?_⟩
   refine kindT_gen (fun h => by rw [hf.ret] at h; cases h) hf.bl (fun t ht => ?_) (fun h => ?_)
   · obtain ⟨l, rfl, hl⟩ := htg x t hm ht
-    exact ⟨l, rfl, hlab l hl, fun hk σ hσ => hcl.edge i x l hx ht hk σ hσ⟩
+    exact ⟨l, rfl, hlab l hl, fun _ _ _ => trivial⟩
   · have := isReturn_of_isBr' h
     rw [hf.ret] at this; cases this
 
@@ -255,7 +256,8 @@ theorem frameCode_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St 
     {g : Geometry} {off : Nat} {D : List Directive} {T : Nat → St → Prop} {Tn : St → Prop}
     (hplace : ∀ k (h : k < D.length), ds[off + k]? = some D[k])
     (hTB : ∀ i σ, i < D.length → T i σ → Body g σ)
-    (hcl : Closed D T L Tn (fun i x => kind cx (hereOf ds) ds (off + i) x))
+    (hcl : Closed D T L Tn (fun i x => kind cx (hereOf ds) ds (off + i) x)
+      (fun i x => edgeLabels cx (hereOf ds) ds (off + i) x))
     (hlab : ∀ l, Kraken.Directive.label l ∈ D → Inner cx ds l)
     (hin : ∀ x, Kraken.Directive.instr x ∈ D → FrameIn g D x) :
     SegOk cx ds L off ⟨D, T⟩ Tn :=
@@ -513,7 +515,8 @@ theorem canarySeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St 
       ds[off + k]? = some (canaryCheckProg co ok)[k])
     (hTB : ∀ i σ, i < (canaryCheckProg co ok).length → T i σ → Body g σ)
     (hcl : Closed (canaryCheckProg co ok) T L Tn
-      (fun i x => kind cx (hereOf ds) ds (off + i) x)) (hI : Inner cx ds ok) :
+      (fun i x => kind cx (hereOf ds) ds (off + i) x)
+      (fun i x => edgeLabels cx (hereOf ds) ds (off + i) x)) (hI : Inner cx ds ok) :
     SegOk cx ds L off ⟨canaryCheckProg co ok, T⟩ Tn := by
   refine frameSeg_ok hplace hTB hcl (fun l hl => ?_) ?_ (fun x hx => (check_in hrec x hx).1)
     (fun x t hx ht => (check_in hrec x hx).2 t ht)

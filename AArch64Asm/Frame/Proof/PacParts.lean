@@ -13,7 +13,8 @@ Milestone 21, step 21.10b. Each part of a generated function's body, and the can
 each exit, is a segment of a typing that refines the body's states (`Gen.closedSeg_ok`, with a
 `Gen.Closed` typing): its labels are the function's own (`Inner`: no callable entry, a name with
 a callable binding, defined in code and in this entry), and each instruction branches only to
-such labels, with no return or exit (`KindT`). For a code part this is `Frame.function`'s checks
+such labels, with no return or exit (`KindT`; the label typing's part comes from the closure's
+edges, the check's own `edgeFlows`). For a code part this is `Frame.function`'s checks
 (`problem_instr`: no return or register branch, no write to `sp` or to a register the frame
 keeps, branches to the body's own labels, no mention of a reserved label; `codeSeg_ok`); the
 frame's own parts are checked here: a dispatch (`kindT_dispatch`, `dispatch_facts`). That the
@@ -244,31 +245,38 @@ theorem codeIns {g : Geometry} {cx' : FnPart.Ctx} {br : Bool} {x : Instr}
 
 /-- **A code part** as a segment of a closed typing of the body's states: `Frame.function`'s
 checks accept its directives, its labels are the body's, its instructions sign and authenticate
-nothing, and their `adrp`s are completed by the next directive of the whole entry (which may be
-the next part's first). -/
+nothing at the typing's states (an instruction no state reaches is unrestricted, as in
+`Pac.RealOk`), and their `adrp`s are completed by the next directive of the whole entry (which
+may be the next part's first). -/
 theorem codeSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
     {g : Geometry} {off : Nat} {D : List Directive} {T : Nat → St → Prop} {Tn : St → Prop}
     {cx' : FnPart.Ctx} {br : Bool}
     (hplace : ∀ k (h : k < D.length), ds[off + k]? = some D[k])
     (hTB : ∀ i σ, i < D.length → T i σ → Body g σ)
-    (hcl : Closed D T L Tn (fun i x => kind cx (hereOf ds) ds (off + i) x))
+    (hcl : Closed D T L Tn (fun i x => kind cx (hereOf ds) ds (off + i) x)
+      (fun i x => edgeLabels cx (hereOf ds) ds (off + i) x))
     (hp : ∀ d ∈ D, FnPart.directiveProblem cx' br d = none)
     (hlab : ∀ l, Kraken.Directive.label l ∈ D → Inner cx ds l)
     (hdefs : ∀ l, cx'.defs.contains l = true → Inner cx ds l)
     (hbr : ∀ i x, D[i]? = some (Kraken.Directive.instr x) → FnPart.isBr x = true →
-      KindT cx (hereOf ds) (T i) x L (kind cx (hereOf ds) ds (off + i) x))
+      KindT cx (hereOf ds) (T i) x (fun _ _ => True) (kind cx (hereOf ds) ds (off + i) x))
     (hins : ∀ i x, D[i]? = some (Kraken.Directive.instr x) →
-      adrpPaired ds (off + i) x = true ∧ isSign x = false ∧ authKey x = none) :
+      adrpPaired ds (off + i) x = true ∧ ∀ σ, T i σ → isSign x = false ∧ authKey x = none) :
     SegOk cx ds L off ⟨D, T⟩ Tn := by
   refine closedSeg_ok hplace (fun i σ hi h => (hTB i σ hi h).ph) hcl
     (fun l hl => (hlab l hl).entry) (fun i x h => ?_)
-  obtain ⟨ha, hs, hk⟩ := hins i x h
-  exact ⟨ha, hs, hk, kindT_of_problem (hp _ (List.mem_of_getElem? h)) hdefs
-    (fun l ht hk σ hσ => hcl.edge i x l h ht hk σ hσ) (hbr i x h)⟩
+  obtain ⟨ha, hsk⟩ := hins i x h
+  exact ⟨ha, hsk, kindT_of_problem (hp _ (List.mem_of_getElem? h)) hdefs
+    (fun _ _ _ _ _ => trivial) (hbr i x h)⟩
 
 theorem isReturn_of_isBr' {x : Instr} (h : FnPart.isBr x = true) : FnPart.isReturn x = true := by
   rcases x with ⟨w, op⟩
   cases op <;> first | rfl | cases h
+
+theorem isBr_false {x : Instr} (h : FnPart.isReturn x = false) : FnPart.isBr x = false := by
+  cases hb : FnPart.isBr x
+  · rfl
+  · rw [isReturn_of_isBr' hb] at h; cases h
 
 /-! ## A dispatch -/
 
