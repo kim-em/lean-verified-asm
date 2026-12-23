@@ -13,9 +13,8 @@
  * restores. No frame pointer: x29 is one of the registers under test, so the CFA is sp-based.
  *
  * frames_helper0 .. frames_helper4: the helpers the generated functions call, taking 8 register
- * arguments (x0 = the case) and 0..4 stack arguments. Each passes its entry sp, its number of
- * stack arguments and the caller's x19 (a dynamic case's live block, against which the driver
- * checks that sp) to frames_helper_common (driver.c), by a tail branch, so x30 still holds the
+ * arguments (x0 = the case) and 0..4 stack arguments. Each passes its entry sp and its number of
+ * stack arguments to frames_helper_common (driver.c), by a tail branch, so x30 still holds the
  * return address into the generated function, and the unwinder goes from
  * frames_helper_common's frame straight to it.
  *
@@ -117,7 +116,6 @@ frames_helper\n:
 	.cfi_startproc
 	mov x1, #\n
 	mov x2, sp
-	mov x3, x19
 	b frames_helper_common
 	.cfi_endproc
 	.size frames_helper\n, .-frames_helper\n

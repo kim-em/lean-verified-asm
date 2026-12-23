@@ -99,7 +99,9 @@ relative to the CFA (its size a constant, or a register set by `movz`/`movk`).
   the return address, and where it is 1 the return address signed with the CFA as the modifier
   (which the unwinder authenticates or strips); any other operation on column 34 in the raw
   stream (a restore, an offset, `same_value`, ...) is an error, wherever it is, even when a later
-  negation leaves the rows as they should be;
+  negation leaves the rows as they should be; so is any operation the script does not model
+  (`DW_CFA_AARCH64_negate_ra_state_with_pc`, expressions, user-defined operations), even when a
+  CFA definition at the same address hides it;
 * independently of the CFI, the return address (unsigned, or signed at entry) lives only in
   `x30` or in the frame record's `x30` word (the record being the function's first instruction
   after its entry pad, `bti c` or `paciasp`, `stp x29, x30, [sp, #-n]!`):
@@ -171,7 +173,9 @@ dynamic frame (a mark, an allocation with its probe loop, a call and a trap with
 the release); reported are a `.cfi_negate_ra_state` missing after `paciasp` (with and without a
 record) or after the last `autiasp`, one added after an early return's `restore_state` or
 before `retaa`, `autiasp`, `retaa` and `paciasp` at an `sp` other than the entry one, a rule for
-column 34 other than the negation, a restore of column 34 before the negation, a dynamic frame
+column 34 other than the negation, a restore of column 34 before the negation,
+`DW_CFA_AARCH64_negate_ra_state_with_pc` and a user-defined operation (each followed by a CFA
+definition at the same address), a dynamic frame
 with an `sp`-based CFA, an allocation of an unknown size, one aligned to 8 bytes only, and its
 probe loop without the `cbz` that skips a count of 0. And `--forms`: the dynamic frame (at
 least a page) is clean, and reported are its page loop without its probe (no recognised
@@ -1421,10 +1425,19 @@ def reg_name(col):
 # The augmentation string of each FDE's CIE, by the FDE's offset in `.eh_frame` (set by
 # `raw_rows`): a `B` says the return address is signed with key B (`.cfi_b_key_frame`).
 FDE_AUG = {}
-# The operations on RA_SIGN_STATE (column 34) other than DW_CFA_AARCH64_negate_ra_state, by the
-# FDE's offset (set by `raw_rows`): (address or "CIE", operation). Each is an error wherever it
-# is, so that a later operation (a negation after a restore) cannot hide it from the rows.
-FDE_BAD34 = {}
+# The operations this script does not accept, by the FDE's offset (set by `raw_rows`): (address
+# or "CIE", operation, why). Those on RA_SIGN_STATE (column 34) other than
+# DW_CFA_AARCH64_negate_ra_state, and every operation it does not model (with or without a
+# register operand: DW_CFA_AARCH64_negate_ra_state_with_pc, an expression, a user-defined op
+# readelf prints as `DW_CFA_???`). Each is an error wherever it is, so that a later operation
+# (a negation after a restore, a CFA definition at the same address) cannot hide it from the
+# rows.
+FDE_BADOPS = {}
+# The operations `raw_rows` models; any other is in FDE_BADOPS.
+MODELLED_OPS = {"nop", "def_cfa", "def_cfa_offset", "def_cfa_register", "offset",
+                "offset_extended", "offset_extended_sf", "restore", "restore_extended",
+                "undefined", "same_value", "AARCH64_negate_ra_state", "GNU_window_save",
+                "remember_state", "restore_state"}
 # Each function's dynamic allocations' descents (set by `check_function`): (address, whether
 # its probe loop is entered).
 DESCENTS = {}
@@ -1456,7 +1469,7 @@ def raw_rows(text):
         m = re.match(r"^([0-9a-f]+) [0-9a-f]+ [0-9a-f]+ CIE", line)
         if m:
             cur = {"kind": "cie", "st": {"cfa": "?", "regs": {}}, "racol": None, "undefs": [],
-                   "bad34": []}
+                   "badops": []}
             cies[int(m.group(1), 16)] = cur
             continue
         m = re.search(r"^([0-9a-f]+) .*FDE cie=([0-9a-f]+) pc=([0-9a-f]+)\.\.([0-9a-f]+)", line)
@@ -1472,7 +1485,8 @@ def raw_rows(text):
                    "undefs": [("CIE", col) for _, col in (cie["undefs"] if cie else [])]}
             cur["rows"].append((lo, snap(st)))
             FDE_AUG[off] = cie.get("aug", "") if cie else "?"
-            cur["bad34"] = FDE_BAD34[off] = [("CIE", o) for _, o in (cie["bad34"] if cie else [])]
+            cur["badops"] = FDE_BADOPS[off] = [("CIE", o, w)
+                                               for _, o, w in (cie["badops"] if cie else [])]
             fdes.append([lo, int(m.group(3), 16), cur["racol"], cur["rows"], cur["undefs"], off])
             continue
         m = re.match(r'^\s+Augmentation:\s+"([^"]*)"', line)
@@ -1483,8 +1497,14 @@ def raw_rows(text):
         if m and cur is not None and cur["kind"] == "cie":
             cur["racol"] = int(m.group(1))
             continue
+        if cur is None or not re.match(r"^\s+DW_CFA_", line):
+            continue
+        at = cur["loc"] if cur["kind"] == "fde" else "CIE"
         m = re.match(r"^\s+DW_CFA_(\w+)(?::\s*(.*))?$", line)
-        if not m or cur is None:
+        if not m:
+            # An operation readelf does not name (`DW_CFA_??? (User defined ...)`).
+            cur["badops"].append((at, line.strip(), "an operation this script does not model"))
+            cur["st"]["cfa"] = "?"
             continue
         op, arg = m.group(1), (m.group(2) or "")
         st = cur["st"]
@@ -1498,9 +1518,13 @@ def raw_rows(text):
         if col == RA_STATE_COL and op not in ("AARCH64_negate_ra_state", "GNU_window_save"):
             # Only the negation is emitted for RA_SIGN_STATE: libgcc aborts on, or misreads, a
             # restore (to the CIE's rule), an offset or any other rule for it.
-            cur["bad34"].append((cur["loc"] if cur["kind"] == "fde" else "CIE", op))
+            cur["badops"].append((at, f"DW_CFA_{op}", "of RA_SIGN_STATE (r34): only "
+                                  "DW_CFA_AARCH64_negate_ra_state may change it"))
             st["regs"][col] = "?"
             continue
+        if op not in MODELLED_OPS:
+            # (Before a CFA definition at the same address could make the rows look right.)
+            cur["badops"].append((at, f"DW_CFA_{op}", "an operation this script does not model"))
         if op == "def_cfa":
             mm = re.match(r"r(\d+) \(\w+\) ofs (\d+)", arg)
             st["cfa"] = (int(mm.group(1)), int(mm.group(2))) if mm else "?"
@@ -2003,10 +2027,9 @@ def check_function(name, insns, fdes, interp, ctx):
                                              for c in code):
         errors.append(f"{name}: the CIE's augmentation {FDE_AUG[foff]!r} selects key B, but the "
                       f"function signs its return address with key A (paciasp)")
-    for loc, op in FDE_BAD34.get(foff, []):
+    for loc, op, why in FDE_BADOPS.get(foff, []):
         at = f"{name}+{loc - start:#x}" if loc != "CIE" else f"{name} (in the CIE)"
-        errors.append(f"{at}: DW_CFA_{op} of RA_SIGN_STATE (r34) in the raw stream: only "
-                      f"DW_CFA_AARCH64_negate_ra_state may change it")
+        errors.append(f"{at}: {op} in the raw stream: {why}")
     for loc, col in undefs:
         at = f"{name}+{loc - start:#x}" if loc != "CIE" else f"{name} (in the CIE)"
         errors.append(f"{at}: explicit DW_CFA_undefined of r{col} (in the raw stream)")
@@ -2800,11 +2823,23 @@ SELF_TESTS = [
      r"the CFA as the modifier \(RA_SIGN_STATE 1\): it holds signed\(entry x30, modifier E-16\)"),
     ("a rule for column 34 other than the negation (.cfi_same_value 34)",
      mutate(PAC_LEAF, "\tudf #0x7a2\n", "\t.cfi_same_value 34\n\tudf #0x7a2\n"),
-     r"DW_CFA_same_value of RA_SIGN_STATE \(r34\) in the raw stream"),
+     r"DW_CFA_same_value in the raw stream: of RA_SIGN_STATE \(r34\)"),
     ("a restore of column 34 before the negation (.cfi_restore 34; hidden by the negation)",
      mutate(PAC_LEAF, "\tpaciasp\n\t.cfi_negate_ra_state\n",
             "\tpaciasp\n\t.cfi_restore 34\n\t.cfi_negate_ra_state\n"),
-     r"DW_CFA_restore of RA_SIGN_STATE \(r34\) in the raw stream"),
+     r"DW_CFA_restore in the raw stream: of RA_SIGN_STATE \(r34\)"),
+    ("DW_CFA_AARCH64_negate_ra_state_with_pc (0x2c) after the negation, then a CFA definition at "
+     "the same address",
+     mutate(PAC_LEAF, "\tpaciasp\n\t.cfi_negate_ra_state\n",
+            "\tpaciasp\n\t.cfi_negate_ra_state\n\t.cfi_escape 0x2c\n"
+            "\t.cfi_def_cfa_offset 0\n"),
+     r"gen_f0\+0x4: DW_CFA_(AARCH64_negate_ra_state_with_pc|\?\?\? \(User defined call frame "
+     r"op: 0x2c\)) in the raw stream: an operation this script does not model"),
+    ("a user-defined CFA operation (0x3f), then a CFA definition at the same address",
+     mutate(PAC_LEAF, "\tpaciasp\n\t.cfi_negate_ra_state\n",
+            "\tpaciasp\n\t.cfi_negate_ra_state\n\t.cfi_escape 0x3f\n"
+            "\t.cfi_def_cfa_offset 0\n"),
+     r"gen_f0\+0x4: DW_CFA_\?\?\? \(User defined call frame op: 0x3f\) in the raw stream"),
     ("a signed frame whose CIE selects key B (.cfi_b_key_frame)",
      "\t.cfi_b_key_frame\n" + PAC_LEAF, r"augmentation 'zRB' selects key B"),
     ("clean dynamic frame (mark, dynAlloc with a probe loop, call, release)", DYN, "clean"),

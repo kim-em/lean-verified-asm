@@ -48,8 +48,12 @@
  *
  * A dynamic case's checks of its block fail by `brk #0xbae` ("a dynamic-block check failed"),
  * which abandons the run (the body would go on to write through the block's address),
- * and x19 holds the live block's address: at each trap and at the helper's entry, sp must be
- * x19 - dynout, the outgoing area adjoining the block.
+ * and its placement ends with `brk #0xbaf`, where the driver checks x10 = sp + dynout and
+ * records x10 as the block's address: at each trap, at the helper's entry and at the early
+ * epilogue's entry (`brk #0xbb0`), sp must be that address - dynout, the outgoing area adjoining
+ * the block. A block of at least a page runs on a stack of its own, with the page of its first
+ * probe's address (entry sp - probe) inaccessible: the descent's `ldr xzr, [sp]` must fault on
+ * it exactly once (the handler restores the page and the probe re-executes).
  *
  * `frames_test --sigbus-selftest` checks instead that a load through a misaligned sp raises
  * SIGBUS (natively only: run.sh skips it under QEMU, saying so).
@@ -74,8 +78,10 @@ struct frames_case {
   int nargs;            /* the helper's stack arguments */
   int pac;              /* 0: unsigned; 1: paciasp, autiasp; ret; 2: paciasp, retaa */
   long canary;          /* protected: the canary's offset from sp at the protector trap; or -1 */
-  long dynout;          /* dynamic: sp = x19 - dynout at every trap and call (x19 holds the
-                           live block's address, the outgoing area adjoining it); or -1 */
+  long dynout;          /* dynamic: sp = block - dynout at every event and at the early
+                           epilogue (the block's address recorded at its placement); or -1 */
+  long probe;           /* a block of a page or more: the first page probe's address is
+                           entry sp - probe (the page it is in must fault on it); or -1 */
 };
 #include "frames_cases.h"
 
@@ -109,6 +115,9 @@ static int chk_calls;  /* the calls of __stack_chk_fail in this run */
 static sigjmp_buf chk_jmp;
 static sigjmp_buf dyn_jmp; /* a failed dynamic-block check abandons the run (run_case) */
 static int ra_control, ra_announced;
+static uint64_t dyn_block; /* the block's address, recorded at the placement trap (0: none) */
+static uintptr_t probe_page; /* the page the first probe must fault on (0: not armed) */
+static int probe_hits;     /* faults of a page probe on it */
 static volatile int in_unwind; /* inside _Unwind_Backtrace: a fault there is an unwinding one */
 extern uintptr_t __stack_chk_guard; /* glibc's guard, which the protected prologues store */
 
@@ -161,20 +170,22 @@ static void check_unwind(const char *from) {
   }
 }
 
-/* A dynamic case's sp at an event: x19 - dynout, the outgoing area below the live block. */
-static void check_dyn_sp(uint64_t sp, uint64_t x19, const char *at) {
+/* A dynamic case's sp at an event: the recorded block's address - dynout, the outgoing area
+   adjoining the live block. */
+static void check_dyn_sp(uint64_t sp, const char *at) {
   long d = frames_cases[cur_case].dynout;
-  if (d >= 0 && sp != x19 - (uint64_t)d) {
+  if (d < 0) return;
+  if (dyn_block == 0 || sp != dyn_block - (uint64_t)d) {
     printf("case %d%s: a dynamic-block check failed: sp %#lx at %s, not the block's %#lx - %ld\n",
-           cur_case, cur_mode, (unsigned long)sp, at, (unsigned long)x19, d);
+           cur_case, cur_mode, (unsigned long)sp, at, (unsigned long)dyn_block, d);
     failures++;
   }
 }
 
-/* Reached from frames_helper<n> (trampoline.S) with its entry sp and the caller's x19. */
-HIDDEN void frames_helper_common(long id, long n, const uint64_t *sp, uint64_t x19) {
+/* Reached from frames_helper<n> (trampoline.S) with its entry sp. */
+HIDDEN void frames_helper_common(long id, long n, const uint64_t *sp) {
   event('H');
-  check_dyn_sp((uint64_t)(uintptr_t)sp, x19, "the helper's entry");
+  check_dyn_sp((uint64_t)(uintptr_t)sp, "the helper's entry");
   if (id != cur_case) {
     printf("case %d: helper called with id %ld\n", cur_case, id);
     failures++;
@@ -239,6 +250,22 @@ static void on_trap(int sig, siginfo_t *info, void *uctx) {
     /* The block's address is not to be trusted (the body would write through it): the run is
        abandoned, back to run_case (check_case then reports the missing snapshot). */
     siglongjmp(dyn_jmp, 1);
+  } else if (sig == SIGTRAP && insn == (0xd4200000u | (0xbaf << 5)) &&
+             frames_cases[cur_case].dynout >= 0) {
+    /* The block placed (its address in x10): recorded, once per run, after the driver's own
+       check that it adjoins the outgoing area at sp. */
+    uint64_t x10 = uc->uc_mcontext.regs[10];
+    if (dyn_block != 0 || x10 != uc->uc_mcontext.sp + (uint64_t)frames_cases[cur_case].dynout) {
+      printf("case %d%s: a dynamic-block check failed: block %#lx placed at sp %#llx (the run's "
+             "%s)\n", cur_case, cur_mode, (unsigned long)x10,
+             (unsigned long long)uc->uc_mcontext.sp, dyn_block ? "second" : "first");
+      failures++;
+      siglongjmp(dyn_jmp, 1);
+    }
+    dyn_block = x10;
+  } else if (sig == SIGTRAP && insn == (0xd4200000u | (0xbb0 << 5)) &&
+             frames_cases[cur_case].dynout >= 0) {
+    check_dyn_sp(uc->uc_mcontext.sp, "the early epilogue's entry");
   } else if (sig == SIGTRAP && insn == (0xd4200000u | (0x7a3 << 5)) &&
              frames_cases[cur_case].canary >= 0) {
     event('P');
@@ -260,7 +287,7 @@ static void on_trap(int sig, siginfo_t *info, void *uctx) {
       failures++;
     }
     event(sig == SIGTRAP ? 'B' : 'U');
-    check_dyn_sp(uc->uc_mcontext.sp, uc->uc_mcontext.regs[19], "a trap");
+    check_dyn_sp(uc->uc_mcontext.sp, "a trap");
     check_unwind("a trap");
   } else {
     printf("case %d: unexpected signal %d at %s (instruction %#x)\n", cur_case, sig,
@@ -274,6 +301,18 @@ static void on_trap(int sig, siginfo_t *info, void *uctx) {
 static void on_fault(int sig, siginfo_t *info, void *uctx) {
   ucontext_t *uc = uctx;
   if (bus_mode && sig == SIGBUS) siglongjmp(bus_jmp, 1);
+  uintptr_t a = (uintptr_t)info->si_addr, pc = uc->uc_mcontext.pc;
+  uintptr_t fn = (uintptr_t)frames_cases[cur_case].fn;
+  if (sig == SIGSEGV && probe_page != 0 && a - probe_page < (uintptr_t)sysconf(_SC_PAGESIZE) &&
+      pc - fn < frames_sizes[cur_case] && *(const uint32_t *)pc == 0xf94003ffu /* ldr xzr, [sp] */ &&
+      uc->uc_mcontext.sp == a) {
+    /* The first page probe of the block's descent: the page is made accessible again and the
+       probe re-executed. */
+    mprotect((void *)probe_page, (size_t)sysconf(_SC_PAGESIZE), PROT_READ | PROT_WRITE);
+    probe_page = 0;
+    probe_hits++;
+    return;
+  }
   char where[64];
   printf("case %d: %s%s at %s (address %p, sp %#llx)\n", cur_case,
          sig == SIGBUS ? "SIGBUS (a misaligned sp?)" : "SIGSEGV",
@@ -331,8 +370,30 @@ static __attribute__((noinline)) void run_case(int i, int early, uint64_t *out) 
   }
   n_events = 0;
   memset(events, 0, sizeof events);
+  dyn_block = 0;
+  long page = sysconf(_SC_PAGESIZE);
+  if (frames_cases[i].probe >= 0) {
+    /* The page of the first probe's address, made inaccessible: the probe must fault on it. The
+       case runs on its own (pre-touched) stack, and the handlers on the alternate one. */
+    uint64_t scratch[15];
+    frames_call(frames_noop, cur_vals, scratch, args);
+    probe_page = (uintptr_t)(frames_top - (uint64_t)frames_cases[i].probe) & ~(uintptr_t)(page - 1);
+    probe_hits = 0;
+    if (mprotect((void *)probe_page, (size_t)page, PROT_NONE) != 0) { perror("mprotect"); exit(2); }
+  }
   memset(out, 0xa5, 15 * sizeof *out); /* poisoned: a snapshot not written by this call fails */
   if (sigsetjmp(dyn_jmp, 0) == 0) frames_call(frames_cases[i].fn, cur_vals, out, args);
+  if (frames_cases[i].probe >= 0) {
+    if (probe_page != 0) {
+      mprotect((void *)probe_page, (size_t)page, PROT_READ | PROT_WRITE);
+      probe_page = 0;
+    }
+    if (probe_hits != 1) {
+      printf("case %d%s: a dynamic-block check failed: the block's first page probe faulted %d "
+             "times on its page, expected once\n", i, cur_mode, probe_hits);
+      failures++;
+    }
+  }
 }
 
 static void check_case(int i, const uint64_t *out, const char *mode, const char *expected) {
@@ -475,7 +536,7 @@ int main(int argc, char **argv) {
       seed = seed * 6364136223846793005ull + 1442695040888963407ull;
       cur_vals[r] = seed;
     }
-    if (frames_cases[i].need > SMALL_STACK) {
+    if (frames_cases[i].need > SMALL_STACK || frames_cases[i].probe >= 0) {
       own_stack(i);
       own++;
     } else {

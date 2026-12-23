@@ -51,10 +51,14 @@ slot writes, of 0 to 70000 bytes aligned to 16 to 4096, its size a constant or i
 traps and the call (`sp` is then checked to be back at the body base, and the slots are checked
 from it), or by `Frame.alloca`. The early return comes after the allocation (its epilogue frees
 a live block), and the traps and the call run with the block live, the helper's stack arguments
-at the new `sp`: the block's address stays in `x19` (which every dynamic frame saves), and the
-driver checks `sp = x19 - outPad` at each trap and at the helper's entry; after them the body
-checks `sp` again, the block's bytes, and the fixed slots, read from `x29` (`blockKept`). A
-failed check of the block or of `sp` against it is `brk #0xbae`. The directed cases add one of
+at the new `sp`. After its placement checks the body traps (`brk #0xbaf`) with the block's
+address in `x10`, which the driver checks and records; it then checks `sp = block - outPad` at
+each trap, at the helper's entry and at the early epilogue's entry (`brk #0xbb0`). The block's
+address also stays in `x19` (which every dynamic frame saves): after the events the body checks
+`sp` again, the block's bytes, and every fixed slot (the outgoing ones too: a dynamic call's
+arguments are at the lowered `sp`), read from `x29` (`blockKept`). A failed check of the block
+or of `sp` against it is `brk #0xbae`. A block of at least a page has its first probe observed
+by the driver (`probeOff`: the probed page is made inaccessible, and must fault once). The directed cases add one of
 each kind, and an unsigned BTI-padded frame (`bti c`). The driver's table gives each case's signing (`pacCode`): `retaa` leaves `x30` signed. No
 property note is asked for (the notes, and BTI enforcement, are step 21.14's). The generator
 prints how many cases of each kind there are, and fails if a kind has none.
@@ -229,6 +233,15 @@ def expect (id : Nat) (cond : CondCode) (code : Nat := 0xbad) : Gen Code := do
 driver reports it as such). -/
 def dynBad : Nat := 0xbae
 
+/-- The trap after a dynamic block's placement checks, with its address in `x10`: the driver
+records it (after checking `x10 = sp + outPad` itself), and checks every later event's `sp`
+against it, not against `x19`. -/
+def dynPlaced : Nat := 0xbaf
+
+/-- The trap at the entry of a dynamic frame's early epilogue: the driver checks that `sp` is
+still the recorded block's minus `outPad` (the epilogue frees a live block). -/
+def dynEarly : Nat := 0xbb0
+
 /-- `x r` must equal `v` (put in `x12` by `movImm`). -/
 def expectReg (id : Nat) (r : XReg) (v : Nat) : Gen Code := do
   return movImm .X12 v ++
@@ -333,6 +346,12 @@ def events (c : Case) : String :=
   (if c.cfg.stackProtector then "P" else "") ++
     if c.cfg.leaf then k c.udf else k c.udf ++ "H" ++ k !c.udf
 
+/-- A dynamic case with a block of at least a page: the offset below the entry `sp` of the
+first page probe's address (`body base - 4096`, the body base `E - P - A_b`), where the driver
+puts a page it must see the probe fault on; or -1. -/
+def probeOff (c : Case) : Int :=
+  if c.dyn.any (·.size ≥ 4096) then let g := geometry c.cfg; g.P + g.A_b + 4096 else -1
+
 /-- A dynamic case's outgoing room (`sp = x19 - outPad` while its block is live), or -1. -/
 def dynOut (c : Case) : Int := if c.dyn.isSome then (geometry c.cfg).outPad else -1
 
@@ -388,7 +407,7 @@ def blockPlaced (c : Case) (d : DynBlock) (id : Nat) : Gen Code := do
     (← expect id .LO dynBad)
   for (off, v) in blockBytes d id do
     p := p ++ [ins (.MOVZ (wr .X9) (int v) .LSL0)] ++ blockByte off false
-  return p ++ [ins (.ADD_e (xsp .X19) (xsp .X10) (Frame.imm12 0))]
+  return p ++ [ins (.ADD_e (xsp .X19) (xsp .X10) (Frame.imm12 0)), ins (.BRK dynPlaced)]
 
 /-- The fixed slots read back from `x29` (`x29 - (A_b - off)`), as `checkSlots` reads them from
 the body's `sp`: in a dynamic frame while the block is live. -/
@@ -409,7 +428,9 @@ def blockKept (c : Case) (d : DynBlock) (id : Nat) : Gen Code := do
   for (off, v) in blockBytes d id do
     p := p ++ blockByte off true ++ [ins (.SUBS_e wzr (wsp .X9) (Frame.imm12 v))] ++
       (← expect id .EQ dynBad)
-  return p ++ (← checkSlotsFp c g id !c.cfg.leaf)
+  -- A dynamic call's stack arguments are at the lowered `sp`, not in the fixed outgoing slots,
+  -- so those are checked too (`afterCall := false`).
+  return p ++ (← checkSlotsFp c g id false)
 
 /-- The dynamic-area parts after the slots are written: the size into `x9` (`DynSize.reg`),
 then `Frame.mark` and `Frame.dynAlloc`, or `Frame.alloca`, its address in `x10`. -/
@@ -457,13 +478,13 @@ def body (c : Case) (id : Nat) : Except String (List Frame.FnPart) := do
       | some r => do
         -- `sp` is back at the body base, then the slots from it.
         let back := bodyBaseInto g ++ (← spIs id .X13 0)
-        pure [r, .code { prog := back ++ (← checkSlots c g id !c.cfg.leaf) }]
+        pure [r, .code { prog := back ++ (← checkSlots c g id false) }]
       | none => pure []
     -- `x8` is exactly the mode the driver passed: `0x8000` on a normal run, `0x8001` on an
     -- early-return one (checked on each side of the branch).
     if c.early then
       let cont ← fresh id
-      let early ← expectReg id .X8 0x8001
+      let early := (← expectReg id .X8 0x8001) ++ (if isDyn then [ins (.BRK dynEarly)] else [])
       let normal ← expectReg id .X8 0x8000
       return [.code { prog := pre }] ++ dyn ++
         [.code { prog := placed ++ ins (.TBZ (xr .X8) 0 (lbl cont)) :: early }, .earlyReturn,
@@ -641,7 +662,7 @@ def main (args : List String) : IO UInt32 := do
   hdr := hdr ++ "static const struct frames_case frames_cases[] = {\n"
   for (c, i) in cases.zipIdx do
     hdr := hdr ++ s!"  \{gen_f{i}, \"{events c}\", {if c.early then 1 else 0}, {need c}ul, " ++
-      s!"{nStackArgs (geometry c.cfg)}, {pacCode c}, {canarySp c}, {dynOut c}},\n"
+      s!"{nStackArgs (geometry c.cfg)}, {pacCode c}, {canarySp c}, {dynOut c}, {probeOff c}},\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out
   IO.FS.writeFile (out ++ "/frames.s") src
