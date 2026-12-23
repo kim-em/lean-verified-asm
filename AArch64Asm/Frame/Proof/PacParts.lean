@@ -177,20 +177,24 @@ theorem kindT_gen {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St →
     (hret : FnPart.isReturn x = true → FnPart.isBr x = true)
     (hbl : ∀ t, x = ⟨.W64, .BL t⟩ → ∃ l, t = .label l)
     (htg : ∀ t, FnPart.branchTarget? x = some t →
-      ∃ l, t = .label l ∧ Inner cx ds l ∧ ∀ σ, P σ → L l (next σ x))
+      ∃ l, t = .label l ∧ Inner cx ds l ∧
+        (kind cx (hereOf ds) ds j x ≠ .loop → ∀ σ, P σ → L l (next σ x)))
     (hbr : FnPart.isBr x = true → KindT cx (hereOf ds) P x L (kind cx (hereOf ds) ds j x)) :
     KindT cx (hereOf ds) P x L (kind cx (hereOf ds) ds j x) := by
+  by_cases hlp : kind cx (hereOf ds) ds j x = .loop
+  · rw [hlp]; trivial
   cases hb : isBranchy x
   · rw [kind_plain hb]; trivial
   have hedge : ∀ t, FnPart.branchTarget? x = some t →
       ∃ l, dest cx (hereOf ds) t = .edge l ∧ ∀ σ, P σ → L l (next σ x) := by
     intro t ht
     obtain ⟨l, rfl, hI, hL⟩ := htg t ht
-    exact ⟨l, dest_inner hI, hL⟩
+    exact ⟨l, dest_inner hI, hL hlp⟩
   rcases x with ⟨w, op⟩
   cases op <;> simp only [isBranchy, Bool.false_eq_true] at hb
   case CBNZ rg tg =>
     obtain ⟨l, rfl, hI, hL⟩ := htg _ rfl
+    have hL := hL hlp
     cases w
     · simp only [kind, dest_inner hI, KindT]; exact ⟨l, rfl, hL⟩
     · simp only [kind]
@@ -213,7 +217,8 @@ theorem kindT_of_problem {cx : Ctx} {ds : Array Directive} {L : Kraken.Label →
     {P : St → Prop} {cx' : FnPart.Ctx} {br : Bool} {j : Nat} {x : Instr}
     (hp : FnPart.directiveProblem cx' br (.instr x) = none)
     (hdefs : ∀ l, cx'.defs.contains l = true → Inner cx ds l)
-    (hedge : ∀ l, FnPart.branchTarget? x = some (.label l) → ∀ σ, P σ → L l (next σ x))
+    (hedge : ∀ l, FnPart.branchTarget? x = some (.label l) →
+      kind cx (hereOf ds) ds j x ≠ .loop → ∀ σ, P σ → L l (next σ x))
     (hbr : FnPart.isBr x = true → KindT cx (hereOf ds) P x L (kind cx (hereOf ds) ds j x)) :
     KindT cx (hereOf ds) P x L (kind cx (hereOf ds) ds j x) := by
   obtain ⟨hret, -, -, hbl, htg, -⟩ := problem_instr hp
@@ -245,7 +250,8 @@ theorem codeSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
     {g : Geometry} {off : Nat} {D : List Directive} {T : Nat → St → Prop} {Tn : St → Prop}
     {cx' : FnPart.Ctx} {br : Bool}
     (hplace : ∀ k (h : k < D.length), ds[off + k]? = some D[k])
-    (hTB : ∀ i σ, i < D.length → T i σ → Body g σ) (hcl : Closed D T L Tn)
+    (hTB : ∀ i σ, i < D.length → T i σ → Body g σ)
+    (hcl : Closed D T L Tn (fun i x => kind cx (hereOf ds) ds (off + i) x))
     (hp : ∀ d ∈ D, FnPart.directiveProblem cx' br d = none)
     (hlab : ∀ l, Kraken.Directive.label l ∈ D → Inner cx ds l)
     (hdefs : ∀ l, cx'.defs.contains l = true → Inner cx ds l)
@@ -258,7 +264,7 @@ theorem codeSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
     (fun l hl => (hlab l hl).entry) (fun i x h => ?_)
   obtain ⟨ha, hs, hk⟩ := hins i x h
   exact ⟨ha, hs, hk, kindT_of_problem (hp _ (List.mem_of_getElem? h)) hdefs
-    (fun l ht σ hσ => hcl.edge i x l h ht σ hσ) (hbr i x h)⟩
+    (fun l ht hk σ hσ => hcl.edge i x l h ht hk σ hσ) (hbr i x h)⟩
 
 theorem isReturn_of_isBr' {x : Instr} (h : FnPart.isBr x = true) : FnPart.isReturn x = true := by
   rcases x with ⟨w, op⟩

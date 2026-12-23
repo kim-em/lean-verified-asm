@@ -24,7 +24,7 @@ state (`add`/`sub x29, sp` by an amount it knows, which would let it read the re
 cell and none of `x30` while it is signed (`StoreOkAt`; a store it cannot place, as one through
 `sp` after a dynamic allocation, leaves its save cell as it is).
 The premise is on the state, not on every body state: it is asked of the states of a typing of
-the body that refines `Body g` and is closed under the code's transfers (`Gen.Closed`,
+the body that refines `Body g` and is closed under the check's transfers (`Gen.Closed`,
 `Gen.codeSeg_ok`), which covers every state of every pass of the check's solver
 (`Pac.certOf_typed`). After a call such a typing may know `x30` unsigned, and after a dynamic
 allocation `sp` unknown, across labels and parts. A store must miss the record's `x30` cell at
