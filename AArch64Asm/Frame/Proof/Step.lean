@@ -1326,13 +1326,12 @@ theorem resolverFreeB_of_safeIn {lbl : Kraken.Label} {p : Kraken.AArch64.Program
     simp only [frameSafeIn, Bool.and_eq_true] at this
     exact this.1.2
 
-theorem noCalls_of_safeIn [PACFunction] {R : SymbolResolver} {lbl : Kraken.Label}
-    {p : Kraken.AArch64.Program} (h : p.all (frameSafeIn lbl) = true) :
-    noCalls (alignedMachine R) p = true :=
+theorem noCalls_of_safeIn {lbl : Kraken.Label} {p : Kraken.AArch64.Program}
+    (h : p.all (frameSafeIn lbl) = true) : p.all (fun d => !isCall d) = true :=
   List.all_eq_true.mpr fun x hx => by
     have := List.all_eq_true.mp h x hx
     simp only [frameSafeIn, Bool.and_eq_true, Bool.not_eq_true'] at this
-    simp [GuardedMachine.isCall, this.2]
+    simp [this.2]
 
 theorem resolverFreeB_of_safe {p : Kraken.AArch64.Program} (h : p.all frameSafe = true) :
     resolverFreeB p = true :=
@@ -1341,33 +1340,22 @@ theorem resolverFreeB_of_safe {p : Kraken.AArch64.Program} (h : p.all frameSafe 
     simp only [frameSafe, Bool.and_eq_true] at this
     exact this.1.2
 
-theorem noCalls_of_safe [PACFunction] {p : Kraken.AArch64.Program} (h : p.all frameSafe = true) :
-    noCalls machine p = true :=
+theorem noCalls_of_safe {p : Kraken.AArch64.Program} (h : p.all frameSafe = true) :
+    p.all (fun d => !isCall d) = true :=
   List.all_eq_true.mpr fun x hx => by
     have := List.all_eq_true.mp h x hx
     simp only [frameSafe, Bool.and_eq_true, Bool.not_eq_true'] at this
-    simp [GuardedMachine.isCall, this.2]
-
-section
-
-variable {R : SymbolResolver}
-
-theorem alignedNoCalls_of_safe [PACFunction] {p : Kraken.AArch64.Program}
-    (h : p.all frameSafe = true) :
-    noCalls (alignedMachine R) p = true :=
-  noCalls_of_safe h
+    simp [this.2]
 
 /-- **The prologue is label-closed, resolver-free and call-free**, whatever its loop's label. -/
-theorem enter_closed [PACFunction] (c : CheckedFrameConfig)
-    (lbl : Kraken.Label := defaultProbeLabel) :
-    (alignedMachine R).Closed (enter c lbl).prog :=
+theorem enter_closed (c : CheckedFrameConfig) (lbl : Kraken.Label := defaultProbeLabel) :
+    LabelClosed (enter c lbl).prog :=
   (geometry c.cfg).enterProg_closed lbl
 theorem enter_resolverFree (c : CheckedFrameConfig) (lbl : Kraken.Label := defaultProbeLabel) :
     resolverFreeB (enter c lbl).prog = true :=
   resolverFreeB_of_safeIn ((geometry c.cfg).enterProg_safeIn lbl)
-theorem enter_noCalls [PACFunction] (c : CheckedFrameConfig)
-    (lbl : Kraken.Label := defaultProbeLabel) :
-    noCalls (alignedMachine R) (enter c lbl).prog = true :=
+theorem enter_noCalls (c : CheckedFrameConfig) (lbl : Kraken.Label := defaultProbeLabel) :
+    (enter c lbl).prog.all (fun d => !isCall d) = true :=
   noCalls_of_safeIn ((geometry c.cfg).enterProg_safeIn lbl)
 
 /-- **The emitted probe loop carries no CFI**: a `probeLoop` step of the prologue runs with the
@@ -1422,25 +1410,24 @@ theorem epilogue_safe (c : CheckedFrameConfig) (last : Bool) :
   (geometry c.cfg).epilogueFrag_safe (geometry_epilogue_noLoop c) last
 
 /-- **The epilogue (without `ret`) is label-closed, resolver-free and call-free.** -/
-theorem leave_closed [PACFunction] (c : CheckedFrameConfig) :
-    (alignedMachine R).Closed (leave c).prog :=
+theorem leave_closed (c : CheckedFrameConfig) : LabelClosed (leave c).prog :=
   closed_of_safe (leave_safe c)
 theorem leave_resolverFree (c : CheckedFrameConfig) : resolverFreeB (leave c).prog = true :=
   resolverFreeB_of_safe (leave_safe c)
-theorem leave_noCalls [PACFunction] (c : CheckedFrameConfig) :
-    noCalls (alignedMachine R) (leave c).prog = true :=
-  alignedNoCalls_of_safe (leave_safe c)
+theorem leave_noCalls (c : CheckedFrameConfig) :
+    (leave c).prog.all (fun d => !isCall d) = true :=
+  noCalls_of_safe (leave_safe c)
 
 /-- **The epilogue with `ret`** (final or early) is label-closed, resolver-free and call-free. -/
-theorem epilogue_closed [PACFunction] (c : CheckedFrameConfig) (last : Bool) :
-    (alignedMachine R).Closed (epilogue c last).prog :=
+theorem epilogue_closed (c : CheckedFrameConfig) (last : Bool) :
+    LabelClosed (epilogue c last).prog :=
   closed_of_safe (epilogue_safe c last)
 theorem epilogue_resolverFree (c : CheckedFrameConfig) (last : Bool) :
     resolverFreeB (epilogue c last).prog = true :=
   resolverFreeB_of_safe (epilogue_safe c last)
-theorem epilogue_noCalls [PACFunction] (c : CheckedFrameConfig) (last : Bool) :
-    noCalls (alignedMachine R) (epilogue c last).prog = true :=
-  alignedNoCalls_of_safe (epilogue_safe c last)
+theorem epilogue_noCalls (c : CheckedFrameConfig) (last : Bool) :
+    (epilogue c last).prog.all (fun d => !isCall d) = true :=
+  noCalls_of_safe (epilogue_safe c last)
 
 theorem epilogue_prog (c : CheckedFrameConfig) (last : Bool) :
     (epilogue c last).prog = (leave c).prog ++ retProg c.cfg.pacRet :=
@@ -1449,21 +1436,17 @@ theorem epilogue_prog (c : CheckedFrameConfig) (last : Bool) :
 theorem sign_safe (c : CheckedFrameConfig) : (sign c).prog.all frameSafe = true :=
   signProg_safe _
 
-/-- **The signing is label-closed, resolver-free and call-free.** -/
-theorem sign_closed [PACFunction] (c : CheckedFrameConfig) :
-    (alignedMachine R).Closed (sign c).prog :=
+/-- **The signing is label-closed and resolver-free.** -/
+theorem sign_closed (c : CheckedFrameConfig) : LabelClosed (sign c).prog :=
   closed_of_safe (sign_safe c)
 theorem sign_resolverFree (c : CheckedFrameConfig) : resolverFreeB (sign c).prog = true :=
   resolverFreeB_of_safe (sign_safe c)
 
 /-- The return is label-closed and resolver-free. -/
-theorem ret_closed [PACFunction] (c : CheckedFrameConfig) :
-    (alignedMachine R).Closed (retProg c.cfg.pacRet) :=
+theorem ret_closed (c : CheckedFrameConfig) : LabelClosed (retProg c.cfg.pacRet) :=
   closed_of_safe (retProg_safe _)
 theorem ret_resolverFree (c : CheckedFrameConfig) :
     resolverFreeB (retProg c.cfg.pacRet) = true :=
   resolverFreeB_of_safe (retProg_safe _)
-
-end
 
 end AArch64Asm.Frame

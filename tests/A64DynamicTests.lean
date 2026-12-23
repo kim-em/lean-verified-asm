@@ -365,6 +365,14 @@ def refusedFn (cfg : FrameConfig) (parts : Except String (List FnPart)) : Bool :
 #guard refusedFn { dyn with slots := dyn.slots ++ [{ size := 8 }] } do
   let m ← mark { dyn with slots := dyn.slots ++ [{ size := 8 }] } 2
   return [.mark 0 m]
+-- A TLS-descriptor call marker on a code part's trailing label (review round 1 of the port):
+-- `as` would attach it to the next part's first instruction, the mark's `add x16, sp, #0`.
+#guard refusedFn { dynamic := true, slots := [{ size := 8 }] } do
+  return [.code { prog := [.label ".Ltail"], tlsdescCalls := [(0, "t")] },
+    ← FnPart.markOf { dynamic := true, slots := [{ size := 8 }] } 0]
+#guard accepted { dynamic := true, slots := [{ size := 8 }] } do
+  return [.code { prog := [.label ".Ltail"] },
+    ← FnPart.markOf { dynamic := true, slots := [{ size := 8 }] } 0]
 -- Label prefixes: not a `.L` label; the prologue's and the stack protector's reserved ones.
 #guard ["La", ".Lprobe_x", ".Lssp_ok_x"].all fun l => refusedFn dyn do
   return [← FnPart.dynAllocOf dyn (.reg .X0) .X1 l]

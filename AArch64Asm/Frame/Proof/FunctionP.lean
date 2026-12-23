@@ -73,7 +73,7 @@ theorem enterAt [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W 
       (fun st => SpAligned st.data)
       (fun st => FrameInv c.cfg e R ra t st.data ∧ SameArgs t st.data)
       ⟨t, W.toExecutable.addrOf i⟩ :=
-  ((Progressing.«at» (enterProgressing c lbl) (by exact enter_closed (R := Rs) c lbl) (R := Rs)
+  ((Progressing.«at» (enterProgressing c lbl) (by exact enter_closed c lbl) (R := Rs)
     trivial hsub ⟨e, R, ra, t⟩ t ⟨rfl, hroom, hcall⟩).congrStop fun st =>
       (atEnd_sub hsub st).trans (by rw [enter_length])).weaken (fun _ h => h)
     (fun _ _ h => ⟨h.1.2.1, h.1.2.2.1⟩)
@@ -157,7 +157,7 @@ theorem exitAt [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {W :
         (leave c).clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ :=
   exitAt_of c Rs hsub hk
-    (((Progressing.«at» (leaveProgressing c) (by exact leave_closed (R := Rs) c)
+    (((Progressing.«at» (leaveProgressing c) (by exact leave_closed c)
     (R := Rs) trivial hsub ⟨e, R', ra, t⟩ s hs).congrStop (atEnd_sub hsub)).weaken
       (fun _ h => h) fun _ _ ⟨⟨_, hal, hsa, hm⟩, hag⟩ => ⟨hal, hsa, hm, hag⟩) hno
 
@@ -576,7 +576,7 @@ theorem exitRetAt [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) {
           memory v = memory s ∧ (leave c).clobbers.Agree s v ∧ st.data = Pac.retState c.cfg ra v)
       ⟨s, W.toExecutable.addrOf i⟩ :=
   (exitRetAt_of c Rs hsub hk
-    (((Progressing.«at» (leaveProgressing c) (by exact leave_closed (R := Rs) c)
+    (((Progressing.«at» (leaveProgressing c) (by exact leave_closed c)
     (R := Rs) trivial hsub ⟨e, R', _, t⟩ s hs).congrStop (atEnd_sub hsub)).weaken
       (fun _ h => h) fun _ _ ⟨⟨_, hal, hsa, hm⟩, hag⟩ => ⟨hal, hsa, hm, hag⟩)
     (P := fun _ _ => True) (fun _ _ _ => trivial) hkeys hready hno).weaken

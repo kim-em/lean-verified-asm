@@ -346,7 +346,7 @@ ctor mk (val addr : Kraken.XReg) : Varargs.Scratch
 == VerifiedAsm.Fragment
 core     VerifiedAsm.Fragment
 type (A : VerifiedAsm.Arch) (C : Type) : Type
-ctor mk {A : VerifiedAsm.Arch} {C : Type} (prog : Kraken.Program A.Instr A.Const) (cfi : List (Prod Nat VerifiedAsm.CfiDirective)) (tlsdescCalls : List (Prod Nat Kraken.Label)) (clobbers : C := by exact { }) : VerifiedAsm.Fragment A C
+ctor mk {A : VerifiedAsm.Arch} {C : Type} (prog : Kraken.Program A.Instr A.Const) (cfi : List (Prod Nat VerifiedAsm.CfiDirective)) (tlsdescCalls : List (Prod Nat Kraken.Label)) (tlsdescCalls_lt : ∀ (m : Prod Nat Kraken.Label), @Membership.mem (Prod Nat Kraken.Label) (List (Prod Nat Kraken.Label)) (@List.instMembership (Prod Nat Kraken.Label)) tlsdescCalls m → @LT.lt Nat instLTNat (@Prod.fst Nat Kraken.Label m) (@List.length (Kraken.Directive A.Instr A.Const) prog) := by simp) (clobbers : C := by exact { }) : VerifiedAsm.Fragment A C
 
 == VerifiedAsm.Frame.FrameDesc
 core     VerifiedAsm.Frame.Config

@@ -554,7 +554,10 @@ def zeroDistance : G (List String) := do
     let ps := checkDyn ctx row m f 0 4 0 .rax
     out := out ++ ps.map (s!"zero distance ({what}): " ++ ·)
     -- Without the `je` that skips the probes, the run must fail.
-    let noJe := { f with prog := f.prog.filter fun x => !(x matches .instr (.regular _ _ (.jcc .e _) _)) }
+    let noJe := { f with
+      prog := f.prog.filter fun x => !(x matches .instr (.regular _ _ (.jcc .e _) _))
+      tlsdescCalls := []
+      tlsdescCalls_lt := by simp }
     if noJe.prog.length == f.prog.length || (checkDyn ctx row m noJe 0 4 0 .rax).isEmpty then
       out := out ++ [s!"zero distance ({what}): an allocation that probes anyway is not caught"]
   return out
@@ -625,7 +628,10 @@ def negatives : G (List (String × Bool)) := do
         let md := md.set (a.prep md.s)
         let good := frag (dynAlloc c a.dynSize a.dst ".Lbi_d" a.log2Align)
         hits := hits.push !(checkDyn ctx bodyRow md
-          { good with prog := dynAllocProg a.dynSize 4 O ".Lbi_d" ++ dynResult O a.dst } a.size a.k O a.dst).isEmpty
+          { good with
+            prog := dynAllocProg a.dynSize 4 O ".Lbi_d" ++ dynResult O a.dst
+            tlsdescCalls := []
+            tlsdescCalls_lt := by simp } a.size a.k O a.dst).isEmpty
         hits := hits.push !(checkDyn ctx bodyRow md
           (good ++ { prog := ⸨prog| movq %r11, 8(%rsp) ⸩ }) a.size a.k O a.dst).isEmpty
         hits := hits.push !(checkDyn ctx bodyRow md

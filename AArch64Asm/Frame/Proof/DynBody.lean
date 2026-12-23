@@ -662,27 +662,24 @@ end Parts
 /-! ## The dynamic-area parts -/
 
 /-- The code of an allocation keeps memory, is label-closed and resolver-free. -/
-theorem dynAlloc_part [PACFunction] {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : String}
+theorem dynAlloc_part {cfg : FrameConfig} {size : DynSize} {dst : XReg} {lbl : String}
     {la : Nat} {f : Fragment} (hf : AArch64Asm.Frame.dynAlloc cfg size dst lbl la = .ok f) :
-    MemShape f.prog ∧ (alignedMachine SymbolResolver.empty).Closed f.prog ∧
-      resolverFreeB f.prog = true := by
+    MemShape f.prog ∧ LabelClosed f.prog ∧ resolverFreeB f.prog = true := by
   refine ⟨?_, dynAlloc_closed hf, ?_⟩ <;> rw [(dynAlloc_ok hf).1]
   · exact MemShape.of_all (dynAlloc_keepsMem _ _ _ _ _)
   · exact dynAlloc_symFree _ _ _ _ _
 
 /-- The code of a mark keeps memory but for its final store. -/
-theorem mark_part [PACFunction] {cfg : FrameConfig} {i : Nat} {f : Fragment}
+theorem mark_part {cfg : FrameConfig} {i : Nat} {f : Fragment}
     (hf : AArch64Asm.Frame.mark cfg i = .ok f) :
-    MemShape f.prog ∧ (alignedMachine SymbolResolver.empty).Closed f.prog ∧
-      resolverFreeB f.prog = true := by
+    MemShape f.prog ∧ LabelClosed f.prog ∧ resolverFreeB f.prog = true := by
   rw [(mark_ok hf).1]
   exact ⟨markProg_memShape _, markProg_closed _, markProg_symFree _⟩
 
 /-- The code of a release keeps memory. -/
-theorem release_part [PACFunction] {cfg : FrameConfig} {i : Nat} {lbl : String} {f : Fragment}
+theorem release_part {cfg : FrameConfig} {i : Nat} {lbl : String} {f : Fragment}
     (hf : AArch64Asm.Frame.release cfg i lbl = .ok f) :
-    MemShape f.prog ∧ (alignedMachine SymbolResolver.empty).Closed f.prog ∧
-      resolverFreeB f.prog = true := by
+    MemShape f.prog ∧ LabelClosed f.prog ∧ resolverFreeB f.prog = true := by
   rw [(release_ok hf).1]
   exact ⟨.of_all (releaseProg_keepsMem _ _), releaseProg_closed _ _, releaseProg_symFree _ _⟩
 

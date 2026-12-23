@@ -799,4 +799,17 @@ theorem twoLoop_pro [PACFunction] (Rs : SymbolResolver) {W : Code} [WellFormedLa
   have := hat.2.2.2.2.2.1
   rwa [hsp] at this
 
+/-! ### Syntax-only frame facts need no semantics (review round 2 of the port)
+
+The frame code's label closure and call freedom are stated over its directives, so they hold
+without a `PACFunction` instance or a resolver; this file has neither. -/
+
+example (c : CheckedFrameConfig) : LabelClosed (enter c).prog ∧ LabelClosed (leave c).prog ∧
+    LabelClosed (epilogue c true).prog :=
+  ⟨enter_closed c, leave_closed c, epilogue_closed c true⟩
+example (c : CheckedFrameConfig) : (enter c).prog.all (fun d => !isCall d) = true ∧
+    (leave c).prog.all (fun d => !isCall d) = true ∧
+    (epilogue c false).prog.all (fun d => !isCall d) = true :=
+  ⟨enter_noCalls c, leave_noCalls c, epilogue_noCalls c false⟩
+
 end A64FrameStateTests

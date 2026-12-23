@@ -318,7 +318,7 @@ theorem exitRetAtD [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver) 
       (fun st => AfterLeave c.cfg e R' (c.cfg.lr t.pauth ra t.regs.SP.toBitVec) t st.data ∧
         SpAligned st.data ∧ memory st.data = memory s ∧ (leave c).clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ := ((Progressing.«at» (leaveDynProgressing c)
-    (by exact leave_closed (R := Rs) c)
+    (by exact leave_closed c)
     (R := Rs) trivial hsub ⟨e, R', _, t⟩ s hs).congrStop (atEnd_sub hsub)).weaken
       (fun _ h => h) fun _ _ ⟨⟨_, hal, hsa, hm⟩, hag⟩ => ⟨hal, hsa, hm, hag⟩
   have hmem : ∀ v : MachineData, memory v = memory s → v.dmem = s.dmem := fun _ h =>

@@ -444,6 +444,7 @@ def _root_.X86Asm.Verified.seqTerminal {G : Type} (a : Verified G) (t : Terminal
   prog := a.prog ++ t.prog
   cfi := (a.toFragment ++ t.toFragment).cfi
   tlsdescCalls := (a.toFragment ++ t.toFragment).tlsdescCalls
+  tlsdescCalls_lt := (a.toFragment ++ t.toFragment).tlsdescCalls_lt
   clobbers := a.clobbers ∪ t.clobbers
   pre l g s := a.pre (layoutLeft l) g s
   post l g s s'' := ∃ s', a.post (layoutLeft l) g s s' ∧ a.clobbers.Agree s s' ∧
