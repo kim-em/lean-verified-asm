@@ -74,12 +74,19 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
 }
 
 /* Run f(arg) in a child at stack depth `depth`; the signal and pc of its fault, or 0 if it
-   returned (with its result in *ret). */
+   returned (with its result in *ret); -1, with *pc and *ret untouched, if there is no record
+   (fork or waitpid failed, or the child died without writing one). */
 static int faulting(long (*f)(long), long arg, int depth, uint64_t *pc, long *ret) {
   int fd[2];
   if (pipe(fd) != 0) { perror("pipe"); exit(2); }
   fflush(stdout);
   pid_t c = fork();
+  if (c < 0) {
+    perror("fork");
+    close(fd[0]);
+    close(fd[1]);
+    return -1;
+  }
   if (c == 0) {
     close(fd[0]);
     fault_fd = fd[1];
@@ -102,7 +109,7 @@ static int faulting(long (*f)(long), long arg, int depth, uint64_t *pc, long *re
   ssize_t n = read(fd[0], r, sizeof r);
   close(fd[0]);
   int st;
-  waitpid(c, &st, 0);
+  if (waitpid(c, &st, 0) != c) { perror("waitpid"); return -1; }
   if (n != sizeof r) return -1;
   *pc = r[1];
   *ret = (long)r[1];
@@ -114,20 +121,31 @@ static uint64_t xpaci(uint64_t p) {
   return p;
 }
 
+/* NT_ARM_PAC_MASK's instruction mask, read from a traced child; 0 if any step fails. A failed
+   fork returns before any kill, so kill only ever gets the child's own (positive) pid. */
 static uint64_t pac_mask_native(void) {
+  fflush(stdout);
   pid_t c = fork();
+  if (c < 0) { perror("fork"); return 0; }
   if (c == 0) {
     if (ptrace(PTRACE_TRACEME, 0, 0, 0) != 0) _exit(2);
     raise(SIGSTOP);
     _exit(0);
   }
   int st;
-  waitpid(c, &st, WUNTRACED);
+  if (waitpid(c, &st, WUNTRACED) != c) {
+    perror("waitpid");
+    if (c > 0) kill(c, SIGKILL);
+    waitpid(c, &st, 0);
+    return 0;
+  }
   struct { uint64_t data, insn; } m = {0, 0};
   struct iovec iov = {&m, sizeof m};
   long r = WIFSTOPPED(st) ? ptrace(PTRACE_GETREGSET, c, (void *)NT_ARM_PAC_MASK, &iov) : -1;
-  kill(c, SIGKILL);
-  waitpid(c, &st, 0);
+  if (c > 0 && !WIFEXITED(st) && !WIFSIGNALED(st)) {
+    kill(c, SIGKILL);
+    waitpid(c, &st, 0);
+  }
   return r == 0 ? m.insn : 0;
 }
 
@@ -159,8 +177,8 @@ int main(int argc, char **argv) {
   for (long i = 0; i <= 8; i++) CHECK(hp_switch(i) == (i < 6 ? 100 + 7 * i : 7), "hp_switch(%ld)", i);
   CHECK(hp_flip(0) == 1234, "hp_flip(0), intact");
 
-  uint64_t pc;
-  long ret;
+  uint64_t pc = 0;
+  long ret = 0;
   if (paca) {
     CHECK(cpuid && alg != 0, "HWCAP_PACA without readable ID fields (CPUID %d, APA/API/APA3 %u/%u/%u)",
           cpuid, apa, api, apa3);
@@ -176,16 +194,20 @@ int main(int argc, char **argv) {
     CHECK(hc_flip(0) == 1234, "hc_flip(0), intact");
     for (int d = 0; d < 8; d++) {
       int s = faulting(hp_flip, 1, d, &pc, &ret);
-      uint64_t at = pc - (uint64_t)(uintptr_t)hp_flip;
-      if (fpac)
+      uint64_t at = s < 0 ? 0 : pc - (uint64_t)(uintptr_t)hp_flip;
+      if (s < 0)
+        CHECK(0, "hp_flip(1) depth %d: no fault record", d);
+      else if (fpac)
         CHECK(s == SIGILL && at == off_aut, "hp_flip(1) depth %d: signal %d at hp_flip+0x%llx, "
               "expected SIGILL at the autiasp, +0x%llx (FPAC)", d, s, (unsigned long long)at,
               (unsigned long long)off_aut);
       else
         CHECK(s == SIGSEGV, "hp_flip(1) depth %d: signal %d, expected SIGSEGV (no FPAC)", d, s);
       s = faulting(hc_flip, 1, d, &pc, &ret);
-      at = pc - (uint64_t)(uintptr_t)hc_flip;
-      if (comb)
+      at = s < 0 ? 0 : pc - (uint64_t)(uintptr_t)hc_flip;
+      if (s < 0)
+        CHECK(0, "hc_flip(1) depth %d: no fault record", d);
+      else if (comb)
         CHECK(s == SIGILL && at == off_retaa, "hc_flip(1) depth %d: signal %d at hc_flip+0x%llx, "
               "expected SIGILL at the retaa, +0x%llx (FPACCOMBINE)", d, s, (unsigned long long)at,
               (unsigned long long)off_retaa);
@@ -196,8 +218,11 @@ int main(int argc, char **argv) {
   } else {
     printf("pac: flips not run (no HWCAP_PACA): the hint-only path\n");
     int s = faulting(hc_flip, 0, 0, &pc, &ret);
-    uint64_t at = pc - (uint64_t)(uintptr_t)hc_flip;
-    CHECK(s == SIGILL && at == off_retaa, "hc_flip(0) without PAuth: signal %d at hc_flip+0x%llx, "
+    uint64_t at = s < 0 ? 0 : pc - (uint64_t)(uintptr_t)hc_flip;
+    if (s < 0)
+      CHECK(0, "hc_flip(0) without PAuth: no fault record");
+    else
+      CHECK(s == SIGILL && at == off_retaa, "hc_flip(0) without PAuth: signal %d at hc_flip+0x%llx, "
           "expected SIGILL at the retaa, +0x%llx (UNDEFINED)", s, (unsigned long long)at,
           (unsigned long long)off_retaa);
   }

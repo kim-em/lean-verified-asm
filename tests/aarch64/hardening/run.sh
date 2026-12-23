@@ -15,7 +15,9 @@
 # Profiles. Under an emulator (LXA_EXEC set) every program runs once per CPU of
 # LXA_A64_QEMU_CPUS (default "max cortex-a57"), as `$LXA_EXEC -cpu CPU`: `max` has BTI and PAuth2
 # with FPAC and FPACCOMBINE, `cortex-a57` neither (the hint-only path). A `max` profile must run
-# every claim: a claim it reports "not run" fails the harness. Natively there is one profile,
+# every claim: a claim it reports "not run" fails the harness, and its PAC flips must fault as
+# FPAC and FPACCOMBINE predict; `cortex-a57` must take the hint-only path. Other CPUs follow
+# their ID fields. An empty LXA_A64_QEMU_CPUS fails. Natively there is one profile,
 # `native`; LXA_A64_NATIVE_HWCAP2_BTI, when set, is the HWCAP2_BTI bit the native CPU must
 # report (ci.yml's arm job sets 0: the hosted runner hides BTI, and a runner that starts exposing
 # it must fail the job so that claim 3 is switched on there); under an emulator it is ignored.
@@ -27,11 +29,13 @@
 #   2. Notes (as, readelf, ld's AND): `readelf -n` of each object shows exactly the bits `check`
 #      gave it (a64-hardening-gen's masks.txt: BTI, PAC, both), and an object with neither bit
 #      (a signed frame without --pac-ret: the dynamic-stack generator's) has no
-#      .note.gnu.property at all. A link shows the AND of its relocatable inputs' bits, with a
-#      PT_GNU_PROPERTY segment, or, when an input (an unmarked C object, cf_none.c) has none, no
-#      note and no PT_GNU_PROPERTY. The set-up is chosen from the startup objects' own notes:
-#      when crt1.o, crti.o, crtbegin.o and the rest all declare BTI and PAC, the normal links of
-#      claims 4 and 5 must show the AND too; otherwise (Ubuntu 24.04's, the Arm GNU toolchain's)
+#      .note.gnu.property at all. Each link has a stated result (link_note's WANT), which the
+#      AND of its relocatable inputs' bits must also give: that set with one PT_GNU_PROPERTY
+#      segment, or, for none, no .note.gnu.property and no PT_GNU_PROPERTY. The unmarked C
+#      object, cf_none.c, has no note; the image and library linked with it have none, while the
+#      same links without it keep theirs (BTI; BTI, PAC). The set-up is chosen from the startup
+#      objects' own notes: when crt1.o, crti.o, crtbegin.o and the rest all declare BTI and PAC,
+#      the normal links of claims 4-6 are checked the same way; otherwise (Ubuntu 24.04's, the Arm GNU toolchain's)
 #      the marked links are -nostdlib (bti_start.S, the static images of claim 3, and -shared
 #      libraries of the generated objects).
 #   3. BTI (BTYPE enforcement, PROT_BTI; where HWCAP2_BTI is set): in a -nostdlib -static image
@@ -47,16 +51,20 @@
 #      predict, at 8 stack depths: SIGILL at the autiasp under FPAC and at the retaa under
 #      FPACCOMBINE (else SIGSEGV). Without HWCAP_PACA, the hint-only path: the same --pac-ret
 #      program runs correctly, and retaa is UNDEFINED (SIGILL at it); the flips are not run.
+#      The driver's check count must be the exact one for its path (pac_checks).
 #   5. Stack smashing (glibc's guard and handler): sp_driver.c per code model, with glibc's
 #      __stack_chk_fail (SIGABRT, "stack smashing detected") and with the driver's own (exit 42),
-#      without and with a frame pointer. The dynamic-frame case is not built: AArch64's
+#      without and with a frame pointer; the check count must be 2 G + 5 per function, for the
+#      canary gap G (32 <= G < 48) each reports. The dynamic-frame case is not built: AArch64's
 #      FrameConfig.check refuses a protected dynamic frame (a64-hardening-gen fails once it
 #      accepts one, so that the case is added).
 #   6. Unwinding through signed frames (libgcc, as's CFI): the dynamic-stack harness's
 #      functions, signed (a64-dynstack-gen SEED MODEL DIR adjacent|combined), linked with its
 #      driver and trampoline per code model; its unwinding cases (driver mode unwind) must all
-#      pass. On a PAC CPU the control without `.cfi_negate_ra_state` must fail at least one case
-#      (libgcc then reads the signed x30 as the return address). The retaa form is not run
+#      pass. On a PAC CPU the control without `.cfi_negate_ra_state` must fail every case at the
+#      unwinding probe (libgcc then reads the signed x30 as the return address): as many cases
+#      as the signed run, none failing another check, each failing an unwind assertion or
+#      faulting inside _Unwind_Backtrace or backtrace(). The retaa form is not run
 #      without HWCAP_PACA (UNDEFINED there), nor the control (the hints are nops).
 # Prints the claims x profiles table, then "a64-hardening: ok" when every claim passed where it
 # ran and every `max` profile ran every claim.
@@ -111,6 +119,7 @@ if [ -n "${LXA_EXEC:-}" ]; then
 else
   profiles=(native); how=native
 fi
+[ ${#profiles[@]} -gt 0 ] || { echo "a64-hardening: LXA_A64_QEMU_CPUS names no CPU"; exit 2; }
 echo "a64-hardening: profiles ${profiles[*]} ($how)"
 echo "as: $(command -v as): $(as --version | head -1)"
 echo "ld for gcc: $(cc -print-prog-name=ld): $($(cc -print-prog-name=ld) --version | head -1)"
@@ -167,12 +176,12 @@ gnu_stack_bin() {
     END { if (!f) print "missing" }')
   [ "$fl" = RW ] || static_fail 1 "$1: GNU_STACK $fl, expected RW"
 }
-# link_note OUT INPUT...: claim 2 on a link: OUT's note is the AND of the relocatable inputs',
-# with a PT_GNU_PROPERTY, or neither when the AND is empty. Claim 1 on OUT too.
-link_note() {
-  local o=$1; shift
-  local want got gp
-  want=$(and_of "$@"); got=$(features "$o")
+# out_note OUT WANT: claim 2 on a linked output: its AArch64 feature property is WANT with one
+# PT_GNU_PROPERTY segment, or, for WANT none, no .note.gnu.property section and no
+# PT_GNU_PROPERTY.
+out_note() {
+  local o=$1 want=$2 got gp
+  got=$(features "$o")
   gp=$(readelf -lW "$o" | grep -c GNU_PROPERTY)
   if [ "$want" = none ]; then
     [ "$got" = none ] && [ "$gp" = 0 ] && ! readelf -SW "$o" | grep -q '\.note\.gnu\.property' ||
@@ -181,7 +190,15 @@ link_note() {
     [ "$got" = "$want" ] && [ "$gp" = 1 ] ||
       static_fail 2 "$o: AArch64 feature '$got', $gp PT_GNU_PROPERTY; expected '$want' and one"
   fi
-  echo "  $(basename "$o"): $got (the inputs' AND: $want)"
+}
+# link_note OUT WANT INPUT...: claim 2 on a link: WANT is the stated (absolute) result, which the
+# relocatable inputs' AND must also give, and OUT's note must be (out_note). Claim 1 on OUT too.
+link_note() {
+  local o=$1 want=$2; shift 2
+  local a; a=$(and_of "$@")
+  [ "$a" = "$want" ] || static_fail 2 "$o: the inputs' AND is '$a', expected '$want'"
+  out_note "$o" "$want"
+  echo "  $(basename "$o"): $(features "$o") (expected $want; the inputs' AND: $a)"
   gnu_stack_bin "$o"
 }
 
@@ -231,6 +248,9 @@ cc "${cflags[@]}" "${ff[@]}" -fno-pie -c "$dir/bti_driver.c" -o "$g/bti_driver.o
   cc -c "$dir/bti_start.S" -o "$g/bti_start.o" &&
   cc -O1 -mbranch-protection=none -fPIC -c "$dir/cf_none.c" -o "$g/cf_none.o" ||
   { echo "a64-hardening: cannot build the drivers"; exit 1; }
+# The unmarked object of the AND's negative case must itself have no note.
+[ "$(features "$g/cf_none.o")" = none ] && ! readelf -SW "$g/cf_none.o" | grep -q '\.note\.gnu\.property' ||
+  static_fail 2 "cf_none.o: a .note.gnu.property ('$(features "$g/cf_none.o")'); it must have none"
 
 # --- Links (claims 1 and 2), and the images and programs of claims 3-6 ----------------------
 # offset OBJ FN INSN: the offset in OBJ's function FN of its first instruction INSN.
@@ -262,19 +282,20 @@ prog() {
         -Wl,-rpath,"$(dirname "$o")" ;;
   esac 2> "$o.err" || { echo "cannot link $o:"; head -5 "$o.err"; return 1; }
 }
-# Every output linked from the objects (claim 1); the normal links' notes when the startup
-# objects are marked (claim 2).
+# prog_checks CM OUT WANT OBJ...: every output linked from the objects (claim 1); when the
+# startup objects are marked, the normal link's note (claim 2): WANT, which the objects' AND
+# must also give, checked as out_note checks a -nostdlib link.
 prog_checks() {
-  local cm=$1 o=$2; shift 2
+  local cm=$1 o=$2 want=$3; shift 3
   gnu_stack_bin "$o"
   [ "$cm" = pic ] && gnu_stack_bin "$o.so"
   if [ $crt_marked = 1 ]; then
     # The output holding the objects: the shared library under pic.
     local out=$o; [ "$cm" = pic ] && out=$o.so
-    local f; f=$(features "$out")
     local w; w=$(and_of "$@")
-    [ "$f" = "$w" ] || static_fail 2 "$out: normal link with marked startup objects: '$f', want '$w'"
-    echo "  ${out#"$g"/}: $f (a normal link; the objects' AND: $w)"
+    [ "$w" = "$want" ] || static_fail 2 "$out: the objects' AND is '$w', expected '$want'"
+    out_note "$out" "$want"
+    echo "  ${out#"$g"/}: $(features "$out") (a normal link; expected $want; the objects' AND: $w)"
   fi
 }
 
@@ -285,10 +306,10 @@ for cm in "${models[@]}"; do
   # Claim 3's image, and claim 2 on it, with the C object and without.
   if image "$o-bti" "$g/bti-$cm.o" "$g/bp-$cm.o"; then
     built[bti,$cm]=1
-    link_note "$o-bti" "$g/bti-$cm.o" "$g/bp-$cm.o" "$g/bti_start.o" "$g/bti_driver.o"
+    link_note "$o-bti" BTI "$g/bti-$cm.o" "$g/bp-$cm.o" "$g/bti_start.o" "$g/bti_driver.o"
   else static_fail 3 "linking the $cm image"; fi
   image "$o-cfnone" "$g/bti-$cm.o" "$g/bp-$cm.o" "$g/cf_none.o" &&
-    link_note "$o-cfnone" "$g/bti-$cm.o" "$g/bp-$cm.o" "$g/bti_start.o" "$g/bti_driver.o" \
+    link_note "$o-cfnone" none "$g/bti-$cm.o" "$g/bp-$cm.o" "$g/bti_start.o" "$g/bti_driver.o" \
       "$g/cf_none.o" || static_fail 2 "linking the $cm image with cf_none.o"
   for k in nopad-entry nopad-case; do
     python3 -I "$dir/control.py" "$g/bti-$cm.s" "$k" > "$g/bti-$cm-$k.s" &&
@@ -298,26 +319,27 @@ for cm in "${models[@]}"; do
   done
   # Claim 2 on shared libraries of the generated objects alone.
   if [ "$cm" = pic ]; then
-    for set in "bp bpc" "bti bp" "pac bp" "pac bti" "bp cf_none"; do
-      read -r -a s <<< "$set"; objs=(); for x in "${s[@]}"; do
+    for set in "BTI,_PAC bp bpc" "BTI bti bp" "PAC pac bp" "none pac bti" "none bp cf_none"; do
+      read -r -a s <<< "$set"; want=${s[0]//_/ }; s=("${s[@]:1}"); set=${s[*]}
+      objs=(); for x in "${s[@]}"; do
         [ "$x" = cf_none ] && objs+=("$g/cf_none.o") || objs+=("$g/$x-pic.o"); done
       lib=$g/lib${set// /-}.so
       cc -shared -nostdlib -Wl,-z,text -o "$lib" "${objs[@]}" 2> "$lib.err" &&
-        link_note "$lib" "${objs[@]}" || static_fail 2 "linking $lib: $(head -3 "$lib.err")"
+        link_note "$lib" "$want" "${objs[@]}" || static_fail 2 "linking $lib: $(head -3 "$lib.err")"
     done
   fi
   # Claim 4's program.
   oa=$(offset "$g/bp-$cm.o" hp_flip autiasp); orr=$(offset "$g/bpc-$cm.o" hc_flip retaa)
   if [ -n "$oa" ] && [ -n "$orr" ] && prog "$cm" "$o-pac" "$dir/pac_driver.c" -- "$g/bp-$cm.o" "$g/bpc-$cm.o"; then
     built[pac,$cm]="$oa $orr"
-    prog_checks "$cm" "$o-pac" "$g/bp-$cm.o" "$g/bpc-$cm.o"
+    prog_checks "$cm" "$o-pac" "BTI, PAC" "$g/bp-$cm.o" "$g/bpc-$cm.o"
   else static_fail 4 "building the $cm PAC program (autiasp at '$oa', retaa at '$orr')"; fi
   # Claim 5's programs.
   for own in 0 1; do
     d=(); [ $own = 1 ] && d=(-DOWN_CHK_FAIL)
     if prog "$cm" "$o-sp$own" "$dir/sp_driver.c" ${d[@]+"${d[@]}"} -- "$g/prot-$cm.o"; then
       built[sp$own,$cm]=1
-      prog_checks "$cm" "$o-sp$own" "$g/prot-$cm.o"
+      prog_checks "$cm" "$o-sp$own" "BTI, PAC" "$g/prot-$cm.o"
     else static_fail 5 "building the $cm stack-smashing program ($own)"; fi
   done
   # Claim 6's programs, signed; and the control without .cfi_negate_ra_state.
@@ -329,7 +351,7 @@ for cm in "${models[@]}"; do
         as --fatal-warnings -o "$w/dyn.o" "$w/dyn.s" || { static_fail 6 "control $w"; continue; }; fi
       if prog "$cm" "$w/test" "$dyn/driver.c" -rdynamic -I"$w" "$dyn/trampoline.S" -- "$w/dyn.o"; then
         built[dyn$k,$sg,$cm]=1
-        [ -z "$k" ] && prog_checks "$cm" "$w/test" "$w/dyn.o"
+        [ -z "$k" ] && prog_checks "$cm" "$w/test" none "$w/dyn.o"
       else static_fail 6 "building $w"; fi
     done
   done
@@ -338,6 +360,11 @@ echo "claim 1: .note.GNU-stack checked on $n_obj objects, GNU_STACK on $n_bin li
 for c in 1 2; do for p in "${profiles[@]}"; do note $c "$p" ok; done; done
 
 # --- Runs (claims 3-6), per profile ---------------------------------------------------------
+# The drivers' check counts: bti_driver.c's run_set, 4 values x 4 calls + 9 dispatches, for
+# the sets hb and hp; pac_driver.c's 22 common checks, then without HWCAP_PACA the retaa one,
+# with it the ID fields, the field, hc_flip(0) and 2 x 8 flips (and xpaci's strip, emulated).
+bti_checks=50
+pac_checks() { if [ "$1" = 0 ]; then echo 23; elif [ $how = emulated ]; then echo 42; else echo 41; fi; }
 clean_unwind='^unwind: ([0-9]+) cases, 0 failed only unwind assertions with the blocks live, 0 failed another check, 0 faulted$'
 for p in "${profiles[@]}"; do
   echo "--- profile $p"
@@ -350,7 +377,7 @@ for p in "${profiles[@]}"; do
       hw=$(grep '^hwcap: ' "$tmp/out"); line=$(tail -n 1 "$tmp/out")
       b=$(sed -n 's/^hwcap: PACA=[01] BTI=\([01]\)$/\1/p' <<< "$hw")
       paca=$(sed -n 's/^hwcap: PACA=\([01]\) .*/\1/p' <<< "$hw"); btibit=$b
-      if [ $st -ne 0 ] || [ -z "$b" ] || ! [[ $line =~ ^bti:\ [0-9]+\ checks,\ 0\ failures$ ]]; then
+      if [ $st -ne 0 ] || [ -z "$b" ] || [ "$line" != "bti: $bti_checks checks, 0 failures" ]; then
         claimfail 3 "$p" "$cm image: exit $st: $line"; grep '^FAIL' "$tmp/out" | head -5
       elif [ "$b" = 0 ]; then
         echo "  $cm: the image runs; $line; HWCAP2_BTI = 0: claim 3 not run"
@@ -382,11 +409,23 @@ for p in "${profiles[@]}"; do
       read -r oa orr <<< "${built[pac,$cm]}"
       run "$p" "$o-pac" "$how" "$oa" "$orr"
       line=$(tail -n 1 "$tmp/out")
-      if [ $st -ne 0 ] || ! [[ $line =~ ^pac:\ [0-9]+\ checks,\ 0\ failures$ ]]; then
-        claimfail 4 "$p" "$cm: exit $st: $line"; grep '^FAIL' "$tmp/out" | head -5
-      elif grep -q '^pac: flips run' "$tmp/out"; then
+      pa=$(sed -n 's/^hwcap: PACA=\([01]\) .*/\1/p' "$tmp/out")
+      flips=$(grep '^pac: flips' "$tmp/out")
+      # The named gate profiles' outcomes; other CPUs follow their ID fields.
+      case $p in
+        max) want_flips="pac: flips run (FPAC, FPACCOMBINE)" ;;
+        cortex-a57) want_flips="pac: flips not run (no HWCAP_PACA): the hint-only path" ;;
+        *) want_flips="" ;;
+      esac
+      if [ $st -ne 0 ] || [ -z "$pa" ] || [ "$line" != "pac: $(pac_checks "$pa") checks, 0 failures" ]; then
+        claimfail 4 "$p" "$cm: exit $st: $line (want $(pac_checks "${pa:-0}") checks)"; grep '^FAIL' "$tmp/out" | head -5
+      elif [ -n "$want_flips" ] && [ "$flips" != "$want_flips" ]; then
+        claimfail 4 "$p" "$cm: '$flips', but the $p profile must give '$want_flips'"
+      elif [ "$pa" = 1 ] && [[ $flips == "pac: flips run ("* ]]; then
         echo "  $cm: PAC: $(grep '^hwcap: ' "$tmp/out"); $(grep '^pac: flips' "$tmp/out"); $line"
         note 4 "$p" ok
+      elif [ "$pa" = 1 ]; then
+        claimfail 4 "$p" "$cm: HWCAP_PACA set but '$flips'"
       else
         echo "  $cm: PAC: the hint-only path runs, retaa UNDEFINED; $line"
         note 4 "$p" "not run (no HWCAP_PACA; the hint-only path ok)"
@@ -397,10 +436,16 @@ for p in "${profiles[@]}"; do
       [ -n "${built[sp$own,$cm]:-}" ] || continue
       run "$p" "$o-sp$own"
       line=$(tail -n 1 "$tmp/out")
-      if [ $st -eq 0 ] && [[ $line =~ ^sp:\ [0-9]+\ checks,\ 0\ failures$ ]]; then
+      # 2 G + 5 checks per function of gap G: the observation, 2 per copy of len 0..G, 2
+      # overflows; both functions observed validly, with 32 <= G < 48.
+      want=0; ng=0
+      while read -r fn gg; do
+        [ "$gg" -ge 32 ] && [ "$gg" -lt 48 ] && want=$((want + 2 * gg + 5)) && ng=$((ng + 1))
+      done < <(sed -n 's/^sp: \(sp_copy_[sf]\) gap \([0-9][0-9]*\)$/\1 \2/p' "$tmp/out")
+      if [ $st -eq 0 ] && [ $ng = 2 ] && [ "$line" = "sp: $want checks, 0 failures" ]; then
         echo "  $cm: stack smashing ($([ $own = 1 ] && echo "own handler, exit 42" || echo "glibc's handler, SIGABRT")): $line"
         note 5 "$p" ok
-      else claimfail 5 "$p" "$cm ($own): exit $st: $line"; grep '^FAIL' "$tmp/out" | head -5; fi
+      else claimfail 5 "$p" "$cm ($own): exit $st: $line ($ng valid gaps, want $want checks)"; grep '^FAIL' "$tmp/out" | head -5; fi
     done
     # Claim 6.
     for sg in adjacent combined; do
@@ -410,15 +455,25 @@ for p in "${profiles[@]}"; do
       fi
       run "$p" "$g/run-$sg-$cm/test" unwind 1
       line=$(tail -n 1 "$tmp/out")
+      ncases=0
       if [ $st -eq 0 ] && [[ $line =~ $clean_unwind ]] && [ "${BASH_REMATCH[1]}" -gt 0 ]; then
+        ncases=${BASH_REMATCH[1]}
         echo "  $cm: signed unwinding ($sg): $line"; note 6 "$p" ok
       else claimfail 6 "$p" "$cm ($sg): exit $st: $line"; fi
       if [ "$paca" = 1 ] && [ -n "${built[dyn-nonegate,$sg,$cm]:-}" ]; then
         run "$p" "$g/run-$sg-$cm-nonegate/test" unwind 1
-        line=$(tail -n 1 "$tmp/out")
-        if [[ $line =~ ^unwind:\ [0-9]+\ cases ]] && ! [[ $line =~ $clean_unwind ]]; then
-          echo "  $cm: control nonegate ($sg) fails: $line"
-        else claimfail 6 "$p" "$cm: control nonegate ($sg): exit $st: $line (want a failed case)"; fi
+        line=$(tail -n 1 "$tmp/out"); uline=$(tail -n 2 "$tmp/out" | head -n 1)
+        # Every case (as many as the signed run's) reached the unwinding probe and failed there:
+        # A of them by an unwind assertion with the blocks live, the rest (F) by a fault inside
+        # _Unwind_Backtrace or backtrace() (U = F); none failed another check (O = 0).
+        re='^unwind: ([0-9]+) cases, ([0-9]+) failed only unwind assertions with the blocks live, 0 failed another check, ([0-9]+) faulted$'
+        ure='^unwind: ([0-9]+) of the faulted cases faulted in the unwinder at a probe$'
+        if [ $st -eq 0 ] && [[ $line =~ $re ]] && c=${BASH_REMATCH[1]} a=${BASH_REMATCH[2]} f=${BASH_REMATCH[3]} &&
+          [[ $uline =~ $ure ]] && [ "${BASH_REMATCH[1]}" = "$f" ] && [ "$ncases" -gt 0 ] &&
+          [ "$c" = "$ncases" ] && [ $((a + f)) = "$c" ]; then
+          echo "  $cm: control nonegate ($sg): every case fails at the probe: $line; $uline"
+        else claimfail 6 "$p" "$cm: control nonegate ($sg): exit $st: $uline / $line" \
+          "(want all $ncases cases failing in the unwinding at the probe)"; fi
       fi
     done
   done

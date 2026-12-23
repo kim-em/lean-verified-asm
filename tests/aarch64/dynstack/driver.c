@@ -57,7 +57,8 @@
  *           CFA): prints "unwind: C cases, A failed only unwind assertions with the blocks live,
  *           O failed another check, F faulted" (A: a case whose only failures are unwind
  *           assertions at the probe with the blocks live; O: any other failure; F: a fault or
- *           any other exit);
+ *           any other exit), after "unwind: U of the faulted cases faulted in the unwinder at a
+ *           probe" (U of F: the fault came inside _Unwind_Backtrace or backtrace() at a probe);
  *   guard   claim 4 with the gap PROT_NONE only (the probe-less control):
  *           "guard: C cases, F faulted in the gap with the sentinel intact, R reached the
  *           sentinel".
@@ -111,6 +112,7 @@ unsigned char dyn_bad HIDDEN;
 
 static long checks, failures;
 static volatile int child_mode; /* in a child process of unwind_tests: a fault exits 3 */
+static volatile int in_unwinder; /* in _Unwind_Backtrace or backtrace(): a child's fault exits 4 */
 
 #define CHECK(cond, ...)                                  \
   do {                                                    \
@@ -205,7 +207,9 @@ static int unwind_live;
 /* From a callback of gen: the frames gen, after, ..., main. */
 static void check_unwind(const char *what, void *gen, void *after, int want_regs) {
   struct unwind_state st = {.gen = gen, .after = after, .want_regs = want_regs};
+  in_unwinder = 1;
   _Unwind_Backtrace(unwind_cb, &st);
+  in_unwinder = 0;
   int ok1 = st.saw_gen && st.in_range && st.saw_after == 1 && st.regs_ok && st.cfa_ok &&
             st.saw_main;
   CHECK(ok1,
@@ -214,7 +218,9 @@ static void check_unwind(const char *what, void *gen, void *after, int want_regs
         what, st.saw_gen, st.in_range, st.saw_after, st.regs_ok, st.cfa_ok, st.saw_main);
   /* backtrace(): the generated function, its caller next, and main after that. */
   void *bt[64];
+  in_unwinder = 1;
   int n = backtrace(bt, 64), at = -1, ok2 = 0;
+  in_unwinder = 0;
   for (int i = 0; i + 1 < n && at < 0; i++) {
     uintptr_t ip = (uintptr_t)bt[i] - 1, ip2 = (uintptr_t)bt[i + 1] - 1;
     if (in_symbol(ip, gen) && _Unwind_FindEnclosingFunction((void *)ip2) == after) at = i + 1;
@@ -527,12 +533,14 @@ static void unwind_case(long size, int direct) {
         direct ? " from C" : "", unwind_probes);
 }
 
-static long unwind_cases, unwind_cases_asserted, unwind_cases_other, unwind_cases_faulted;
+static long unwind_cases, unwind_cases_asserted, unwind_cases_other, unwind_cases_faulted,
+    unwind_cases_faulted_unwinding;
 
 /* Every unwinding case; with isolate (the control), each in a child process, which exits 1 if
    its only failures are unwind assertions at the probe with the blocks live (every other check,
-   the probe after the release included, passed), 2 if any other check failed, and 3 on a fault
-   (its SIGSEGV handler). */
+   the probe after the release included, passed), 2 if any other check failed, 3 on a fault (its
+   SIGSEGV handler), and 4 on a fault inside the unwinder at a probe (_Unwind_Backtrace or
+   backtrace(), in_unwinder). */
 static void unwind_tests(int isolate) {
   static const long sizes[] = {1, 100, 3 * 4096 + 123, 65536, 1 << 20};
   for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++)
@@ -564,6 +572,7 @@ static void unwind_tests(int isolate) {
       if (code == 1) unwind_cases_asserted++;
       else if (code == 2) unwind_cases_other++;
       else if (code != 0) unwind_cases_faulted++;
+      if (code == 4) unwind_cases_faulted_unwinding++;
     }
 }
 
@@ -635,7 +644,7 @@ static sigjmp_buf guard_jmp;
 
 static void on_fault(int sig, siginfo_t *si, void *uctx) {
   (void)uctx;
-  if (child_mode) _exit(3);
+  if (child_mode) _exit(in_unwinder ? 4 : 3);
   if (!guard_mode) {
     signal(sig, SIG_DFL);
     raise(sig);
@@ -786,6 +795,8 @@ int main(int argc, char **argv) {
   }
   if (strcmp(mode, "unwind") == 0) {
     unwind_tests(1);
+    printf("unwind: %ld of the faulted cases faulted in the unwinder at a probe\n",
+           unwind_cases_faulted_unwinding);
     printf("unwind: %ld cases, %ld failed only unwind assertions with the blocks live, %ld failed "
            "another check, %ld faulted\n",
            unwind_cases, unwind_cases_asserted, unwind_cases_other, unwind_cases_faulted);

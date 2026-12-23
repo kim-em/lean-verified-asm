@@ -12,7 +12,8 @@
  *    __stack_chk_fail the child must die by SIGABRT with "*** stack smashing detected ***" on
  *    stderr; built with -DOWN_CHK_FAIL the driver defines __stack_chk_fail itself (it reports on
  *    stderr and _exit(42)s), and the child must exit with status 42 after reporting.
- * Prints "sp: N checks, M failures".
+ * After a valid observation it prints "sp: FN gap G"; after an invalid one it skips that
+ * function's copies. Prints "sp: N checks, M failures"; run.sh requires N = sum of (2 G + 5).
  */
 #define _GNU_SOURCE
 #include <signal.h>
@@ -65,6 +66,13 @@ static void overflow(int k, long len) {
   if (pipe(fd) != 0) { perror("pipe"); exit(2); }
   fflush(stdout);
   pid_t pid = fork();
+  if (pid < 0) {
+    perror("fork");
+    close(fd[0]);
+    close(fd[1]);
+    CHECK(0, "%s(len=%ld): fork failed", fns[k].name, len);
+    return;
+  }
   if (pid == 0) {
     close(fd[0]);
     dup2(fd[1], 2);
@@ -82,7 +90,11 @@ static void overflow(int k, long len) {
   err[n] = 0;
   close(fd[0]);
   int st;
-  waitpid(pid, &st, 0);
+  if (waitpid(pid, &st, 0) != pid) {
+    perror("waitpid");
+    CHECK(0, "%s(len=%ld): waitpid failed", fns[k].name, len);
+    return;
+  }
 #ifdef OWN_CHK_FAIL
   CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 42 && strstr(err, "own __stack_chk_fail called"),
         "%s(len=%ld): child did not reach our __stack_chk_fail (status %#x, stderr '%s')",
@@ -103,7 +115,10 @@ int main(void) {
     CHECK(observed == 1 && !observe_bad,
           "%s: the canary slot does not hold __stack_chk_guard within 16 bytes above the buffer "
           "(gap %ld)", fns[k].name, gap);
+    /* An invalid observation gives no copy limit: report it and go on to the next function. */
+    if (observed != 1 || observe_bad) continue;
     long g = gap;
+    printf("sp: %s gap %ld\n", fns[k].name, g);
     for (long len = 0; len <= g; len++) {
       observed = observe_bad = 0;
       uint64_t want = 0, got = fns[k].fn(src, len);
