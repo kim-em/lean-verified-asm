@@ -581,4 +581,6 @@ jobs:
         # unwinding through signed dynamic frames. This runner hides BTI, so the BTI claim is
         # reported as not run here, and LXA_A64_NATIVE_HWCAP2_BTI=0 makes the job fail if the
         # runner starts exposing it; the local gate (QEMU -cpu max and cortex-a57) runs it.
-        run: LXA_A64_NATIVE_HWCAP2_BTI=0 tests/aarch64/hardening/run.sh
+        # The runner has PAuth2 with FPAC and FPACCOMBINE: LXA_A64_NATIVE_PAC_FLIPS pins that,
+        # so a runner that loses PAC or either fault fails the job instead of skipping claim 4.
+        run: LXA_A64_NATIVE_HWCAP2_BTI=0 LXA_A64_NATIVE_PAC_FLIPS="FPAC, FPACCOMBINE" tests/aarch64/hardening/run.sh

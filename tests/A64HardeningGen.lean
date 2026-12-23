@@ -27,10 +27,12 @@ BTI and PAC checks justify), for `tests/aarch64/hardening/run.sh` (milestone 21,
 
 The functions of a set with prefix `p`:
 
-* `p_leaf(x) = 3x + 1`, a leaf;
+* `p_leaf(x) = 3x + k`, a leaf, with `k` distinct per set (`leafK`: `hb` 1, `hq` 2, `hp` 3,
+  `hc` 4), so that every call shows which leaf it reached;
 * `p_frame(fp, x) = fp(x) + 1`, a call through `blr x9` (BTYPE `10` at the target);
 * `p_switch(i)`: a bounds-checked jump table (`Jump.tableCheckedPart`, dispatched by `br x2`,
-  BTYPE `11` at the cases): case `j < 6` returns `100 + 7j`, the default 7;
+  BTYPE `11` at the cases): case `j < 6` returns `100 + 7j`; the default, 7, is reached by the
+  bounds check's `b.hs`, a direct branch, not by `br x2`;
 * `p_tail(x)`, not a `Frame.function` (whose bodies hold no `br`): the entry pad (`bti c`, or under
   `pacRet` `paciasp; autiasp`, which is the pad), then `p_leaf`'s address in `x16` and `br x16`
   (BTYPE `01` at `p_leaf`), so `p_tail(x) = p_leaf(x)`;
@@ -72,9 +74,13 @@ def function (t : Target) (cfg : FrameConfig) (name : String) (parts : List FnPa
 
 /-! ## The functions -/
 
+/-- The constant of a set's leaf, distinct per set, so that a call shows which leaf it reached. -/
+def leafK : String → Nat
+  | "hb" => 1 | "hq" => 2 | "hp" => 3 | "hc" => 4 | _ => 5
+
 def leafFn (t : Target) (p : String) := function t { leaf := true } s!"{p}_leaf"
   [code [ins (.ADD_s (xr .X0) (xr .X0) { reg := xr .X0, amount := 1, shift := .LSL }),
-    addImm (xs .X0) (xs .X0) 1]]
+    addImm (xs .X0) (xs .X0) (leafK p)]]
 
 def frameFn (t : Target) (p : String) := function t { saved := [.x19] } s!"{p}_frame"
   [code [mov .X9 .X0, mov .X0 .X1, Emit.blr .X9, addImm (xs .X0) (xs .X0) 1]]

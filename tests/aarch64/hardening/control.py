@@ -6,6 +6,7 @@ generated program with one feature taken out, on stdout.
 
   control.py FILE.s nopad-entry    bti-{cm}.s without hb_leaf's entry pad (its `bti c`)
   control.py FILE.s nopad-case     bti-{cm}.s without the `bti j` of hb_switch's case 2
+  control.py FILE.s nopad-hpentry  bp-{cm}.s without hp_leaf's entry pad (its `paciasp`)
   control.py FILE.s nonegate       a signed dyn.s (a64-dynstack-gen ... adjacent|combined)
                                    without its `.cfi_negate_ra_state` directives
 
@@ -35,6 +36,8 @@ def main():
         lines = take_after(lines, "hb_leaf:", "\tbti c")
     elif kind == "nopad-case":
         lines = take_after(lines, ".Lhb_switch_c2:", "\tbti j")
+    elif kind == "nopad-hpentry":
+        lines = take_after(lines, "hp_leaf:", "\tpaciasp")
     elif kind == "nonegate":
         n = len(lines)
         lines = [l for l in lines if l != "\t.cfi_negate_ra_state"]
