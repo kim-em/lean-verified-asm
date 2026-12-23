@@ -2776,23 +2776,26 @@ this library at `076f3f98` (the milestone-13 split):
   no obligation, and after an authentication only an allowlist runs (moves, the exit, a
   recognized tail call's target setup; no alignment padding). The signing claim excludes paths
   that first end at a trap or `bl __stack_chk_fail`.
-  **Done in step 21.10b:** `Pac.Gen.pacIssues_functionWith`, that every program of functions
-  `Frame.functionWith` emits with `pacRet`, under any options (`bti` included), passes, the check
-  and its fixpoint unchanged. Its premise (`Pac.Gen.PacProgram`) is each code section a run of
-  such functions whose bodies meet the body predicate (`Pac.Gen.PacBody`: no PAC instruction,
-  `x30` written only by calls, placed stores missing the record's `x30` cell, the checker's
-  operand forms, no `adr` of a local body label and only bounds-checked tables, the dispatches
-  `dispatchCases` recognizes; `Frame.function` already refuses data and branches out of the
-  body), no writable code section, labels defined once, the other sections' items of the operand
-  forms (table slots aside), and the frame's reserved names (probe loops', canary checks' labels)
-  no callable entry and no symbol without a callable binding. That last premise is stated on the
-  check's context (`Ctx.of`), as the body predicate's labels are; deriving it from the program's
-  symbols, branch targets and other sections (the generated code names no reserved label but by a
-  jump: `Pac.Gen.frB_names`, `FnPart.reservedMention`) is not done. The proof types each
-  section entry by segments: the head's by the frame's exact states (each prologue form, the probe
-  loop, the canary store), the body's by its least typing from the prologue's end (dynamic areas,
-  early returns and canary checks included), and gives the fixpoint's facts their premises
-  (`Pac.entryIssues_nil`). `tests/A64PacCheckTests.lean` still runs the check on every shape.
+  **Done in step 21.10b:** `Pac.Gen.pacIssues_functionWith`, that programs of code
+  `Frame.functionWith` emits with `pacRet`, under any options (`bti` included), pass when they meet
+  `Pac.Gen.PacProgram`; the check and its fixpoint are unchanged. The premise: each code section
+  is a run of such functions and size labels that are no callable entry; each body meets the body
+  predicate (`Pac.Gen.PacBody`, which `Frame.function` does not enforce: no PAC instruction, no
+  write of `x29` even in a frameless function, `x30` written only by calls, placed stores missing
+  the record's `x30` cell, every `adrp` completed and the checker's operand forms, a reached `br`
+  only a declared bounds-checked table's dispatch, and no label the parts define a callable
+  entry, by a symbol, an operand other than a jump's or a branch target, or a symbol without a
+  callable binding; `Frame.function` already refuses data and branches out of the body); each
+  function's probe label no callable entry and its canary labels no callable entry and no symbol
+  without a callable binding; no writable code section; labels defined once; and the other
+  sections' items of the operand forms (table slots aside). The label premises are stated on
+  the check's context (`Ctx.of`); deriving them from the program's symbols, branch targets and
+  other sections is not done. The proof types each section entry by segments: the head's by the
+  frame's exact states (each prologue form, the probe loop, the canary store), the body's by its
+  least typing from the prologue's end (dynamic areas, early returns and canary checks included),
+  and gives the fixpoint's facts their premises (`Pac.entryIssues_nil`).
+  `tests/A64PacCheckTests.lean` instantiates the theorem (a probe loop, the stack protector, an
+  early return, a size label) and still runs the check on every shape.
   Step 21.12 sets the PAC bit from it (`AArch64Asm.Marking`).
 - **Step 21.9's deferrals.** `Bti.BtiSpec`'s soundness over runs is not a theorem (Kraken checks
   no landing pad, gap L4); it rests on assumptions BT1 (indirect transfers target escaping

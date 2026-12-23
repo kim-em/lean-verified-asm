@@ -5020,15 +5020,28 @@ early returns, the stack protector, dynamic areas and a bounds-checked dispatch 
 (which `check` accepts too), each with both return forms, with `bti` too (`paciasp` is then the
 entry pad, and the cases start with `bti j`), and on hand-written forms (`bti c` before the
 signing, tail calls, `ret xN` through a copy, key B); and on one example of each refusal, with
-its reason. Step 21.10b proves that the check passes every program `Frame.functionWith` emits
-with `pacRet`, under any options (`Pac.Gen.pacIssues_functionWith`, `AArch64Asm.Frame.Proof.PacSection`):
-each code section a run of such functions whose bodies meet the body predicate (`Pac.Gen.PacBody`:
-no PAC instruction, `x30` written only by calls, stores missing the record's `x30` cell, the
-check's operand forms, no `adr` of a local body label, only bounds-checked tables), no writable
-code, labels defined once, the other sections' operand forms, and the probe loops' and canary
-checks' labels no callable entry. The proof types each section entry by segments (the head's
-from the frame's exact states, the body's by its least typing from the prologue's end) and feeds
-the typing to the fixpoint's facts (`Pac.entryIssues_nil`); the check itself is unchanged.
+its reason. Step 21.10b proves that the check passes programs of code `Frame.functionWith` emits
+with `pacRet`, under any options, that meet `Pac.Gen.PacProgram` (`Pac.Gen.pacIssues_functionWith`,
+`AArch64Asm.Frame.Proof.PacSection`):
+* each code section is a run of such functions and size labels that are no callable entry (the
+  `.Lend` of `.size f, .Lend - f`);
+* each function's body meets the body predicate `Pac.Gen.PacBody`, which `Frame.function` does
+  not enforce: no PAC instruction, no write of `x29` (a frameless function's body may not use it
+  either), `x30` written only by calls, stores missing the record's `x30` cell where the check
+  places them, every `adrp` completed by the next instruction and the check's operand forms, a
+  reached `br` only a declared bounds-checked table's dispatch, and no label the parts define a
+  callable entry (a symbol at it, an operand other than a jump's naming it, a branch target) or
+  a symbol without a callable binding;
+* each function's probe-loop label is no callable entry, and its canary checks' labels are no
+  callable entry and no symbol without a callable binding;
+* no code section is writable, labels are defined once, and the other sections' items, the
+  verified table slots aside, have the operand forms.
+
+The proof types each section entry by segments (the head's from the frame's exact states, the
+body's by its least typing from the prologue's end) and feeds the typing to the fixpoint's facts
+(`Pac.entryIssues_nil`); the check itself is unchanged. `tests/A64PacCheckTests.lean`
+instantiates the theorem on a function with a probe loop, the stack protector, an early return
+and its size label.
 
 ### BTI
 

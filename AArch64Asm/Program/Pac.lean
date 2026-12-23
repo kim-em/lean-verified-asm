@@ -160,9 +160,16 @@ premises:
   hardware premises (no EL2/EL3 trap of the PAuth instructions, BTI-compatible entry to the
   authenticating instruction, FEAT_GCS off or its return check met), are as there.
 
-That the check passes every program `Frame.functionWith` emits with `pacRet`, under any options,
-is step 21.10b's `Pac.Gen.pacIssues_functionWith` (`AArch64Asm.Frame.Proof.PacSection`);
-`tests/A64PacCheckTests.lean` runs it on every frame shape.
+Step 21.10b's `Pac.Gen.pacIssues_functionWith` (`AArch64Asm.Frame.Proof.PacSection`) proves the
+check passes a program of code `Frame.functionWith` emits with `pacRet`, under any options, when
+it meets `Pac.Gen.PacProgram`: each code section a run of such functions and size labels, the
+bodies meeting the body predicate `Pac.Gen.PacBody` (which `Frame.function` does not enforce: no
+PAC instruction, no write of `x29` even in a frameless function, `x30` written only by calls,
+stores missing the record's `x30` cell, the check's operand forms, no body label a callable entry
+or a symbol without a callable binding, only bounds-checked tables), each function's probe and
+canary labels no callable entry (the canary ones no symbol without a callable binding either),
+no writable code, labels defined once, and the other sections' operand forms.
+`tests/A64PacCheckTests.lean` instantiates it, and runs the check on every frame shape.
 -/
 
 @[expose] public section
