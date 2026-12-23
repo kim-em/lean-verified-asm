@@ -13,8 +13,8 @@ public import AArch64Asm.Frame.Code
 
 Milestone 21, step 21.10a. Under `--pac-ret` the object's `GNU_PROPERTY_AARCH64_FEATURE_1_AND`
 note may declare PAC only when every function in every executable section signs its return
-address (a path that first ends at a trap or at a call that does not return, such as
-`__stack_chk_fail`'s, need not) and every exit uses it only after authenticating it with the
+address (a path that first ends at a trap, or at a `bl` to the plain label `__stack_chk_fail`
+when the program does not define it, need not) and every exit uses it only after authenticating it with the
 signing key and the same modifier (PLAN.md, *ELF hygiene*). `pacIssues` checks this, conservatively,
 by a syntactic trace of the incoming return address over each code section entry's directives, in
 the style of x86-64's `shstkIssues`, which produces a **certificate**: an abstract state at every
