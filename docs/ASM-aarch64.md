@@ -193,6 +193,12 @@ writes `AArch64Asm.print`'s source, with each symbol's declarations at its first
   reason(s):`) and then one per issue, with its position and reason (`note:
   sections[0].items[0]: the escaping code label main does not land on bti c, …`). The options
   add no pad and no signing to the code given.
+  **`--pac-ret` assumes PSTATE.PACM is clear** at function entry and after every external call
+  returns (platform assumption A8, "Model assumption: PSTATE.PACM is clear (A8)" under
+  "Features"). That is part of the target environment, not something the PAC check
+  establishes: the PAC bit says nothing about FEAT_PAuth_LR's second modifier, and an external
+  callee, or an exception return the platform permits, could leave PACM set. The library never
+  sets it.
 * **Not yet supported** (exit 2, `not yet supported: OPTION for --target=aarch64`): `--emit=obj`
   (the direct object writer, milestone 22) and `--peephole` (22).
   Every one given is reported,
@@ -257,7 +263,11 @@ whatever `opts.featureAnd` says, and no note when neither is set. What is proved
 * `markNotes_eq_nil`: an omitted bit's reasons (`CheckedProgram.markNotes`, the check's issues as
   note lines) are empty exactly when every bit the target asks for is set;
 * `CheckedProgram.stackProtected` and `protectorSpec`: under `Target.stackProtector` a checked
-  program has no stack-protector issue, so it meets `ProtectorSpec`.
+  program has no stack-protector issue, so it meets `ProtectorSpec`;
+* `CheckedProgram.marked`: the mask and the notes from one run of each check, as a
+  `MarkedProgram` (what the CLI writes and prints), whose fields are `featureAnd` and
+  `markNotes` (`MarkedProgram.featureAnd_eq`, `notes_eq`) and which prints as `print` does
+  (`MarkedProgram.print_eq`).
 
 Signing without the PAC bit is allowed: a frame may sign (`FrameConfig.pacRet`) under a target
 without `pacRet`, and no PAC check runs. An omitted bit's issues are at the checked program's
@@ -270,9 +280,25 @@ the target, as on x86-64: `stackProtector` under `Target.stackProtector`, `pacRe
 `Target.pacRet` unless the frame gives its own form, and the BTI entry pad under `Target.bti`
 (`FnOptions.bti`: `bti c`, or the signing `paciasp`). `--pac-ret` gives the target the
 `adjacent` form (`autiasp; ret`), which only `Target.frame` reads; the PAC check accepts both
-forms. Functions `Frame.functionWith` emits with them pass the BTI and stack-protector checks
-(`btiIssues_functionWith`, `protectorIssues_function`); `tests/HardeningCliTests.lean` checks
-one that passes all three, and the CLI's exit codes, diagnostics, notes and printed masks.
+forms. A program built from the functions `Frame.functionWith` emits with them passes the BTI and
+stack-protector checks under those theorems' premises, not unconditionally:
+
+* BTI (`Frame.btiIssues_functionWith`; `Frame.btiIssues_checked` for a checked program, where
+  `check` discharges the jump-table premises): each code section is a sequence of functions
+  `Frame.functionWith` emits with the entry pad, over bodies meeting `PartsOk`
+  (`Frame.Generated`), and every escaping code label (`Bti.EscRef`) is the entry of such a
+  function, with addend 0. The escaping-label premise is sufficient, not one the check
+  diagnoses in full: the BTI specification asks only that an escaping label land on an entry
+  pad;
+* the stack protector (`Protector.protectorIssues_function`): each section is a sequence of
+  pieces the check accepts (`Protector.ProtPiece`, among them protected functions
+  `Frame.functionWith` emits, with or without the pad), and `__stack_chk_fail` is declared an
+  imported global function (`Protector.FailImport`), which the check itself requires only when
+  a section calls the handler.
+
+Code outside these, hand-written or from another emitter, gets its bits from the checks alone.
+`tests/HardeningCliTests.lean` checks one generated function that passes all three, and the
+CLI's exit codes, diagnostics, notes and printed masks.
 
 Every error names where it is: an item (`sections[0].items[4]: …`), a symbol (`symbols[1]`) or a
 section. The positions are those of the program given to `check`, not of the relaxed one.

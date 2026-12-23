@@ -46,7 +46,8 @@ checked program (after `--peephole`, the optimised one). An omitted SHSTK bit do
 program: the output is written with exit 0, and the check's reasons follow on stderr as notes
 (`CheckedProgram.markNotes`, in the format AArch64's omitted BTI and PAC bits use,
 `VerifiedAsm.reasonLines`): `note: --cet: the SHSTK bit of the property note is not set; N
-reason(s):`, then each issue's position and reason.
+reason(s):`, then each issue's position and reason. The mask and the reasons come from one run
+of the check (`CheckedProgram.marked`).
 
 Exit codes are the driver's: 3 when the program does not decode, 4 when `check` rejects it
 (every error is printed, then the count; under `--stack-protector` this includes every `ret`
@@ -78,11 +79,12 @@ def runProgram (opts : Cli.Options) (j : Lean.Json) : Except Refusal Accepted :=
               messages := errs.toList.map (s!"{opts.input}: {·}") ++
                 [s!"{errs.size} error(s); no output written"] }
   let c := if opts.peephole then peephole c else c
-  return { notes := c.markNotes.map (s!"{opts.input}: {·}"),
+  let m := c.marked
+  return { notes := m.notes.map (s!"{opts.input}: {·}"),
            write := fun compDir => match opts.emit with
-    | .asm => .ok (.text (print c { declsAtUse := opts.declsAtUse }))
+    | .asm => .ok (.text (m.print { declsAtUse := opts.declsAtUse }))
     | .obj =>
-      match encodeObject c (some compDir) with
+      match m.encodeObject (some compDir) with
       | .ok b => .ok (.bytes b)
       | .error e => .error { code := .rejected, messages := [s!"{opts.input}: {e}"] } }
 

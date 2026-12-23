@@ -178,6 +178,22 @@ x86_64   X86Asm.Interface
 aarch64  AArch64Asm.Marking
 type (c : CheckedProgram) : List String
 
+== MarkedProgram
+x86_64   X86Asm.Interface
+aarch64  AArch64Asm.Marking
+type : Type
+ctor mk (checked : CheckedProgram) (featureAnd : Option UInt32) (notes : List String) (featureAnd_eq : @Eq (Option UInt32) featureAnd checked.featureAnd) (notes_eq : @Eq (List String) notes checked.markNotes) : MarkedProgram
+
+== CheckedProgram.marked
+x86_64   X86Asm.Interface
+aarch64  AArch64Asm.Marking
+type (c : CheckedProgram) : MarkedProgram
+
+== MarkedProgram.print
+x86_64   X86Asm.Interface
+aarch64  AArch64Asm.Marking
+type (m : MarkedProgram) (opts : VerifiedAsm.PrintOptions := { }) : String
+
 == Target.frame
 x86_64   X86Asm.Interface
 aarch64  AArch64Asm.Marking

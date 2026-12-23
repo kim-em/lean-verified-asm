@@ -2206,8 +2206,9 @@ theorem wellFormed : c.program.check = [] := c.parts.1
 stack-protector check finds nothing (`Protector.protectorIssues`), so the program meets its
 specification (`Protector.ProtectorSpec`, by `protectorIssues_sound`): every return of a code
 section is a protected procedure's exit after its canary check, no item names a skip label
-other than by its check, and `__stack_chk_fail` is an imported global function. The semantic
-claim is step 21.7's (`function_correct_sp`) and assumption A7. -/
+other than by its check, and, if some section calls `__stack_chk_fail`, it is an imported
+global function (`ProtectorSpec.fail`; a program that never calls it need not declare it). The
+semantic claim is step 21.7's (`function_correct_sp`) and assumption A7. -/
 theorem stackProtected (h : c.target.stackProtector = true) :
     Protector.protectorIssues c.program = [] := by
   have he := c.errors_empty

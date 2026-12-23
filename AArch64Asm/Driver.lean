@@ -41,7 +41,10 @@ the CLI"):
   SHSTK, the output is written with exit 0, and the check's reasons are printed as notes on
   stderr (`CheckedProgram.markNotes`). The code is the input's: the options add no pad and no
   signing to it. `--pac-ret` gives the target the `autiasp; ret` form (`Target.pacRet`), which
-  only `Target.frame` reads; the check accepts either form.
+  only `Target.frame` reads; the check accepts either form. `--pac-ret` assumes PSTATE.PACM is
+  clear at function entry and after every external call returns (platform assumption A8,
+  `docs/ASM-aarch64.md`, "Model assumption: PSTATE.PACM is clear (A8)"), which the check does
+  not establish.
 
 Not yet supported, each refused with exit code 2 and the message
 `not yet supported: OPTION for --target=aarch64` (every one given is reported, `--emit=obj`
@@ -62,6 +65,7 @@ Exit codes are the driver's: 3 when the program does not decode, 4 when `check` 
 driver prints on stderr after writing the output, with exit code 0: the local-exec note
 (`AArch64Asm.notes`, which lists the unit's local-exec TLS references, since their range depends
 on the whole link), then the reasons of an omitted BTI or PAC bit (`CheckedProgram.markNotes`).
+The note's mask and the reasons come from one run of each check (`CheckedProgram.marked`).
 -/
 
 @[expose] public section
@@ -119,8 +123,9 @@ def runProgram (o : VerifiedAsm.Cli.Options) (j : Lean.Json) : Except Refusal Ac
       throw { code := .rejected,
               messages := errs.toList.map (s!"{Encode.escapeControl o.input}: {·}") ++
                 [s!"{errs.size} error(s); no output written"] }
-  return { write := fun _ => .ok (.text (print c { declsAtUse := o.declsAtUse })),
-           notes := (AArch64Asm.notes p ++ c.markNotes).map (s!"{Encode.escapeControl o.input}: {·}") }
+  let m := c.marked
+  return { write := fun _ => .ok (.text (m.print { declsAtUse := o.declsAtUse })),
+           notes := (AArch64Asm.notes p ++ m.notes).map (s!"{Encode.escapeControl o.input}: {·}") }
 
 /-- `--target=aarch64` for the core driver. -/
 def backend : Backend :=

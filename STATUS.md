@@ -2836,7 +2836,10 @@ this library at `076f3f98` (the milestone-13 split):
     `bti_bit_spec` (the BTI bit is printed exactly under `bti` for a program meeting `BtiSpec`),
     `pac_bit_spec` (a printed PAC bit means `PacSpec`), `markNotes_eq_nil` (no reasons exactly
     when every bit asked for is set), and `CheckedProgram.stackProtected`/`protectorSpec`
-    (under `stackProtector`, no stack-protector issue, so `ProtectorSpec`).
+    (under `stackProtector`, no stack-protector issue, so `ProtectorSpec`). The CLI runs each
+    check once for the mask and the notes: `CheckedProgram.marked` is a `MarkedProgram`
+    carrying both, equal to `featureAnd` and `markNotes` by its fields (`featureAnd_eq`,
+    `notes_eq`), and printing as `print` does (`MarkedProgram.print_eq`).
   - An omitted bit is not an error, as x86-64's SHSTK is not: `CheckedProgram.markNotes` gives
     the check's issues as note lines (`note: --bti: the BTI bit of the property note is not set;
     N reason(s):`, then each position and reason; the core's `VerifiedAsm.reasonLines`, with
@@ -2848,8 +2851,10 @@ this library at `076f3f98` (the milestone-13 split):
     program. Before, the bit was omitted silently. The x86-64 outputs are unchanged. New, with
     `shstkMarked` and `noteBit`: `ibt_bit_iff` (the IBT bit exactly under `cet`),
     `shstk_bit_iff` (the SHSTK bit exactly under `cet` with `shstkIssues = []`),
-    `shstk_bit_iff_marked`, `featureAnd_eq_none` and `markNotes_eq_nil`. Parity rows:
-    `CheckedProgram.featureAnd`, `noteBit` and `markNotes`.
+    `shstk_bit_iff_marked`, `featureAnd_eq_none` and `markNotes_eq_nil`. The CLI runs the check
+    once for the mask (source and object) and the notes: `CheckedProgram.marked`, with
+    `MarkedProgram.print_eq` and `encodeObject_eq`. Parity rows: `CheckedProgram.featureAnd`,
+    `noteBit`, `markNotes` and `marked`, `MarkedProgram` and `MarkedProgram.print`.
   - `Target.frame` (`stackProtector`, and `pacRet` unless the frame gives its own form) and
     `Target.fnOptions` (`bti`), as x86-64's; a parity row each.
   - CLI: `--stack-protector` on AArch64 is no longer exit 2: a return without the canary check

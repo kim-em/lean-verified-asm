@@ -32,7 +32,7 @@ The x86-64 programs are `tests/json/valid/`'s `hello.json`, `protected.json` (sh
 compatible) and `cet.json` (an indirect call, so no SHSTK). The AArch64 ones are the fixtures of
 `tests/json/aarch64/valid/`: `hello.json` (no pad, no signing,
 no canary), `bti_pad.json` (`bti c; ret`: BTI only), `negate_ra_state.json` (`paciasp; autiasp;
-ret`: BTI and PAC, no canary), and `hardened.json`, a function `Frame.functionWith` emits for a
+ret`: BTI and PAC, no canary), `pac_unpadded.json` (the same after a `nop`: PAC only), and `hardened.json`, a function `Frame.functionWith` emits for a
 target with all three (`Target.frame`, `Target.fnOptions`), which passes all three checks. Its
 JSON is the encoding of `hardened` (`failures` compares them), so the Lean API's path and the
 CLI's are the same program.
@@ -154,6 +154,12 @@ def cases : List Case :=
       stderr := [pacHead "bti_pad.json" 1,
         s!"{a64 "bti_pad.json"}: note:   sections[0].items[3]: ret through a register not holding \
           the authenticated return address"], mask := some (maskLine 1) },
+    { args := [a64 "pac_unpadded.json", aa, "--bti", "--pac-ret"], exit := 0,
+      stderr := [s!"{a64 "pac_unpadded.json"}: note: --bti: the BTI bit of the property note is \
+          not set; 1 reason(s):",
+        s!"{a64 "pac_unpadded.json"}: note:   sections[0].items[1]: the escaping code label f \
+          does not land on bti c, bti jc, paciasp or pacibsp (its address is a value, which a blr \
+          or br x16/x17 may reach)"], mask := some (maskLine 2) },
     { args := [a64 "hello.json", aa, "--bti"], exit := 0, stderr := helloBti },
     { args := [a64 "hello.json", aa, "--pac-ret"], exit := 0,
       stderr := [pacHead "hello.json" 2,

@@ -48,9 +48,20 @@ it are shifted).
 **For a Lean backend**, `Target.frame` and `Target.fnOptions` give the frame configuration and
 the function options for the target, as x86-64's do: a protected frame under `stackProtector`, the
 target's signing form under `pacRet` (unless the frame gives its own), and the BTI entry pad under
-`bti` (`Frame.entryPad`: `bti c`, or the signing `paciasp`). The functions `Frame.functionWith`
-emits with them pass the BTI and stack-protector checks (`Frame.btiIssues_functionWith`,
-`Protector.protectorIssues_function`).
+`bti` (`Frame.entryPad`: `bti c`, or the signing `paciasp`). A program built from the functions
+`Frame.functionWith` emits with them passes the BTI and stack-protector checks under those
+theorems' premises, not unconditionally. For BTI (`Frame.btiIssues_functionWith`, and
+`Frame.btiIssues_checked` for a checked program), each code section is a sequence of such
+functions with the entry pad (`Frame.Generated`), and every escaping code label is one's entry,
+with addend 0. For the stack protector (`Protector.protectorIssues_function`), each section is a
+sequence of pieces the check accepts (`Protector.ProtPiece`), and `__stack_chk_fail` is declared
+an imported global function (`Protector.FailImport`). Other code gets its bits from the checks
+alone.
+
+**One run of each check** (`CheckedProgram.marked`): the CLI writes the mask and prints the
+reasons of a `MarkedProgram`, which runs each check the target asks for once and gives the mask
+and the notes `featureAnd` and `markNotes` give (`MarkedProgram.featureAnd_eq`,
+`MarkedProgram.notes_eq`, `MarkedProgram.print_eq`).
 -/
 
 @[expose] public section
@@ -91,6 +102,63 @@ the property note of `CheckedProgram.featureAnd` (whatever `opts.typedImports` a
 def print (c : CheckedProgram) (opts : PrintOptions := {}) : String :=
   archExtensions c.target.features ++
     c.program.print { opts with typedImports := c.target.typedImports, featureAnd := c.featureAnd }
+
+/-- The property-note mask of the checks' results, each `none` when the target does not ask for
+its check: a bit is set when its check ran and found nothing (`CheckedProgram.featureAnd`). -/
+def markMask (bti pac : Option (List (Pos × String))) : Option UInt32 :=
+  AArch64.propertyMask (bti.any List.isEmpty) (pac.any List.isEmpty)
+
+/-- The note lines of the checks' results, each `none` when the target does not ask for its
+check (`CheckedProgram.markNotes`). -/
+def markLines (bti pac : Option (List (Pos × String))) : List String :=
+  (match bti with
+   | some is => reasonLines "--bti" "BTI" is Encode.escapeControl
+   | none => []) ++
+  (match pac with
+   | some is => reasonLines "--pac-ret" "PAC" is Encode.escapeControl
+   | none => [])
+
+/-- A checked program with its property note's mask and its omitted bits' reasons, both from one
+run of each check (`CheckedProgram.marked`): what the CLI writes and prints. The fields are the
+mask and the notes `print` and `markNotes` give (`featureAnd_eq`, `notes_eq`), so every theorem
+about those holds of them. -/
+structure MarkedProgram where
+  /-- The checked program. -/
+  checked : CheckedProgram
+  /-- The property note's mask. -/
+  featureAnd : Option UInt32
+  /-- The omitted bits' reasons, as note lines. -/
+  notes : List String
+  /-- The mask is `CheckedProgram.featureAnd`. -/
+  featureAnd_eq : featureAnd = checked.featureAnd
+  /-- The notes are `CheckedProgram.markNotes`. -/
+  notes_eq : notes = checked.markNotes
+
+/-- The checked program with its mask and notes, running the BTI check under `Target.bti` and the
+PAC check under `Target.pacRet`, each once. -/
+def CheckedProgram.marked (c : CheckedProgram) : MarkedProgram :=
+  let bti := if c.target.bti then some (Bti.btiIssues c.target c.program) else none
+  let pac := if c.target.pacRet.isSome then some (Pac.pacIssues c.target c.program) else none
+  { checked := c, featureAnd := markMask bti pac, notes := markLines bti pac,
+    featureAnd_eq := by
+      simp only [bti, pac, markMask, CheckedProgram.featureAnd, CheckedProgram.btiMarked,
+        CheckedProgram.pacMarked]
+      cases c.target.bti <;> cases c.target.pacRet.isSome <;> rfl
+    notes_eq := by
+      simp only [bti, pac, markLines, CheckedProgram.markNotes]
+      cases c.target.bti <;> cases c.target.pacRet.isSome <;> rfl }
+
+/-- `print` with the marked program's mask. -/
+def MarkedProgram.print (m : MarkedProgram) (opts : PrintOptions := {}) : String :=
+  archExtensions m.checked.target.features ++
+    m.checked.program.print { opts with typedImports := m.checked.target.typedImports,
+                                        featureAnd := m.featureAnd }
+
+/-- The marked program prints as its checked program does. -/
+theorem MarkedProgram.print_eq (m : MarkedProgram) (opts : PrintOptions) :
+    m.print opts = AArch64Asm.print m.checked opts := by
+  unfold MarkedProgram.print AArch64Asm.print
+  rw [m.featureAnd_eq]
 
 /-- `check`, then `print`. -/
 def emit (t : Target) (p : Program) (opts : PrintOptions := {}) : Except (Array Error) String :=

@@ -451,6 +451,72 @@ def encodeObject (c : CheckedProgram) (compDir : Option String := none) :
   | .ok b => .ok b
   | .error e => .error (.object e)
 
+/-- The CET note's mask of the shadow-stack check's result, `none` without `Target.cet`: IBT, and
+SHSTK when the check found nothing (`CheckedProgram.featureAnd`). -/
+def markMask (r : Option (List (Pos × String))) : Option UInt32 :=
+  r.map fun is => X86.cetMask is.isEmpty
+
+/-- The note lines of the shadow-stack check's result, `none` without `Target.cet`
+(`CheckedProgram.markNotes`). -/
+def markLines (r : Option (List (Pos × String))) : List String :=
+  match r with
+  | some is => reasonLines "--cet" "SHSTK" is
+  | none => []
+
+/-- A checked program with its CET note's mask and its omitted SHSTK bit's reasons, both from one
+run of the shadow-stack check (`CheckedProgram.marked`): what the CLI writes, as source or as an
+object, and prints. The fields are the mask and the notes `print`, `encodeObject` and `markNotes`
+give (`featureAnd_eq`, `notes_eq`), so every theorem about those holds of them. -/
+structure MarkedProgram where
+  /-- The checked program. -/
+  checked : CheckedProgram
+  /-- The CET note's mask. -/
+  featureAnd : Option UInt32
+  /-- The omitted SHSTK bit's reasons, as note lines. -/
+  notes : List String
+  /-- The mask is `CheckedProgram.featureAnd`. -/
+  featureAnd_eq : featureAnd = checked.featureAnd
+  /-- The notes are `CheckedProgram.markNotes`. -/
+  notes_eq : notes = checked.markNotes
+
+/-- The checked program with its mask and notes, running the shadow-stack check once under
+`Target.cet`. -/
+def CheckedProgram.marked (c : CheckedProgram) : MarkedProgram :=
+  let r := if c.target.cet then some (Hardening.shstkIssues c.program c.target.codeModel) else none
+  { checked := c, featureAnd := markMask r, notes := markLines r,
+    featureAnd_eq := by
+      simp only [r, markMask, CheckedProgram.featureAnd, X86.cetFeatureAnd,
+        Hardening.shstkCompatible]
+      cases c.target.cet <;> rfl
+    notes_eq := by
+      simp only [r, markLines, CheckedProgram.markNotes]
+      cases c.target.cet <;> rfl }
+
+/-- `print` with the marked program's mask. -/
+def MarkedProgram.print (m : MarkedProgram) (opts : PrintOptions := {}) : String :=
+  m.checked.program.print { opts with featureAnd := m.featureAnd,
+                                      typedImports := m.checked.target.typedImports }
+
+/-- The marked program prints as its checked program does. -/
+theorem MarkedProgram.print_eq (m : MarkedProgram) (opts : PrintOptions) :
+    m.print opts = X86Asm.print m.checked opts := by
+  unfold MarkedProgram.print X86Asm.print
+  rw [m.featureAnd_eq]
+
+/-- `encodeObject` with the marked program's mask. -/
+def MarkedProgram.encodeObject (m : MarkedProgram) (compDir : Option String := none) :
+    Except Error ByteArray :=
+  match m.checked.program.encodeObject
+      { featureAnd := m.featureAnd, compDir, typedImports := m.checked.target.typedImports } with
+  | .ok b => .ok b
+  | .error e => .error (.object e)
+
+/-- The marked program's object is its checked program's. -/
+theorem MarkedProgram.encodeObject_eq (m : MarkedProgram) (compDir : Option String) :
+    m.encodeObject compDir = X86Asm.encodeObject m.checked compDir := by
+  unfold MarkedProgram.encodeObject X86Asm.encodeObject objOptions
+  rw [m.featureAnd_eq]
+
 /-- A frame description for the target: protected under `Target.stackProtector`. -/
 def Target.frame (t : Target) (cfg : Frame.FrameConfig) : Frame.FrameConfig :=
   { cfg with stackProtector := cfg.stackProtector || t.stackProtector }

@@ -18,6 +18,7 @@
   {"file": "valid/pauth.json", "schema": true, "decode": true, "exit": 4, "stderr": "pauth.json: sections[0].items[1]: needs feature pauth", "line": "lean-verified-asm: 1 error(s); no output written", "note": "retaa without --features=pauth; tests/json/cases.json runs it with the feature"},
   {"file": "valid/negate_ra_state.json", "schema": true, "decode": true},
   {"file": "valid/bti_pad.json", "schema": true, "decode": true},
+  {"file": "valid/pac_unpadded.json", "schema": true, "decode": true},
   {"file": "valid/hardened.json", "schema": true, "decode": true},
   {"file": "valid/shorthands.json", "schema": true, "decode": true},
   {"file": "valid/atomics.json", "schema": true, "decode": true, "note": "the baseline ordered, exclusive and barrier forms, no feature needed; linked and run: tests/json/cases.json"},
