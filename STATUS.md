@@ -2712,9 +2712,11 @@ this library at `076f3f98` (the milestone-13 split):
   `FunctionContractPK` (`OwnState` takes a signed recursive callee's states at the caller's
   `sp` for the caller's), so a signed recursive function is not yet covered by them: 21.8b.
 - **Step 21.9's deferrals.** `Bti.BtiSpec`'s soundness over runs is not a theorem (Kraken checks
-  no landing pad, gap L4); it rests on assumptions A1 (indirect transfers target escaping
-  entries) and A2 (`ld`'s stubs), and enforced runs are the hardening harness's (21.14, local
-  QEMU gate).
+  no landing pad, gap L4); it rests on assumptions BT1 (indirect transfers target escaping
+  entries), BT2 (`ld`'s stubs, a canonical PLT entry with a compatible pad), BT3 (return-address
+  integrity, a premise for signed functions too until 21.8b) and BT4 (no other link input
+  branches into a checked dispatch past its first instruction), and enforced runs are the
+  hardening harness's (21.14, local QEMU gate).
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
   gate is open (see "Waiting on").
 - **The tour page** (`site/Tour.lean`, a Verso document in its own Lake package `site/`, so

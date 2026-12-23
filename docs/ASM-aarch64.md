@@ -4654,12 +4654,14 @@ contracts apply as stated.
    positional: a word of the same spelling anywhere else escapes. `adr`, `adrp`, `add :lo12:`,
    the GOT forms, literals and data words all make it escape (`Bti.EscRef`), and so does being a
    declared indirect branch target (`Target.branchTargets`). A reference with a nonzero addend
-   into code is refused;
+   into code is refused, and so is any other compound form, except a data word `a - b`: it names
+   both labels with addend 0, so it passes when both are padded entries;
 2. every case of a declared bounds-checked table (`Jump.checkedDecl`) is defined in code, and
    every definition lands on a jump pad;
 3. every `br` ends an **exact checked dispatch**: the items up to it end with a declared
    bounds-checked table's whole dispatch (`JumpTableDecl.dispatch`), item for item. Otherwise it
-   must go through `x16`/`x17` and end no declared table's dispatch (`Bti.TableEnd`): a table
+   must go through `x16`/`x17` and be no jump-table dispatch's `br` as `check` recognizes one
+   (`Bti.IsSiteBr`, `Interface.dispatchSites`, so a comment inside changes nothing): a table
    dispatch through `x16` needs its bounds check too. An unchecked `Jump.decl` dispatch gets no
    exemption, and nor does a computed `br` through another register;
 4. code holds no data: no raw bytes, data word or nonzero zero fill.
@@ -4717,21 +4719,35 @@ indirect branches into its code are compatible:
 * a `blr`, or a `br x16`/`br x17`, to an escaping address (clause 1);
 * the object's own exact checked dispatches, which reach a case or the default (clause 2,
   `Jump.checked_runs`, with the table facts `check` establishes). `check` requires the table in
-  a read-only section, since `Jump.CheckedPre` reads the entries it verified at the dispatch;
-  that the loader maps it read-only is the loader's, as in `CheckedProgram.tables_ok`.
+  a read-only section, since `Jump.CheckedPre` reads the entries it verified at the dispatch.
+  As in `CheckedProgram.tables_ok`, what `check` establishes is the program's items: the
+  dispatch's layout, the slots, the read-only section, and no direct branch or `adr` of this
+  program past the dispatch's first instruction. `checked_runs`' other premises stay the
+  caller's: that the linked code is those items, resolution, and the runtime image (the table
+  mapped read-only as loaded).
 
-Three assumptions carry the rest. **A1**: every other indirect transfer, this object's or another's,
-targets an escaping address, and other code reaches it only by `blr` or `br x16`/`br x17` (GCC's
-convention). A computed address such as `add x16, x0, #4; br x16` breaks A1, not the spec.
-**A3**, return-address integrity: every return goes to the instruction after a call (`bl`,
-`blr`), which `--pac-ret` enforces for signed functions. `Jump.checked_runs` covers a dispatch
-entered at its first instruction only, and a checked dispatch holds no call
-(`Bti.dispatch_noCall`), so under A3 no return enters it past that instruction. A return to a
-forged address inside a dispatch breaks A3.
-**A2**: `ld`'s own stubs. The PLT header has a pad, per-symbol PLT entries are reached only by
-direct branches, and a far branch to a padless target goes through a `bti c` veneer. Nothing here
-is a statement about Kraken runs (gap L4). Runs that enforce BTI are the hardening harness's
-(step 21.14, on the local QEMU gate only).
+Four assumptions carry the rest. They are premises, and nothing here discharges them.
+
+* **BT1**: every other indirect transfer, this object's or another's, targets an escaping
+  address, and other code reaches it only by `blr` or `br x16`/`br x17` (GCC's convention). A
+  computed address such as `add x16, x0, #4; br x16` breaks BT1, not the spec.
+* **BT2**: `ld`'s own stubs. The PLT header has a pad, and a far branch to a padless target goes
+  through a `bti c` veneer. Per-symbol PLT entries are reached only by direct branches, except
+  canonical PLT entries (*Canonical PLT entries*, `assumeCanonicalPlt`): there the entry's
+  address is the function's, which other code calls indirectly, so each such entry needs a
+  compatible pad. `ld` gives one in its BTI PLT (`-z force-bti`, or every input marked BTI).
+* **BT3**, return-address integrity: every return goes to the instruction after a call (`bl`,
+  `blr`). This is a premise for signed functions too: their return-address integrity is step
+  21.8b's. `Jump.checked_runs` covers a dispatch entered at its first instruction only, and a
+  checked dispatch holds no call (`Bti.dispatch_noCall`), so under BT3 no return enters it past
+  that instruction. A return to a forged address inside a dispatch breaks BT3.
+* **BT4**, no interior entry from the rest of the link: no other link input branches into a
+  checked dispatch past its first instruction. `check` refuses this program's own direct
+  branches and `adr`s there, and BT1 and BT3 cover indirect transfers and returns, but a direct
+  branch from another object is not this program's to check.
+
+Nothing here is a statement about Kraken runs (gap L4). Runs that enforce BTI are the hardening
+harness's (step 21.14, on the local QEMU gate only).
 
 ### Tests and the frames harness
 

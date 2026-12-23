@@ -651,6 +651,21 @@ def slot1Copy : List AArch64Asm.Item :=
     | .kraken (.word ..) => true
     | _ => false).drop 1 |>.take 1
 #guard slot1Copy.length == 1
+-- An unchecked table dispatch through `br x16` is recognized as `check` recognizes it
+-- (`Interface.dispatchSites`), so a comment inside it changes nothing (Codex, round 3): `check`
+-- accepts both forms, and the BTI check refuses both.
+def r16 : Regs := ⟨.X3, .X16, by decide⟩
+def x16Prog (inside : List AArch64Asm.Item) : AArch64Asm.Program :=
+  let c := its (Jump.code ".LT" r16)
+  { sections := [{ name := .text, items := [Item.label "f"] ++ c.take 2 ++ inside ++ c.drop 2 ++
+      [Item.label ".Lc", Item.kraken (.instr AArch64Asm.Bti.btiC), nopI, Item.label ".Lend_f"] },
+      { name := .rodata, items := [.align 2 .explicit, Item.label ".LT",
+        Item.kraken (.word 4 (pcRelWord ".Lc" 0))] }],
+    symbols := [fnSym "f"] }
+def x16Tgt : AArch64Asm.Target := { jumpTables := [decl ".LT" [".Lc"] r16] }
+#guard errsT x16Tgt (x16Prog []) == [] && errsT x16Tgt (x16Prog [.comment "inside"]) == []
+#guard count "without its bounds check" (btiErrs x16Tgt (.ok (x16Prog []))) == 1
+#guard count "without its bounds check" (btiErrs x16Tgt (.ok (x16Prog [.comment "inside"]))) == 1
 -- A declared indirect branch target escapes (Codex, round 2): it needs an entry pad.
 #guard count "escaping code label" (btiErrs { btgt with branchTargets := [".Ltarget"] }
   (btiProgram { bti := true } (extra := [Item.label ".Ltarget", nopI]))) == 1

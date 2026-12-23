@@ -860,7 +860,7 @@ def Generated (t : Target) (items : List Item) : Prop :=
 /-- **Generated programs meet the BTI spec.** A program each of whose code section entries is a
 sequence of generated functions (`Generated`) meets `Bti.BtiSpec`, given:
 * `hesc`: every escaping code label (`Bti.EscRef`) has addend 0 and is defined only at the start
-  of a generated function (its entry; A1 is the caller's, as is not taking a body label's
+  of a generated function (its entry; BT1 is the caller's, as is not taking a body label's
   address);
 * `hdef`: every case of a declared bounds-checked table is defined in code;
 * `hres`: no case has a frame code's reserved prefix (`.Lprobe`, `.Lssp_ok`).
@@ -893,8 +893,8 @@ theorem btiSpec_functionWith (t : Target) (p : Program)
     simp [landsOn, landing, marker, hpad]
   · intro s hs hc ii c hii hcs
     exact (hB s hs hc).cases ii c hii hcs
-  · intro s hs hc ii i hii hb
-    exact .inl ((hB s hs hc).brs ii i hii hb)
+  · intro si s hsi hc ii i hii hb
+    exact .inl ((hB s (List.mem_of_getElem? hsi) hc).brs ii i hii hb)
   · intro s hs hc
     exact (hB s hs hc).noData
 

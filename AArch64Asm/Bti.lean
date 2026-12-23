@@ -47,7 +47,7 @@ bit (`compat_hw`), and with `bt = true`, Linux's, it is exact but for `brk` (`co
 `x16`/`x17` is taken to be on a guarded page (`11`), so an unguarded caller is never stricter
 (it sets `01`, which every pad `compat` accepts for `11` also accepts: `compat_b01_of_b11`).
 `isEntryPad` is a pad for both `01` and `10` (`bti c`, `bti jc`, `paciasp`, `pacibsp`): an
-address that other code reaches by `blr` or `br x16`/`br x17` (assumption A1, GCC's convention).
+address that other code reaches by `blr` or `br x16`/`br x17` (assumption BT1, GCC's convention).
 `isJumpPad` is a pad for every `br` (`01` and `11`: `bti j`, `bti jc`), what a jump table's cases
 need, and is exactly `Program.LandingPads`' `AArch64.isBtiJ` (`isBtiJ_eq_isJumpPad`).
 -/

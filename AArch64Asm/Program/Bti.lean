@@ -26,7 +26,9 @@ branch or call (`b`, `bl`, `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`; `isDirect`) o
 table slot (`IsTableSlot`): by `adr`, `adrp`, `add :lo12:`, a load or store offset, a GOT
 form (`:got:`, `:got_lo12:`), a literal, or a data word (`instrEsc`, `wordEsc`). Each reference
 records whether it is the label itself (addend 0); a label plus a nonzero addend, a difference
-of labels' parts or any other compound form records `false`. The exemption is positional: a
+of labels' parts or any other compound form records `false`. One compound form records `true`:
+a data word `a - b` names both labels with addend 0 (`wordEsc`), so it passes when both are
+padded entries. The exemption is positional: a
 verified table slot is slot `k` of a declared bounds-checked table (`Jump.checkedDecl`) that
 `check`'s table check verifies (`Interface.slotOk`: the word `c + 4k - .` at base `+ 4k`, `c`
 the `k`-th case), whose linked value is the offset `c - base`, which only the table's own
@@ -43,8 +45,9 @@ that indirect branches reach it.
 3. *`br`* (`brs`): every `br` ends an **exact checked dispatch**: the items up to it end with a
    declared bounds-checked table's whole dispatch (`JumpTableDecl.dispatch`, `Jump.checkCode`
    then `Jump.code`), item for item, so no label, comment or other item inside (`DispatchEnd`);
-   or it goes through `x16`/`x17` and ends no declared table's dispatch (`TableEnd`: a table
-   dispatch through `x16` needs its bounds check too). An unchecked `Jump.decl` dispatch is
+   or it goes through `x16`/`x17` and is no jump-table dispatch's `br` as `check` recognizes one
+   (`IsSiteBr`, by `Interface.dispatchSites`, so a comment inside changes nothing): a table
+   dispatch through `x16` needs its bounds check too. An unchecked `Jump.decl` dispatch is
    refused;
 4. *no data* (`noData`): no raw bytes, data word or nonzero zero fill in code (`execData`), so a
    landing item is never data.
@@ -65,20 +68,28 @@ code is compatible when it is one of:
   (clause 3), which reaches a case of its table or its default by `b.hs` (`Jump.checked_runs`),
   each case a jump pad (clause 2, `isJumpPad_compat`), given the table facts `check` establishes
   (`CheckedProgram.tables_ok`: the slots are the entries, in a read-only section, and no direct
-  branch past the dispatch's first instruction) and that the loader maps the table read-only
-  (`Jump.CheckedPre` reads the entries at the dispatch).
+  branch of this program past the dispatch's first instruction). `Jump.checked_runs`' own
+  premises remain: the linked code is the program's items, resolution, and the runtime image
+  (the table read-only as loaded, since `Jump.CheckedPre` reads the entries at the dispatch).
 
-The rest is assumption **A1** (`docs/ASM-aarch64.md`): every other indirect transfer, of this
-object's code or another's, targets an escaping address, and other code reaches it only by `blr`
-or `br x16`/`br x17` (GCC's convention); so a computed address such as `add x16, x0, #4; br x16`
-breaks A1, not the spec. **A3**, return-address integrity: every return goes to the instruction
-after a call (`bl`, `blr`), which `--pac-ret` enforces for signed functions. A checked dispatch
-holds no call (`dispatch_noCall`), so no return enters it past its first instruction, the entry
-`Jump.checked_runs` covers; a return elsewhere, such as to a forged address inside a dispatch,
-breaks A3. And **A2**: `ld`'s own stubs (the PLT header's pad, per-symbol PLT
-entries reached only by direct branches, a far branch's `bti c` veneer). Kraken checks no
-landing pad (gap L4), so none of this is a statement about Kraken runs; enforced runs are the
-hardening harness's (step 21.14, local QEMU gate only).
+The rest is the assumptions (`docs/ASM-aarch64.md`, *BTI*), each a premise, none discharged here:
+* **BT1**: every other indirect transfer, of this object's code or another's, targets an
+  escaping address, and other code reaches it only by `blr` or `br x16`/`br x17` (GCC's
+  convention); so a computed address such as `add x16, x0, #4; br x16` breaks BT1, not the spec;
+* **BT2**: `ld`'s own stubs: the PLT header's pad, a far branch's `bti c` veneer, and the
+  per-symbol PLT entries, which are reached only by direct branches except a canonical PLT
+  entry (`Target.assumeCanonicalPlt`), whose address is the function's: such an entry is reached
+  indirectly and needs a compatible pad, `ld`'s BTI PLT (`-z force-bti`);
+* **BT3**, return-address integrity: every return goes to the instruction after a call (`bl`,
+  `blr`), for signed functions too (their return-address integrity is step 21.8b's). A checked
+  dispatch holds no call (`dispatch_noCall`), so under BT3 no return enters it past its first
+  instruction, the entry `Jump.checked_runs` covers;
+* **BT4**, no interior entry from the rest of the link: no other link input branches into a
+  checked dispatch past its first instruction (`check` refuses this program's own such direct
+  branches and `adr`s, `tables_ok`, and BT1 and BT3 rule out the indirect ones and returns).
+
+Kraken checks no landing pad (gap L4), so none of this is a statement about Kraken runs; enforced
+runs are the hardening harness's (step 21.14, local QEMU gate only).
 -/
 
 @[expose] public section
@@ -325,10 +336,37 @@ table's whole dispatch (`JumpTableDecl.dispatch`), item for item. -/
 def DispatchEnd (t : Target) (L : List Item) : Prop :=
   ∃ d ∈ t.jumpTables, d.dflt.isSome = true ∧ d.dispatch.map some <:+ L.map Interface.itemDirective
 
-/-- **The items up to a `br` end with a declared table's dispatch** (`Jump.code` of its base and
-registers, item for item), bounds-checked or not. -/
-def TableEnd (t : Target) (L : List Item) : Prop :=
-  ∃ d ∈ t.jumpTables, (Jump.code d.base d.regs).map some <:+ L.map Interface.itemDirective
+/-- **A jump-table dispatch's `br`**, as `check` recognizes it (`Interface.dispatchSites`, at the
+layout `check` uses): the `br` at `pos` and its four occupying predecessors in the assembled
+section are `Jump.code` of some base and registers, declared or not. Items of no bytes, such as
+comments, between them change nothing. -/
+def IsSiteBr (p : Program) (pos : Layout.ItemPos) : Prop :=
+  ∃ st ∈ Interface.dispatchSites (Interface.tableIndex p (Layout.finalLayout p)
+    (Layout.relaxedAt (Layout.relaxFlags p))).occ, st.brPos = pos
+
+/-- A `br x16` or `br x17`. -/
+def veneerItem : Item → Bool
+  | .kraken (.instr i) => isVeneerBr i
+  | _ => false
+
+/-- Whether the program has a `br x16` or `br x17`, the only `br`s whose dispatch sites matter. -/
+def hasVeneerBr (p : Program) : Bool := p.sections.any fun s => s.items.any veneerItem
+
+/-- The dispatch sites' `br` positions (`IsSiteBr`, `mem_siteBrList`), computed only for a
+program with a `br x16` or `br x17`. -/
+def siteBrList (p : Program) : List Layout.ItemPos :=
+  if hasVeneerBr p then
+    (Interface.dispatchSites (Interface.tableIndex p (Layout.finalLayout p)
+      (Layout.relaxedAt (Layout.relaxFlags p))).occ).map (·.brPos)
+  else []
+
+theorem mem_siteBrList {p : Program} {si ii : Nat} {s : Section} {i : Instr}
+    (hs : p.sections[si]? = some s) (hi : s.items[ii]? = some (.kraken (.instr i)))
+    (hv : isVeneerBr i = true) : (si, ii) ∈ siteBrList p ↔ IsSiteBr p (si, ii) := by
+  have hh : hasVeneerBr p = true := by
+    simp only [hasVeneerBr, List.any_eq_true]
+    exact ⟨s, List.mem_of_getElem? hs, _, List.mem_of_getElem? hi, hv⟩
+  simp only [siteBrList, hh, ↓reduceIte, List.mem_map, IsSiteBr]
 
 /-- A call: `bl` or `blr`, whose return address is the instruction after it. -/
 def isCall : Instr → Bool
@@ -383,12 +421,11 @@ structure BtiSpec (t : Target) (p : Program) : Prop where
   casePads : ∀ s ∈ p.sections, s.name.isCode = true → ∀ (ii : Nat) (c : Kraken.Label),
     s.items[ii]? = some (.kraken (.label c)) → c ∈ checkedCases t →
       landsOn isJumpPad (s.items.drop (ii + 1)) = true
-  /-- Clause 3: every `br` ends an exact checked dispatch, or goes through `x16`/`x17` and ends no
-  declared table's dispatch. -/
-  brs : ∀ s ∈ p.sections, s.name.isCode = true → ∀ (ii : Nat) (i : Instr),
-    s.items[ii]? = some (.kraken (.instr i)) → isBr i = true →
-      DispatchEnd t (s.items.take (ii + 1)) ∨
-        (isVeneerBr i = true ∧ ¬ TableEnd t (s.items.take (ii + 1)))
+  /-- Clause 3: every `br` ends an exact checked dispatch, or goes through `x16`/`x17` and is no
+  jump-table dispatch's `br` that `check` recognizes (`IsSiteBr`). -/
+  brs : ∀ (si : Nat) (s : Section), p.sections[si]? = some s → s.name.isCode = true →
+    ∀ (ii : Nat) (i : Instr), s.items[ii]? = some (.kraken (.instr i)) → isBr i = true →
+      DispatchEnd t (s.items.take (ii + 1)) ∨ (isVeneerBr i = true ∧ ¬ IsSiteBr p (si, ii))
   /-- Clause 4: no data in code. -/
   noData : ∀ s ∈ p.sections, s.name.isCode = true → ∀ it ∈ s.items, execData it = false
 
@@ -401,30 +438,27 @@ structure Ctx where
   bad : Std.HashSet Kraken.Label
   cases : Std.HashSet Kraken.Label
   windows : List (List (Option Directive))
-  tables : List (List (Option Directive))
+  sites : Std.HashSet Layout.ItemPos
 
 /-- The declared bounds-checked tables' dispatches, as items' directives. -/
 def dispatchWindows (t : Target) : List (List (Option Directive)) :=
   (t.jumpTables.filter (·.dflt.isSome)).map (·.dispatch.map some)
 
-/-- Every declared table's `Jump.code`, as items' directives. -/
-def tableWindows (t : Target) : List (List (Option Directive)) :=
-  t.jumpTables.map fun d => (Jump.code d.base d.regs).map some
-
 def Ctx.of (t : Target) (p : Program) : Ctx :=
   let S : Std.HashSet Layout.ItemPos := .ofList (tableSlotList t p)
   let e := escList t S p
   { esc := .ofList (e.map (·.1)), bad := .ofList ((e.filter (!·.2)).map (·.1)),
-    cases := .ofList (checkedCases t), windows := dispatchWindows t, tables := tableWindows t }
+    cases := .ofList (checkedCases t), windows := dispatchWindows t,
+    sites := .ofList (siteBrList p) }
 
 /-- Whether index `ii` of `a` ends one of the dispatches `ws`. -/
 def windowEnds (ws : List (List (Option Directive))) (a : Array Item) (ii : Nat) : Bool :=
   ws.any fun w => decide (w.length ≤ ii + 1) &&
     decide ((a.extract (ii + 1 - w.length) (ii + 1)).toList.map Interface.itemDirective = w)
 
-/-- The issues of the item `it` at index `ii` of a code section entry's items `a`, `nx` what a
-label there lands on (`landing`). -/
-def itemIssues (cx : Ctx) (a : Array Item) (nx : Option Item) (ii : Nat) (it : Item) :
+/-- The issues of the item `it` at index `ii` of the `si`-th section entry's items `a`, `nx` what
+a label there lands on (`landing`). -/
+def itemIssues (cx : Ctx) (a : Array Item) (nx : Option Item) (si ii : Nat) (it : Item) :
     List String :=
   match it with
   | .kraken (.label l) =>
@@ -442,8 +476,8 @@ def itemIssues (cx : Ctx) (a : Array Item) (nx : Option Item) (ii : Nat) (it : I
       if !isVeneerBr i then
         ["a br through a register other than x16 or x17 that does not end an exact bounds-checked \
           dispatch of a declared table (Jump.checkedDecl): its target would need bti j"]
-      else if windowEnds cx.tables a ii then
-        ["a br x16 or x17 that ends a declared table's dispatch without its bounds check \
+      else if cx.sites.contains (si, ii) then
+        ["a br x16 or x17 that ends a jump-table dispatch without its bounds check \
           (declare it with Jump.checkedDecl): an out-of-range index would reach no case"]
       else []
     else []
@@ -456,7 +490,7 @@ def sectionIssues (cx : Ctx) (si : Nat) (s : Section) : List (Pos × String) :=
     let a := s.items.toArray
     let nx := (landings s.items).toArray
     s.items.zipIdx.flatMap fun (it, ii) =>
-      (itemIssues cx a (nx.getD (ii + 1) none) ii it).map (Pos.item si ii, ·)
+      (itemIssues cx a (nx.getD (ii + 1) none) si ii it).map (Pos.item si ii, ·)
 
 /-- The labels defined in code. -/
 def codeLabels (p : Program) : List Kraken.Label :=
@@ -554,19 +588,26 @@ theorem cases_contains {t : Target} {p : Program} {l : Kraken.Label} :
 
 /-- **What the check asks of one item** of a code entry's items `items`, at index `ii`: clauses
 1–4 of `BtiSpec` for it. -/
-def ItemOk (t : Target) (p : Program) (items : List Item) (ii : Nat) (it : Item) : Prop :=
+def ItemOk (t : Target) (p : Program) (si : Nat) (items : List Item) (ii : Nat) (it : Item) :
+    Prop :=
   (∀ l, it = .kraken (.label l) →
     (∀ z, EscRef t p l z → z = true ∧ landsOn isEntryPad (items.drop (ii + 1)) = true) ∧
     (l ∈ checkedCases t → landsOn isJumpPad (items.drop (ii + 1)) = true)) ∧
   (∀ i, it = .kraken (.instr i) → isBr i = true →
-    DispatchEnd t (items.take (ii + 1)) ∨
-      (isVeneerBr i = true ∧ ¬ TableEnd t (items.take (ii + 1)))) ∧
+    DispatchEnd t (items.take (ii + 1)) ∨ (isVeneerBr i = true ∧ ¬ IsSiteBr p (si, ii))) ∧
   execData it = false
 
-theorem itemIssues_eq_nil_iff (t : Target) (p : Program) (items : List Item) {ii : Nat}
-    {it : Item} (hit : items[ii]? = some it) :
-    itemIssues (Ctx.of t p) items.toArray (landing (items.drop (ii + 1))) ii it = [] ↔
-      ItemOk t p items ii it := by
+theorem sites_contains {t : Target} {p : Program} {pos : Layout.ItemPos} :
+    (Ctx.of t p).sites.contains pos = true ↔ pos ∈ siteBrList p := by
+  simp only [Ctx.of]
+  rw [Std.HashSet.contains_ofList, List.contains_iff_mem]
+
+theorem itemIssues_eq_nil_iff (t : Target) (p : Program) (si : Nat) (items : List Item)
+    {ii : Nat} {it : Item} (hit : items[ii]? = some it)
+    (hsite : ∀ i, it = .kraken (.instr i) → isVeneerBr i = true →
+      ((Ctx.of t p).sites.contains (si, ii) = true ↔ IsSiteBr p (si, ii))) :
+    itemIssues (Ctx.of t p) items.toArray (landing (items.drop (ii + 1))) si ii it = [] ↔
+      ItemOk t p si items ii it := by
   have hii : ii < items.length := (List.getElem?_eq_some_iff.mp hit).1
   have hW : windowEnds (Ctx.of t p).windows items.toArray ii = true ↔
       DispatchEnd t (items.take (ii + 1)) := by
@@ -577,21 +618,16 @@ theorem itemIssues_eq_nil_iff (t : Target) (p : Program) (items : List Item) {ii
       exact ⟨d, hd, hdf, hsuf⟩
     · rintro ⟨d, hd, hdf, hsuf⟩
       exact ⟨_, mem_dispatchWindows.mpr ⟨d, hd, hdf, rfl⟩, hsuf⟩
-  have hT : windowEnds (Ctx.of t p).tables items.toArray ii = true ↔
-      TableEnd t (items.take (ii + 1)) := by
-    rw [windowEnds_iff _ _ hii]
-    simp only [Ctx.of, tableWindows, List.mem_map, TableEnd]
-    constructor
-    · rintro ⟨w, ⟨d, hd, rfl⟩, hsuf⟩
-      exact ⟨d, hd, hsuf⟩
-    · rintro ⟨d, hd, hsuf⟩
-      exact ⟨_, ⟨d, hd, rfl⟩, hsuf⟩
   rcases it with (i | l | b | ⟨n, e⟩) | n | _ | _ | _ | _ | _ | _
   · simp only [itemIssues, ItemOk, reduceCtorEq, false_implies, implies_true, Item.kraken.injEq,
       Kraken.Directive.instr.injEq, forall_eq', execData, true_and, and_true]
-    rw [← hW, ← hT]
-    cases isBr i <;> cases windowEnds (Ctx.of t p).windows items.toArray ii <;>
-      cases isVeneerBr i <;> cases windowEnds (Ctx.of t p).tables items.toArray ii <;> simp
+    rw [← hW]
+    by_cases hv : isVeneerBr i = true
+    · rw [← hsite i rfl hv]
+      cases isBr i <;> cases windowEnds (Ctx.of t p).windows items.toArray ii <;>
+        cases (Ctx.of t p).sites.contains (si, ii) <;> simp [hv]
+    · simp only [Bool.not_eq_true] at hv
+      cases isBr i <;> cases windowEnds (Ctx.of t p).windows items.toArray ii <;> simp [hv]
   · simp only [itemIssues, ItemOk, reduceCtorEq, false_implies, implies_true, Item.kraken.injEq,
       Kraken.Directive.label.injEq, forall_eq', execData, and_true, List.append_eq_nil_iff,
       landsOn_eq]
@@ -610,9 +646,9 @@ theorem itemIssues_eq_nil_iff (t : Target) (p : Program) (items : List Item) {ii
 
 /-- The issues of one code entry vanish exactly when every item is `ItemOk`. -/
 theorem sectionIssues_eq_nil_iff (t : Target) (p : Program) (si : Nat) (s : Section)
-    (hc : s.name.isCode = true) :
+    (hsi : p.sections[si]? = some s) (hc : s.name.isCode = true) :
     sectionIssues (Ctx.of t p) si s = [] ↔
-      ∀ (ii : Nat) (it : Item), s.items[ii]? = some it → ItemOk t p s.items ii it := by
+      ∀ (ii : Nat) (it : Item), s.items[ii]? = some it → ItemOk t p si s.items ii it := by
   simp only [sectionIssues, hc, Bool.not_true, Bool.false_eq_true, ite_false,
     List.flatMap_eq_nil_iff, List.map_eq_nil_iff, Prod.forall, List.mem_zipIdx_iff_getElem?]
   have hnx : ∀ {ii it}, s.items[ii]? = some it →
@@ -622,22 +658,28 @@ theorem sectionIssues_eq_nil_iff (t : Target) (p : Program) (si : Nat) (s : Sect
     rw [Array.getD_eq_getD_getElem?, List.getElem?_toArray,
       getElem?_landings _ _ (by omega)]
     rfl
+  have hsite : ∀ {ii it}, s.items[ii]? = some it → ∀ i, it = .kraken (.instr i) →
+      isVeneerBr i = true →
+      ((Ctx.of t p).sites.contains (si, ii) = true ↔ IsSiteBr p (si, ii)) := by
+    intro ii it hit i hi hv
+    subst hi
+    rw [sites_contains]
+    exact mem_siteBrList hsi hit hv
   constructor
   · intro h ii it hit
-    exact (itemIssues_eq_nil_iff t p s.items hit).mp (hnx hit ▸ h it ii hit)
+    exact (itemIssues_eq_nil_iff t p si s.items hit (hsite hit)).mp (hnx hit ▸ h it ii hit)
   · intro h it ii hit
-    exact hnx hit ▸ (itemIssues_eq_nil_iff t p s.items hit).mpr (h ii it hit)
+    exact hnx hit ▸ (itemIssues_eq_nil_iff t p si s.items hit (hsite hit)).mpr (h ii it hit)
 
 /-- `BtiSpec`'s clauses 1, 2 (the pads), 3 and 4 for one code entry are `ItemOk` at each item. -/
-theorem itemOk_iff (t : Target) (p : Program) (s : Section) :
-    (∀ (ii : Nat) (it : Item), s.items[ii]? = some it → ItemOk t p s.items ii it) ↔
+theorem itemOk_iff (t : Target) (p : Program) (si : Nat) (s : Section) :
+    (∀ (ii : Nat) (it : Item), s.items[ii]? = some it → ItemOk t p si s.items ii it) ↔
       (∀ (ii : Nat) (l : Kraken.Label), s.items[ii]? = some (.kraken (.label l)) →
         ∀ z, EscRef t p l z → z = true ∧ landsOn isEntryPad (s.items.drop (ii + 1)) = true) ∧
       (∀ (ii : Nat) (c : Kraken.Label), s.items[ii]? = some (.kraken (.label c)) →
         c ∈ checkedCases t → landsOn isJumpPad (s.items.drop (ii + 1)) = true) ∧
       (∀ (ii : Nat) (i : Instr), s.items[ii]? = some (.kraken (.instr i)) → isBr i = true →
-        DispatchEnd t (s.items.take (ii + 1)) ∨
-          (isVeneerBr i = true ∧ ¬ TableEnd t (s.items.take (ii + 1)))) ∧
+        DispatchEnd t (s.items.take (ii + 1)) ∨ (isVeneerBr i = true ∧ ¬ IsSiteBr p (si, ii))) ∧
       (∀ it ∈ s.items, execData it = false) := by
   constructor
   · intro h
@@ -655,14 +697,6 @@ specification. -/
 theorem btiIssues_eq_nil_iff (t : Target) (p : Program) : btiIssues t p = [] ↔ BtiSpec t p := by
   simp only [btiIssues, List.append_eq_nil_iff, List.flatMap_eq_nil_iff, Prod.forall,
     List.filterMap_eq_nil_iff, List.mem_zipIdx_iff_getElem?]
-  have hsec : ∀ s ∈ p.sections, s.name.isCode = true →
-      ((∀ si, p.sections[si]? = some s → sectionIssues (Ctx.of t p) si s = []) ↔
-        ∀ (ii : Nat) (it : Item), s.items[ii]? = some it → ItemOk t p s.items ii it) := by
-    intro s hs hc
-    obtain ⟨si, hsi⟩ := List.mem_iff_getElem?.mp hs
-    constructor
-    · intro h; exact (sectionIssues_eq_nil_iff t p si s hc).mp (h si hsi)
-    · intro h si' _; exact (sectionIssues_eq_nil_iff t p si' s hc).mpr h
   have hdef : ∀ c, (if (Std.HashSet.ofList (codeLabels p)).contains c = true then
       (none : Option (Pos × String)) else some (.section 0, s!"the jump-table case {c} is not \
         defined in a code section")) = none ↔
@@ -672,19 +706,21 @@ theorem btiIssues_eq_nil_iff (t : Target) (p : Program) : btiIssues t p = [] ↔
     split <;> simp_all
   constructor
   · rintro ⟨hs, hd⟩
-    have hall : ∀ s ∈ p.sections, s.name.isCode = true →
-        ∀ (ii : Nat) (it : Item), s.items[ii]? = some it → ItemOk t p s.items ii it :=
-      fun s hs' hc => (hsec s hs' hc).mp fun si hsi => hs s si hsi
-    have hk := fun s hs' hc => (itemOk_iff t p s).mp (hall s hs' hc)
-    exact ⟨fun s hs' hc => (hk s hs' hc).1, fun c hc => (hdef c).mp (hd c hc),
-      fun s hs' hc => (hk s hs' hc).2.1, fun s hs' hc => (hk s hs' hc).2.2.1,
-      fun s hs' hc => (hk s hs' hc).2.2.2⟩
+    have hk := fun (si : Nat) (s : Section) (hsi : p.sections[si]? = some s)
+      (hc : s.name.isCode = true) => (itemOk_iff t p si s).mp
+        ((sectionIssues_eq_nil_iff t p si s hsi hc).mp (hs s si hsi))
+    refine ⟨fun s hs' hc => ?_, fun c hc => (hdef c).mp (hd c hc), fun s hs' hc => ?_,
+      fun si s hsi hc => (hk si s hsi hc).2.2.1, fun s hs' hc => ?_⟩ <;>
+    obtain ⟨si, hsi⟩ := List.mem_iff_getElem?.mp hs'
+    · exact (hk si s hsi hc).1
+    · exact (hk si s hsi hc).2.1
+    · exact (hk si s hsi hc).2.2.2
   · intro h
     refine ⟨fun s si hsi => ?_, fun c hc => (hdef c).mpr (h.casesDefined c hc)⟩
     have hs' : s ∈ p.sections := List.mem_of_getElem? hsi
     by_cases hc : s.name.isCode = true
-    · exact (sectionIssues_eq_nil_iff t p si s hc).mpr ((itemOk_iff t p s).mpr
-        ⟨h.entries s hs' hc, h.casePads s hs' hc, h.brs s hs' hc, h.noData s hs' hc⟩)
+    · exact (sectionIssues_eq_nil_iff t p si s hsi hc).mpr ((itemOk_iff t p si s).mpr
+        ⟨h.entries s hs' hc, h.casePads s hs' hc, h.brs si s hsi hc, h.noData s hs' hc⟩)
     · simp [sectionIssues, hc]
 
 /-- **The BTI check is sound**: a program it reports nothing for satisfies `BtiSpec`. -/
