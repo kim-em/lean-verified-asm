@@ -2861,13 +2861,15 @@ this library at `076f3f98` (the milestone-13 split):
     `prologue_dyn_probe`, `dynAlloc_ok` and `checkMarkSlot_ok` take `cfg.valid = true` for
     `cfg.layoutValid = true`.
   - New: `function_correct_dyn_sp`, a protected dynamic function (`fnProgSP`) from a body
-    premise that ends at an exit in `CanaryExit` (and, if `v = G`, in `FrameInvD` with `Q`) or
+    premise that ends at an exit in `CanaryExit` (and, if `v = G`, in `FrameInvD` with `Q`; if
+    `v ≠ G`, in a caller's `Sk` the check keeps, such as `InReserve`, by `inReserve_check`) or
     at a trap of the body: it returns (`v = G`, `AAPCS64.Ret`), reaches that exit's
-    `bl __stack_chk_fail` (`v ≠ G`) or stops at the trap (`DynTrapAtSP`, with `Tr`).
-    `function_correct_dyn_sp_intact` is its case for a body that keeps the canary and the
-    frame; `functionWith_correct_dyn_sp` and `_intact` (`Frame.Proof.BtiFunction`) lift both to
-    the BTI-padded code. The no-wrap premise is the body premise's `FrameInvD`. Shared with
-    `function_correct_sp`: `protHead_run` (the signing, the prologue and the store).
+    `bl __stack_chk_fail` with `Sk` (`v ≠ G`) or stops at the trap (`DynTrapAtSP`, with `Tr`).
+    `function_correct_dyn_sp_intact` is its case for a dynamic frame (`cfg.dynamic = true`)
+    whose body keeps the canary and the frame; `functionWith_correct_dyn_sp` and `_intact`
+    (`Frame.Proof.BtiFunction`) lift both to the BTI-padded code. The no-wrap premise is the body
+    premise's `FrameInvD`. Shared with `function_correct_sp`: `protHead_run` (the signing, the
+    prologue and the store).
   - Changed statements: `CanaryExit` (`SpAligned` and `CanaryBase`, the canary told from `sp`
     in a static frame and from `x29` in a dynamic one, for `sp` at the body's);
     `FrameInvS.canaryExit` (takes `cfg.valid = true`); `function_correct_sp` (its failure index

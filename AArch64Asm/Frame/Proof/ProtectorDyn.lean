@@ -32,12 +32,14 @@ memory, the head as for a static frame (`protHead_run`: the signing, the prologu
 canary store, to `FrameInvS` with the canary holding `G`), and a body that runs to a protected
 exit in `CanaryExit` (`x29` at the record, the guard's cells and the canary holding some `v` it
 establishes `K v` of) and, if `v = G`, in `FrameInvD` with whatever locals, outgoing area and
-ghost, with `Q` and the keys kept, or to a trap with the body prover's `Tr t i`. Then for some
-such `v`: either `v = G` and the function returns to `ra` with `AAPCS64.Ret`, `Q` and the keys
-kept (the epilogue from `FrameInvD`, `leave_dyn_spec`, and `Pac.ret_run`), or `v ≠ G` and the
-run reaches that exit's failure call with `x29` at the record and the cells as the check read
-them; or the run stopped at a trap. `function_correct_dyn_sp_intact`: a body that keeps the
-canary (in the locals, `FrameInvD.canaryExit`) and the frame returns or traps.
+ghost, with `Q` and the keys kept, or, if `v ≠ G`, in the caller's `Sk`, a predicate the check
+keeps (`InReserve`, by `inReserve_check`), or to a trap with the body prover's `Tr t i`. Then
+for some such `v`: either `v = G` and the function returns to `ra` with `AAPCS64.Ret`, `Q` and
+the keys kept (the epilogue from `FrameInvD`, `leave_dyn_spec`, and `Pac.ret_run`), or `v ≠ G`
+and the run reaches that exit's failure call with `x29` at the record, the cells as the check
+read them and `Sk`; or the run stopped at a trap. `function_correct_dyn_sp_intact`: a body of a
+dynamic frame that keeps the canary (in the locals, `FrameInvD.canaryExit`) and the frame
+returns or traps.
 
 As for `function_correct_sp`, the body premise is an aligned run, the guard and the keys are
 asked for at body entry and at the chosen exit only, and the trace-level form is not stated.
@@ -188,6 +190,16 @@ theorem FrameInvD.canaryExit {cfg : FrameConfig} {e : Nat} {L Out R : Mem 64 →
 
 /-! ## The protected dynamic function -/
 
+/-- **The check keeps `sp` within the reservation**: `InReserve` reads only `sp`, which the
+canary check (`checkClobbers`) does not write, so it is a predicate `function_correct_dyn_sp`
+carries to a failure call. -/
+theorem inReserve_check {cfg : FrameConfig} {e : Nat} {t : MachineData} (s s' : MachineData)
+    (h : checkClobbers.Agree s s') (_hm : memory s' = memory s)
+    (hr : InReserve cfg e t s) : InReserve cfg e t s' := by
+  unfold InReserve at *
+  rw [h.2.1 rfl]
+  exact hr
+
 /-- **A protected function with a dynamic frame: the two outcomes, or a trap.** As
 `function_correct_sp`, for a checked configuration with a stack protector, the code `fnProgSP`
 linked as `fl` in a unit run under a resolver `Rs` that gives `__stack_chk_guard` a GOT slot
@@ -196,12 +208,14 @@ and traps. The body starts as the head leaves it (`FrameInvS` with the canary ho
 runs to a protected exit with the canary holding some `v` it establishes `K v` of, in
 `CanaryExit` (`x29` at the record, the guard's cells and the canary's in memory), and, if
 `v = G`, in `FrameInvD` with whatever locals, outgoing area and ghost, with `Q` and the keys
-kept; or to a trap of the body (`DynTrapAtSP`) at index `i` with `Tr t i`. Then:
+kept, and, if `v ≠ G`, in the caller's `Sk`, a predicate the check keeps (it reads only what
+`checkClobbers` and memory leave; `InReserve` is one, `inReserve_check`); or to a trap of the body
+(`DynTrapAtSP`) at index `i` with `Tr t i`. Then:
 * **intact** (`v = G`): the run returns to `ra`, aligned, with `AAPCS64.Ret`, `Q` and the keys
   kept;
 * **overwritten** (`v ≠ G`): the run reaches the exit's failure call `bl __stack_chk_fail`
   (`fl`'s `bl` there, as linked), with `x29` at the record and the memory the check read
-  (`CanaryExit`). Nothing else of the frame need be intact;
+  (`CanaryExit`) and `Sk`. Nothing else of the frame need be intact;
 * **trapped**: the run stops at a trap of the body, with `Tr t i`.
 
 The no-wrap premise is the body premise's, as in `FunctionContractD`: an intact exit is in
@@ -214,7 +228,7 @@ theorem function_correct_dyn_sp [PACFunction] (c : CheckedFrameConfig)
     (Rs : SymbolResolver) (slot g : Int64) (G : UInt64) (e : Nat) (R R' : Mem 64 → Prop)
     (ra : Int64) (Q : MachineData → MachineData → Prop)
     (Tr : MachineData → Nat → MachineData → Prop) (d : Clobbers) (t : MachineData)
-    (name : String) (K : UInt64 → Prop) :
+    (name : String) (K : UInt64 → Prop) (Sk : MachineData → Prop) :
     let W := before ++ (fl ++ after)
     let X := W.toExecutable
     let lr := c.cfg.lr t.pauth ra t.regs.SP.toBitVec
@@ -232,6 +246,7 @@ theorem function_correct_dyn_sp [PACFunction] (c : CheckedFrameConfig)
     d.disjoint (exitClobbers c) = true →
     d.disjoint checkClobbers = true →
     (∀ s s', d.AgreeOn s s' → memory s' = memory s → Q t s → Q t s') →
+    (∀ s s', checkClobbers.Agree s s' → memory s' = memory s → Sk s → Sk s') →
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat →
     PacReady c.cfg t ra →
     (∀ s, FrameInvS c.cfg e (CanaryBody c.cfg t.regs.SP.toBitVec G) (GuardCells slot g G ⋆ R)
@@ -240,7 +255,8 @@ theorem function_correct_dyn_sp [PACFunction] (c : CheckedFrameConfig)
         (fun st => (atExit st ∧ ∃ v, K v ∧
             CanaryExit c.cfg t.regs.SP.toBitVec slot g G v st.data ∧
             (v = G → (∃ L Out gh, FrameInvD c.cfg e L Out (GuardCells slot g G ⋆ R') lr gh t
-                st.data) ∧ Q t st.data ∧ KeysKept c.cfg t st.data)) ∨
+                st.data) ∧ Q t st.data ∧ KeysKept c.cfg t st.data) ∧
+            (v ≠ G → Sk st.data)) ∨
           trappedTr st)
         ⟨s, W.toExecutable.addrOf base⟩) →
     AAPCS64.Call (stackNeed c.cfg e t) (GuardCells slot g G ⋆ R) ra t →
@@ -249,10 +265,11 @@ theorem function_correct_dyn_sp [PACFunction] (c : CheckedFrameConfig)
           ((v = G ∧ st.pc = ra ∧ SpAligned st.data ∧
               AAPCS64.Ret (stackNeed c.cfg e t) (GuardCells slot g G ⋆ R') ra t st.data ∧
               Q t st.data ∧ KeysKept c.cfg t st.data) ∨
-            (v ≠ G ∧ atFail st ∧ CanaryExit c.cfg t.regs.SP.toBitVec slot g G v st.data))) ∨
+            (v ≠ G ∧ atFail st ∧ CanaryExit c.cfg t.regs.SP.toBitVec slot g G v st.data ∧
+              Sk st.data))) ∨
         trappedTr st)
       ⟨t, W.toExecutable.addrOf before.length⟩ := by
-  intro W X lr base atExit atFail trappedTr hslot hlink hdl hdc hQ hroom hready hbody hcall
+  intro W X lr base atExit atFail trappedTr hslot hlink hdl hdc hQ hSk hroom hready hbody hcall
   obtain ⟨bfl, i₀, rfl, hb⟩ := fnProgSP_linked hsp hlink
   have hel : (enter c (probeLabel name)).prog.length = (enter c).prog.length :=
     (geometry c.cfg).enterProg_length _ _
@@ -261,8 +278,8 @@ theorem function_correct_dyn_sp [PACFunction] (c : CheckedFrameConfig)
   refine protHead_run c hsp rfl Rs hslot hroom hcall fun s' hF hargs hkeys' => ?_
   -- The body, to a protected exit or a trap.
   refine eventually_trans _ _ _ _ (hbody s' hF hargs hkeys') ?_
-  rintro ⟨s3, pc⟩ (⟨⟨j, hj, hpc⟩, v, hK, ⟨ha3, hb3, F, hm3⟩, hint⟩ | htr)
-  · dsimp only at hpc ha3 hb3 hm3 hint
+  rintro ⟨s3, pc⟩ (⟨⟨j, hj, hpc⟩, v, hK, ⟨ha3, hb3, F, hm3⟩, hint, hsk⟩ | htr)
+  · dsimp only at hpc ha3 hb3 hm3 hint hsk
     subst hpc
     obtain ⟨A, C, ok, i, hAC, hAl⟩ := exitSP_split hsp hb _ i₀ [] hj
     have hW : W = (before ++ (sign c).prog ++ (enter c (probeLabel name)).prog ++
@@ -338,11 +355,12 @@ theorem function_correct_dyn_sp [PACFunction] (c : CheckedFrameConfig)
     -- Overwritten: at the exit's failure call, in what the check read.
     · have hx4 : ∀ r, r ≠ .X16 → r ≠ .X17 → s4.regs.getXReg r = s3.regs.getXReg r :=
         fun r h16 h17 => hout.1.1 r (by simp [checkClobbers, h16, h17])
-      refine .done _ (.inl ⟨v, hK, .inr ⟨hv, ⟨j, hj, rfl⟩, ?_,
-        hb3.of_regs hx4 (hout.1.2.1 rfl), F, ?_⟩⟩)
+      refine .done _ (.inl ⟨v, hK, .inr ⟨hv, ⟨j, hj, rfl⟩,
+        ⟨?_, hb3.of_regs hx4 (hout.1.2.1 rfl), F, ?_⟩, ?_⟩⟩)
       · unfold SpAligned; rw [hout.1.2.1 rfl]; exact ha3
       · rw [← hca3] at hm3
         exact hout.2.2.2.2 ▸ hm3
+      · exact hSk _ _ hout.1 (memory_eq_iff.2 ⟨hout.2.2.2.2, hout.1.2.2.2.2.1 rfl⟩) (hsk hv)
   -- A trap of the body: the run ends there.
   · exact .done _ (.inr htr)
 
@@ -350,9 +368,10 @@ theorem function_correct_dyn_sp [PACFunction] (c : CheckedFrameConfig)
 `function_correct_dyn_sp` with the body leaving the canary holding the guard `G` among the
 locals of `FrameInvD`, aligned, with `Q` and the keys kept: the function goes from
 `AAPCS64.Call` to `ra` with `AAPCS64.Ret`, `Q` and the keys kept, or stops at a trap of the body
-with `Tr t i`. -/
+with `Tr t i`. It asks for a dynamic frame: a static one's exits are never in `FrameInvD`, and its
+body has no dynamic-area traps. -/
 theorem function_correct_dyn_sp_intact [PACFunction] (c : CheckedFrameConfig)
-    (hsp : c.cfg.stackProtector = true)
+    (hsp : c.cfg.stackProtector = true) (_hdyn : c.cfg.dynamic = true)
     (parts : List FnPart) (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (slot g : Int64) (G : UInt64) (e : Nat) (R R' : Mem 64 → Prop)
     (ra : Int64) (Q : MachineData → MachineData → Prop)
@@ -392,12 +411,13 @@ theorem function_correct_dyn_sp_intact [PACFunction] (c : CheckedFrameConfig)
       ⟨t, W.toExecutable.addrOf before.length⟩ := by
   intro W X lr base atExit trappedTr hslot hlink hdl hdc hQ hroom hready hbody hcall
   refine eventually_weaken _ _ _ _ ?_ (function_correct_dyn_sp c hsp parts before fl after Rs
-    slot g G e R R' ra Q Tr d t name (· = G) hslot hlink hdl hdc hQ hroom hready
+    slot g G e R R' ra Q Tr d t name (· = G) (fun _ => True) hslot hlink hdl hdc hQ
+    (fun _ _ _ _ _ => trivial) hroom hready
     (fun s hs ha hk => eventually_weaken _ _ _ _
       (fun _ h => match h with
         | .inl ⟨hx, hal, ⟨L, Out, gh, hF⟩, hq, hk'⟩ =>
           .inl ⟨hx, G, rfl, hF.canaryExit c.valid hal,
-            fun _ => ⟨⟨_, Out, gh, hF⟩, hq, hk'⟩⟩
+            fun _ => ⟨⟨_, Out, gh, hF⟩, hq, hk'⟩, fun _ => trivial⟩
         | .inr htr => .inr htr)
       (hbody s hs ha hk)) hcall)
   rintro st (⟨v, rfl, ⟨-, h⟩ | ⟨hne, -⟩⟩ | htr)

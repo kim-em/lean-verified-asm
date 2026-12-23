@@ -3827,7 +3827,7 @@ milestone 18's.
 | `AArch64Asm.Frame.Proof.Pac` | the authentication lemmas over Kraken's PAuth model (`Pac.auth_lr`, `Pac.failedTarget_ne`), the signing's and the return's runs and the split states (step 21.8a) |
 | `AArch64Asm.Frame.Proof.PacIntegrity` | the signed epilogue from an arbitrary record value (`pacEpilogue_integrity`: a `pac_fail` at the authenticating instruction, `Pac.autisp_fail_step`/`Pac.reta_fail_step`, or a return to the authenticated value), a failed authentication's non-canonical target (`pacEpilogue_failed`, `pacEpilogue_failed_outside`), the genuine return (`pacEpilogue_genuine`) and the canonical-code premise (`Pac.CodeCanonical`, `Pac.codeCanonical_of_lt`) (step 21.8b) |
 | `AArch64Asm.Frame.Proof.Step`, `Proof.Mem`, `Proof.Enter`, `Proof.Varargs`, `Proof.Call`, `Proof.Function`, `Proof.Protector`, `Proof.CallExample` | the contracts' proofs, and `Frame.enterVerified`/`leaveVerified` (see "Frame and call proofs") |
-| `AArch64Asm.Frame.Proof.ProtectorDyn` | the protected dynamic frame's contract (`function_correct_dyn_sp`, `function_correct_dyn_sp_intact`), with the protected body's traps (`DynTrapAtSP`) (step 21.7) |
+| `AArch64Asm.Frame.Proof.ProtectorDyn` | the protected dynamic frame's contract (`function_correct_dyn_sp`, `function_correct_dyn_sp_intact`), with the protected body's traps (`DynTrapAtSP`) and `InReserve` carried to the failure call (`inReserve_check`) (step 21.7) |
 | `AArch64Asm.Program.Protector`, `AArch64Asm.Frame.Proof.ProtectorCheck` | the stack-protector check (`protectorIssues`, its specification `ProtectorSpec`, `protectorIssues_eq_nil_iff`) and the theorem that generated protected functions pass it (`protectorIssues_function`) (step 21.11, "The stack-protector check" under "The frame code and the CFI") |
 | `AArch64Asm.Frame.Trace` | the contracts over raw runs (`CalleeContractP`, `CallRuleP`, `ReturnsOnce`, `FunctionContractP`, and `FunctionContractPK`, whose body premise also has what the prologue keeps, `EnterKeeps`), for bodies and callees that retry (see "Trace-level frame contracts") |
 | `AArch64Asm.Frame.Proof.Falls`, `Proof.CallP`, `Proof.FunctionP` | their proofs (`callRuleP_correct`, `functionP_correct`) and adapters from the total contracts |
@@ -4714,15 +4714,18 @@ never traps.
 (`protHead_run`: the signing, the prologue and the canary store) to `FrameInvS` with the canary
 holding the guard `G`, and a body premise that ends at a protected exit in `CanaryExit` (`x29`
 at the record, the guard's cells and the canary's value `v`), in `FrameInvD` with any locals,
-outgoing area and ghost if `v = G`, or at a trap of the protected body (`DynTrapAtSP`, the
-dynamic-area parts' `brk`s in `bodyProgSP`, `DynTrapAtSP.brk_at`) with `Tr t i`. The conclusion
-has three outcomes: `v = G` and the return with `AAPCS64.Ret` (the check keeps `FrameInvD`,
-`FrameInvD.of_regs`, and the epilogue runs from it, `leave_dyn_spec`); `v ≠ G` and the run at
-that exit's `bl __stack_chk_fail`; or the trap. The no-wrap premise is the body premise's, as in
-`FunctionContractD`. `function_correct_dyn_sp_intact` is its case for a body that keeps the
-canary among the locals (`FrameInvD.canaryExit`), and `functionWith_correct_dyn_sp` and its
-`_intact` lift both to the BTI-padded code. As for static frames, there is no trace-level
-protected contract.
+outgoing area and ghost if `v = G`, in a caller's predicate `Sk` that the check keeps if
+`v ≠ G`, or at a trap of the protected body (`DynTrapAtSP`, the dynamic-area parts' `brk`s in
+`bodyProgSP`, `DynTrapAtSP.brk_at`) with `Tr t i`. The conclusion has three outcomes: `v = G` and
+the return with `AAPCS64.Ret` (the check keeps `FrameInvD`, `FrameInvD.of_regs`, and the
+epilogue runs from it, `leave_dyn_spec`); `v ≠ G` and the run at that exit's
+`bl __stack_chk_fail`, with `Sk`; or the trap. `Sk` carries what the caller needs at the failure
+call when the rest of the frame is lost, such as `sp` within the reservation (`InReserve`, which
+the check keeps: `inReserve_check`). The no-wrap premise is the body premise's, as in
+`FunctionContractD`. `function_correct_dyn_sp_intact` is its case, for a dynamic frame, of a
+body that keeps the canary among the locals (`FrameInvD.canaryExit`), and
+`functionWith_correct_dyn_sp` and its `_intact` lift both to the BTI-padded code. As for static
+frames, there is no trace-level protected contract.
 
 **The dynamic-stack harness** (`tests/A64DynStackGen.lean`, `lake exe a64-dynstack-gen`, driven
 by `tests/aarch64/dynstack/run.sh`, step "AArch64: dynamic-stack harness"; milestone 21, step

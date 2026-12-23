@@ -377,7 +377,7 @@ theorem functionWith_correct_dyn_sp [PACFunction] (c : CheckedFrameConfig)
     (Rs : SymbolResolver) (slot g : Int64) (G : UInt64) (e : Nat) (R R' : Mem 64 → Prop)
     (ra : Int64) (Q : MachineData → MachineData → Prop)
     (Tr : MachineData → Nat → MachineData → Prop) (d : Clobbers) (t : MachineData)
-    (name : String) (K : UInt64 → Prop) :
+    (name : String) (K : UInt64 → Prop) (Sk : MachineData → Prop) :
     let before := pre ++ [btiDir]
     let W := before ++ (fl ++ after)
     let X := W.toExecutable
@@ -396,6 +396,7 @@ theorem functionWith_correct_dyn_sp [PACFunction] (c : CheckedFrameConfig)
     d.disjoint (exitClobbers c) = true →
     d.disjoint checkClobbers = true →
     (∀ s s', d.AgreeOn s s' → memory s' = memory s → Q t s → Q t s') →
+    (∀ s s', checkClobbers.Agree s s' → memory s' = memory s → Sk s → Sk s') →
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat →
     PacReady c.cfg t ra →
     (∀ s, FrameInvS c.cfg e (CanaryBody c.cfg t.regs.SP.toBitVec G) (GuardCells slot g G ⋆ R)
@@ -404,7 +405,8 @@ theorem functionWith_correct_dyn_sp [PACFunction] (c : CheckedFrameConfig)
         (fun st => (atExit st ∧ ∃ v, K v ∧
             CanaryExit c.cfg t.regs.SP.toBitVec slot g G v st.data ∧
             (v = G → (∃ L Out gh, FrameInvD c.cfg e L Out (GuardCells slot g G ⋆ R') lr gh t
-                st.data) ∧ Q t st.data ∧ KeysKept c.cfg t st.data)) ∨
+                st.data) ∧ Q t st.data ∧ KeysKept c.cfg t st.data) ∧
+            (v ≠ G → Sk st.data)) ∨
           trappedTr st)
         ⟨s, W.toExecutable.addrOf base⟩) →
     AAPCS64.Call (stackNeed c.cfg e t) (GuardCells slot g G ⋆ R) ra t →
@@ -413,13 +415,15 @@ theorem functionWith_correct_dyn_sp [PACFunction] (c : CheckedFrameConfig)
           ((v = G ∧ st.pc = ra ∧ SpAligned st.data ∧
               AAPCS64.Ret (stackNeed c.cfg e t) (GuardCells slot g G ⋆ R') ra t st.data ∧
               Q t st.data ∧ KeysKept c.cfg t st.data) ∨
-            (v ≠ G ∧ atFail st ∧ CanaryExit c.cfg t.regs.SP.toBitVec slot g G v st.data))) ∨
+            (v ≠ G ∧ atFail st ∧ CanaryExit c.cfg t.regs.SP.toBitVec slot g G v st.data ∧
+              Sk st.data))) ∨
         trappedTr st)
       ⟨t, W.toExecutable.addrOf pre.length⟩ := by
-  intro before W X lr base atExit atFail trappedTr hslot hlink hdl hdc hQ hroom hready hbody hcall
+  intro before W X lr base atExit atFail trappedTr hslot hlink hdl hdc hQ hSk hroom hready hbody
+    hcall
   refine btiC_run (btiDir_at pre (fl ++ after)) hcall.1 ?_
   have h := function_correct_dyn_sp c hsp parts before fl after Rs slot g G e R R' ra Q Tr d t
-    name K hslot hlink hdl hdc hQ hroom hready hbody hcall
+    name K Sk hslot hlink hdl hdc hQ hSk hroom hready hbody hcall
   rwa [show W.toExecutable.addrOf before.length = W.toExecutable.addrOf (pre.length + 1) by
     rw [length_pad]] at h
 
@@ -427,7 +431,7 @@ theorem functionWith_correct_dyn_sp [PACFunction] (c : CheckedFrameConfig)
 (`function_correct_dyn_sp_intact` for the code of `Frame.functionWith … { bti := true }` without
 `pacRet`), lifted as `functionWith_correct_sp`. -/
 theorem functionWith_correct_dyn_sp_intact [PACFunction] (c : CheckedFrameConfig)
-    (hsp : c.cfg.stackProtector = true)
+    (hsp : c.cfg.stackProtector = true) (hdyn : c.cfg.dynamic = true)
     (_hp : c.cfg.pacRet = none)
     (parts : List FnPart) (pre fl after : Code)
     [WellFormedLayout ((pre ++ [btiDir]) ++ (fl ++ after))]
@@ -470,8 +474,8 @@ theorem functionWith_correct_dyn_sp_intact [PACFunction] (c : CheckedFrameConfig
       ⟨t, W.toExecutable.addrOf pre.length⟩ := by
   intro before W X lr base atExit trappedTr hslot hlink hdl hdc hQ hroom hready hbody hcall
   refine btiC_run (btiDir_at pre (fl ++ after)) hcall.1 ?_
-  have h := function_correct_dyn_sp_intact c hsp parts before fl after Rs slot g G e R R' ra Q
-    Tr d t name hslot hlink hdl hdc hQ hroom hready hbody hcall
+  have h := function_correct_dyn_sp_intact c hsp hdyn parts before fl after Rs slot g G e R R'
+    ra Q Tr d t name hslot hlink hdl hdc hQ hroom hready hbody hcall
   rwa [show W.toExecutable.addrOf before.length = W.toExecutable.addrOf (pre.length + 1) by
     rw [length_pad]] at h
 
