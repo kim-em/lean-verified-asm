@@ -51,7 +51,8 @@
 #        dynamic symbol is UND with ext@plt's address (the canonical entry), the linked
 #        `adrp R; add R; blr R` computes that address, and the entry starts with `bti c`, every
 #        version;
-#      - the resolved destination's own pad: libext.so's dynamic symbol ext lands on `bti c`
+#      - the resolved destination's own pad: ext, looked up in libext.so as the loader does
+#        (DT_GNU_HASH and DT_HASH through PT_DYNAMIC: elf_view.py lookup), lands on `bti c`
 #        (the PLT entries reach it by `br x17`, BTYPE 01).
 #   3. `-z force-bti -z bti-report=error` fails for an unmarked input (u.s: no option, no note),
 #      linked -shared with bp.s: status 1, an error naming u.o, no output (2.45.1, 2.46); 2.42
@@ -62,10 +63,12 @@
 #      (BTI only) is "BTI"; bp + u has no note and no PT_GNU_PROPERTY; with -z force-bti, bp + u
 #      is "BTI" (forced, with a warning naming u.o; PAC stays the AND) and bp + bp2 is
 #      "BTI, PAC" (force-bti keeps the AND's PAC); bp + p (PAC only) is "PAC", and with
-#      -z force-bti "BTI, PAC" (a warning naming p.o), so PAC's AND does not depend on BTI.
+#      -z force-bti "BTI, PAC" (a warning naming p.o), so PAC's AND does not depend on BTI;
+#      b + p (disjoint masks) has no note; and u alone under -z force-bti is "BTI" (a warning
+#      naming u.o): the linker supplies the bit with no BTI input.
 #      u.o has no .note.gnu.property section.
 # Every linked output's feature set is checked twice: `readelf -n`'s, and the loader's, read
-# from the one PT_GNU_PROPERTY segment at its address (elf_view.py property).
+# from the one PT_GNU_PROPERTY segment at its address, with p_align 8 (elf_view.py property).
 # Prints the claims x profiles table, then "a64-bti-link: ok".
 set -uo pipefail
 export LC_ALL=C
@@ -166,10 +169,6 @@ sym() { awk -v n="<$2>:" '$2 == n { sub(/^0+/, "", $1); print $1; exit }' "$1.di
 first() { local a; a=$(sym "$1" "$2"); [ -n "$a" ] && insn "$1" "$a"; }
 # target INSN: the branch target of `bl ADDR` or `b ADDR` (hex), else nothing.
 target() { sed -nE 's/^(bl|b) ([0-9a-f]+)$/\2/p' <<< "$1"; }
-# dynsym FILE NAME: "VALUE NDX" of NAME in FILE's dynamic symbol table (VALUE hex, no zeros).
-dynsym() {
-  readelf -W --dyn-syms "$1" | awk -v n="$2" '$8 == n { v = $2; sub(/^0+/, "", v); print v, $7; exit }'
-}
 hex() { printf '%x' "$1"; }
 
 # --- The objects ----------------------------------------------------------------------------
@@ -259,15 +258,15 @@ slot() {
   [ -n "$page" ] && [ -n "$off" ] && [ -n "$off2" ] && [ "$i4" = "br x17" ] &&
     [ "$off" = $((16#$off2)) ] && hex $((16#$page + off))
 }
-# jumpslot FILE ADDR: among the rows the loader processes (elf_view.py rows: DT_RELA's, then
-# DT_JMPREL's, read through PT_DYNAMIC; the link's `rels` rule ties them to the dumps), exactly
-# one R_AARCH64_JUMP_SLOT (1026) at ADDR (hex), for ext's dynamic symbol, with addend 0.
-jumpslot() {
+# slotsym FILE ADDR: `NAME VALUE SHNDX` of the symbol of the one R_AARCH64_JUMP_SLOT (1026) at
+# ADDR (hex), with addend 0, among the rows the loader processes (elf_view.py rows: DT_RELA's,
+# then DT_JMPREL's, read through PT_DYNAMIC; the link's `rels` rule ties them to the dumps), read
+# from DT_SYMTAB as the loader reads it (elf_view.py dynsym); else nothing.
+slotsym() {
   local i
-  i=$(readelf -W --dyn-syms "$1" | awk '$8 == "ext" { sub(":", "", $1); print $1; exit }')
-  [ -n "$i" ] && python3 -I "$view" rows "$1" | awk -v a="$2" -v i="$i" '
-    { o = $1; sub(/^0+/, "", o) } o == a && $2 == 1026 && $3 == i && $4 == 0 { n++ }
-    END { exit n != 1 }'
+  i=$(python3 -I "$view" rows "$1" | awk -v a="$2" '{ o = $1; sub(/^0+/, "", o) }
+    o == a && $2 == 1026 && $4 == 0 { n++; i = $3 } END { if (n == 1) print i }')
+  [ -n "$i" ] && python3 -I "$view" dynsym "$1" "$i"
 }
 plt() {
   local o=$1 kind=$2 want_pad=$3 h e what
@@ -279,17 +278,20 @@ plt() {
     { static_fail 2 "$o ($kind): ext@plt starts with '$e', expected $what"; return; }
   # The entry dispatches by br x17 through the slot the loader relocates for ext.
   local sl; sl=$(slot "$o")
-  [ -n "$sl" ] && jumpslot "$o" "$sl" ||
+  [ -n "$sl" ] && [ "$(slotsym "$o" "$sl" | cut -d' ' -f1)" = ext ] ||
     { static_fail 2 "$o ($kind): ext@plt does not load ext's JUMP_SLOT and br x17 (slot '${sl:-}')"; return; }
   echo "  $o ($kind): PLT header bti c; ext@plt $what, then br x17 through ext's JUMP_SLOT at $sl"
 }
 if ld -shared -o libext.so ext.o 2> libext.err && why=$(marked libext.so BTI shared); then
   dis libext.so
-  read -r ev en <<< "$(dynsym libext.so ext)"
+  # The definition the loader binds ext to: looked up through libext.so's DT_GNU_HASH and DT_HASH
+  # (elf_view.py lookup), a global or weak FUNC, whose address holds bti c.
+  if lk=$(python3 -I "$view" lookup libext.so ext 2>&1); then read -r _ ev eb et <<< "$lk"
+  else ev=""; eb=""; et="$(tr '\n' ' ' <<< "$lk")"; fi
   ep=$(insn libext.so "${ev:-none}")
-  if [ "${en:-UND}" != UND ] && [ "$ep" = "bti c" ]; then
-    echo "  libext.so: the resolved destination ext ($ev) lands on bti c"
-  else static_fail 2 "libext.so: ext ($ev, $en) lands on '$ep', not bti c"; fi
+  if [ "$et" = FUNC ] && [ "$ep" = "bti c" ]; then
+    echo "  libext.so: the loader's lookup of ext (through its hash tables) gives $eb FUNC $ev, which lands on bti c"
+  else static_fail 2 "libext.so: the loader's lookup of ext gives '${ev:-}' (${eb:-} $et), landing on '$ep', not a FUNC on bti c"; fi
   if ld -pie "${dl[@]}" -o pie start.o call-pie.o libext.so 2> pie.err &&
       why=$(marked pie BTI pie has=AARCH64_BTI_PLT needed=libext.so rels); then
     plt pie PIE $pie_pad
@@ -308,8 +310,8 @@ if ld -shared -o libext.so ext.o 2> libext.err && why=$(marked libext.so BTI sha
   if ld -no-pie "${dl[@]}" -o exec start.o canon.o libext.so 2> exec.err &&
       why=$(marked exec BTI exec has=AARCH64_BTI_PLT needed=libext.so rels); then
     plt exec ET_EXEC 1
-    read -r cv cn <<< "$(dynsym exec ext)"
-    [ "${cn:-}" = UND ] && [ -n "${cv:-}" ] && [ "$cv" = "$(sym exec ext@plt)" ] ||
+    read -r cname cv cn <<< "$(slotsym exec "$(slot exec)")"
+    [ "${cname:-}" = ext ] && [ "${cn:-}" = UND ] && [ -n "${cv:-}" ] && [ "$cv" = "$(sym exec ext@plt)" ] ||
       static_fail 2 "exec: ext's dynamic symbol is '$cv' ($cn), not UND at ext@plt $(sym exec ext@plt)"
     [ "${cn:-}" = UND ] && echo "  exec: ext's dynamic symbol: UND at ext@plt ($cv), the canonical entry"
     # bti_main's call: adrp R, PAGE; add R, R, #IMM; blr R, with PAGE + IMM ext@plt.
@@ -363,6 +365,10 @@ andlink 4 and-bp-p.so PAC 0 -- bp.o p.o
 andlink 4 and-p-bp.so PAC 0 -- p.o bp.o
 andlink 4 force-bp-p.so "BTI, PAC" p 1 -z force-bti -- bp.o p.o
 andlink 4 force-p-bp.so "BTI, PAC" p 1 -z force-bti -- p.o bp.o
+# Disjoint nonzero masks intersect to nothing; and -z force-bti supplies BTI with no BTI input.
+andlink 4 and-b-p.so none 0 -- b.o p.o
+andlink 4 and-p-b.so none 0 -- p.o b.o
+andlink 4 force-u.so BTI 1 -z force-bti -- u.o
 shlink report-bp-u.so -z force-bti -z bti-report=error -- bp.o u.o
 if [ $report = 1 ]; then
   if [ $st -eq 1 ] && grep -q 'u\.o: error: BTI is required by -z force-bti' report-bp-u.so.err &&
