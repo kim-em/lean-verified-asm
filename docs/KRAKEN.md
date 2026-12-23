@@ -240,8 +240,8 @@ L2. **`kstep` cannot branch to a label whose name is a variable.** Stepping `cbz
 
 The lowering theorems (milestone 16, step 16.7) also rest on what Kraken's AArch64 model leaves
 out, at the pin `775e797c4`. None needs a fork change for milestone 16. Each is a documented
-limit of the theorems (`docs/ASM-aarch64.md`, "The lowering theorems"), and L4 matters for
-milestone 21's BTI work.
+limit of the theorems (`docs/ASM-aarch64.md`, "The lowering theorems"). Milestone 21 narrows L4
+in this repository ("Kraken gaps met by milestone 21", below).
 
 L3. **No access permissions.** `Effects.All` follows the continuation of
     `require_read_access`, `require_write_access` and `require_exec_access` unconditionally
@@ -252,8 +252,9 @@ L3. **No access permissions.** `Effects.All` follows the continuation of
     for anything a stub writes, even temporarily (`Veneer` keeps memory only at the arrival, so
     a stub may write a slot and restore it, which faults on a read-only page).
 L4. **BTI is not enforced.** `bti` executes as a no-op, and no indirect branch checks for a
-    landing pad. So a `Veneer` or a `blr x16` whose real target has no compatible landing
-    instruction can hold in the model and fault on a BTI-guarded page.
+    landing pad (Kraken has no `PSTATE.BTYPE` and no guarded pages). So a `Veneer` or a
+    `blr x16` whose real target has no compatible landing instruction can hold in the model and
+    fault on a BTI-guarded page.
 L5. **No `autia1716`.** The instruction type has no `pacia1716`/`autia1716`, with which a
     PAC-enabled PLT entry (`-z pac-plt`) authenticates its `.got.plt` slot. `Veneer` is a run of
     the Kraken executable, so a call through such an entry cannot be modelled.
@@ -378,6 +379,66 @@ The one gap the proofs found in composing the contracts, that `CallRule`'s summa
 keep a callee out of the caller's body, was in this repository's statements, not in Kraken; decision 29
 closed it there ([`ASM-aarch64.md`](ASM-aarch64.md), "Composing calls into
 `FunctionContract`").
+
+## Kraken gaps met by milestone 21
+
+Milestone 21 (the dynamic stack, stack probes, BTI, PAC return signing and the stack protector)
+needed no fork change: the pin is unchanged, and every instruction the frame code, the
+dynamic-area blocks and the protector emit (`paciasp`, `autiasp`, `retaa`, `bti c`/`j`/`jc`,
+`brk`, `ldr xzr, [sp]`, `subs`/`b.lo`, `stur`/`ldur`, `cbnz`) is in Kraken's AArch64 model. What
+the model leaves out is met in this repository, as follows.
+
+- **L4, BTI not enforced: narrowed, not closed.** The branch-type rule is an in-repo relation
+  (decision 45, Q1 a): `AArch64Asm.Bti` gives each transfer's `BTYPE` (`Bti.btypeOf`: `01` for
+  `br x16`/`br x17`, `10` for `blr`, `11` for any other `br`, `00` for returns and direct
+  branches) and the landing rule `Bti.compat` (`bti c` and `paciasp` for `01`/`10`, `bti j` for
+  `01`/`11`, `bti jc` for all three; `paciasp` with Linux's `SCTLR_EL1.BT0 = 1`). The whole-object
+  check `Bti.btiIssues`, behind the property note's BTI bit, is proved sound against its
+  declarative specification `Bti.BtiSpec` (`btiIssues_sound`) and to pass for generated programs
+  (`Frame.btiIssues_functionWith`); every padded function starts with a compatible pad
+  (`Frame.functionWith_entry_compat`), and a bounds-checked dispatch lands on its `bti j`
+  (`Jump.dispatch_lands_compatible`). What stays open is L4 itself: `BtiSpec` is not proved
+  over Kraken runs, since a run checks no pad. Its reading on hardware rests on the assumptions
+  BT1–BT4 (`docs/ASM-aarch64.md`, "BTI": indirect transfers target escaping entries, `ld`'s
+  stubs, return-address integrity, no interior entry to a checked dispatch). Enforcement is
+  tested, on the local QEMU gate only (the hosted runner hides BTI): the hardening harness's
+  BTI claims and the BTI link oracle, each with a padless negative control that must fault.
+  Kraken's PAuth model has no `BTYPE` check at `autiasp` and `retaa` either; the epilogue
+  reaches them in sequence, with `BTYPE = 00`.
+- **PACM.** Kraken has no `PSTATE.PACM`: its PAuth semantics are those with PACM clear, so
+  FEAT_PAuth_LR's second modifier never applies. The signed contracts hold under platform
+  assumption A8, that PACM is clear at every signing and authentication, which is not a Lean
+  hypothesis (a hypothesis over `MachineData` cannot name a state the model lacks). Only the
+  `PACM` hint (`hint #39`) sets it from the instruction stream, for the next instruction. The
+  pinned Kraken has no `hint` instruction, and the decoder decodes `0xd50324ff` as nothing,
+  so the hint can only be data, which the PAC check refuses in code. The rest of A8 is the
+  platform's: no PACM set from SPSR bit 35 on an exception return, which Linux does not do.
+- **Keys.** Kraken's `MachineData.pauth : Option PAuth` is FEAT_PAuth's state: `none` is a
+  processor without it (the hints are `nop`s, `retaa` is UNDEFINED), and `some pa` carries the
+  keys `keyA`/`keyB`, their enables `enableA`/`enableB` (`SCTLR_EL1.EnIA`/`EnIB`; a disabled key
+  signs and authenticates nothing), the level and the two address ranges. No Kraken instruction
+  writes it, so in a run only a callee can change it. The frame code signs with key A only. The
+  contracts ask that every callee return the PAuth state it was called with (`KeysKept`, in
+  `ReturnsFrom`), justified for real callees by assumption A3: no `PR_PAC_RESET_KEYS` or
+  `PR_PAC_SET_ENABLED_KEYS` while a signed return address is live, and the same address regime.
+  Kraken assumes the PAuth instructions are not trapped to EL2 or EL3 (`HCR_EL2.API`,
+  `SCR_EL3.API`). The PAC algorithm is the instance argument `PACFunction`, so every signed
+  contract holds for every algorithm; `computePAC` stays opaque, and what a real PAC does is the
+  hardening harness's (bit-54 flips).
+- **FPAC.** Kraken's `PAuthLevel` distinguishes `.PAuth` (a failed authentication writes an
+  error code), `.PAuth2` (the PAC is XORed out), `.FPAC` (a failed `aut*` raises `pac_fail`) and
+  `.FPACCombine` (so does a failed `retaa`/`retab`). The contracts cover every level, relying
+  on neither fault: a failed authentication's target is not canonical
+  (`Pac.failedAuth_not_canonical`, `Pac.failedTarget_not_canonical`, with `bottomPACBit` at most
+  52, which Kraken does not check), and `pacEpilogue_integrity` stops at the authenticating
+  instruction. On hardware without FPAC or FPACCOMBINE the fault comes at the return branch
+  instead (assumption A6), so the theorems give no fault location there. Kraken has no fetch
+  fault: at a non-canonical target a run stutters (`.done`), so a failed return does not
+  continue, but is not a rejection either.
+- **Also not modelled:** the Guarded Control Stack (the emitted objects never mark GCS),
+  page faults (so the guard gap a probe touches is the dynamic-stack harness's, not a proof's:
+  the probe coverage theorems bound the touched addresses' spacing), and the glibc guard and
+  handler of the stack protector (assumption A7: the contract stops at `bl __stack_chk_fail`).
 
 ## Kraken gaps found by the encoder (milestone 3)
 
