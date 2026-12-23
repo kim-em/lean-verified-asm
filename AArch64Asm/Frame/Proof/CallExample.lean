@@ -153,8 +153,8 @@ theorem exParts_function : ∃ items, Frame.function exCfg.cfg "ex_fn" exParts =
   have hd : FnPart.bodyDynCount exParts = ∅ := rfl
   have hg : guardCheck exCfg "ex_fn" exParts = true := by decide +kernel
   have h : (Frame.function exCfg.cfg "ex_fn" exParts).isOk = true := by
-    simp only [Frame.function, FrameConfig.checked_cfg, bind, Except.bind, FnPart.Ctx.of, hl, hd,
-      hg, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    simp only [Frame.function, Frame.functionWith, FrameConfig.checked_cfg, bind, Except.bind,
+      FnPart.Ctx.of, hl, hd, hg, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     simp [exParts, FnPart.problem?, FnPart.directiveProblem, FnPart.callProblem, CodeModel.call,
       Emit.callSeq, CodeModel.callAccess, Std.HashSet.contains_empty,
       Std.HashMap.contains_empty, Emit.bl, Emit.ins]

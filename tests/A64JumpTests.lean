@@ -4,6 +4,8 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import A64JumpSample
 import A64AgreeParts
+import AArch64Asm.Frame.Bti
+import AArch64Asm.Program.Bti
 
 /-!
 # Unit tests of the AArch64 `Jump.table`
@@ -232,6 +234,16 @@ def targetErrs (es : List String) : Nat := count "the branch target" es
 #guard targetErrs (errsWith [".LJT"] selfTable) == 1
 #guard targetErrs (errsWith ["f"] selfTable) == 0
 #guard targetErrs (errsWith [".Lnowhere"] selfTable) == 1
+-- A branch target or declared case with a prefix the frame code reserves is refused, even when
+-- it is defined (milestone 21, step 21.9: no branch of the program's own reaches the frame code).
+def reservedTarget (l : Kraken.Label) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [Item.label "f", nopI, Item.label l, nopI] }],
+    symbols := [fnSym "f"] }
+#guard count "reserved for the frame code" (errsWith [".Lprobe.f"] (reservedTarget ".Lprobe.f"))
+  == 1
+#guard count "reserved for the frame code" (errsWith [".Lssp_ok0.f"] (reservedTarget ".Lssp_ok0.f"))
+  == 1
+#guard count "reserved for the frame code" (errsWith [".Lx"] (reservedTarget ".Lx")) == 0
 def dataInText : AArch64Asm.Program :=
   { sections := [{ name := .text, items := [Item.label "f", Item.kraken (Emit.ins (w := .W64) .NOP),
       Item.label ".Lx", Item.kraken (.word 4 (.int64 0))] }], symbols := [] }
@@ -353,6 +365,14 @@ def oddTable (pre : List AArch64Asm.Item) : AArch64Asm.Program :=
 #guard count "not word-aligned" (errsT { jumpTables := [decl ".LT" [".Lc"] r] }
   (oddTable [.align 2 .explicit, .zero 1])) == 1
 #guard count "not word-aligned" (errsT { jumpTables := [decl ".LT" [".Lc"] r] } (oddTable [])) == 1
+-- A table in a writable section is refused (Codex, 21.9 round 2): the dispatch reads the entries
+-- `check` verified, which the program could rewrite there.
+def dataTable : AArch64Asm.Program :=
+  { oddTable [.align 2 .explicit] with
+    sections := (oddTable [.align 2 .explicit]).sections.map fun s =>
+      if s.name == .rodata then { s with name := .data } else s }
+#guard count "neither executable nor writable" (errsT { jumpTables := [decl ".LT" [".Lc"] r] }
+  dataTable) == 1
 -- Something that is not the declared bounds check before the dispatch is not taken for one: an
 -- unrelated far `b.eq`, or a `b.hs` after a comparison of another register, before `Jump.code`
 -- declared without a default, is accepted (and relaxed).
@@ -557,5 +577,104 @@ def regPairs : List Regs := [r, ⟨.X0, .X1, by decide⟩, ⟨.X16, .X17, by dec
   match run e s [e.addrOf 4, addrOf e ".Ld"] with
   | .ok (st, _) => st.pc == (if i.toNat < 70000 then e.addrOf 4 else addrOf e ".Ld")
   | .error _ => false
+
+/-! ### BTI (milestone 21, step 21.9)
+
+The BTI check (`Bti.btiIssues`, which decides `Bti.BtiSpec`) on the switches' functions emitted
+by `Frame.functionWith` with `bti` (`Frame.btiIssues_functionWith` proves it passes for every
+such program; these guards exercise the decision procedure and its refusals). -/
+
+/-- The small switches (the 4096-case one is checked once, at the end). -/
+def bsws : List Switch := sws.take 3
+
+/-- Their target. -/
+def btgt : AArch64Asm.Target := { jumpTables := switchDecls bsws }
+
+/-- The switches' program, each function emitted by `Frame.functionWith` with `opts`, the cases
+padded (`pads`) with `bti j`, and the frame signing with `pac`. -/
+def btiProgram (opts : Frame.FnOptions) (pads : Bool := true)
+    (pac : Option Frame.PacRet := none) (extra : List AArch64Asm.Item := [])
+    (sws : List Switch := bsws) (rodata : List AArch64Asm.Item := []) :
+    Except String AArch64Asm.Program := do
+  let fns ← sws.zipIdx.mapM fun (sw, k) => do
+    let items ← Frame.functionWith { leaf := true, pacRet := pac } (fnName k)
+      (← sw.parts .on k pads) opts
+    return items ++ [Item.label s!".Lend_{fnName k}"]
+  return { sections := [{ name := .text, items := fns.flatten ++ extra }] ++
+             sws.zipIdx.flatMap (fun (sw, k) => (sw.block .on k).dataSections) ++
+             (if rodata.isEmpty then [] else [{ name := .rodata, items := rodata }])
+           symbols := sws.zipIdx.map fun (_, k) => fnSym (fnName k) }
+
+/-- The BTI issues of `p` under `t`, or why it was not built. -/
+def btiErrs (t : AArch64Asm.Target) (p : Except String AArch64Asm.Program) : List String :=
+  match p with
+  | .ok p => (AArch64Asm.Bti.btiIssues t p).map (·.2)
+  | .error e => ["not built: " ++ e]
+
+-- Generated programs pass: `bti c` entries, or `paciasp` with signing (either return form).
+#guard btiErrs btgt (btiProgram { bti := true }) == []
+#guard btiErrs btgt (btiProgram { bti := true } (pac := some .adjacent)) == []
+#guard btiErrs btgt (btiProgram { bti := true } (pac := some .combined)) == []
+#guard btiErrs (tgt .nonPic) (btiProgram { bti := true } (sws := sws)) == []
+-- The default options add no pad: each function's entry is refused.
+#guard count "escaping code label" (btiErrs btgt (btiProgram {})) == bsws.length
+-- With signing the entry is `paciasp` already, so the default options pass too.
+#guard btiErrs btgt (btiProgram {} (pac := some .adjacent)) == []
+-- Cases without `bti j` are refused.
+#guard count "does not land on bti j" (btiErrs btgt (btiProgram { bti := true }
+  (pads := false))) > 0
+-- The same dispatches declared unchecked (`Jump.decl`) get no exemption: every `br` is refused,
+-- the `br x16` of the second switch too (Codex, round 2), as a table dispatch without its bounds
+-- check.
+#guard count "a br through" (btiErrs
+  { jumpTables := (switchDecls bsws).map ({ · with dflt := none }) }
+  (btiProgram { bti := true })) == 2
+#guard count "without its bounds check" (btiErrs
+  { jumpTables := (switchDecls bsws).map ({ · with dflt := none }) }
+  (btiProgram { bti := true })) == 1
+-- A computed `br x0` is refused, `br x16` and `br x17` are not; data in code is refused; an
+-- address with a nonzero addend into code is refused.
+#guard count "a br through" (btiErrs btgt (btiProgram { bti := true }
+  (extra := [Item.kraken (Emit.ins (.BR (.low (.reg .X0) .W64)))]))) == 1
+#guard btiErrs btgt (btiProgram { bti := true }
+  (extra := [Item.kraken (Emit.ins (.BR (.low (.reg .X16) .W64))),
+    Item.kraken (Emit.ins (.BR (.low (.reg .X17) .W64)))])) == []
+#guard count "data in a code section" (btiErrs btgt (btiProgram { bti := true }
+  (extra := [Item.kraken (.word 4 (.int64 0))]))) == 1
+#guard count "nonzero addend" (btiErrs btgt (btiProgram { bti := true }
+  (extra := [Item.kraken (Emit.adrp .X0 (.add (.label (fnName 0)) (.int64 4)))]))) == 1
+-- The table-word exemption is positional (Codex, round 1): a copy of the first switch's slot 1,
+-- the same spelling, appended unused to `.rodata` is no verified slot. Its case escapes, with a
+-- nonzero addend, and lands on `bti j`, not an entry pad.
+def slot1Copy : List AArch64Asm.Item :=
+  (((bsws.take 1).flatMap fun sw => (sw.block .on 0).dataSections.flatMap (·.items)).filter fun
+    | .kraken (.word ..) => true
+    | _ => false).drop 1 |>.take 1
+#guard slot1Copy.length == 1
+-- An unchecked table dispatch through `br x16` is recognized as `check` recognizes it
+-- (`Interface.dispatchSites`), so a comment inside it changes nothing (Codex, round 3): `check`
+-- accepts both forms, and the BTI check refuses both.
+def r16 : Regs := ⟨.X3, .X16, by decide⟩
+def x16Prog (inside : List AArch64Asm.Item) : AArch64Asm.Program :=
+  let c := its (Jump.code ".LT" r16)
+  { sections := [{ name := .text, items := [Item.label "f"] ++ c.take 2 ++ inside ++ c.drop 2 ++
+      [Item.label ".Lc", Item.kraken (.instr AArch64Asm.Bti.btiC), nopI, Item.label ".Lend_f"] },
+      { name := .rodata, items := [.align 2 .explicit, Item.label ".LT",
+        Item.kraken (.word 4 (pcRelWord ".Lc" 0))] }],
+    symbols := [fnSym "f"] }
+def x16Tgt : AArch64Asm.Target := { jumpTables := [decl ".LT" [".Lc"] r16] }
+#guard errsT x16Tgt (x16Prog []) == [] && errsT x16Tgt (x16Prog [.comment "inside"]) == []
+#guard count "without its bounds check" (btiErrs x16Tgt (.ok (x16Prog []))) == 1
+#guard count "without its bounds check" (btiErrs x16Tgt (.ok (x16Prog [.comment "inside"]))) == 1
+-- A declared indirect branch target escapes (Codex, round 2): it needs an entry pad.
+#guard count "escaping code label" (btiErrs { btgt with branchTargets := [".Ltarget"] }
+  (btiProgram { bti := true } (extra := [Item.label ".Ltarget", nopI]))) == 1
+#guard btiErrs { btgt with branchTargets := [".Ltarget"] }
+  (btiProgram { bti := true }
+    (extra := [Item.label ".Ltarget", Item.kraken (.instr AArch64Asm.Bti.btiC)])) == []
+#guard count "nonzero addend" (btiErrs btgt (btiProgram { bti := true }
+  (rodata := slot1Copy))) == 1
+#guard count "escaping code label" (btiErrs btgt (btiProgram { bti := true }
+  (rodata := slot1Copy))) == 1
 
 end A64JumpTests

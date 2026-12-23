@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import AArch64Asm.Frame.Layout
+public import AArch64Asm.Frame.Reserved
 public import AArch64Asm.Clobbers
 public import AArch64Asm.Guarded
 public import AArch64Asm.Program.CodeModel
@@ -214,13 +215,6 @@ def loopProg (lbl : Kraken.Label) (q : Nat) : Code :=
   movInto .X16 q ++ [.label lbl, subImm spReg spReg 1 true, probeInstr,
     subImm (xs .X16) (xs .X16) 1, ins (.CBNZ (xz .X16) (.label lbl))]
 
-/-- The prefix of the prologue's probe loop labels, reserved: `Frame.function` refuses a body
-that defines a label with it or calls one. -/
-def probePrefix : String := ".Lprobe"
-
-/-- `s` starts with the reserved prefix `probePrefix` (by characters, so `decide` evaluates it). -/
-def isProbeName (s : String) : Bool := probePrefix.toList.isPrefixOf s.toList
-
 /-- The label of the prologue's probe loop when none is given (`Frame.enter`'s default). -/
 def defaultProbeLabel : Kraken.Label := probePrefix
 
@@ -241,12 +235,6 @@ def frameLabel (pre name : String) : Kraken.Label :=
 `.Lprobe.name` when that is a plain name, otherwise `.Lprobe$` and the hex digits of `name`'s
 UTF-8 bytes (`frameLabel`). -/
 def probeLabel (name : String) : Kraken.Label := frameLabel probePrefix name
-
-/-- The prefix of the stack protector's skip labels, reserved like `probePrefix`. -/
-def okPrefix : String := ".Lssp_ok"
-
-/-- `s` starts with the reserved prefix `okPrefix`. -/
-def isOkName (s : String) : Bool := okPrefix.toList.isPrefixOf s.toList
 
 /-- The label after the failure call of the `k`-th canary check of the function `name`
 (`Frame.function`; the early exits from 0, then the final one): `.Lssp_ok<k>.name` when that

@@ -71,6 +71,7 @@ object writer and the peephole pass (22). See "What is not there yet".
 | `AArch64Asm.Atomic.Route` | one route from every accepted inline block and libatomic call to its named contract (see "The route to the named contracts") |
 | `AArch64Asm.Block.Code`, `Block.Spec`, `AArch64Asm.Builtin`, `Builtin.Spec`, `AArch64Asm.Select`, `Select.Spec`, `AArch64Asm.Const.MovImm` | the integer building blocks and their contracts (see "Building blocks on AArch64") |
 | `AArch64Asm.Jump.Code`, `Jump.Table`, `AArch64Asm.Program.LandingPads` | the jump table, its declarations to the checker, its proofs, and the `bti j` landing-pad check (see "Jump tables on AArch64") |
+| `AArch64Asm.Bti`, `AArch64Asm.Program.Bti`, `AArch64Asm.Jump.Bti` | BTI: the branch types and the landing rule (`Bti.compat`, `Bti.btypeOf`), the whole-object check (`Bti.BtiSpec`, `Bti.btiIssues`, `btiIssues_sound`), and the bounds-checked dispatch's landing (`Jump.dispatch_lands_compatible`) (see "BTI") |
 | `AArch64Asm.Decode.Inverse.*` | the encoder's inverse theorem (see "The decoder") |
 | `AArch64Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see "The phase-safe API on AArch64") |
 | `AArch64Asm.Json.*` | the instruction codec and its round trip (see "JSON on AArch64") |
@@ -2241,12 +2242,19 @@ after relaxation, and the positions are those of the program given to `check`:
    the `adrp`) to the `br`, one section entry holds those instructions and comments only (no
    label inside), and no direct branch or `adr` of the program goes past its first instruction;
    each declared base is a label that is not a
-   global or weak symbol, at a multiple of 4 in an allocated section that is not executable and
+   global or weak symbol, at a multiple of 4 in an allocated section that is neither executable
+   nor writable and
    is guaranteed that alignment, followed in its assembled section by its slots, exactly its
    entries; each label of
    `Target.branchTargets` and each table's case and default is followed, in the assembled section
    (entries of one name in order, items of no bytes skipped), by an instruction in an allocated
-   code section, and is not weak, nor preemptible under `--pic` (use a local alias).
+   code section, and is not weak, nor preemptible under `--pic` (use a local alias). Nor may it
+   have a prefix the frame code reserves for its own labels, `.Lprobe` or `.Lssp_ok`
+   (`AArch64Asm.Frame.Reserved`), as `Frame.function` already refuses such a function name, body
+   label or dynamic-area label prefix (step 21.9). This is about the declared targets only: no
+   declared target or case is a frame code's label, which is what `btiIssues_checked` uses. It
+   does not scan direct branch operands in raw assembly, and the frame code itself branches to
+   its reserved labels.
 
 ## The encoder
 
@@ -3681,18 +3689,22 @@ varargs on AArch64") and the contracts all read the layout's `Geometry`, and non
 address. This section covers frames for integer code, with their stack-clash probes (step 21.3),
 the stack protector of static frames (step 21.7) and the dynamic area's blocks in a function
 body with their frame invariant and the function's contracts of a dynamic frame (steps 21.4,
-21.5a and 21.5b, "Dynamic frames"), and return-address signing's code and contracts (step 21.8a,
-"Return-address signing"): the stack protector of dynamic frames, BTI, signed unwinding and
-PAC integrity are milestone 21's later steps, and the saves of `d8`–`d15` milestone 18's.
+21.5a and 21.5b, "Dynamic frames"), return-address signing's code and contracts (step 21.8a,
+"Return-address signing"), and the BTI entry pad and check (step 21.9, "BTI"): the stack
+protector of dynamic frames, signed unwinding and PAC integrity are milestone 21's later steps,
+and the saves of `d8`–`d15` milestone 18's.
 
 | Module | Contents |
 |---|---|
 | `AArch64Asm.Frame.Config` | `CalleeSaved` (`x19`–`x28`), the DWARF numbers `dwarfSp`, `dwarfFp`, `dwarfLr`, and `FrameConfig` |
 | `AArch64Asm.Frame.Layout` | the derived flags, the sizes, the five shapes, `Geometry`/`geometry`, `FrameLayout`/`layout`, `FrameConfig.check` and `CheckedFrameConfig`, and the layout theorems |
+| `AArch64Asm.Frame.Reserved` | the frame code's reserved label prefixes (`Frame.probePrefix`, `Frame.okPrefix`), which `Frame.function` and `check` both refuse (step 21.9) |
 | `AArch64Asm.Frame.Code` | `Frame.enter`, `leave` and `epilogue`, with the CFI, and the body's directive checks (`FnPart.directiveProblem`) |
 | `AArch64Asm.Frame.Dynamic` | the dynamic area's blocks: `Frame.dynAlloc`, `alloca`, `mark` and `release` (step 21.4) |
 | `AArch64Asm.Frame.Function` | `FnPart`, `FnPart.ok`, the function's code and unwind rows (`fnProg`, `fnFrag`, `fnRows`, `bodyIdx`), the guard's code check (`guardCheck`, step 21.6) and `Frame.function` |
 | `AArch64Asm.Frame.Pac` | return-address signing's values and premises: `Pac.lr`, `Pac.Signable`, `Pac.ValidRanges`, `FrameConfig.lr`, `PacReady` (with platform assumption A8, PACM clear), `KeysKept`, `exitClobbers` (step 21.8a) |
+| `AArch64Asm.Frame.Bti` | what `Frame.functionWith` emits (`functionWith_eq`, `function_eq`) and its BTI entry pad (`functionWith_entry_compat`) (step 21.9) |
+| `AArch64Asm.Frame.Proof.BtiFunction` | the frame contracts for the BTI-padded function, total (`FunctionContractB`, `FunctionContractDB`, `functionWith_correct`, `functionWith_correct_dyn`, `functionWith_correct_sp`, `functionWith_correct_sp_intact`) and trace-level (`FunctionContractPB`, `FunctionContractPKB`, `FunctionContractPDB`, with `PadSegments`), through the pad's step (`btiC_run`, `pad_guarantee`) (step 21.9) |
 | `AArch64Asm.Frame.Spec` | the aligned machine (`alignedMachine`), the frame invariants and the frame, call and `va_start` contracts |
 | `AArch64Asm.Frame.Proof.Pac` | the authentication lemmas over Kraken's PAuth model (`Pac.auth_lr`, `Pac.failedTarget_ne`), the signing's and the return's runs and the split states (step 21.8a) |
 | `AArch64Asm.Frame.Proof.Step`, `Proof.Mem`, `Proof.Enter`, `Proof.Varargs`, `Proof.Call`, `Proof.Function`, `Proof.Protector`, `Proof.CallExample` | the contracts' proofs, and `Frame.enterVerified`/`leaveVerified` (see "Frame and call proofs") |
@@ -3704,6 +3716,7 @@ PAC integrity are milestone 21's later steps, and the saves of `d8`–`d15` mile
 | `AArch64Asm.Frame.Proof.DynFunction`, `Proof.DynExample` | their proofs (`function_correct_dyn`, `functionP_correct_dyn`), `leave_dyn_spec`, the traps lifted, `bodyInvD_of_staysOut`, and a function with a dynamic frame through `function_correct_dyn` |
 | `AArch64Asm.Frame.Proof.DynStates`, `Proof.DynSteps`, `Proof.DynBody`, `Proof.DynScopeExample` | the body part by part: memory kept per opcode (`always_of_part_inv`), `sp` within the reservation at every state (`SpInv`, `DescK`), the part and scope lemmas (`BodyFrame`, `body_seg`, `body_scope`), and a function with two scopes through both contracts |
 | `AArch64Asm.Frame.Proof.Touch`, `Proof.DynTouches`, `Proof.Spacing`, `Proof.EnterTouches`, `Proof.GuardStep`, `Proof.GuardCode`, `Proof.DynGuard` | probe coverage (step 21.6): what each instruction touches, a dynamic allocation's touches (`dynAlloc_touches`), the prologue's spacing model (`proOps_spaced`) and touches (`enter_touches`, `enter_gaps`), and the caller's guard (`CallerGuard`, `callerGuard_static`, `callerGuard_dynAlloc`; at every call of every function `Frame.function` emits, `function_guard`; dynamic, `body_callerGuard`, `fn_callerGuard`; static, `guard_body_s`, `fn_callerGuard_static`; a protected function's failure call, `fnSP_failGuard`) |
+| `AArch64Asm.Frame.Proof.Bti` | generated programs pass the BTI check (`btiSpec_functionWith`, `btiIssues_functionWith`, `Frame.PartsOk`), and every case of a function's code is followed by `bti j` (`fnProg_caseEntries`, `fnProgSP_caseEntries`) (step 21.9) |
 
 ### The description and the geometry
 
@@ -4579,6 +4592,167 @@ the epilogue's guarantee; `exitRetAt` (static) and `exitRetAtD` (dynamic) are it
 Signed unwinding (the RA-state bit in the unwind rows, `NestedAt` at a signed boundary) and the
 integrity of a tampered return address are step 21.8b's.
 
+### BTI
+
+Step 21.9 (decision 45, Q1 a) models BTI in this repository: Kraken runs `bti` as a `nop` and
+has no `PSTATE.BTYPE` and no guarded pages (`KRAKEN.md`, gap L4), so no Kraken run says whether
+an indirect branch faults. `AArch64Asm.Bti` states the architecture's rule. An indirect branch
+sets `BTYPE`: `blr` `10`; `br x16`/`br x17` `01`; any other `br` `11` from a guarded page and
+`01` from an unguarded one; returns `00`. On a guarded page an instruction executed with a
+nonzero `BTYPE` must be compatible with it (`Bti.hwCompat`, with `SCTLR_ELx.BT` as a
+parameter):
+
+| instruction | `01` | `10` | `11` |
+|---|---|---|---|
+| `bti c` | yes | yes | no |
+| `bti j` | yes | no | yes |
+| `bti jc` | yes | yes | yes |
+| bare `bti` | no | no | no |
+| `paciasp`, `pacibsp` | yes | yes | only if `BT` is 0 |
+| `brk`, `hlt` | yes | yes | yes |
+
+Linux sets `SCTLR_EL1.BT0`, and QEMU's user mode does too (the 21.0 probes measured `br x0` to
+`paciasp` faulting), so `paciasp` is a pad for `01` and `10` only. The proofs use `Bti.compat`:
+`hwCompat` with `BT = 1`, without `brk`. It is sufficient for either value of the bit
+(`compat_hw`), and exact for Linux's but for `brk` (`compat_iff_hw`). `Bti.btypeOf` gives a
+branch's `BTYPE` in the worst case, a guarded source. An unguarded caller sets `01`, which every
+pad that accepts `11` also accepts (`compat_b01_of_b11`). An **entry pad** (`isEntryPad`:
+`bti c`, `bti jc`, `paciasp`, `pacibsp`) is compatible with `01` and `10`. A **jump pad**
+(`isJumpPad`: `bti j`, `bti jc`) is compatible with every `br`'s `BTYPE` (`isJumpPad_compat`),
+and is the landing-pad check's `bti j` test (`isBtiJ_eq_isJumpPad`).
+
+**The entry pad.** `Frame.functionWith cfg name parts opts` (`AArch64Asm.Frame.Function`) emits
+a function with options (`Frame.FnOptions`), and `Frame.function` is `functionWith` with the
+default ones, as on x86-64. With `bti`, the function's first instruction is an entry pad
+(`functionWith_entry_compat`): with `pacRet` the signing `paciasp` already is one, and nothing is
+added (`functionWith_signed`: the items are `Frame.function`'s); without it `bti c` follows
+`.cfi_startproc` (`functionWith_bti`: `Frame.function`'s items with `bti c` inserted there).
+
+**The frame contracts hold for the padded code** (`AArch64Asm.Frame.Proof.BtiFunction`). From an
+aligned state `bti c` is one step to the next instruction in the same state (`btiC_run`): Kraken
+runs it as `next s`, and on hardware a compatible `bti c` is a `nop` too. So each contract lifts
+through it, stated for the unit `pre ++ [bti c] ++ fl ++ after` with the run from the pad and
+every other quantity the unpadded contract's at `before := pre ++ [bti c]`:
+`FunctionContractB` (`functionWith_correct`), `FunctionContractDB` (`functionWith_correct_dyn`),
+`functionWith_correct_sp` and `functionWith_correct_sp_intact`. The trace-level contracts lift
+too, given that the pad is not the return address: `FunctionContractPB`
+(`functionWith_correctP`), `FunctionContractPKB` (`functionWith_correctPK`) and
+`FunctionContractPDB` (`functionWith_correctP_dyn`). Their invariant has the pad's state besides
+the phases, and all three decompose the trace as the pad's step (`PadSegments`) followed by a
+run from the instruction after it. For P and PK that run is the unpadded `FnSegments`; PD, like
+the unpadded `FunctionContractPD`, has no `FnSegments` decomposition. With `pacRet` the unpadded
+contracts apply as stated.
+
+**The check.** `Bti.btiIssues t p` decides `Bti.BtiSpec t p` (`btiIssues_eq_nil_iff`, so
+`btiIssues_sound`). In every code section entry:
+
+1. every label that **escapes** lands on an entry pad, with addend 0. A label escapes when it is a
+   symbol that is global, weak or `@function`, or when anything references it other than a direct
+   branch or call (`b`, `bl`, `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`) or a verified table slot
+   (`Bti.IsTableSlot`: slot `k` of a declared bounds-checked table as `check`'s table check
+   verifies it, the word `.4byte c+4k-.` at base `+ 4k`, `c` the `k`-th case). The exemption is
+   positional: a word of the same spelling anywhere else escapes. `adr`, `adrp`, `add :lo12:`,
+   the GOT forms, literals and data words all make it escape (`Bti.EscRef`), and so does being a
+   declared indirect branch target (`Target.branchTargets`). A reference with a nonzero addend
+   into code is refused, and so is any other compound form, except a data word `a - b`: it names
+   both labels with addend 0, so it passes when both are padded entries;
+2. every case of a declared bounds-checked table (`Jump.checkedDecl`) is defined in code, and
+   every definition lands on a jump pad;
+3. every `br` ends an **exact checked dispatch**: the items up to it end with a declared
+   bounds-checked table's whole dispatch (`JumpTableDecl.dispatch`), item for item. Otherwise it
+   must go through `x16`/`x17` and be no jump-table dispatch's `br` as `check` recognizes one
+   (`Bti.IsSiteBr`, `Interface.dispatchSites`, so a comment inside changes nothing): a table
+   dispatch through `x16` needs its bounds check too. An unchecked `Jump.decl` dispatch gets no
+   exemption, and nor does a computed `br` through another register;
+4. code holds no data: no raw bytes, data word or nonzero zero fill.
+
+A label *lands* on the first item after it that occupies bytes (`Bti.landsOn`), within its
+section entry. A label at the entry's end, or one followed by an alignment, is refused. Given the
+program's layout, the check is linear in the program but for the dispatch windows (each `br` is
+compared with each declared dispatch): each entry's landings are computed in one pass
+(`Bti.landings`), so labels that share a pad do not each scan to it, and the verified slots are
+read once (`Bti.tableSlotList`, `mem_tableSlotList`) and looked up by position. The layout is
+not counted. With a bounds-checked table declared, or a `br x16`/`br x17` in the program (whose
+dispatch sites need it, `Bti.siteBrList`), the check computes the final layout once and shares
+it between the two scans (`Bti.scanLists`). Its relaxation fixpoint may lay the program out
+again in each round.
+
+**Generated programs pass** (`btiIssues_functionWith`, in `AArch64Asm.Frame.Proof.Bti`). Take
+a program whose code section entries are sequences of `functionWith … { bti := true }` functions
+whose bodies meet `Frame.PartsOk`:
+
+* the function's name is no case;
+* a code part's case labels are followed by `bti j` (`Jump.caseEntry .on`);
+* each `dispatch` part is a declared bounds-checked dispatch, exactly (`Jump.tableCheckedPart`,
+  `Jump.tableCheckedPart_ok`);
+* no dynamic-area label is a case.
+
+Such a program passes the check when every escaping code label is a function's entry with
+addend 0, every declared case is defined in code, and no case has a frame code's reserved prefix.
+The last two are `check`'s: for a program `check` accepts, `btiIssues_checked` drops them
+(`Interface.branchTargetErrors`, `Bti.cases_of_branchTargetErrors`). The proof reads the items as
+blocks. The frame's own code (the signing, the prologue, the canary code, the epilogues and the
+dynamic-area sequences) has no `br`, no data and only its reserved labels, by the generators'
+definitions, and a code part has none by `FnPart.directiveProblem`.
+
+**The user's condition** is the first, `hesc`: every code address the program lets escape is a
+function's entry, taken with addend 0. It is about the program, not the emitter: taking the
+address of a label inside a body (`adr x0, .Lcase`), or of an entry plus an offset, breaks it.
+It is a sufficient premise of `btiIssues_checked`, not a condition the check diagnoses in full.
+The BTI check asks less (clause 1): an escaping label must land on an entry pad with addend 0,
+not start a generated function. So some breaks of `hesc` pass the check, such as taking the
+address of an internal label that is followed by `bti c`, and those it refuses are reported as
+"the escaping code label … does not land on bti c, bti jc, paciasp or pacibsp", or "the code
+label … is referenced with a nonzero addend". A program that meets `hesc`, built from
+`functionWith … { bti := true }` functions with `Frame.PartsOk` bodies and accepted by `check`,
+passes the BTI check.
+
+**The dispatch lands on its pad** (`Jump.dispatch_lands_compatible`, `AArch64Asm.Jump.Bti`).
+Take an in-bounds index and `checked_runs`' premises. The bounds-checked dispatch then runs to
+the instruction after the case label. When that instruction is `bti j`, it is compatible with
+the `BTYPE` of the dispatch's `br`. `dispatch_lands_compatible_entries` gets the `bti j` from
+`Frame.CaseEntries`, which a function's code meets (`fnProg_caseEntries`,
+`fnProgSP_caseEntries`), for a table registered in the target.
+
+**What it gives, and the assumptions.** When the object's BTI bit is set (step 21.12), these
+indirect branches into its code are compatible:
+
+* a return, or a direct branch;
+* a `blr`, or a `br x16`/`br x17`, to an escaping address (clause 1);
+* the object's own exact checked dispatches, which reach a case or the default (clause 2,
+  `Jump.checked_runs`, with the table facts `check` establishes). `check` requires the table in
+  a read-only section, since `Jump.CheckedPre` reads the entries it verified at the dispatch.
+  As in `CheckedProgram.tables_ok`, what `check` establishes is the program's items: the
+  dispatch's layout, the slots, the read-only section, and no direct branch or `adr` of this
+  program past the dispatch's first instruction. `checked_runs`' other premises stay the
+  caller's: that the linked code is those items, resolution, and the runtime image (the table
+  mapped read-only as loaded).
+
+Four assumptions carry the rest. They are premises, and nothing here discharges them.
+
+* **BT1**: every other indirect transfer, this object's or another's, targets an escaping
+  address, and other code reaches it only by `blr` or `br x16`/`br x17` (GCC's convention). A
+  computed address such as `add x16, x0, #4; br x16` breaks BT1, not the spec.
+* **BT2**: `ld`'s own stubs. The PLT header has a pad, and a far branch to a padless target in
+  the same link unit goes through a `bti c` veneer. A target outside it, or an `SHN_ABS` symbol
+  (the ABI's exception), is not covered: a BTI-marked link is no evidence that its veneer is
+  padded. Per-symbol PLT entries are reached only by direct branches, except
+  canonical PLT entries (*Canonical PLT entries*, `assumeCanonicalPlt`): there the entry's
+  address is the function's, which other code calls indirectly, so each such entry needs a
+  compatible pad. `ld` gives one in its BTI PLT (`-z force-bti`, or every input marked BTI).
+* **BT3**, return-address integrity: every return goes to the instruction after a call (`bl`,
+  `blr`). This is a premise for signed functions too: their return-address integrity is step
+  21.8b's. `Jump.checked_runs` covers a dispatch entered at its first instruction only, and a
+  checked dispatch holds no call (`Bti.dispatch_noCall`), so under BT3 no return enters it past
+  that instruction. A return to a forged address inside a dispatch breaks BT3.
+* **BT4**, no interior entry from the rest of the link: no other link input branches into a
+  checked dispatch past its first instruction. `check` refuses this program's own direct
+  branches and `adr`s there, and BT1 and BT3 cover indirect transfers and returns, but a direct
+  branch from another object is not this program's to check.
+
+Nothing here is a statement about Kraken runs (gap L4). Runs that enforce BTI are the hardening
+harness's (step 21.14, on the local QEMU gate only).
+
 ### Tests and the frames harness
 
 **Unit tests.** `tests/A64FrameTests.lean` has the numbers and the text of each shape,
@@ -5213,7 +5387,9 @@ free-floating metadata. It requires:
 * the base to be a label that is not a global or weak symbol (another definition could replace
   it: `adrp`/`add` would load the replacement's address, while the entries stay relative to this
   table; black box, `ld` 2.42) at a multiple of 4 (`ldrsw` of a misaligned entry faults under
-  alignment checking) in an allocated section that is not executable and is guaranteed an
+  alignment checking) in an allocated section that is neither executable nor writable (the
+  dispatch reads the entries `check` verified, which a writable section would let the program
+  rewrite) and is guaranteed an
   alignment of 4 (a `.p2align 2`, as `Jump.tableBlock` emits), its slots read
   across entries of that section's name (a base ending one `.rodata` entry has its slots in the
   next);

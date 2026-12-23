@@ -4,13 +4,15 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
+public import AArch64Asm.Bti
 public import AArch64Asm.Frame.Dynamic
 
 /-!
 # AArch64 function bodies
 
-A function body is a list of `FnPart`s, which `Frame.function` wraps in the frame's prologue and
-epilogues (`AArch64Asm.Frame.Code`), after checking them (`FnPart.ok`; the rules are in
+A function body is a list of `FnPart`s, which `Frame.function` (`Frame.functionWith` with the
+default options; with `bti`, the BTI entry pad first: milestone 21, step 21.9) wraps in the
+frame's prologue and epilogues (`AArch64Asm.Frame.Code`), after checking them (`FnPart.ok`; the rules are in
 `AArch64Asm.Frame.Code`'s module docstring):
 
 * `code` parts, checked directive by directive (`FnPart.directiveProblem`): among other rules,
@@ -824,14 +826,31 @@ theorem FrameConfig.checked_cfg (c : CheckedFrameConfig) : c.cfg.checked = .ok c
 
 /-! ## The whole function -/
 
-/-- A whole function as program items: `name:`, `.cfi_startproc`, with `pacRet` the signing
-`paciasp` and `.cfi_negate_ra_state`, the prologue, the body (each
-`earlyReturn` replaced by `epilogue c (last := false)`), the final epilogue and `ret`,
-`.cfi_endproc`. With a stack protector, the prologue is followed by the canary store and each
-epilogue is preceded by the canary check with its failure call (`Geometry.canaryStore`,
-`Geometry.exitFrag`), the `k`-th skipping to `okLabel name k`. The configuration must pass
-`FrameConfig.check`, and the body its control-flow obligations (`FnPart.ok`). -/
-def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
+/-- How `Frame.functionWith` emits a function besides its frame (the default options are
+`Frame.function`'s). -/
+structure FnOptions where
+  /-- Start the function with a BTI entry pad (`--bti`, milestone 21, step 21.9): `bti c`,
+  unless the signing `paciasp` is already the first instruction (`pacRet`). -/
+  bti : Bool := false
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The entry pad `Frame.functionWith` adds after `.cfi_startproc`: `bti c` with `bti` and
+without `pacRet` (whose `paciasp` is a pad already, `AArch64Asm.Bti.isEntryPad_pacisp`), nothing
+otherwise. -/
+def entryPad (opts : FnOptions) (pacRet : Option PacRet) : List Item :=
+  if opts.bti && pacRet.isNone then [.kraken (.instr Bti.btiC)] else []
+
+@[simp] theorem entryPad_default (pacRet : Option PacRet) : entryPad {} pacRet = [] := rfl
+
+/-- **A whole function as program items, with options**: `name:`, `.cfi_startproc`, with `bti`
+(`FnOptions`) and without `pacRet` the entry pad `bti c` (`entryPad`), with `pacRet` the signing
+`paciasp` and `.cfi_negate_ra_state`, the prologue, the body (each `earlyReturn` replaced by
+`epilogue c (last := false)`), the final epilogue and `ret`, `.cfi_endproc`. With a stack
+protector, the prologue is followed by the canary store and each epilogue is preceded by the
+canary check with its failure call (`Geometry.canaryStore`, `Geometry.exitFrag`), the `k`-th
+skipping to `okLabel name k`. The configuration must pass `FrameConfig.check`, and the body its
+control-flow obligations (`FnPart.ok`). -/
+def functionWith (cfg : FrameConfig) (name : String) (parts : List FnPart) (opts : FnOptions) :
     Except String (List Item) := do
   let c ← cfg.checked
   -- One geometry (the body context's, which validated the parts), and one early epilogue, for
@@ -855,7 +874,13 @@ def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
     | .earlyReturn =>
       ((g.exitFrag (okLabel name n) (last := false)).items.foldl Array.push acc, n + 1)
   return [Item.kraken (A := aarch64) (.label name), .cfi .startproc] ++
-    (signFrag cfg.pacRet).items ++ (g.enter (probeLabel name)).items ++ g.canaryStore.items ++
-    body.toList ++ (g.exitFrag (okLabel name n)).items ++ [.cfi .endproc]
+    entryPad opts cfg.pacRet ++ (signFrag cfg.pacRet).items ++ (g.enter (probeLabel name)).items ++
+    g.canaryStore.items ++ body.toList ++ (g.exitFrag (okLabel name n)).items ++ [.cfi .endproc]
+
+/-- A whole function as program items, with the default options (no entry pad): see
+`functionWith`. -/
+def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
+    Except String (List Item) :=
+  functionWith cfg name parts {}
 
 end AArch64Asm.Frame
