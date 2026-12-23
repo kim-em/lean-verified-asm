@@ -177,11 +177,58 @@ def tableWord (t : Target) (n : Nat) (e : ConstExpr) : Bool :=
   n == 4 && t.jumpTables.any fun d => d.dflt.isSome &&
     d.cases.zipIdx.any fun (c, k) => decide (AArch64.wordShape 4 e = some (.pcRel c (4 * k)))
 
-/-- The labels a data word makes values of: none for a registered table word; `l + a` and
-`l + a - .` name `l` with addend `a`; `a - b` names both labels; a constant none; any other word
-its labels with `false`. -/
-def wordEsc (t : Target) (n : Nat) (e : ConstExpr) : List (Kraken.Label × Bool) :=
-  if tableWord t n e then [] else
+/-- **The registered table words, hashed**: the shapes `c + 4k - .` (`(c, 4k)`) of every
+declared bounds-checked table's entries. The check looks a word up here once
+(`tableWordIn_eq`), so it is linear in the tables and the words, where `tableWord` compares each
+word with each case. -/
+def tableWordSet (t : Target) : Std.HashSet (Kraken.Label × Int) :=
+  .ofList (t.jumpTables.flatMap fun d =>
+    if d.dflt.isSome then d.cases.zipIdx.map fun (c, k) => (c, ((4 * k : Nat) : Int)) else [])
+
+/-- `tableWord`, by a lookup in `tableWordSet`. -/
+def tableWordIn (S : Std.HashSet (Kraken.Label × Int)) (n : Nat) (e : ConstExpr) : Bool :=
+  n == 4 && match AArch64.wordShape 4 e with
+    | some (.pcRel c a) => S.contains (c, a)
+    | _ => false
+
+theorem tableWordIn_eq (t : Target) : tableWordIn (tableWordSet t) = tableWord t := by
+  funext n e
+  simp only [tableWordIn, tableWord]
+  cases n == 4 with
+  | false => rfl
+  | true =>
+    simp only [Bool.true_and]
+    rw [Bool.eq_iff_iff]
+    split
+    · rename_i c a hw
+      simp only [tableWordSet, Std.HashSet.contains_ofList, List.contains_iff_mem,
+        List.mem_flatMap, List.any_eq_true, Bool.and_eq_true, hw, Option.some.injEq,
+        WordShape.pcRel.injEq, decide_eq_true_eq]
+      constructor
+      · rintro ⟨d, hd, hm⟩
+        cases hs : d.dflt.isSome
+        · simp [hs] at hm
+        · simp only [hs, ↓reduceIte, List.mem_map] at hm
+          obtain ⟨⟨c', k⟩, hk, he⟩ := hm
+          simp only [Prod.mk.injEq] at he
+          exact ⟨d, hd, hs, ⟨c', k⟩, hk, he.1.symm, by omega⟩
+      · rintro ⟨d, hd, hs, ⟨c', k⟩, hk, rfl, ha⟩
+        refine ⟨d, hd, ?_⟩
+        simp only [hs, ↓reduceIte, List.mem_map, Prod.mk.injEq]
+        exact ⟨⟨c, k⟩, hk, rfl, by omega⟩
+    · rename_i hw
+      simp only [Bool.false_eq_true, false_iff, List.any_eq_true, Bool.and_eq_true,
+        decide_eq_true_eq, not_exists, not_and]
+      intro d _ _ ck _ h
+      exact hw _ _ h
+
+/-- The labels a data word makes values of: none for a table word (`tw`: `tableWord t` in the
+specification, `tableWordIn (tableWordSet t)` in the check); `l + a` and `l + a - .` name `l`
+with addend `a`; `a - b` names both labels; a constant none; any other word its labels with
+`false`. -/
+def wordEsc (tw : Nat → ConstExpr → Bool) (n : Nat) (e : ConstExpr) :
+    List (Kraken.Label × Bool) :=
+  if tw n e then [] else
     match AArch64.wordShape n e with
     | some (.abs l a) | some (.pcRel l a) | some (.modified _ _ l a) => [(l, a == 0)]
     | some (.diff a b) => [(a, true), (b, true)]
@@ -190,9 +237,9 @@ def wordEsc (t : Target) (n : Nat) (e : ConstExpr) : List (Kraken.Label × Bool)
 
 /-- The labels an item makes values of: an instruction's (`instrEsc`) and a data word's
 (`wordEsc`). -/
-def itemEsc (t : Target) : Item → List (Kraken.Label × Bool)
+def itemEsc (tw : Nat → ConstExpr → Bool) : Item → List (Kraken.Label × Bool)
   | .kraken (.instr i) => instrEsc i
-  | .kraken (.word n e) => wordEsc t n e
+  | .kraken (.word n e) => wordEsc tw n e
   | _ => []
 
 /-- A symbol defined here at a label escapes when it is global, weak or a function: its
@@ -203,10 +250,14 @@ def symEsc (s : Symbol) : List (Kraken.Label × Bool) :=
     if s.binding != .local || s.type == .function then [(s.name, true)] else []
   | _ => []
 
+/-- The escaping references of the program, with the table words `tw` (`escRefs`). -/
+def escRefsBy (tw : Nat → ConstExpr → Bool) (p : Program) : List (Kraken.Label × Bool) :=
+  p.sections.flatMap (fun s => s.items.flatMap (itemEsc tw)) ++ p.symbols.flatMap symEsc
+
 /-- **Every escaping reference of the program**, with whether it has addend 0: its items'
-(`itemEsc`, in every section) and its symbols' (`symEsc`). -/
-def escRefs (t : Target) (p : Program) : List (Kraken.Label × Bool) :=
-  p.sections.flatMap (fun s => s.items.flatMap (itemEsc t)) ++ p.symbols.flatMap symEsc
+(`itemEsc`, in every section, with the registered table words `tableWord t`) and its symbols'
+(`symEsc`). -/
+def escRefs (t : Target) (p : Program) : List (Kraken.Label × Bool) := escRefsBy (tableWord t) p
 
 /-- Data in a code section: raw bytes, a data word or nonzero zero fill. -/
 def execData : Item → Bool
@@ -256,7 +307,8 @@ def dispatchWindows (t : Target) : List (List (Option Directive)) :=
   (t.jumpTables.filter (·.dflt.isSome)).map (·.dispatch.map some)
 
 def Ctx.of (t : Target) (p : Program) : Ctx :=
-  let e := escRefs t p
+  let S := tableWordSet t
+  let e := escRefsBy (tableWordIn S) p
   { esc := .ofList (e.map (·.1)), bad := .ofList ((e.filter (!·.2)).map (·.1)),
     cases := .ofList (checkedCases t), windows := dispatchWindows t }
 
@@ -359,14 +411,14 @@ theorem mem_checkedCases {t : Target} {c : Kraken.Label} :
 
 theorem esc_contains {t : Target} {p : Program} {l : Kraken.Label} :
     (Ctx.of t p).esc.contains l = true ↔ ∃ z, (l, z) ∈ escRefs t p := by
-  simp only [Ctx.of, contains_ofList_iff, List.mem_map]
+  simp only [Ctx.of, tableWordIn_eq, contains_ofList_iff, List.mem_map]
   constructor
   · rintro ⟨⟨l', z⟩, h, rfl⟩; exact ⟨z, h⟩
   · rintro ⟨z, h⟩; exact ⟨_, h, rfl⟩
 
 theorem bad_contains {t : Target} {p : Program} {l : Kraken.Label} :
     (Ctx.of t p).bad.contains l = true ↔ (l, false) ∈ escRefs t p := by
-  simp only [Ctx.of, contains_ofList_iff, List.mem_map, List.mem_filter]
+  simp only [Ctx.of, tableWordIn_eq, contains_ofList_iff, List.mem_map, List.mem_filter]
   constructor
   · rintro ⟨⟨l', z⟩, ⟨h, hz⟩, rfl⟩
     cases z

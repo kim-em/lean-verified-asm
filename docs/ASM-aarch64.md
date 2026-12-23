@@ -3695,7 +3695,8 @@ and the saves of `d8`–`d15` milestone 18's.
 | `AArch64Asm.Frame.Dynamic` | the dynamic area's blocks: `Frame.dynAlloc`, `alloca`, `mark` and `release` (step 21.4) |
 | `AArch64Asm.Frame.Function` | `FnPart`, `FnPart.ok`, the function's code and unwind rows (`fnProg`, `fnFrag`, `fnRows`, `bodyIdx`), the guard's code check (`guardCheck`, step 21.6) and `Frame.function` |
 | `AArch64Asm.Frame.Pac` | return-address signing's values and premises: `Pac.lr`, `Pac.Signable`, `Pac.ValidRanges`, `FrameConfig.lr`, `PacReady` (with platform assumption A8, PACM clear), `KeysKept`, `exitClobbers` (step 21.8a) |
-| `AArch64Asm.Frame.Bti` | `Frame.FnOptions`, `Frame.functionWith` (the BTI entry pad), `function_eq` and `functionWith_entry_compat` (step 21.9) |
+| `AArch64Asm.Frame.Bti` | what `Frame.functionWith` emits (`functionWith_eq`, `function_eq`) and its BTI entry pad (`functionWith_entry_compat`) (step 21.9) |
+| `AArch64Asm.Frame.Proof.BtiFunction` | the frame contracts for the BTI-padded function (`FunctionContractB`, `FunctionContractDB`, `functionWith_correct`, `functionWith_correct_dyn`, `functionWith_correct_sp`, `functionWith_correct_sp_intact`), through the pad's step (`btiC_run`) (step 21.9) |
 | `AArch64Asm.Frame.Spec` | the aligned machine (`alignedMachine`), the frame invariants and the frame, call and `va_start` contracts |
 | `AArch64Asm.Frame.Proof.Pac` | the authentication lemmas over Kraken's PAuth model (`Pac.auth_lr`, `Pac.failedTarget_ne`), the signing's and the return's runs and the split states (step 21.8a) |
 | `AArch64Asm.Frame.Proof.Step`, `Proof.Mem`, `Proof.Enter`, `Proof.Varargs`, `Proof.Call`, `Proof.Function`, `Proof.Protector`, `Proof.CallExample` | the contracts' proofs, and `Frame.enterVerified`/`leaveVerified` (see "Frame and call proofs") |
@@ -4612,13 +4613,23 @@ pad that accepts `11` also accepts (`compat_b01_of_b11`). An **entry pad** (`isE
 (`isJumpPad`: `bti j`, `bti jc`) is compatible with every `br`'s `BTYPE` (`isJumpPad_compat`),
 and is the landing-pad check's `bti j` test (`isBtiJ_eq_isJumpPad`).
 
-**The entry pad.** `Frame.functionWith cfg name parts opts` is `Frame.function` with options
-(`Frame.FnOptions`). With `bti`, the function's first instruction is an entry pad
+**The entry pad.** `Frame.functionWith cfg name parts opts` (`AArch64Asm.Frame.Function`) emits
+a function with options (`Frame.FnOptions`), and `Frame.function` is `functionWith` with the
+default ones, as on x86-64. With `bti`, the function's first instruction is an entry pad
 (`functionWith_entry_compat`): with `pacRet` the signing `paciasp` already is one, and nothing is
-added; without it `bti c` follows `.cfi_startproc`. With the default options `functionWith` is
-`Frame.function` (`functionWith_default`). The frame contracts are `Frame.function`'s code's: the
-padded code is `bti c` followed by `fnProg`. That they carry over to it, across a `bti c` that
-runs as a `nop`, is not yet proved.
+added (`functionWith_signed`: the items are `Frame.function`'s); without it `bti c` follows
+`.cfi_startproc` (`functionWith_bti`: `Frame.function`'s items with `bti c` inserted there).
+
+**The frame contracts hold for the padded code** (`AArch64Asm.Frame.Proof.BtiFunction`). From an
+aligned state `bti c` is one step to the next instruction in the same state (`btiC_run`): Kraken
+runs it as `next s`, and on hardware a compatible `bti c` is a `nop` too. So each contract lifts
+through it, stated for the unit `pre ++ [bti c] ++ fl ++ after` with the run from the pad and
+every other quantity the unpadded contract's at `before := pre ++ [bti c]`:
+`FunctionContractB` (`functionWith_correct`), `FunctionContractDB` (`functionWith_correct_dyn`),
+`functionWith_correct_sp` and `functionWith_correct_sp_intact`. With `pacRet` the unpadded
+contracts apply as stated. The trace-level contracts (`FunctionContractP`, `FunctionContractPK`,
+`FunctionContractPD`) are not yet lifted: their trace decomposition counts the prologue's steps
+from the entry, and the padded one has one more.
 
 **The check.** `Bti.btiIssues t p` decides `Bti.BtiSpec t p` (`btiIssues_eq_nil_iff`, so
 `btiIssues_sound`). In every code section entry:
@@ -4637,7 +4648,10 @@ runs as a `nop`, is not yet proved.
 4. code holds no data: no raw bytes, data word or nonzero zero fill.
 
 A label *lands* on the first item after it that occupies bytes (`Bti.landsOn`), within its
-section entry. A label at the entry's end, or one followed by an alignment, is refused.
+section entry. A label at the entry's end, or one followed by an alignment, is refused. The check
+is linear in the program but for the dispatch windows (each `br` is compared with each declared
+bounds-checked dispatch); a data word is looked up among the registered table words in one hash
+lookup (`Bti.tableWordSet`, `tableWordIn_eq`).
 
 **Generated programs pass** (`btiIssues_functionWith`, in `AArch64Asm.Frame.Proof.Bti`). Take
 a program whose code section entries are sequences of `functionWith … { bti := true }` functions

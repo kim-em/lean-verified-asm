@@ -696,10 +696,8 @@ theorem blocks_functionWith
     {cfg : FrameConfig} {name : String} {parts : List FnPart} {items : List Item}
     (hf : functionWith cfg name parts { bti := true } = .ok items) (hok : PartsOk t name parts) :
     Blocks t items := by
-  obtain ⟨i₀, h₀, rfl⟩ := functionWith_ok hf
-  obtain ⟨c, -, hprob, rfl⟩ := function_eq h₀
-  simp only [List.append_assoc, List.cons_append, List.nil_append, List.take_succ_cons,
-    List.take_zero, List.drop_succ_cons, List.drop_zero]
+  obtain ⟨c, -, hprob, rfl⟩ := functionWith_eq hf
+  simp only [List.append_assoc, List.cons_append, List.nil_append]
   refine .item (.inl rfl) (fun c hc hcs => ?_) (.item (.inl rfl) (fun c hc => by cases hc) ?_)
   · cases hc; exact absurd hcs hok.name
   have hpad : Blocks t (entryPad { bti := true } cfg.pacRet) := by
