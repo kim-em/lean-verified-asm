@@ -993,7 +993,8 @@ There its row is the CIE row with the return address signed, and `OwnState` exem
 `paciasp` left. So a signed recursive call's `EntersValidCallee` holds as an unsigned one's: from
 the callee's trace-level contract (`FunctionContractP`, with its trace decomposition), by
 `FnStates.staysOut`, given a body invariant `Jb` excluding states at the callee's entry `sp`
-(with `FnStates.within` for the callee's `sp` and frame;
+(with `FnStates.within` for the callee's `sp` and frame, given a `Jb` that also bounds `sp`
+and keeps `R` or `R'`; the acceptance proof's `pr_calleeAt` supplies both;
 `tests/A64PacRecursionTests.lean` proves a signed recursive function so). Without `pacRet` no
 row is signed (`signedCode` is `false`), and `OwnState` is the unsigned boundary.
 

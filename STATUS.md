@@ -2725,13 +2725,17 @@ this library at `076f3f98` (the milestone-13 split):
   recursive function is proved at every depth, FEAT_PAuth present and absent
   (`tests/A64PacRecursionTests.lean`,
   `pr_correct`), and so is the dynamic self-call with a live block, signed, with either return form
-  (`tests/A64DynPacRecursionTests.lean`, `sd_correct`). A tampered record value faults at the
-  authenticating instruction or returns to the authenticated value (`pacEpilogue_integrity`,
+  (`tests/A64DynPacRecursionTests.lean`, `sd_correct`). In Kraken, a tampered record value faults
+  at the authenticating instruction (FEAT_FPAC for `autiasp`, FEAT_FPACCOMBINE for `retaa`) or
+  returns to the authenticated value, non-canonical after a failed authentication; without
+  FPAC/FPACCOMBINE hardware faults at that return branch instead, not at the authenticating
+  instruction (A6), so the premises below give no fault location (`pacEpilogue_integrity`,
   `AArch64Asm.Frame.Proof.PacIntegrity`); as hardware behaviour, with PSTATE.PACM clear (A8:
   FEAT_PAuth_LR's second modifier unused), no EL2 or EL3 trap of the PAuth instructions
   (`HCR_EL2.API` and `SCR_EL3.API` set, as Kraken assumes), entry to `autiasp`/`retaa` that passes
   the BTI check (Kraken's PAuth model has no BTYPE check; the epilogue reaches them in sequence)
-  and FEAT_GCS off or its return check met (Kraken models no GCS).
+  and FEAT_GCS off or its return check met (Kraken models no GCS), and the epilogue laid out as
+  AArch64 instructions (`A64Layout`: 4 bytes each, at multiples of 4).
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
   gate is open (see "Waiting on").
 - **The tour page** (`site/Tour.lean`, a Verso document in its own Lake package `site/`, so

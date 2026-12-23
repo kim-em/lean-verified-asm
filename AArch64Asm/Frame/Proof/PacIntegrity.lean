@@ -382,7 +382,10 @@ and the target `v` chooses may be any address, inside the epilogue too, so a sto
 a first stop. As hardware behaviour, this is claimed with PSTATE.PACM clear (A8: FEAT_PAuth_LR's
 second modifier unused), no EL2 or EL3 trap of the PAuth instructions (`HCR_EL2.API`,
 `SCR_EL3.API`), BTI-compatible entry to `autiasp`/`retaa` (`PSTATE.BTYPE`) and FEAT_GCS off or its
-return check met (Kraken models no GCS; see the module docstring).
+return check met (Kraken models no GCS; see the module docstring), and with the epilogue laid out as
+AArch64 instructions (`A64Layout`, in `AArch64Asm.Link.Lowering`: 4 bytes each, at multiples of 4).
+`WellFormedLayout` and `CodeAt` alone do not give that: `Pac.AuthRet` steps from `autiasp` to
+`addrOf (k + 1)`, where hardware falls through to `pc + 4`.
 
 **Two entry points.** This theorem starts before `leave c` and needs `FrameInv`, which the
 frame's own run supplies. A caller holding only a restored state at the authenticating
@@ -420,7 +423,8 @@ instruction TBI; `Pac.hwTarget_not_canonical`), so each differs from every canon
 the return address of every `Pac.Signable` caller and every address of a unit whose code is
 canonical (`pacEpilogue_failed_outside`). Non-FPAC hardware faults at that branch. The hardware
 reading assumes PSTATE.PACM clear (A8), no EL2 or EL3 trap of the PAuth instructions, BTI-compatible
-entry to `autiasp`/`retaa` and FEAT_GCS off or its check met (the module docstring). -/
+entry to `autiasp`/`retaa`, FEAT_GCS off or its check met and an `A64Layout` epilogue (the module
+docstring). -/
 theorem pacEpilogue_failed [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
@@ -449,10 +453,12 @@ theorem pacEpilogue_failed [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolRe
 /-- **A failed authentication never returns into the unit** when its code is at canonical addresses
 (`Pac.CodeCanonical`, the contract premise; `Pac.codeCanonical_of_lt` discharges it for a unit below
 `2 ^ bottomPACBit`): `pacEpilogue_failed`, with the target differing from every address of `W`, and
-so does the hardware's target (`Pac.hwTarget`). This theorem, not `pacEpilogue_integrity`, takes the
-canonical-code premise. The hardware reading assumes PSTATE.PACM clear (A8), no EL2 or EL3 trap of
-the PAuth instructions, BTI-compatible entry to `autiasp`/`retaa` and FEAT_GCS off or its check met.
--/
+so does the hardware's target (`Pac.hwTarget`): no directive's address (`addrOf k`) and not the
+unit's end, which rules out a modelled instruction at the target. It does not exclude every byte of
+the unit's span (`Program.ContainsAddr`): a data directive can span a non-canonical gap. This
+theorem, not `pacEpilogue_integrity`, takes the canonical-code premise. The hardware reading assumes
+PSTATE.PACM clear (A8), no EL2 or EL3 trap of the PAuth instructions, BTI-compatible entry to
+`autiasp`/`retaa`, FEAT_GCS off or its check met and an `A64Layout` epilogue. -/
 theorem pacEpilogue_failed_outside [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
@@ -484,8 +490,8 @@ translation parameters, the authentication gives `ra` (`Pac.auth_lr`) and the re
 EL2 or EL3 trap of the PAuth instructions (`HCR_EL2.API`, `SCR_EL3.API` set: a trap would stop
 `autiasp` or `retaa` before it authenticates), BTI-compatible entry to `autiasp`/`retaa` (a Branch
 Target exception would too) and FEAT_GCS off or its check met (a GCS whose top entry is not `ra`
-would fault the return); the hardware's target `branchAddr ra` is `ra` too, `ra` being signable
-(`Pac.branchAddr_signable`). -/
+would fault the return), with an `A64Layout` epilogue; the hardware's target `branchAddr ra` is `ra`
+too, `ra` being signable (`Pac.branchAddr_signable`). -/
 theorem pacEpilogue_genuine [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)
