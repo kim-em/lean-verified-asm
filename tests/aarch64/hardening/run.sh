@@ -36,17 +36,18 @@
 #      AND of its relocatable inputs' bits must also give: that set with one PT_GNU_PROPERTY
 #      segment, or, for none, no .note.gnu.property and no PT_GNU_PROPERTY. The unmarked C
 #      object, cf_none.c, has no note; the image and library linked with it have none, while the
-#      same links without it keep theirs (BTI; BTI, PAC). The set-up is chosen from the startup
+#      same links without it, with the same marked inputs, keep theirs (BTI; BTI, PAC). The set-up is chosen from the startup
 #      objects' own notes: when crt1.o, crti.o, crtbegin.o and the rest all declare BTI and PAC,
 #      the normal links of claims 4-6 are checked the same way, the AND taken over every
-#      relocatable input ld's --trace lists (the drivers' objects, the startup objects, archive
-#      members); otherwise (Ubuntu 24.04's, the Arm GNU toolchain's)
+#      relocatable input ld's --trace --trace lists (the drivers' objects, the startup objects,
+#      the archive members it selected, not whole archives); otherwise (Ubuntu 24.04's, the Arm GNU toolchain's)
 #      the marked links are -nostdlib (bti_start.S, the static images of claim 3, and -shared
 #      libraries of the generated objects).
 #   3. BTI (BTYPE enforcement, PROT_BTI; where HWCAP2_BTI is set): in a -nostdlib -static image
 #      of every input marked (bti_driver.c), the generated functions called through pointers
 #      (blr: bti c and paciasp entries; the two sets' leaves give different results, so each
-#      call shows its target), their table dispatches (br x2: the bti j cases; the default arm
+#      call shows its target), their table dispatches (br x2, BTYPE 11, the only indirect
+#      branch of each linked switch: the bti j cases; the default arm
 #      is reached by the bounds check's b.hs, a direct branch) and their br x16 tail calls (bti c
 #      and paciasp entries) run. The negative controls, the same image with one pad taken out
 #      (control.py: hb_leaf's bti c, case 2's bti j, hp_leaf's paciasp), fault with SIGILL
@@ -72,7 +73,8 @@
 #      for (retaa, or autiasp; ret), and its 10 unwinding cases (driver mode unwind) must all
 #      pass. On a PAC CPU the control without `.cfi_negate_ra_state` must fail every case at the
 #      unwinding probe (libgcc then reads the signed x30 as the return address): all 10, none
-#      failing another check, each failing an unwind assertion or
+#      failing another check, in one of up to 3 runs (a zero PAC, about 1 in 128, lets a call
+#      path's 5 cases pass; each run has new keys, and no run may fail another check), each failing an unwind assertion or
 #      faulting inside _Unwind_Backtrace or backtrace(). The retaa form is not run
 #      without HWCAP_PACA (UNDEFINED there), nor the control (the hints are nops).
 # Prints the claims x profiles table, then "a64-hardening: ok" when every claim passed where it
@@ -282,8 +284,9 @@ image() {
 # prog CM OUT C-SOURCE FLAGS... -- OBJ...: a glibc program of the C source and the objects, as
 # code model CM (pic: the objects in the shared library OUT.so, loaded by a PIE). A FLAG naming a
 # .S file is another source. Each source is compiled to its own object first, so the link's
-# relocatable inputs are files run.sh can read; ld's --trace of the link that holds the objects
-# (the shared library under pic) lists them in OUT.trace.
+# relocatable inputs are files run.sh can read; ld's --trace, given twice so that it also lists
+# the archive members it selects, of the link that holds the objects (the shared library under
+# pic) lists them in OUT.trace.
 prog() {
   local cm=$1 o=$2; shift 2
   local fl=() srcs=() ins=() objs=() pf=() i=0 x
@@ -297,16 +300,18 @@ prog() {
     ins+=("$o.in$i.o"); i=$((i + 1))
   done
   case $cm in
-    nonpic) cc "${cflags[@]}" "${fl[@]}" -no-pie -Wl,--trace -o "$o" "${ins[@]}" "${objs[@]}" > "$o.trace" ;;
-    pie) cc "${cflags[@]}" "${fl[@]}" -pie -Wl,-z,text -Wl,--trace -o "$o" "${ins[@]}" "${objs[@]}" \
+    nonpic) cc "${cflags[@]}" "${fl[@]}" -no-pie -Wl,--trace,--trace -o "$o" "${ins[@]}" "${objs[@]}" > "$o.trace" ;;
+    pie) cc "${cflags[@]}" "${fl[@]}" -pie -Wl,-z,text -Wl,--trace,--trace -o "$o" "${ins[@]}" "${objs[@]}" \
       > "$o.trace" ;;
-    pic) cc -shared -Wl,-z,text -Wl,--trace -o "$o.so" "${objs[@]}" > "$o.trace" &&
+    pic) cc -shared -Wl,-z,text -Wl,--trace,--trace -o "$o.so" "${objs[@]}" > "$o.trace" &&
       cc "${cflags[@]}" "${fl[@]}" -pie -rdynamic -Wl,-z,text -o "$o" "${ins[@]}" "$o.so" \
         -Wl,-rpath,"$(dirname "$o")" ;;
   esac 2> "$o.err" || { echo "cannot link $o:"; head -5 "$o.err"; return 1; }
 }
-# trace_and TRACE: "N SET": the number of relocatable inputs ld's --trace lists (objects, and
-# archive members, extracted to read their notes) and the AND of their feature sets.
+# trace_and TRACE: "N SET": the number of relocatable inputs ld's --trace --trace lists (objects,
+# and the archive members it selected, "(ARCHIVE)MEMBER" or "ARCHIVE(MEMBER)", extracted to read
+# their notes) and the AND of their feature sets. A bare archive line is not an input: only its
+# selected members are; shared objects and linker scripts are not relocatable and are skipped.
 trace_and() {
   local t=$1 x=$1.in l f m n=0 files=()
   mkdir -p "$x"
@@ -318,6 +323,8 @@ trace_and() {
     [ -f "$f" ] || continue
     if [ -n "$m" ]; then
       n=$((n + 1)); ar p "$f" "$m" > "$x/$n.o" 2>/dev/null || continue; f=$x/$n.o
+    elif [[ "$(head -c 7 "$f")" == '!<arch>' || "$(head -c 7 "$f")" == '!<thin>' ]]; then
+      continue
     fi
     readelf -h "$f" 2>/dev/null | grep -q '^ *Type: *REL ' && files+=("$f")
   done < "$t"
@@ -340,6 +347,13 @@ prog_checks() {
     out_note "$out" "$want"
     echo "  ${out#"$g"/}: $(features "$out") (a normal link; expected $want; the AND of its $n inputs: $w)"
   fi
+}
+# branches OUT FN: FN's indirect branches (br, blr, braa, ...) in the linked OUT, one per line.
+branches() {
+  objdump -d --no-show-raw-insn "$1" | awk -v f="<$2>:" '
+    $2 == f { on = 1; next }
+    on && /^[0-9a-f]+ </ { on = 0 }
+    on && $1 ~ /:$/ && $2 ~ /^(br|blr|bra|blra)/ { print $2, $3 }'
 }
 # ret_form OUT FN: how FN returns in the linked OUT: "retaa" (paciasp at entry, every return a
 # retaa), "autiasp; ret" (paciasp at entry, every ret right after an autiasp), else "other ...".
@@ -369,6 +383,13 @@ for cm in "${models[@]}"; do
   # Claim 3's image, and claim 2 on it, with the C object and without.
   if image "$o-bti" "$g/bti-$cm.o" "$g/bp-$cm.o"; then
     built[bti,$cm]=1
+    # Claim 3's dispatch: each linked switch's only indirect branch is br x2 (BTYPE 11; x16 or
+    # x17 would give BTYPE 01, which bti j accepts too).
+    for f in hb_switch hp_switch; do
+      bs=$(branches "$o-bti" "$f" | tr '\n' ';')
+      if [ "$bs" = "br x2;" ]; then echo "  ${cm}-bti: $f dispatches by br x2"
+      else static_fail 3 "$o-bti: $f's indirect branches are '$bs', expected exactly br x2"; built[bti,$cm]=""; fi
+    done
     link_note "$o-bti" BTI "$g/bti-$cm.o" "$g/bp-$cm.o" "$g/bti_start.o" "$g/bti_driver.o"
   else static_fail 3 "linking the $cm image"; fi
   image "$o-cfnone" "$g/bti-$cm.o" "$g/bp-$cm.o" "$g/cf_none.o" &&
@@ -385,9 +406,10 @@ for cm in "${models[@]}"; do
     as --fatal-warnings -o "$g/bp-$cm-$k.o" "$g/bp-$cm-$k.s" &&
     image "$o-$k" "$g/bti-$cm.o" "$g/bp-$cm-$k.o" && built[$k,$cm]=1 ||
     static_fail 3 "the $k control ($cm)"
-  # Claim 2 on shared libraries of the generated objects alone.
+  # Claim 2 on shared libraries of the generated objects alone. The cf_none.o control is the
+  # {bp, bpc} baseline's exact inputs plus cf_none.o, so cf_none.o is the only difference.
   if [ "$cm" = pic ]; then
-    for set in "BTI,_PAC bp bpc" "BTI bti bp" "PAC pac bp" "none pac bti" "none bp cf_none"; do
+    for set in "BTI,_PAC bp bpc" "BTI bti bp" "PAC pac bp" "none pac bti" "none bp bpc cf_none"; do
       read -r -a s <<< "$set"; want=${s[0]//_/ }; s=("${s[@]:1}"); set=${s[*]}
       objs=(); for x in "${s[@]}"; do
         [ "$x" = cf_none ] && objs+=("$g/cf_none.o") || objs+=("$g/$x-pic.o"); done
@@ -542,19 +564,31 @@ for p in "${profiles[@]}"; do
         echo "  $cm: signed unwinding ($sg): $line"; note 6 "$p" ok
       else claimfail 6 "$p" "$cm ($sg): exit $st: $line"; fi
       if [ "$paca" = 1 ] && [ -n "${built[dyn-nonegate,$sg,$cm]:-}" ]; then
-        run "$p" "$g/run-$sg-$cm-nonegate/test" unwind 1
-        line=$(tail -n 1 "$tmp/out"); uline=$(tail -n 2 "$tmp/out" | head -n 1)
-        # Every case (as many as the signed run's) reached the unwinding probe and failed there:
-        # A of them by an unwind assertion with the blocks live, the rest (F) by a fault inside
-        # _Unwind_Backtrace or backtrace() (U = F); none failed another check (O = 0).
+        # Every case reached the unwinding probe and failed there: A of them by an unwind
+        # assertion with the blocks live, the rest (F) by a fault inside _Unwind_Backtrace or
+        # backtrace() (U = F); none failed another check (O = 0). A case passes instead when the
+        # PAC of the generated frame's signed return address happens to be 0 (about 1 time in
+        # 128; then the signed and unsigned values agree), and the 5 cases of one call path share
+        # that frame's modifier. So the control runs up to 3 times, each a new process with new
+        # keys: every run must have all 10 cases and O = 0, its other cases passing (P), and some
+        # run must have P = 0.
         re='^unwind: ([0-9]+) cases, ([0-9]+) failed only unwind assertions with the blocks live, 0 failed another check, ([0-9]+) faulted$'
         ure='^unwind: ([0-9]+) of the faulted cases faulted in the unwinder at a probe$'
-        if [ $st -eq 0 ] && [[ $line =~ $re ]] && c=${BASH_REMATCH[1]} a=${BASH_REMATCH[2]} f=${BASH_REMATCH[3]} &&
-          [[ $uline =~ $ure ]] && [ "${BASH_REMATCH[1]}" = "$f" ] &&
-          [ "$c" = "$ncases" ] && [ $((a + f)) = "$c" ]; then
-          echo "  $cm: control nonegate ($sg): every case fails at the probe: $line; $uline"
-        else claimfail 6 "$p" "$cm: control nonegate ($sg): exit $st: $uline / $line" \
-          "(want all $ncases cases failing in the unwinding at the probe)"; fi
+        okc=0; tries=""
+        for try in 1 2 3; do
+          run "$p" "$g/run-$sg-$cm-nonegate/test" unwind 1
+          line=$(tail -n 1 "$tmp/out"); uline=$(tail -n 2 "$tmp/out" | head -n 1)
+          if [ $st -eq 0 ] && [[ $line =~ $re ]] && c=${BASH_REMATCH[1]} a=${BASH_REMATCH[2]} f=${BASH_REMATCH[3]} &&
+            [[ $uline =~ $ure ]] && [ "${BASH_REMATCH[1]}" = "$f" ] && [ "$c" = "$ncases" ] &&
+            [ $((a + f)) -le "$c" ]; then
+            pp=$((c - a - f)); tries="$tries${tries:+, }run $try: $pp passed"
+            if [ $pp = 0 ]; then okc=1; break; fi
+          else okc=-1; break; fi
+        done
+        if [ $okc = 1 ]; then
+          echo "  $cm: control nonegate ($sg): every case fails at the probe ($tries): $line; $uline"
+        else claimfail 6 "$p" "$cm: control nonegate ($sg): exit $st: $uline / $line ($tries)" \
+          "(want all $ncases cases failing in the unwinding at the probe, none another check)"; fi
       fi
     done
   done

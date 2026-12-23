@@ -58,7 +58,9 @@
  *           O failed another check, F faulted" (A: a case whose only failures are unwind
  *           assertions at the probe with the blocks live; O: any other failure; F: a fault or
  *           any other exit), after "unwind: U of the faulted cases faulted in the unwinder at a
- *           probe" (U of F: the fault came inside _Unwind_Backtrace or backtrace() at a probe);
+ *           probe" (U of F: the fault came inside _Unwind_Backtrace or backtrace() at a probe,
+ *           with no earlier failure; a case that failed a check first is counted by that
+ *           failure, in A or O);
  *   guard   claim 4 with the gap PROT_NONE only (the probe-less control):
  *           "guard: C cases, F faulted in the gap with the sentinel intact, R reached the
  *           sentinel".
@@ -540,7 +542,8 @@ static long unwind_cases, unwind_cases_asserted, unwind_cases_other, unwind_case
    its only failures are unwind assertions at the probe with the blocks live (every other check,
    the probe after the release included, passed), 2 if any other check failed, 3 on a fault (its
    SIGSEGV handler), and 4 on a fault inside the unwinder at a probe (_Unwind_Backtrace or
-   backtrace(), in_unwinder). */
+   backtrace(), in_unwinder) with no earlier failure; a fault in the unwinder after a failure
+   exits 1 or 2 as that failure decides (unwinder_fault_code). */
 static void unwind_tests(int isolate) {
   static const long sizes[] = {1, 100, 3 * 4096 + 123, 65536, 1 << 20};
   for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++)
@@ -642,9 +645,17 @@ static volatile uintptr_t fault_addr;
 static volatile int fault_signo, fault_code;
 static sigjmp_buf guard_jmp;
 
+/* A child's exit code for a fault inside the unwinder: 4 if no check had failed before it; else
+   the code the case would have exited with at that point (unwind_tests: 1 if its failures are
+   all unwind assertions with the blocks live, 2 otherwise), so an earlier failure stays one. */
+static int unwinder_fault_code(void) {
+  if (failures == 0) return 4;
+  return failures == unwind_assert_fails && unwind_assert_fails == unwind_assert_fails_live ? 1 : 2;
+}
+
 static void on_fault(int sig, siginfo_t *si, void *uctx) {
   (void)uctx;
-  if (child_mode) _exit(in_unwinder ? 4 : 3);
+  if (child_mode) _exit(in_unwinder ? unwinder_fault_code() : 3);
   if (!guard_mode) {
     signal(sig, SIG_DFL);
     raise(sig);
