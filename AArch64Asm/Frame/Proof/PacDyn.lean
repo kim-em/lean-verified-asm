@@ -85,7 +85,7 @@ theorem frameSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
     (fun l hl => (hlab l hl).entry) (fun i x hx => ?_)
   have hm := List.mem_of_getElem? hx
   have hf := hfi x hm
-  refine ⟨adrpPaired_place hplace (hadrp i x hx), fun _ _ => ⟨hf.sign, hf.auth⟩, ?_⟩
+  refine ⟨adrpPaired_place hplace (hadrp i x hx), fun _ _ => ⟨hf.sign, hf.auth⟩, fun _ => ?_⟩
   refine kindT_gen (fun h => by rw [hf.ret] at h; cases h) hf.bl (fun t ht => ?_) (fun h => ?_)
   · obtain ⟨l, rfl, hl⟩ := htg x t hm ht
     exact ⟨l, rfl, hlab l hl, fun _ _ _ => trivial⟩

@@ -245,9 +245,9 @@ theorem codeIns {g : Geometry} {cx' : FnPart.Ctx} {br : Bool} {x : Instr}
 
 /-- **A code part** as a segment of a closed typing of the body's states: `Frame.function`'s
 checks accept its directives, its labels are the body's, its instructions sign and authenticate
-nothing at the typing's states (an instruction no state reaches is unrestricted, as in
-`Pac.RealOk`), and their `adrp`s are completed by the next directive of the whole entry (which
-may be the next part's first). -/
+nothing at the typing's states and a `br` there is a recognized dispatch (an instruction no
+state reaches is unrestricted, as in `Pac.RealOk`), and their `adrp`s are completed by the
+next directive of the whole entry (which may be the next part's first). -/
 theorem codeSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
     {g : Geometry} {off : Nat} {D : List Directive} {T : Nat → St → Prop} {Tn : St → Prop}
     {cx' : FnPart.Ctx} {br : Bool}
@@ -259,6 +259,7 @@ theorem codeSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
     (hlab : ∀ l, Kraken.Directive.label l ∈ D → Inner cx ds l)
     (hdefs : ∀ l, cx'.defs.contains l = true → Inner cx ds l)
     (hbr : ∀ i x, D[i]? = some (Kraken.Directive.instr x) → FnPart.isBr x = true →
+      (∃ σ, T i σ) →
       KindT cx (hereOf ds) (T i) x (fun _ _ => True) (kind cx (hereOf ds) ds (off + i) x))
     (hins : ∀ i x, D[i]? = some (Kraken.Directive.instr x) →
       adrpPaired ds (off + i) x = true ∧ ∀ σ, T i σ → isSign x = false ∧ authKey x = none) :
@@ -266,8 +267,8 @@ theorem codeSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
   refine closedSeg_ok hplace (fun i σ hi h => (hTB i σ hi h).ph) hcl
     (fun l hl => (hlab l hl).entry) (fun i x h => ?_)
   obtain ⟨ha, hsk⟩ := hins i x h
-  exact ⟨ha, hsk, kindT_of_problem (hp _ (List.mem_of_getElem? h)) hdefs
-    (fun _ _ _ _ _ => trivial) (hbr i x h)⟩
+  exact ⟨ha, hsk, fun hex => kindT_of_problem (hp _ (List.mem_of_getElem? h)) hdefs
+    (fun _ _ _ _ _ => trivial) (fun hb => hbr i x h hb hex)⟩
 
 theorem isReturn_of_isBr' {x : Instr} (h : FnPart.isBr x = true) : FnPart.isReturn x = true := by
   rcases x with ⟨w, op⟩

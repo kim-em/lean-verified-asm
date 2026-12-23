@@ -525,7 +525,8 @@ theorem ok_next {A B : St → Prop} {x : Instr} (h : ∀ σ, A σ → B (next σ
 
 /-- **Typed body code** as a segment: the states before its directives (`T i`) are in the
 body's phase (so no straight-line restriction applies), no instruction signing or authenticating
-at them (as `Pac.RealOk` asks, only where some state reaches it); a
+at them and its transfer valid (`KindT`) when some state reaches it (as `Pac.RealOk` asks; its
+`adrp` pairing everywhere); a
 label's typing includes the states before it, and its states those after it; an instruction
 the trace follows to the next directive (`Kind.Falls`) takes the states before it to those after
 it, its branches go to labels of
@@ -542,7 +543,7 @@ theorem typedSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
       adrpPaired ds (off + i) x = true ∧ (∀ σ, T i σ → isSign x = false ∧ authKey x = none) ∧
       ((kind cx (hereOf ds) ds (off + i) x).Falls →
         ∀ σ, T i σ → Seg.after ⟨D, T⟩ Tn (i + 1) (next σ x)) ∧
-      KindT cx (hereOf ds) (T i) x L (kind cx (hereOf ds) ds (off + i) x) ∧
+      ((∃ σ, T i σ) → KindT cx (hereOf ds) (T i) x L (kind cx (hereOf ds) ds (off + i) x)) ∧
       (kind cx (hereOf ds) ds (off + i) x = .loop → 4 ≤ i →
         ∀ σ, T (i - 3) σ → Seg.after ⟨D, T⟩ Tn (i + 1) (counted σ)))
     (hdata : ∀ (i : Nat) d, D[i]? = some d → (∀ x, d ≠ .instr x) → (∀ l, d ≠ .label l) →
@@ -570,7 +571,10 @@ theorem typedSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
       · rcases σ with _ | y
         · cases h
         · rw [authed_body (hph i y hi hσ)] at h; cases h
-      · have h0 := hst i hi σ hσ
+      · rcases σ with _ | y
+        · exact kindOk_none _ _ _
+        have hK := hK ⟨y, hσ⟩
+        have h0 := hst i hi (some y) hσ
         revert hK
         cases kind cx (hereOf ds) ds (off + i) x <;> intro hK <;>
           simp only [KindT, KindOk, KindOk.DestOk] at hK ⊢
@@ -595,6 +599,10 @@ theorem typedSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
       exact ok_imp (hlab i l hget).2.1 hC
     | instr x =>
       obtain ⟨-, -, -, hK, -⟩ := hins i x hget
+      rcases hc : C (off + i) with _ | y
+      · rw [hc] at hf; rw [edgeFlows_none f hf]; trivial
+      rw [hc] at hf hC
+      have hK := hK ⟨y, hC⟩
       simp only [edgeFlows] at hf
       generalize kind cx (hereOf ds) ds (off + i) x = k at hK hf
       cases k with
@@ -694,7 +702,8 @@ theorem loop_placed {ds : Array Directive} {off : Nat} {D : List Directive}
 
 /-- `typedSeg_ok` for a closed typing of placed directives: the label typing's part of each
 transfer's `KindT` comes from the closure's edges (`kindT_close`), so the premise asks only that
-the branches go to edges of the entry (`KindT` with any label typing). -/
+the branches go to edges of the entry (`KindT` with any label typing), and only where some state
+of the typing reaches the instruction. -/
 theorem closedSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
     {off : Nat} {T : Nat → St → Prop} {D : List Directive} {Tn : St → Prop}
     (hplace : ∀ k (h : k < D.length), ds[off + k]? = some D[k])
@@ -704,12 +713,13 @@ theorem closedSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St 
     (hlab : ∀ l, Kraken.Directive.label l ∈ D → cx.entry l = false)
     (hins : ∀ (i : Nat) x, D[i]? = some (Kraken.Directive.instr x) →
       adrpPaired ds (off + i) x = true ∧ (∀ σ, T i σ → isSign x = false ∧ authKey x = none) ∧
-      KindT cx (hereOf ds) (T i) x (fun _ _ => True) (kind cx (hereOf ds) ds (off + i) x)) :
+      ((∃ σ, T i σ) →
+        KindT cx (hereOf ds) (T i) x (fun _ _ => True) (kind cx (hereOf ds) ds (off + i) x))) :
     SegOk cx ds L off ⟨D, T⟩ Tn := by
   refine typedSeg_ok hph (fun i l h => ⟨hlab l (List.mem_of_getElem? h), hcl.lab i l h⟩)
     (fun i x h => ?_) hcl.data
   obtain ⟨h1, h2, h4⟩ := hins i x h
-  refine ⟨h1, h2, hcl.fall i x h, kindT_close h4 (fun l hl => hcl.edge i x l h hl),
+  refine ⟨h1, h2, hcl.fall i x h, fun hex => kindT_close (h4 hex) (fun l hl => hcl.edge i x l h hl),
     fun hk h4' σ hσ => ?_⟩
   have hi : i < D.length := (List.getElem?_eq_some_iff.mp h).1
   obtain ⟨r, l, rfl, hl⟩ := kind_loop' hk
