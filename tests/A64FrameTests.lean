@@ -1286,12 +1286,23 @@ def fpCopy : Frame.FnPart := .code fpCopyFrag
 def brMarked (t : List (Nat × Kraken.Label)) : List Frame.FnPart :=
   [.dispatch { prog := [ins (.BR (xr .X9))], tlsdescCalls := t } [".La"],
    .code { prog := [.label ".La", nop] }]
-#guard refused callerLocal (brMarked [(1, "t")]) && !refused callerLocal (brMarked [(0, "t")])
--- A marker before one of the part's directives is emitted there.
+#guard refused callerLocal (brMarked [(1, "t")]) && refused callerLocal (brMarked [(0, "t")])
+-- A marker must mark the descriptor call `blr x1`: not another instruction, not another `blr`,
+-- and not a label, after which `as` would attach it to the next instruction, here the next part's
+-- `blr x1` (Codex's example on #205, with a code part in place of the dynamic-area part).
 #guard match Frame.function callerLocal "f" [.code { prog := [nop], tlsdescCalls := [(0, "t")] }]
     with
+  | .error e => e == "Frame.function f: a TLS-descriptor call marker of t at position 0, " ++
+      "which marks nop, not the descriptor call blr x1"
+  | .ok _ => false
+#guard refused callerLocal [.code { prog := [Emit.blr .X2], tlsdescCalls := [(0, "t")] }]
+#guard refused callerLocal
+  [.code { prog := [.label ".Ltail"], tlsdescCalls := [(0, "t")] }, .code { prog := [Emit.blr .X1] }]
+-- A marker on the part's own `blr x1` is accepted and emitted just before it.
+#guard match Frame.function callerLocal "f"
+    [.code { prog := [Emit.blr .X1], tlsdescCalls := [(0, "t")] }] with
   | .ok its => (its.zip its.tail).any fun (a, b) =>
-    (a matches .tlsdescCall "t") && VerifiedAsm.Print.item .text b == ["\tnop"]
+    (a matches .tlsdescCall "t") && VerifiedAsm.Print.item .text b == ["\tblr x1"]
   | .error _ => false
 
 /-! ### Body writes that would break the row -/
