@@ -31,6 +31,19 @@ code parts' only (`FnPart.labels`), and no code part may define a dynamic part's
 body enters a dynamic part only at its start, which is where its contract
 (`AArch64Asm.Frame.Proof.DynFrame`) begins. The smart constructors `FnPart.dynAllocOf`,
 `allocaOf`, `markOf` and `releaseOf` build a part from its builder's fragment.
+
+The function's code and unwind rows (`bodyProg`, `fnProg`, `fnFrag`, `fnRows`, `bodyIdx`, …),
+which `AArch64Asm.Frame.Spec`'s contracts read, are defined here, with `bodyFrags_prog` and
+`fnFrag_prog` (the function's fragment, whose CFI the rows are read from, has the function's
+code) and `rowsScan_eq` and `rowsScan_getElem` (the one-pass rows are `rowAt`'s), so that
+`Frame.function` can check a body's code against them: **the guard's code check**
+(milestone 21, step 21.6, `guardCheck`), linear in the function, of the shape the caller's guard
+is proved for (`AArch64Asm.Frame.Proof.GuardCode`, `function_guard`). It is not meant to refuse
+a body the other checks accept, which already keep `x29` (a dynamic frame has a frame pointer)
+and `sp` (only the builders' parts write it), put no call in a leaf (every frame without a
+record is one), make every branch target a label of the body (a dynamic part's being no
+branch's target, and defined once), and give the body no CFI; that is tested, not proved
+(`tests/A64DynamicTests.lean`, `tests/A64DynRecursionTests.lean`).
 -/
 
 @[expose] public section
@@ -191,6 +204,577 @@ def releaseOf (cfg : FrameConfig) (slot : Nat) (lbl : String) : Except String Fn
 
 end FnPart
 
+/-! ## The function's code and unwind rows -/
+
+/-- A function body as code: each other part's fragment's directives (`code`, `dispatch` and
+the dynamic-area parts), and for each `earlyReturn` the early epilogue `Frame.function` puts
+there (`epilogue c (last := false)`, with its `ret`). -/
+def bodyProg (c : CheckedFrameConfig) : List FnPart → Code
+  | [] => []
+  | .code f :: ps | .dispatch f _ :: ps | .dynAlloc _ _ _ _ f :: ps
+  | .alloca _ _ _ _ f :: ps | .mark _ f :: ps | .release _ _ f :: ps => f.prog ++ bodyProg c ps
+  | .earlyReturn :: ps => (epilogue c (last := false)).prog ++ bodyProg c ps
+
+/-- The indices in `bodyProg c parts`, from `k`, where an epilogue starts: each
+`earlyReturn`'s, then the final one's, at the end. -/
+def exitsFrom (c : CheckedFrameConfig) : Nat → List FnPart → List Nat
+  | k, [] => [k]
+  | k, .code f :: ps | k, .dispatch f _ :: ps | k, .dynAlloc _ _ _ _ f :: ps
+  | k, .alloca _ _ _ _ f :: ps | k, .mark _ f :: ps | k, .release _ _ f :: ps =>
+    exitsFrom c (k + f.prog.length) ps
+  | k, .earlyReturn :: ps => k :: exitsFrom c (k + (epilogue c (last := false)).prog.length) ps
+
+/-- The indices in `bodyProg c parts` where an epilogue starts. -/
+def exits (c : CheckedFrameConfig) (parts : List FnPart) : List Nat := exitsFrom c 0 parts
+
+/-- The directive is a register branch `br` (`FnPart.isBr`). -/
+def isBrDir : Kraken.AArch64.Directive → Bool
+  | .instr i => FnPart.isBr i
+  | _ => false
+
+/-- The `br` instructions of the `dispatch` parts of `bodyProg c parts`, from `k`: each one's
+index in `bodyProg` and the targets its part declares. Only the `br`s themselves: a zero-size
+label at the end of one part has the address of the next part's first instruction, so matching
+any directive of a part would let an adjacent part's `br` use its targets. -/
+def dispatchBrsFrom (c : CheckedFrameConfig) : Nat → List FnPart → List (Nat × List Kraken.Label)
+  | _, [] => []
+  | k, .code f :: ps | k, .dynAlloc _ _ _ _ f :: ps | k, .alloca _ _ _ _ f :: ps
+  | k, .mark _ f :: ps | k, .release _ _ f :: ps => dispatchBrsFrom c (k + f.prog.length) ps
+  | k, .dispatch f ts :: ps =>
+    (f.prog.zipIdx.filterMap fun (d, j) => if isBrDir d then some (k + j, ts) else none) ++
+      dispatchBrsFrom c (k + f.prog.length) ps
+  | k, .earlyReturn :: ps => dispatchBrsFrom c (k + (epilogue c (last := false)).prog.length) ps
+
+/-- The `br`s of the `dispatch` parts of `bodyProg c parts`: index and declared targets. -/
+def dispatchBrs (c : CheckedFrameConfig) (parts : List FnPart) : List (Nat × List Kraken.Label) :=
+  dispatchBrsFrom c 0 parts
+
+/-- The code of the function `name`, as `Frame.function` emits it without a stack protector (its
+label and CFI aside): the prologue (its probe loop's label `probeLabel name`), the body
+(`bodyProg`) and the final epilogue with its `ret`. (With a stack protector it emits
+`fnProgSP`, `AArch64Asm.Frame.Proof.Protector`.) -/
+def fnProg (c : CheckedFrameConfig) (name : String) (parts : List FnPart) : Code :=
+  (enter c (probeLabel name)).prog ++ (bodyProg c parts ++ (epilogue c).prog)
+
+/-- A body part's fragment, with its CFI (a part `Frame.function` accepts has none), and for an
+`earlyReturn` the early epilogue `early`. -/
+def FnPart.frag (early : Fragment) : FnPart → Fragment
+  | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
+  | .release _ _ f => f
+  | .earlyReturn => early
+
+/-- A function body's fragments, with their CFI: each part's (`FnPart.frag`), the early
+epilogue built once for all the `earlyReturn`s, in one pass (`List.map`, tail-recursive). Their
+code is `bodyProg c parts` (`bodyFrags_prog`). -/
+def bodyFrags (c : CheckedFrameConfig) (parts : List FnPart) : List Fragment :=
+  let early := epilogue c (last := false)
+  parts.map (FnPart.frag early)
+
+/-- **The function as a fragment**: the prologue, the body and the final epilogue, with the CFI
+`Frame.function` emits between them (`.cfi_startproc` and `.cfi_endproc` aside), assembled in
+one pass (`concat`: each fragment's CFI shifted once), with `lbl` the label of the prologue's
+probe loop. Its code is `fnProg c name parts` for `lbl = probeLabel name` (`fnFrag_prog`); its
+CFI and length do not depend on `lbl` (`fnFrag_cfi`, `fnFrag_length`), so the unwind rows are
+read from `fnFrag c parts` at the default label. -/
+def fnFrag (c : CheckedFrameConfig) (parts : List FnPart)
+    (lbl : Kraken.Label := defaultProbeLabel) : Fragment :=
+  concat (enter c lbl :: (bodyFrags c parts ++ [epilogue c]))
+
+theorem bodyFrags_prog (c : CheckedFrameConfig) :
+    ∀ parts, (bodyFrags c parts).flatMap (·.prog) = bodyProg c parts
+  | [] => rfl
+  | .code f :: ps | .dispatch f _ :: ps | .earlyReturn :: ps | .dynAlloc _ _ _ _ f :: ps
+  | .alloca _ _ _ _ f :: ps | .mark _ f :: ps | .release _ _ f :: ps => by
+    have ih := bodyFrags_prog c ps
+    simp only [bodyFrags, List.map_cons, List.flatMap_cons] at ih ⊢
+    rw [ih]; rfl
+
+theorem fnFrag_prog (c : CheckedFrameConfig) (name : String) (parts : List FnPart) :
+    (fnFrag c parts (probeLabel name)).prog = fnProg c name parts := by
+  rw [fnFrag, concat_prog, List.flatMap_cons, List.flatMap_append, bodyFrags_prog]
+  simp [fnProg]
+
+/-! ### The unwind rows -/
+
+/-- **An unwind row** (DWARF 5, "Call Frame Information"): the CFA rule, `cfaReg + cfaOff`
+(DWARF register numbers: `dwarfSp`, `dwarfFp`), and the registers saved at `CFA + off`. A
+register with no entry has the same-value rule (AArch64's CIE gives every register that rule).
+-/
+structure UnwindRow where
+  cfaReg : Nat
+  cfaOff : Int
+  saved : List (Nat × Int) := []
+  deriving DecidableEq, Repr, Inhabited
+
+/-- **AArch64's CIE row**: CFA = `sp + 0`, every register its own value (the return address
+the live `x30`). It is the row at a function's entry, and the row `.cfi_restore` returns a
+register to. -/
+def cieRow : UnwindRow := { cfaReg := dwarfSp, cfaOff := 0 }
+
+/-- `reg` saved at `CFA + o`, or (`none`) back to the same-value rule. -/
+def UnwindRow.setSaved (r : UnwindRow) (reg : Nat) (o : Option Int) : UnwindRow :=
+  { r with
+    saved := r.saved.filter (·.1 != reg) ++ (match o with | some o => [(reg, o)] | none => []) }
+
+/-- The row after one CFI directive, with the `.cfi_remember_state` stack (a
+`.cfi_restore_state` with nothing remembered, which the checker refuses, keeps the row). -/
+def UnwindRow.step : UnwindRow × List UnwindRow → CfiDirective → UnwindRow × List UnwindRow
+  | (r, stk), .defCfa reg o => ({ r with cfaReg := reg, cfaOff := o }, stk)
+  | (r, stk), .defCfaRegister reg => ({ r with cfaReg := reg }, stk)
+  | (r, stk), .defCfaOffset o => ({ r with cfaOff := o }, stk)
+  | (r, stk), .adjustCfaOffset d => ({ r with cfaOff := r.cfaOff + d }, stk)
+  | (r, stk), .offset reg o => (r.setSaved reg (some o), stk)
+  | (r, stk), .relOffset reg o => (r.setSaved reg (some (o - r.cfaOff)), stk)
+  | (r, stk), .restore reg => (r.setSaved reg (cieRow.saved.lookup reg), stk)
+  | (r, stk), .rememberState => (r, r :: stk)
+  | (_, r' :: stk), .restoreState => (r', stk)
+  | (r, []), .restoreState => (r, [])
+  | st, _ => st
+
+/-- The CFI directives at position `k` (emitted just before directive `k`), in list order. -/
+def cfiAtPos (cfi : List (Nat × CfiDirective)) (k : Nat) : List CfiDirective :=
+  (cfi.filter (·.1 == k)).map (·.2)
+
+/-- One position's directives applied to a row and its remember stack. -/
+def rowStepAt (bk : Nat → List CfiDirective) (st : UnwindRow × List UnwindRow) (k : Nat) :
+    UnwindRow × List UnwindRow :=
+  (bk k).foldl UnwindRow.step st
+
+/-- **The row at directive `j`** of a fragment whose CFI is `cfi`: from the CIE row, every
+directive emitted before directive `j` (those at positions `k ≤ j`, position by position, each
+position's in list order, as `Fragment.items` emits them). This is the rows' definition;
+`rowsScan` computes them all in one pass (`rowsScan_eq`). -/
+def rowAt (cfi : List (Nat × CfiDirective)) (j : Nat) : UnwindRow :=
+  ((List.range (j + 1)).foldl (rowStepAt (cfiAtPos cfi)) (cieRow, [])).1
+
+/-- **The rows in one pass**: the states (row and remember stack) after positions `k`, …,
+`k + m − 1`, from `st`, each from the one before, with the directives at each position given by
+`bk` (`Fragment.cfiBuckets`, computed once, for `fnRows`). -/
+def rowsScan (bk : Nat → List CfiDirective) (st : UnwindRow × List UnwindRow) (k : Nat) :
+    Nat → List (UnwindRow × List UnwindRow)
+  | 0 => []
+  | m + 1 => let st' := rowStepAt bk st k; st' :: rowsScan bk st' (k + 1) m
+
+/-- The one pass is the replay from the start at every position. -/
+theorem rowsScan_eq (bk : Nat → List CfiDirective) :
+    ∀ (m : Nat) (st : UnwindRow × List UnwindRow) (k : Nat),
+      rowsScan bk st k m =
+        (List.range m).map fun i => (List.range' k (i + 1)).foldl (rowStepAt bk) st
+  | 0, _, _ => rfl
+  | m + 1, st, k => by
+    show rowStepAt bk st k :: rowsScan bk (rowStepAt bk st k) (k + 1) m = _
+    rw [rowsScan_eq bk m, List.range_succ_eq_map, List.map_cons, List.map_map]
+    congr 1
+
+/-- `rowsScan` with the states so far in `acc`, in a loop rather than one native stack frame
+per directive. -/
+def rowsScanTR (bk : Nat → List CfiDirective) (st : UnwindRow × List UnwindRow) (k m : Nat) :
+    List (UnwindRow × List UnwindRow) := go st k m #[]
+where
+  go : UnwindRow × List UnwindRow → Nat → Nat → Array (UnwindRow × List UnwindRow) →
+      List (UnwindRow × List UnwindRow)
+    | _, _, 0, acc => acc.toList
+    | st, k, m + 1, acc => let st' := rowStepAt bk st k; go st' (k + 1) m (acc.push st')
+
+theorem rowsScanTR.go_eq (bk : Nat → List CfiDirective) :
+    ∀ (m : Nat) (st : UnwindRow × List UnwindRow) (k : Nat) (acc : Array _),
+      rowsScanTR.go bk st k m acc = acc.toList ++ rowsScan bk st k m
+  | 0, _, _, _ => by simp [go, rowsScan]
+  | m + 1, st, k, acc => by
+    rw [go, rowsScanTR.go_eq bk m]
+    simp [rowsScan]
+
+@[csimp] theorem rowsScan_eq_rowsScanTR : @rowsScan = @rowsScanTR := by
+  funext bk st k m; simp [rowsScanTR, rowsScanTR.go_eq]
+
+/-- So the `j`-th state of the one pass from the CIE row at position 0 is `rowAt`'s, when the
+buckets are the positions' directives. -/
+theorem rowsScan_getElem (cfi : List (Nat × CfiDirective)) (m j : Nat) (h : j < m) :
+    ((rowsScan (cfiAtPos cfi) (cieRow, []) 0 m).map (·.1))[j]? = some (rowAt cfi j) := by
+  rw [rowsScan_eq, List.map_map, List.getElem?_map, List.getElem?_range h]
+  simp [rowAt, List.range_eq_range']
+
+/-- **The body's row**: the row after the prologue, the one at every instruction of the body
+(the CFA `sp + N` or `x29 + fpToCfa`, the record and the saved registers at their slots).
+`UnwindOk` is what it reads. -/
+def bodyRow (c : CheckedFrameConfig) : UnwindRow := rowAt (enter c).cfi (enter c).prog.length
+
+/-- **A fragment's rows**, before each of its directives, from its CFI, in one pass over its CFI
+buckets (`Fragment.cfiBuckets`, computed once). Entry `j` is `rowAt f.cfi j`
+(`rowsScan_getElem`, with the buckets' agreement with `cfiAtPos` checked for every shape:
+`tests/A64FrameTests.lean`, `rowClasses`). -/
+def fragRows (f : Fragment) : Array UnwindRow :=
+  let b := f.cfiBuckets
+  ((rowsScan (fun k => b[k]?.getD []) (cieRow, []) 0 f.prog.length).map (·.1)).toArray
+
+/-- **The function's rows**, from its emitted CFI (`fnFrag`). -/
+def fnRows (c : CheckedFrameConfig) (parts : List FnPart) : Array UnwindRow :=
+  fragRows (fnFrag c parts)
+
+/-- The instructions of `fnProg c name parts` whose row is `ok`'s, in one pass over the assembled
+function (`fnFrag`, built once: its code is `fnProg c name parts` but for the loop's label,
+`fnFrag_prog`, `fnFrag_length`) and its rows. -/
+def idxWhere (c : CheckedFrameConfig) (parts : List FnPart) (ok : UnwindRow → Bool) : List Nat :=
+  let f := fnFrag c parts
+  let p := f.prog.toArray
+  let rows := fragRows f
+  (List.range p.size).filter fun j =>
+    (match p[j]? with | some (.instr _) => true | _ => false) && ok (rows[j]?.getD cieRow)
+
+/-- The instructions of `fnProg c name parts` whose row is the body's (`bodyRow`): the body's, each
+epilogue's first, and in a frame without a stack, all of them. -/
+def bodyIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
+  let br := bodyRow c
+  idxWhere c parts (· == br)
+
+/-- The instructions of `fnProg c name parts` whose row is the CIE's but not the body's: in a frame
+with a record, the entry and each epilogue's `ret`. -/
+def cieIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
+  let br := bodyRow c
+  idxWhere c parts fun r => r == cieRow && r != br
+
+/-! ## The guard's code check
+
+Milestone 21, step 21.6: the code shape the caller's guard reads its steps from
+(`AArch64Asm.Frame.Proof.GuardCode`: `GuardCode`, `BodyRows`), checked when `Frame.function`
+emits a function, static or dynamic (`guardCheck`), in one pass over the function with its
+tables built once: the own positions, the exits and the body-row indices as bit arrays, the
+labels defined at own positions and the release checks' labels as sets. A dynamic frame's body
+keeps `x29` and moves `sp` only onto a probe or at a release; a static frame's body does not
+move `sp`. `guardCheck_sound` (in `AArch64Asm.Frame.Proof.GuardCode`) proves that a body it
+accepts has the shape. -/
+
+/-- A part's code in `bodyProg` (an `earlyReturn`'s, the early epilogue). -/
+def partCode (c : CheckedFrameConfig) (pt : FnPart) : Code := (pt.frag (epilogue c false)).prog
+
+/-- **A part's own positions**, at offset `k`: an early return's first (its epilogue's entry),
+every index of any other part. -/
+def partPos (c : CheckedFrameConfig) (k : Nat) : FnPart → List Nat
+  | .earlyReturn => [k]
+  | pt => List.range' k (partCode c pt).length
+
+/-- **The body's own positions** from offset `k`: each part's (`partPos`), and the body's
+end. -/
+def ownPosFrom (c : CheckedFrameConfig) : Nat → List FnPart → List Nat
+  | k, [] => [k]
+  | k, pt :: ps => partPos c k pt ++ ownPosFrom c (k + (partCode c pt).length) ps
+
+/-- The directive at `y` is a label. -/
+def isLabelAt (p : Code) (y : Nat) : Bool :=
+  match p[y]? with
+  | some (.label _) => true
+  | _ => false
+
+/-- `mov sp, x16`, a release's last instruction. -/
+abbrev movSpX16 : Directive := addImm spReg (xs .X16) 0
+
+/-- `cmp sp, x16`, a release's check. -/
+abbrev cmpSpX16 : Directive := Emit.ins (.SUBS_e (.low .XZR .W64) spReg (extX .X16))
+
+/-- `b.ls l`. -/
+abbrev blsTo (l : Kraken.Label) : Directive := Emit.ins (.B_cond .LS (.label l))
+
+/-- **A release's check ending at `i`** of `q`, and its label `l`: `cmp sp, x16; b.ls l; brk;
+l: mov sp, x16` at `i − 4` to `i`, as `releaseProg` ends. -/
+def relLabel (q : Code) (i : Nat) : Option Kraken.Label :=
+  match q[i - 1]? with
+  | some (.label l) =>
+    if 4 ≤ i ∧ q[i]? = some movSpX16 ∧ q[i - 2]? = some trapInstr ∧
+        q[i - 3]? = some (blsTo l) ∧ q[i - 4]? = some cmpSpX16 then some l else none
+  | _ => none
+
+/-- `relLabel`, read from an array (constant time per directive). -/
+def relLabelA (q : Array Directive) (i : Nat) : Option Kraken.Label :=
+  match q[i - 1]? with
+  | some (.label l) =>
+    if 4 ≤ i ∧ q[i]? = some movSpX16 ∧ q[i - 2]? = some trapInstr ∧
+        q[i - 3]? = some (blsTo l) ∧ q[i - 4]? = some cmpSpX16 then some l else none
+  | _ => none
+
+theorem relLabelA_toArray (q : Code) (i : Nat) : relLabelA q.toArray i = relLabel q i := by
+  simp only [relLabelA, relLabel, List.getElem?_toArray]
+
+/-- The indices `xs` set in the bit array `a` (each in place). -/
+def markAll (xs : List Nat) (a : Array Bool) : Array Bool :=
+  xs.foldl (fun a x => a.setIfInBounds x true) a
+
+/-- The bit at `j` (none past the end). -/
+def isSet (a : Array Bool) (j : Nat) : Bool := a[j]?.getD false
+
+/-- The labels of `ps` are new to `s` and pairwise distinct, in one pass. -/
+def allNew : List (Kraken.Label × Nat) → Std.TreeSet Kraken.Label compare → Bool
+  | [], _ => true
+  | (l, _) :: ps, s => !s.contains l && allNew ps (s.insert l)
+
+/-- The tables `guardCheck` builds once for a function: its code as an array (`code`), the
+prologue's length (`n0`), the own indices (`own`, past the prologue), the exits (`exit`, body
+indices), the body-row indices (`body`), the labels defined at own indices (`defs`) and the
+labels of the release checks ending at own indices (`rels`), and whether the frame is
+dynamic (`dyn`) and has a record (`record`, as any frame whose body calls). -/
+structure GuardTabs where
+  dyn : Bool
+  record : Bool
+  code : Array Directive
+  n0 : Nat
+  own : Array Bool
+  exit : Array Bool
+  body : Array Bool
+  defs : Std.TreeSet Kraken.Label compare
+  rels : Std.TreeSet Kraken.Label compare
+
+namespace GuardTabs
+
+variable (T : GuardTabs)
+
+/-- A label a direct branch at `i` may target: defined at an own index, and no release check's
+label but the `b.ls` at `i`'s own (`i + 3`, the release's labels being distinct). -/
+def brOk (i : Nat) (l : Kraken.Label) : Bool :=
+  T.defs.contains l &&
+    (!T.rels.contains l || (isSet T.own (i + 3) && decide (relLabelA T.code (i + 3) = some l)))
+
+/-- A `br`'s declared target: defined at an own index, and no release check's label. -/
+def targetOk (l : Kraken.Label) : Bool := T.defs.contains l && !T.rels.contains l
+
+/-- A direct branch target at `i` (`BrTargetOk`): none, or a label `brOk` accepts. -/
+def brTargetOk (i : Nat) : Option ConstExpr → Bool
+  | none => true
+  | some (.label l) => T.brOk i l
+  | some _ => false
+
+/-- An instruction's shape at own index `i` (`InstrOk`). -/
+def instrOk (i : Nat) (ins : Instr) : Bool :=
+  (!T.dyn || decide (∀ r ∈ (Writes.ofInstr ins).xregs, r ≠ .X29)) &&
+    if isCall (.instr ins) then T.record && isSet T.own (i + 1)
+    else if isBrDir (.instr ins) then true
+    else !FnPart.isReturn ins && isSet T.own (i + 1) &&
+      T.brTargetOk i (FnPart.branchTarget? ins) &&
+      (!(Writes.ofInstr ins).sp || T.dyn && (decide (T.code[i + 1]? = some probeInstr) ||
+        (decide (T.n0 + 4 ≤ i) && (relLabelA T.code i).isSome)))
+
+/-- The shape at own index `i` (`RowOk`). -/
+def rowOk (i : Nat) : Bool :=
+  match T.code[i]? with
+  | some (.label _) => isSet T.own (i + 1)
+  | some (.instr ins) => T.instrOk i ins
+  | _ => false
+
+/-- At an exit's index `j`, an instruction other than a call (the epilogue's first,
+`ExitOk`). -/
+def exitOk (j : Nat) : Bool :=
+  match T.code[j]? with
+  | some (.instr ins) => !isCall (.instr ins)
+  | _ => false
+
+/-- At own index `i`, a body-row index, or a label followed by an own index (`BodyRows`). -/
+def rowsOk (i : Nat) : Bool :=
+  isSet T.body i ||
+    ((match T.code[i]? with | some (.label _) => true | _ => false) && isSet T.own (i + 1))
+
+end GuardTabs
+
+/-- The release checks ending at the own positions `own` of `q` (past `n0`): label and
+index. -/
+def relSites (q : Array Directive) (n0 : Nat) (own : List Nat) : List (Kraken.Label × Nat) :=
+  own.filterMap fun x => (relLabelA q (n0 + x)).map fun l => (l, n0 + x)
+
+/-- The labels defined at the own positions `own` of `q` (past `n0`). -/
+def ownLabels (q : Array Directive) (n0 : Nat) (own : List Nat) : List Kraken.Label :=
+  own.filterMap fun x => match q[n0 + x]? with
+    | some (.label l) => some l
+    | _ => none
+
+/-- `guardCheck`'s tables for a function of the frame `c`: its code `q`, its exits `ex`, its
+body-row indices `bi`, its own positions `own` and its release checks `sites`. -/
+def guardTabs (c : CheckedFrameConfig) (q : Array Directive) (ex bi own : List Nat)
+    (sites : List (Kraken.Label × Nat)) : GuardTabs :=
+  let n0 := (enter c).prog.length
+  let blank := Array.replicate (q.size + 1) false
+  { dyn := c.cfg.dynamic, record := c.cfg.record, code := q, n0,
+    own := markAll (own.map (n0 + ·)) blank, exit := markAll ex blank, body := markAll bi blank,
+    defs := .ofList (ownLabels q n0 own) compare,
+    rels := .ofList (sites.map (·.1)) compare }
+
+/-- **The guard's code check from its inputs**: the function's code `q`, its exits `ex`, its
+body-row indices `bi`, its own positions `own` and its `dispatch` parts' declared targets
+`tgts` (`guardCheck`). -/
+def guardCheckOf (c : CheckedFrameConfig) (q : Array Directive) (ex bi own : List Nat)
+    (tgts : List Kraken.Label) : Bool :=
+  let n0 := (enter c).prog.length
+  let sites := relSites q n0 own
+  let T := guardTabs c q ex bi own sites
+  allNew sites {} &&
+    own.all (fun x => (isSet T.exit x || T.rowOk (n0 + x)) && T.rowsOk (n0 + x)) &&
+    tgts.all T.targetOk && ex.all fun x => T.exitOk (n0 + x)
+
+/-! The function's code, own positions and exits with the early epilogue built once (each
+`earlyReturn` would otherwise rebuild it from the geometry): `guardCheck`'s inputs. -/
+
+/-- `bodyProg`, with the early epilogue's code `ep`. -/
+def bodyProgW (ep : Code) : List FnPart → Code
+  | [] => []
+  | .earlyReturn :: ps => ep ++ bodyProgW ep ps
+  | .code f :: ps | .dispatch f _ :: ps | .dynAlloc _ _ _ _ f :: ps
+  | .alloca _ _ _ _ f :: ps | .mark _ f :: ps | .release _ _ f :: ps => f.prog ++ bodyProgW ep ps
+
+/-- `exitsFrom`, with the early epilogue's length `el`. -/
+def exitsW (el : Nat) : Nat → List FnPart → List Nat
+  | k, [] => [k]
+  | k, .earlyReturn :: ps => k :: exitsW el (k + el) ps
+  | k, .code f :: ps | k, .dispatch f _ :: ps | k, .dynAlloc _ _ _ _ f :: ps
+  | k, .alloca _ _ _ _ f :: ps | k, .mark _ f :: ps | k, .release _ _ f :: ps =>
+    exitsW el (k + f.prog.length) ps
+
+/-- `ownPosFrom`, with the early epilogue's length `el`. -/
+def ownPosW (el : Nat) : Nat → List FnPart → List Nat
+  | k, [] => [k]
+  | k, .earlyReturn :: ps => k :: ownPosW el (k + el) ps
+  | k, .code f :: ps | k, .dispatch f _ :: ps | k, .dynAlloc _ _ _ _ f :: ps
+  | k, .alloca _ _ _ _ f :: ps | k, .mark _ f :: ps | k, .release _ _ f :: ps =>
+    List.range' k f.prog.length ++ ownPosW el (k + f.prog.length) ps
+
+theorem bodyProgW_eq (c : CheckedFrameConfig) :
+    ∀ ps, bodyProgW (epilogue c false).prog ps = bodyProg c ps
+  | [] => rfl
+  | p :: ps => by cases p <;> simp only [bodyProgW, bodyProg, bodyProgW_eq c ps]
+
+theorem exitsW_eq (c : CheckedFrameConfig) :
+    ∀ k ps, exitsW (epilogue c false).prog.length k ps = exitsFrom c k ps
+  | _, [] => rfl
+  | k, p :: ps => by cases p <;> simp only [exitsW, exitsFrom, exitsW_eq c _ ps]
+
+theorem ownPosW_eq (c : CheckedFrameConfig) :
+    ∀ k ps, ownPosW (epilogue c false).prog.length k ps = ownPosFrom c k ps
+  | _, [] => rfl
+  | k, p :: ps => by
+    cases p <;> simp only [ownPosW, ownPosFrom, partPos, partCode, FnPart.frag, ownPosW_eq c _ ps,
+      List.singleton_append]
+
+/-! The same passes in constant stack, a fold over the parts each (`@[csimp]`): a body of
+hundreds of thousands of parts runs on a native thread's default stack. -/
+
+/-- A part's code in `bodyProgW`. -/
+def partW (ep : Code) : FnPart → Code
+  | .earlyReturn => ep
+  | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
+  | .release _ _ f => f.prog
+
+/-- `bodyProgW`, a fold. -/
+def bodyProgWTR (ep : Code) (ps : List FnPart) : Code :=
+  (ps.foldl (fun (acc : Array Directive) p => acc ++ (partW ep p).toArray) #[]).toList
+
+theorem bodyProgW_foldl (ep : Code) : ∀ (ps : List FnPart) (acc : Array Directive),
+    (ps.foldl (fun (acc : Array Directive) p => acc ++ (partW ep p).toArray) acc).toList =
+      acc.toList ++ bodyProgW ep ps
+  | [], acc => by simp [bodyProgW]
+  | p :: ps, acc => by
+    rw [List.foldl_cons, bodyProgW_foldl ep ps]
+    cases p <;> simp [bodyProgW, partW]
+
+@[csimp] theorem bodyProgW_eq_TR : @bodyProgW = @bodyProgWTR := by
+  funext ep ps
+  simp [bodyProgWTR, bodyProgW_foldl]
+
+/-- A part's step of `exitsW`: the offset after it, and the exits so far. -/
+def exitStep (el : Nat) (s : Nat × Array Nat) : FnPart → Nat × Array Nat
+  | .earlyReturn => (s.1 + el, s.2.push s.1)
+  | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
+  | .release _ _ f => (s.1 + f.prog.length, s.2)
+
+/-- `exitsW`, a fold. -/
+def exitsWTR (el k : Nat) (ps : List FnPart) : List Nat :=
+  let r := ps.foldl (exitStep el) (k, #[])
+  (r.2.push r.1).toList
+
+theorem exitsW_foldl (el : Nat) : ∀ (ps : List FnPart) (k : Nat) (acc : Array Nat),
+    let r := ps.foldl (exitStep el) (k, acc)
+    (r.2.push r.1).toList = acc.toList ++ exitsW el k ps
+  | [], k, acc => by simp [exitsW]
+  | p :: ps, k, acc => by
+    simp only [List.foldl_cons]
+    cases p <;> simp only [exitStep, exitsW] <;> rw [exitsW_foldl el ps] <;> simp
+
+@[csimp] theorem exitsW_eq_TR : @exitsW = @exitsWTR := by
+  funext el k ps
+  have := exitsW_foldl el ps k #[]
+  simp only [List.nil_append] at this
+  exact this.symm
+
+/-- A part's step of `ownPosW`: the offset after it, and the own positions so far. -/
+def ownStep (el : Nat) (s : Nat × Array Nat) : FnPart → Nat × Array Nat
+  | .earlyReturn => (s.1 + el, s.2.push s.1)
+  | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
+  | .release _ _ f => (s.1 + f.prog.length, s.2 ++ (List.range' s.1 f.prog.length).toArray)
+
+/-- `ownPosW`, a fold. -/
+def ownPosWTR (el k : Nat) (ps : List FnPart) : List Nat :=
+  let r := ps.foldl (ownStep el) (k, #[])
+  (r.2.push r.1).toList
+
+theorem ownPosW_foldl (el : Nat) : ∀ (ps : List FnPart) (k : Nat) (acc : Array Nat),
+    let r := ps.foldl (ownStep el) (k, acc)
+    (r.2.push r.1).toList = acc.toList ++ ownPosW el k ps
+  | [], k, acc => by simp [ownPosW]
+  | p :: ps, k, acc => by
+    simp only [List.foldl_cons]
+    cases p <;> simp only [ownStep, ownPosW] <;> rw [ownPosW_foldl el ps] <;> simp
+
+@[csimp] theorem ownPosW_eq_TR : @ownPosW = @ownPosWTR := by
+  funext el k ps
+  have := ownPosW_foldl el ps k #[]
+  simp only [List.nil_append] at this
+  exact this.symm
+
+/-- `FnPart.brTargets`, a fold. -/
+def brTargetsTR (ps : List FnPart) : List Kraken.Label :=
+  (ps.foldl (fun (acc : Array Kraken.Label) p => match p with
+    | .dispatch _ ts => acc ++ ts.toArray
+    | _ => acc) #[]).toList
+
+theorem brTargets_foldl : ∀ (ps : List FnPart) (acc : Array Kraken.Label),
+    (ps.foldl (fun (acc : Array Kraken.Label) p => match p with
+      | .dispatch _ ts => acc ++ ts.toArray
+      | _ => acc) acc).toList = acc.toList ++ FnPart.brTargets ps
+  | [], acc => by simp [FnPart.brTargets]
+  | p :: ps, acc => by
+    rw [List.foldl_cons, brTargets_foldl ps]
+    cases p <;> simp [FnPart.brTargets]
+
+@[csimp] theorem brTargets_eq_TR : @FnPart.brTargets = @brTargetsTR := by
+  funext ps
+  simp [brTargetsTR, brTargets_foldl]
+
+/-- **The guard's code check** of a function `name` with body `parts` (`GuardCode` and
+`BodyRows`, `guardCheck_sound`), in one pass over its code with the tables (`guardTabs`) built
+once: the release checks' labels are distinct; every own position but an exit has its shape
+(`GuardTabs.rowOk`) and is body-row code or a label before an own position
+(`GuardTabs.rowsOk`); and every `dispatch` part's declared target is an own label, no release
+check's (`GuardTabs.targetOk`), each target list read once per part (`FnPart.brTargets`), not
+once per `br`; and every exit is an instruction other than a call (`GuardTabs.exitOk`). The
+code, own positions and exits are built with the early epilogue built once (`bodyProgW`,
+`exitsW`, `ownPosW`), and are `fnProg`'s, `exits`' and `ownPosFrom`'s (`guardCheck_eq`). -/
+def guardCheck (c : CheckedFrameConfig) (name : String) (parts : List FnPart) : Bool :=
+  let ep := (epilogue c false).prog
+  let q := (enter c (probeLabel name)).prog ++ (bodyProgW ep parts ++ (epilogue c).prog)
+  guardCheckOf c q.toArray (exitsW ep.length 0 parts) (bodyIdx c parts) (ownPosW ep.length 0 parts)
+    (FnPart.brTargets parts)
+
+/-- **The check reads the function's code, own positions and exits** (`fnProg`, `ownPosFrom`,
+`exits`). -/
+theorem guardCheck_eq (c : CheckedFrameConfig) (name : String) (parts : List FnPart) :
+    guardCheck c name parts = guardCheckOf c (fnProg c name parts).toArray (exits c parts)
+      (bodyIdx c parts) (ownPosFrom c 0 parts) (FnPart.brTargets parts) := by
+  simp only [guardCheck, bodyProgW_eq, fnProg, exits]
+  rw [exitsW_eq, ownPosW_eq]
+
+/-- A checked configuration checks as itself. -/
+theorem FrameConfig.checked_cfg (c : CheckedFrameConfig) : c.cfg.checked = .ok c := by
+  obtain ⟨cfg, hv⟩ := c
+  unfold FrameConfig.checked
+  split
+  · rfl
+  · rename_i e h
+    simp [FrameConfig.valid, h] at hv
+
 /-! ## The whole function -/
 
 /-- A whole function as program items: `name:`, `.cfi_startproc`, the prologue, the body (each
@@ -201,7 +785,7 @@ epilogue is preceded by the canary check with its failure call (`Geometry.canary
 `FrameConfig.check`, and the body its control-flow obligations (`FnPart.ok`). -/
 def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
     Except String (List Item) := do
-  let _ ← cfg.checked
+  let c ← cfg.checked
   -- One geometry (the body context's, which validated the parts), and one early epilogue, for
   -- the whole function; the parts are flattened into items in one pass.
   let cx := FnPart.Ctx.of cfg name parts
@@ -214,6 +798,9 @@ def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
   if isOkName name then
     throw s!"Frame.function {name}: the prefix {okPrefix} is reserved for the stack \
       protector's checks"
+  if !guardCheck c name parts then
+    throw s!"Frame.function {name}: the body is not in the shape the caller's guard is proved \
+      for (Frame.guardCheck)"
   let (body, n) := parts.foldl (init := ((#[] : Array Item), 0)) fun (acc, n) p => match p with
     | .code f | .dispatch f _ | .dynAlloc _ _ _ _ f | .alloca _ _ _ _ f | .mark _ f
     | .release _ _ f => (f.items.foldl Array.push acc, n)

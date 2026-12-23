@@ -54,7 +54,7 @@ local macro "parity_consumer " ns:ident f₁:term:max f₂:term:max b₁:term:ma
     example : (Frame.layout cfg).spOffsets.length = 1 := by decide
 
     def fn := Frame.function cfg "f" [.code $f₁, .earlyReturn, .code $f₂]
-    example : fn.toBool = true := by decide
+    example : fn.toBool = true := by decide +kernel
 
     def frameCode := match cfg.checked with
       | .ok c => (Frame.enter c ++ Frame.leave c ++ Frame.epilogue c (last := false)).prog.length

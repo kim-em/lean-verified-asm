@@ -2634,7 +2634,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harness done (19.9: `tests/aarch64/pic-harness.sh`; thread-local data since 20.12); the TLS harness (20.12: `tests/aarch64/tls/run.sh`) |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions (`AdrpFits`, `Prel32Fits`, `relTable`) and stepping lemmas done (19.1: `AArch64Asm.Linked`, `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result`) |
-| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`), and their proofs (19.10–19.16: `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned`), every shape, realignment included, which x86-64's proofs of static and dynamic frames do not cover; the frames harness (17.8: `tests/aarch64/frames/`); the layout of protected and dynamic frames (21.2: the canary, no `onePush`, the outgoing area's room); stack probes of static and realigned frames, the probe loop and the frame pointer forced at 64 KiB (21.3); the stack protector of static frames, its code and `function_correct_sp` (21.7: `AArch64Asm.Frame.Proof.Protector`); the dynamic-area blocks `Frame.dynAlloc`, `Frame.alloca`, `Frame.mark` and `Frame.release`, probed, with their contracts (21.4: `AArch64Asm.Frame.Dynamic`, `AArch64Asm.Frame.Proof.Dynamic`); dynamic frames' bodies: the dynamic-area parts, `FrameInvD` across each, the call rules at the call site's `sp`, and the exits from `x29` (21.5a: `AArch64Asm.Frame.Function`, `Frame.DynSpec`, `Frame.Proof.DynFrame`, `Frame.Proof.DynCall`); the function's contracts of a dynamic frame, total and trace-level, with the body's traps as a terminal outcome (21.5b: `AArch64Asm.Frame.DynFunction`, `Frame.Proof.DynFunction`), with bodies composed part by part, `BodyInvD` inside the dynamic-area parts, `sp` within the reservation at every state, and a call in the body, with a recursive function whose block is live across its call proved at every depth (21.5b: `Frame.Proof.DynStates`, `Frame.Proof.DynSteps`, `Frame.Proof.DynBody`, `Frame.Proof.DynBodyCall`, `Frame.Proof.DynScopeExample`, `tests/A64DynRecursionTests.lean`). The saves of `d8`–`d15`: 18; the stack protector of dynamic frames: 21 |
+| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`), and their proofs (19.10–19.16: `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned`), every shape, realignment included, which x86-64's proofs of static and dynamic frames do not cover; the frames harness (17.8: `tests/aarch64/frames/`); the layout of protected and dynamic frames (21.2: the canary, no `onePush`, the outgoing area's room); stack probes of static and realigned frames, the probe loop and the frame pointer forced at 64 KiB (21.3); the stack protector of static frames, its code and `function_correct_sp` (21.7: `AArch64Asm.Frame.Proof.Protector`); the dynamic-area blocks `Frame.dynAlloc`, `Frame.alloca`, `Frame.mark` and `Frame.release`, probed, with their contracts (21.4: `AArch64Asm.Frame.Dynamic`, `AArch64Asm.Frame.Proof.Dynamic`); dynamic frames' bodies: the dynamic-area parts, `FrameInvD` across each, the call rules at the call site's `sp`, and the exits from `x29` (21.5a: `AArch64Asm.Frame.Function`, `Frame.DynSpec`, `Frame.Proof.DynFrame`, `Frame.Proof.DynCall`); the function's contracts of a dynamic frame, total and trace-level, with the body's traps as a terminal outcome (21.5b: `AArch64Asm.Frame.DynFunction`, `Frame.Proof.DynFunction`), with bodies composed part by part, `BodyInvD` inside the dynamic-area parts, `sp` within the reservation at every state, and a call in the body, with a recursive function whose block is live across its call proved at every depth (21.5b: `Frame.Proof.DynStates`, `Frame.Proof.DynSteps`, `Frame.Proof.DynBody`, `Frame.Proof.DynBodyCall`, `Frame.Proof.DynScopeExample`, `tests/A64DynRecursionTests.lean`); the probe coverage of the prologue and of dynamic allocations, with the caller's guard at every call of every dynamic body `Frame.function` emits, which checks the guard's code shape, and of every static body (21.6: `VerifiedAsm.Touches`, `Frame.Proof.Touch`, `Frame.Proof.DynTouches`, `Frame.Proof.Spacing`, `Frame.Proof.EnterTouches`, `Frame.Proof.GuardStep`, `Frame.Proof.GuardCode`, `Frame.Proof.DynGuard`), which x86-64 has no theorem for (a recorded follow-up). The saves of `d8`–`d15`: 18; the stack protector of dynamic frames: 21 |
 | The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | done for integer, pointer and non-HFA composite arguments and results: `Signature` and the AAPCS64 type layout (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the classifier (17.6: `AArch64Asm.Call.Classify`, `Properties`, every passing row of the probe tables checked); `va_start` (17.7: `AArch64Asm.Call.Varargs`, the `va` rows checked; its contract stated in 17.5 and proved in 19.13, where x86-64 has no execution theorem for `va_start`); the calls and varargs harness with the acceptance test (17.9: `tests/aarch64/calls-harness.sh`). HFAs, floating-point arguments and results and the FP/SIMD save area: 18 |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | done, each with its proof: `Block.copy`/`set` (19.4, 19.5: `AArch64Asm.Block.Code` and `AArch64Asm.Block.Spec`, returning a plain `Fragment` where x86-64's return the `Verified` one, tied by `copy_eq_ok`/`set_eq_ok`); `Jump.table`/`tableChecked` (19.7: `AArch64Asm.Jump.Table`, a `br` dispatch in a frame body as `Frame.FnPart.dispatch`, `bti j` landing pads checked by `AArch64Asm.Program.LandingPads`); the builtins `bswap`, `clz`, `ctz`, `trap`, `Select.gpr`/`csel` and the AArch64-only `Const.movImm` (19.2: `AArch64Asm.Builtin`, `Select`, `Const.MovImm`) |
@@ -2697,6 +2697,93 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **Probe coverage of AArch64 frames (milestone 21, step 21.6).** No statement of 21.5b
+  changes.
+  - Changed: `Frame.function` checks every body's code, static or dynamic, against the shape
+    the caller's guard is proved for (`guardCheck`), after the other checks, and refuses a body
+    that fails with "the body is not in the shape the caller's guard is proved for". No body the
+    other checks accept is known to fail it (they keep `x29` in a dynamic frame and `sp`, put no
+    call in a leaf, and make every branch target a body label), and none of the tests' does. To run it, `bodyProg`, `exits`, `isBrDir`,
+    `dispatchBrs`, `fnProg`, `FnPart.frag`, `bodyFrags`, `fnFrag`, the unwind rows
+    (`UnwindRow`, `cieRow`, `rowAt`, `rowsScan`, `fragRows`, `fnRows`, `bodyRow`) and
+    `idxWhere`, `bodyIdx` and `cieIdx` move from `AArch64Asm.Frame.Spec` to
+    `AArch64Asm.Frame.Function`, and `partCode` from `Frame.Proof.DynBody`, unchanged, with
+    their names; `Frame.Spec` imports `Frame.Function`, so a consumer sees them as before.
+  - New, generic: `VerifiedAsm.Touches`. `touched` lists the lower ends of the read and write
+    spans a raw path passes, and `Touches t as` says every path of `t` touches a prefix of
+    `as`, and every path to a next state all of it (`Touches.next`, `Touches.prefix`).
+    `ReachT` is `Reach` with the touches so far (`ReachT.induct`, `ReachT.induct_reach`,
+    `ReachT.trans`); `ReachO` is `ReachT` with the touches of the steps taken at `own` states
+    as well (`ReachO.reachT`, `ReachT.reachO`, `ReachO.induct_reach`; `lowest_mem_of_lt`);
+    and `ReachA` a logged prefix plus one attempted step, which may be
+    rejected (`ReachA.of_reachT`). `lowest lo l`, `Stride n lo l` (each touch at most `n` below
+    the lowest so far) and `Gaps first n lo l` (the docs' form), with `Stride.gaps`,
+    `Stride.chain` and `Stride.of_prefix`.
+  - New: `AArch64Asm.Frame.Proof.Touch` (what each instruction touches, along every path, a
+    rejected one included, with no premise on memory: `probe_touches`, `ldrSp_touches`,
+    `strSp_touches`, `stpSp_touches`, `touchFree_touches`; and `noMem`, `touchFree_noMem`,
+    `strSp_next`, `stpSp_next` for runs up to memory), `Frame.Proof.DynTouches`
+    (`dynAlloc_touches`: a dynamic allocation's descent embedded in a function's code
+    (`Sub`), from `sp = C` to `T`, touches only `[T, C)`, with `Stride 4096 C`, and ends with
+    `sp = T` and its lowest touch from `C` at most `T`, with a touch at or below `T` when
+    `T < C`; `dynAlloc_attempts`, its `ReachA` form),
+    `Frame.Proof.Spacing` (the prologue's gap model: `Spaced`, `gapRun`, `probedAlloc_touches`,
+    `realign_touches`, `proOps_spaced`) and `Frame.Proof.EnterTouches` (`fits_enter`, the
+    instruction that runs each prologue op; `enter_sim` and `enter_states_free`, the
+    prologue's states from an aligned `sp` with room, with no premise on memory;
+    `enter_touches`: every raw prefix of the prologue touches only `[B, E)` with
+    `Stride 4096 E`, and ends with `sp` less than 1 KiB below the lowest touch in a frame with
+    a record, at or below it in a dynamic or realigned frame, the lowest touch one of the
+    prologue's own (`proOps_push`, `proGhost_one`); `enter_end_sp`, the prologue ends at the
+    body's `sp` (`proGhost_end_value`); `enter_attempts`, its `ReachA` form; `enter_gaps`, over `ReachA`, from any incoming touch `lo₀ ≤ E + 1024`,
+    `Gaps (1024 + 4096) 4096 lo₀`; `CallerGuard`, `callerGuard_static`,
+    `callerGuard_dynAlloc`; `guard_trace` and `InCallee`, an invariant of a body's own states
+    carried along its trace (`ReachO`, the own touches only), over calls by the callee's
+    `Guarantee`; `CalleeRun`).
+  - New: `Frame.Proof.GuardStep` (`RegsFrame`; `Nexts.op_frame`, for every operation, and the
+    memory primitives' `Nexts` lemmas; `JmpOk`; `path_frame`, `path_call`, `callAt_of_instr`,
+    `brAt_of_instr`; `ProbeAt`, `probeAt_of`), `Frame.Proof.GuardCode` (`BodyPos`,
+    `BodyRows` and `BodyRows.bodyCode`; `LinkedAt`; the guard's code shape `GuardCode`, with
+    `OwnIdx`, `BrOk`, `TargetOk`, `InstrOk`, `RowOk`, `ExitOk`, all decidable;
+    `mem_brTargets`; `guardCheck_sound` and `function_guard`: every function `Frame.function`
+    emits, static or dynamic, has `GuardCode` and `BodyRows`; `own_row`; the release check's addresses and steps, `path_cmp`, `path_bls`,
+    `path_mov`, `path_trap`) and `Frame.Proof.DynGuard` (`OwnSt`, `RelJ`, `dynTargets`,
+    `GuardOwn`; `guard_body`; `body_callerGuard` and `fn_callerGuard`: every state of a
+    dynamic body's run is the activation's own or a callee's (`CalleeRun`), and at every own
+    call state an address the activation itself touched (prologue or own states, `ReachO`) is
+    at most 1 KiB above `sp`, from the body's start or from the entry of every dynamic function
+    `Frame.function` emits, under any guarantee whose invariant has `FunctionContractPD`'s
+    `BodyInvPD`, for any order of parts; `own_callAt_record`, `OwnStS`, `guard_body_s` and
+    `fn_callerGuard_static`: the same for every static function, with or without a frame
+    pointer, under `FunctionContractP`'s `BodyInvP`, `sp = B` at every own state derived from
+    the run; `fnSP_failGuard`: at a protected function's failure call `bl __stack_chk_fail`,
+    from `function_correct_sp`'s `CanaryExit`; `CheckOut.sp`). Not covered: a protected body's
+    own calls, which no trace-level contract describes yet.
+  - New in `AArch64Asm.Frame.Function`: `ownPosFrom`, `partPos`, `isLabelAt`, `relLabel`
+    (moved from `Frame.Proof.GuardCode`, unchanged), `relLabelA`, `markAll`, `isSet`,
+    `allNew`, `GuardTabs`, `relSites`, `ownLabels`, `guardTabs`, `guardCheckOf`, `bodyProgW`,
+    `exitsW`, `ownPosW` (with the early epilogue built once, `bodyProgW_eq`, `exitsW_eq`,
+    `ownPosW_eq`; each a fold in compiled code, `@[csimp]`, with `FnPart.brTargets`), `guardCheck`,
+    `guardCheck_eq`, and `FrameConfig.checked_cfg`. `Frame.function` runs `guardCheck` for every function, static
+    frames included, and reads each `dispatch` part's targets once (`FnPart.brTargets`). That
+    it refuses no body the other checks accept is tested, not proved.
+  - `tests/A64DynRecursionTests.lean`: `rd_callerGuard` and `rd_callerGuard_entry`, the
+    caller's guard at every call state of the recursive `rd` function, at every depth, as
+    instances of `body_callerGuard` and `fn_callerGuard` from its body premise and its
+    emission (`rd_function`, `rd_guardCode`); `cx_callerGuard`, for `mark 0; dynAlloc 16;
+    release 0; nop; blr x10` and an early return, from the check (`cx_guard`);
+    `cxStore_code`, `cxStore_pre` (`str x0, [x29, #16]` has the shape, with writeback it does
+    not); `cbzBody`, the compiled check on 256 and 65536 `cbz`s to one label;
+    `brsBody`, a `dispatch` part of 2048 `br`s and 2048 declared targets, accepted in a
+    dynamic and a static frame; `cxs_guard`, `cxs_function` and `cxs_callerGuard`,
+    `add x29, x0, #0; blr x10` in a static frame with a record and no frame pointer, and
+    `cxp_failGuard`, the same body's failure call with a stack protector.
+  - New in `Frame.Proof.EnterStates`: `enter_next`.
+  - Not here: x86-64's counterpart of these theorems, a recorded follow-up.
+    `tests/A64DynamicTests.lean`'s `probeGap` stays as a smoke test of the generated code: its
+    bound follows from `enter_touches`, `dynAlloc_touches` (with `dynCheck_touchFree` for the
+    checks before the descent) and `Stride.chain`, which are not composed into one theorem
+    here.
 - **The function's contracts of a dynamic frame (milestone 21, step 21.5b).** New modules,
   nothing breaking: `AArch64Asm.Frame.DynFunction` (the contracts), `Frame.Proof.DynFunction`
   (their proofs), `Frame.Proof.DynExample`, `Frame.Proof.DynStates` and `Frame.Proof.DynBody`

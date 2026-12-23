@@ -1984,4 +1984,35 @@ theorem enter_states (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [
   rw [hpc, (geometry c.cfg).enterProg_length lbl defaultProbeLabel]
   rfl
 
+/-- **The prologue's next step**: from the state of a raw prefix of the prologue after
+`k < enterSteps` instructions (`enter_states`), the instruction at `proPc k` steps exactly to
+one state, at `proPc (k + 1)`. -/
+theorem enter_next (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFormedLayout W]
+    {lbl : Kraken.Label} {i : Nat} (hW : CodeAt W i (enter c lbl).prog) {e : Nat}
+    {R : Mem 64 → Prop} {ra : Int64} {t : MachineData}
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
+    (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t) {S : MachineState → Prop}
+    (hS : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + (enter c lbl).prog.length) →
+      S st)
+    {tr : List (MachineState × List Bool)} {u : MachineState}
+    (hr : VerifiedAsm.Reach machine (Executable.withResolver W.toExecutable Rs) S
+      ⟨t, W.toExecutable.addrOf i⟩ tr u) (hk : tr.length < enterSteps c) :
+    ∃ s', StepToAt Rs W (i + proPc c tr.length) (i + proPc c (tr.length + 1)) u.data s' := by
+  have hN : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
+  have hgap := c.cfg.realignGap_le hcall.1 hN
+  have hNg : c.cfg.N + c.cfg.gap t.regs.SP.toBitVec.toNat ≤ t.regs.SP.toBitVec.toNat := by
+    simp only [geometry_N] at hroom; omega
+  have h := enter_pgsteps (R := Rs) (e := e) (Rm := R) (ra := ra) c hNg hcall.1 hcall.2.1 hW
+  have h0 := (geometry c.cfg).proPcs_start lbl
+  obtain ⟨-, -, hinv⟩ := h.reach (ProInv.entry hcall.1 (enter_mem hroom hcall)) hS
+    (by rw [h0, Nat.add_zero]; exact hr)
+  obtain ⟨s', hs', -⟩ := h.2 tr.length (by rw [proOps_length]; exact hk) u.data hinv
+  have he : ∀ n, (geometry c.cfg).proPcs.getD n ((geometry c.cfg).enterProg lbl).length =
+      proPc c n := by
+    intro n
+    rw [(geometry c.cfg).enterProg_length lbl defaultProbeLabel]
+    rfl
+  rw [he, he] at hs'
+  exact ⟨s', hs'⟩
+
 end AArch64Asm.Frame

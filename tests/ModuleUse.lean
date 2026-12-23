@@ -225,7 +225,7 @@ def a64nop : AArch64Asm.Fragment := { prog := [AArch64Asm.Emit.ins (.NOP (w := .
 example : (AArch64Asm.Frame.layout { slots := [{ size := 8 }], saved := [.x19] }).frameBytes =
     48 := by decide
 example : (AArch64Asm.Frame.function { saved := [.x19] } "f" [.code a64nop, .earlyReturn]).toBool =
-    true := by decide
+    true := by decide +kernel
 example : ((AArch64Asm.Frame.enter default).prog.length, (AArch64Asm.Frame.leave default).prog.length,
     (AArch64Asm.Frame.epilogue default).prog.length) = (1, 1, 2) := by decide
 -- The frame blocks as `Verified` fragments over the aligned machine, and the epilogue's memory
@@ -541,6 +541,57 @@ example := @AArch64Asm.Frame.DynScopeExample.exs_correctP
 example := @AArch64Asm.Frame.body_callP
 example := @AArch64Asm.Frame.EntersValidCalleePD.of_bl
 example := @AArch64Asm.Frame.step1_fpInv
+-- Probe coverage (step 21.6): the touches of raw paths, the stride and the caller's guard.
+example := @VerifiedAsm.Writes.Touches
+example := @VerifiedAsm.Stride.gaps
+example := @VerifiedAsm.Stride.chain
+example := @VerifiedAsm.ReachT.induct_reach
+example := @AArch64Asm.Frame.Touch.probe_touches
+example := @AArch64Asm.Frame.dynAlloc_touches
+example := @AArch64Asm.Frame.probedAlloc_touches
+example := @AArch64Asm.Frame.realign_touches
+example := @AArch64Asm.Frame.proOps_spaced
+example := @AArch64Asm.Frame.fits_enter
+example := @AArch64Asm.Frame.enter_touches
+example := @AArch64Asm.Frame.enter_gaps
+example := @AArch64Asm.Frame.callerGuard_static
+example := @AArch64Asm.Frame.callerGuard_dynAlloc
+example := @VerifiedAsm.Writes.Touches.next
+example := @VerifiedAsm.ReachA.of_reachT
+example := @AArch64Asm.Frame.Touch.touchFree_noMem
+example := @AArch64Asm.Frame.dynAlloc_attempts
+example := @AArch64Asm.Frame.enter_states_free
+example := @AArch64Asm.Frame.enter_attempts
+example := @AArch64Asm.Frame.guard_trace
+-- The caller's guard at every call of a checked dynamic body (step 21.6).
+example := @AArch64Asm.Frame.body_callerGuard
+example := @AArch64Asm.Frame.fn_callerGuard
+example := @AArch64Asm.Frame.guard_body
+example := @AArch64Asm.Frame.Nexts.op_frame
+example := @AArch64Asm.Frame.path_frame
+example := @AArch64Asm.Frame.path_call
+example := @AArch64Asm.Frame.own_row
+-- The guard's code checked at emission for every function (step 21.6), the static frames'
+-- guard and the protector's failure call.
+example := @AArch64Asm.Frame.guardCheck_sound
+example := @AArch64Asm.Frame.function_guard
+example := @AArch64Asm.Frame.fn_callerGuard_static
+example := @AArch64Asm.Frame.guard_body_s
+example := @AArch64Asm.Frame.own_callAt_record
+example := @AArch64Asm.Frame.fnSP_failGuard
+example := @AArch64Asm.Frame.enter_end_sp
+example := @AArch64Asm.Frame.mem_brTargets
+example := @VerifiedAsm.ReachT.reachO
+example := @VerifiedAsm.ReachO.induct_reach
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (name : String)
+    (parts : List AArch64Asm.Frame.FnPart) : Bool :=
+  AArch64Asm.Frame.guardCheck c name parts
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (name : String)
+    (parts : List AArch64Asm.Frame.FnPart) : Decidable (AArch64Asm.Frame.BodyRows c name parts) :=
+  inferInstance
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (name : String)
+    (parts : List AArch64Asm.Frame.FnPart) : Decidable (AArch64Asm.Frame.GuardCode c name parts) :=
+  inferInstance
 -- The contracts of a function with a dynamic frame (step 21.5b), proved.
 example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
     AArch64Asm.Frame.FunctionContractD c parts :=

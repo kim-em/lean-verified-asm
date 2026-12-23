@@ -150,10 +150,12 @@ theorem exs_problem : ∀ p ∈ exsParts,
       ↓reduceIte]
     decide +kernel
 
+theorem exs_guard : guardCheck exsCfg "exs_fn" exsParts = true := by decide +kernel
+
 theorem exs_function : ∃ items, Frame.function exsCfg.cfg "exs_fn" exsParts = .ok items := by
   have h := exs_problem
-  obtain ⟨c, hc⟩ : ∃ c, exsCfg.cfg.checked = .ok c := ⟨_, rfl⟩
-  simp only [Frame.function, hc]
+  simp only [Frame.function, FrameConfig.checked_cfg, bind, Except.bind, exs_guard,
+    Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   generalize FnPart.Ctx.of exsCfg.cfg "exs_fn" exsParts = cx at h ⊢
   simp only [exsParts, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
     forall_eq] at h

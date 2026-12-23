@@ -89,8 +89,8 @@ Proved here, for every configuration:
   `canary_below_record`, `canary_between`, `canary_fp`, `canary_dyn`, `geometry_canaryOff`;
 * the checks: `checkLayout_spec`, `check_spec`, `valid_layoutValid`.
 
-There is no stack-clash probing (milestone 21): a static frame of 4 KiB or more is allocated
-without probes.
+Stack-clash probes (step 21.3): `descentSteps`, `probedDescent`, `headerProbe` and
+`realignProbed`. What they touch is proved in `AArch64Asm.Frame.Proof.EnterTouches` (step 21.6).
 -/
 
 @[expose] public section

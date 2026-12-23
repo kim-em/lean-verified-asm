@@ -55,9 +55,6 @@ namespace AArch64Asm.Frame
 
 /-! ## Where a part's code is -/
 
-/-- A part's code in `bodyProg` (an `earlyReturn`'s, the early epilogue). -/
-def partCode (c : CheckedFrameConfig) (pt : FnPart) : Code := (pt.frag (epilogue c false)).prog
-
 theorem bodyProg_cons (c : CheckedFrameConfig) (pt : FnPart) (ps : List FnPart) :
     bodyProg c (pt :: ps) = partCode c pt ++ bodyProg c ps := by
   cases pt <;> rfl

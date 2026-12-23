@@ -497,7 +497,10 @@ def dynSmall : FrameConfig := { dynamic := true, slots := [{ size := 8 }] }
 #guard dynSmall.prologue == [.pushRecord 16, .setFp, .down 16, .probe]
 
 /-- The reviewer's case: from entry `sp = E`, the prologue, then an allocation of 4096 bytes:
-the allocation's first probe is at most 4096 bytes below the lowest byte the prologue touched. -/
+the allocation's first probe is at most 4096 bytes below the lowest byte the prologue touched.
+A smoke test of the generated code: the bound follows from `enter_touches` (a dynamic
+prologue's lowest touch is at most its final `sp`), `dynAlloc_touches` (with
+`dynCheck_touchFree` for the checks before the descent) and `Stride.chain`. -/
 def probeGap (E : Nat) : Bool :=
   let g := geometry dynSmall
   match FrameConfig.checked dynSmall, dynAlloc dynSmall (.imm 4096) .X1 ".La" with
