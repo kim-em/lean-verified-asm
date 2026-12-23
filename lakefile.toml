@@ -445,6 +445,13 @@ name = "a64-tls-gen"
 root = "A64TlsGen"
 srcDir = "tests"
 
+# The AArch64 dynamic-stack harness's generator (milestone 21, step 21.13;
+# tests/aarch64/dynstack/run.sh).
+[[lean_exe]]
+name = "a64-dynstack-gen"
+root = "A64DynStackGen"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "pic-harness"
 root = "PicHarness"

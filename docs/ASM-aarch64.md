@@ -4347,6 +4347,35 @@ never traps.
 
 Not yet: the protector's dynamic form (`function_correct_dyn_sp`, with step 21.7's).
 
+**The dynamic-stack harness** (`tests/A64DynStackGen.lean`, `lake exe a64-dynstack-gen`, driven
+by `tests/aarch64/dynstack/run.sh`, step "AArch64: dynamic-stack harness"; milestone 21, step
+21.13) is x86-64's `tests/dynstack/run.sh` on AArch64. It tests what the proofs cannot: the guard
+gap (Kraken has no page faults), libgcc's unwinding through the generated CFI, and the C ABI. Its
+trusted base is QEMU user mode (or the hardware, natively), the kernel, glibc's loader and
+libgcc. For each code model (`nonPic` linked `-no-pie`, `pie` linked `-pie`, `pic` as a shared
+library under a PIE), the generator's functions, built with `Frame.function` and the
+dynamic-area parts and checked by `emit` for that model, are linked with the C driver and run:
+
+* **VLA loops.** 10,000 iterations of `mark`, `dynAlloc`, a write to the block's ends, a call
+  and `release` (register and constant sizes, alignments 16 to 4096): every iteration sees the
+  same block and the same `sp` at the call, the same as with one iteration, and `sp` and
+  `x19`–`x28` are restored at the return.
+* **`alloca`.** Blocks filled and kept across calls that use 16 KiB of stack each, then checked
+  (pattern, alignment, bounds, disjointness) at the last call before the return.
+* **Unwinding** through unsigned dynamic frames with blocks live: `_Unwind_Backtrace` finds the
+  function, its caller (with `x19`–`x28` recovered through the CFI and the CFA equal to the
+  function's entry `sp`) and `main`; `backtrace()` agrees. Signed frames wait for step 21.8a.
+* **The guard gap.** On an `mmap`'d region of a 64 KiB sentinel, a 64 KiB gap and a stack sized
+  so that the block's lowest byte lands in the sentinel: with the gap mapped, the function
+  returns with its block in the sentinel; with the gap `PROT_NONE`, the first fault is in the
+  gap and the sentinel is unchanged.
+
+Each claim has a negative control that must fail it in every case: the source with every probe
+deleted reaches the sentinel without a fault; the loops' releases without their write of `sp`
+move `sp` at every call; `dyn_unwind` with its CFA on `sp` (a static frame's rule) fails every
+unwinding case; a block released before the call is overwritten; and the trampoline sees a
+function that moves `sp` or changes `x19`.
+
 ### Tests and the frames harness
 
 **Unit tests.** `tests/A64FrameTests.lean` has the numbers and the text of each shape,
