@@ -2166,8 +2166,8 @@ theorem onePush_record_below_slots (h : cfg.shape = .onePush) (i : Nat) :
 /-! ### The derived flags, the canary and the outgoing area's room (milestone 21)
 
 The layout of protected and dynamic frames (step 21.2). `check` accepts the dynamic area and
-`alloca` (step 21.5a) and the stack protector (step 21.7), but not both a protector and a dynamic
-area; these theorems hold for every configuration (or every valid one). -/
+`alloca` (step 21.5a) and the stack protector (step 21.7), together too (the canary then at
+`x29 - 8`); these theorems hold for every configuration (or every valid one). -/
 
 /-- **A body area of 64 KiB or more forces a frame pointer** (Q7 a), so the prologue's probe
 loop runs with the CFA on `x29`. -/
