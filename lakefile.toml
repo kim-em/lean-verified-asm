@@ -490,6 +490,12 @@ name = "a64-hardening-gen"
 root = "A64HardeningGen"
 srcDir = "tests"
 
+# The BTI link oracle's generator (milestone 21, step 21.16; tests/aarch64/bti-link.sh).
+[[lean_exe]]
+name = "a64-bti-link-gen"
+root = "A64BtiLinkGen"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "pic-harness"
 root = "PicHarness"

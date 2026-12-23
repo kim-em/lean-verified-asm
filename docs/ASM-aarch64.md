@@ -5231,6 +5231,11 @@ Four assumptions carry the rest. They are premises, and nothing here discharges 
   canonical PLT entries (*Canonical PLT entries*, `assumeCanonicalPlt`): there the entry's
   address is the function's, which other code calls indirectly, so each such entry needs a
   compatible pad. `ld` gives one in its BTI PLT (`-z force-bti`, or every input marked BTI).
+  The BTI link oracle (step 21.16, `tests/aarch64/bti-link.sh`) observes these facts of `ld`
+  2.42, 2.45.1 and 2.46 on the CLI's output: the far `bl`'s veneer to a `bti c; b` stub (run with
+  BTI enforced on the local QEMU gate only), the header's `bti c`, the canonical entries' pad,
+  and the destination's own. Per-symbol entries in PIEs are padded in 2.45.1 and 2.46, not in 2.42,
+  and never in `-shared` links, so BT2 relies on no per-symbol pad but the canonical one.
 * **BT3**, return-address integrity: every return goes to the instruction after a call (`bl`,
   `blr`). This is a premise for signed functions too. Step 21.8b proves part of it for them: a
   failed authentication returns to no address of a unit whose code is canonical
