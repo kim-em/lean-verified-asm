@@ -140,12 +140,14 @@ def dynProblem (cx : Ctx) (what : String) (lbl : Option String) (built : Except 
 carries no CFI directive (see `problem?`). A marker must mark the descriptor call `blr x1`, as
 `Emit.descriptorSeq` places it: `as` attaches `R_AARCH64_TLSDESC_CALL` to the instruction after
 `.tlsdesccall`. It marks one of the part's own directives (`Fragment.tlsdescCalls_lt`), and `++`
-keeps it on that directive (`Fragment.marks_append`). The directives are indexed once, so the
-check is linear in the part's size. -/
+keeps it on that directive (`Fragment.marks_append`). A part with markers has its directives
+indexed once, so the check is linear in its size; one without is not indexed at all. -/
 def markProblem (f : Fragment) : Option String :=
   if let (_, d) :: _ := f.cfi then
     some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
+  else if f.tlsdescCalls.isEmpty then none
   else
+    -- Only a marked part's directives are indexed.
     let p := f.prog.toArray
     match h : f.tlsdescCalls.find? (fun (k, _) => p[k]? != some (Emit.blr .X1)) with
     | some (k, s) =>
