@@ -11,9 +11,12 @@ public import AArch64Asm.Interface
 # The BTI check: `BtiSpec` and `btiIssues`
 
 Milestone 21, step 21.9. Under `--bti` the object's `GNU_PROPERTY_AARCH64_FEATURE_1_AND` note
-declares BTI, and the loader then maps its code as guarded pages (`PROT_BTI`): every indirect
-branch into them must land on an instruction compatible with the `BTYPE` it sets
-(`AArch64Asm.Bti.compat`), or the process gets a Branch Target exception. PLAN.md's *ELF hygiene*
+declares BTI. The note alone does not guard anything: the linker keeps the property only if
+every link input declares it, and the code runs on guarded pages (`PROT_BTI`) only when the
+hardware implements FEAT_BTI and the loader maps them so. On guarded pages, every indirect
+branch must land on an instruction compatible with the `BTYPE` it sets
+(`AArch64Asm.Bti.compat`), or the process gets a Branch Target exception; the compatibility
+established here is a claim about this object's code when it does run on guarded pages. PLAN.md's *ELF hygiene*
 lets the bit be set only when the checker establishes this for the whole object. `BtiSpec` is
 what it establishes, stated about the program's items; `btiIssues` decides it
 (`btiIssues_eq_nil_iff`: it reports nothing exactly when `BtiSpec` holds, so `btiIssues_sound`
@@ -31,8 +34,10 @@ a data word `a - b` names both labels with addend 0 (`wordEsc`), so it passes wh
 padded entries. The exemption is positional: a
 verified table slot is slot `k` of a declared bounds-checked table (`Jump.checkedDecl`) that
 `check`'s table check verifies (`Interface.slotOk`: the word `c + 4k - .` at base `+ 4k`, `c`
-the `k`-th case), whose linked value is the offset `c - base`, which only the table's own
-dispatch adds to an address. A word of the same spelling anywhere else escapes. Every declared
+the `k`-th case), whose linked value is the offset `c - base`. The check verifies the slot's position and
+expression, not who reads it: only the table's recognized dispatch is exempt, and any other
+code that reads the slot and branches through an address formed from it relies on BT1 like
+any other indirect transfer. A word of the same spelling anywhere else escapes. Every declared
 indirect branch target (`Target.branchTargets`) escapes too, with addend 0: the caller declares
 that indirect branches reach it.
 
