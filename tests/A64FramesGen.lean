@@ -359,6 +359,14 @@ def probeOff (c : Case) : Int :=
 /-- A dynamic case's outgoing room (`sp = x19 - outPad` while its block is live), or -1. -/
 def dynOut (c : Case) : Int := if c.dyn.isSome then (geometry c.cfg).outPad else -1
 
+/-- A dynamic case's block at its last return: 1 if `Frame.release` freed it before (`sp` the
+body base again), 0 if it is still live (`Frame.alloca`: `sp = x19 - outPad`), or -1. The early
+return always frees a live block. -/
+def dynReleased (c : Case) : Int :=
+  match c.dyn with
+  | some d => if d.alloca then 0 else 1
+  | none => -1
+
 /-- The canary's offset from the body's `sp` (where the protector trap is), or -1. -/
 def canarySp (c : Case) : Int :=
   match (geometry c.cfg).canaryOff with
@@ -678,7 +686,8 @@ def main (args : List String) : IO UInt32 := do
   hdr := hdr ++ "static const struct frames_case frames_cases[] = {\n"
   for (c, i) in cases.zipIdx do
     hdr := hdr ++ s!"  \{gen_f{i}, \"{events c}\", {if c.early then 1 else 0}, {need c}ul, " ++
-      s!"{nStackArgs (geometry c.cfg)}, {pacCode c}, {canarySp c}, {dynOut c}, {probeOff c}},\n"
+      s!"{nStackArgs (geometry c.cfg)}, {pacCode c}, {canarySp c}, {dynOut c}, {probeOff c}, " ++
+      s!"{dynReleased c}},\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out
   IO.FS.writeFile (out ++ "/frames.s") src
@@ -687,13 +696,15 @@ def main (args : List String) : IO UInt32 := do
   -- assembled instructions: the BTI pad, the signing, the protector, the dynamic area (and
   -- whether it is of at least a page, so its descent's probe loop runs), the helper call (0
   -- none, a leaf; 1 a direct `bl`; 2 through the GOT, `blr`), and the number of returns (the
-  -- early one and the last); and the early return (which controls.py expects a run of).
+  -- early one and the last); and the early return (which controls.py expects a run of) and
+  -- whether a dynamic block is released before the last return (`dynReleased`, which
+  -- controls.py uses to tell the paths on which the block is live at the failure call).
   IO.FS.writeFile (out ++ "/frames_forms.txt") <| String.join <| cases.zipIdx.map fun (c, i) =>
     s!"gen_f{i} bti={if c.bti then 1 else 0} pac={pacCode c} " ++
       s!"protector={if c.cfg.stackProtector then 1 else 0} dynamic={if c.dyn.isSome then 1 else 0} " ++
       s!"pages={if c.dyn.any (·.size ≥ 4096) then 1 else 0} early={if c.early then 1 else 0} " ++
       s!"call={if c.cfg.leaf then 0 else if c.got then 2 else 1} " ++
-      s!"returns={if c.early then 2 else 1}\n"
+      s!"returns={if c.early then 2 else 1} released={dynReleased c}\n"
   return 0
 
 end A64FramesGen

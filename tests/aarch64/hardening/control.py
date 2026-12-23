@@ -17,10 +17,15 @@ generated program with one feature taken out, on stdout.
                                    `sub sp, x29, #A` (the body base, from its buffer's
                                    `sub x0, x29, #A`: the buffer is the bottom slot) after its
                                    `bl sp_observe`, so the copy runs with sp off the block
+  control.py FILE.s earlysp-d      prot-{cm}.s with sp moved 16 bytes down for the first
+                                   iteration of sp_copy_d's copy loop only (x11, the bytes
+                                   left, still the length x20), around its per-byte sp sample
+                                   (`add x15, sp, #0`): sp is back at the block for the later
+                                   bytes and the call of sp_copied
 
 Each must change the program exactly where it says (one pad; every negate directive, at least
 one; sp_copy_d's one failure call; its one canary store and one canary load; its one probe
-call), or the script fails.
+call; its one per-byte sp sample), or the script fails.
 """
 import sys
 
@@ -90,6 +95,13 @@ def main():
                                if l == "\tbl sp_observe" else l)
         if n != 1:
             sys.exit(f"control.py: {n} calls of sp_observe in sp_copy_d, expected 1")
+    elif kind == "earlysp-d":
+        early = ("\tcmp x11, x20\n\tb.ne .Learlysp_1\n\tsub sp, sp, #16\n.Learlysp_1:\n"
+                 "\tadd x15, sp, #0\n\tb.ne .Learlysp_2\n\tadd sp, sp, #16\n.Learlysp_2:")
+        lines, n = in_function(lines, "sp_copy_d",
+                               lambda l: early if l == "\tadd x15, sp, #0" else l)
+        if n != 1:
+            sys.exit(f"control.py: {n} per-byte sp samples in sp_copy_d, expected 1")
     else:
         sys.exit(f"control.py: unknown control {kind}")
     sys.stdout.write("\n".join(lines))

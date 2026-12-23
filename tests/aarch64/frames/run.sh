@@ -104,14 +104,16 @@ link_ctl() { # NAME: assemble and link $ctl/NAME.s
 # the signed return address), and of no other (controls.py expect ra).
 grep -v '^	\.cfi_negate_ra_state$' "$s1/frames.s" > "$ctl/ra.s"
 # The feature controls (controls.py): the dynamic allocations, the protector's checks, the BTI
-# pads, or the adjacent signing pairs taken out, or the protected dynamic frames' canary moved;
+# pads, or the adjacent signing pairs taken out, or the protected dynamic frames' canary moved
+# or their block released before the failure call;
 # each must be caught, for its own reason, in every function with it, on every exercised path.
-for k in ra noalloc nocheck moveslot nobti nopair; do
+for k in ra noalloc nocheck moveslot relfail nobti nopair; do
   [ "$k" = ra ] ||
     python3 -I "$dir/controls.py" mutate "$k" "$s1/frames_forms.txt" "$s1/frames.s" "$ctl/$k.s"
   if ! link_ctl "$k"; then echo "$k control: FAIL: does not assemble or link"; fail=1; continue; fi
   : > "$ctl/$k.run"; st=1
-  if [ "$k" = ra ] || [ "$k" = noalloc ] || [ "$k" = nocheck ] || [ "$k" = moveslot ]; then
+  if [ "$k" = ra ] || [ "$k" = noalloc ] || [ "$k" = nocheck ] || [ "$k" = moveslot ] ||
+    [ "$k" = relfail ]; then
     flag=(); [ "$k" = ra ] && flag=(--ra-control)
     st=0; timeout "$timeout_s" "${exec_prefix[@]}" "$ctl/$k.t" "${flag[@]}" > "$ctl/$k.run" 2>&1 ||
       st=$?
