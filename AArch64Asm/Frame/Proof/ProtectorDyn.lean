@@ -222,9 +222,10 @@ kept, and, if `v ≠ G`, in the caller's `Sk`, a predicate the check keeps (it r
 Every outcome takes the entry premise that the frame and the reservation fit below the entry
 `sp` (no wrap). The body premise is an `Eventually` with an exit postcondition: its `FrameInvD`
 bounds the live blocks within the reservation at the chosen intact exit only, not at every state
-of the body. The guard and the keys are asked
-for at body entry and at the chosen exit only, as in `function_correct_sp`, whose premises the
-others are. -/
+of the body. As in `function_correct_sp`, whose premises the others are, the guard and the keys
+are asked for at body entry; at a protected exit the guard's cells are asked through
+`CanaryExit` on both branches, the keys (`KeysKept`) only at an intact one, and a trap asks
+neither. -/
 theorem function_correct_dyn_sp [PACFunction] (c : CheckedFrameConfig)
     (hsp : c.cfg.stackProtector = true)
     (parts : List FnPart) (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]

@@ -763,8 +763,8 @@ static frame with a stack protector (`fnProgSP`: the signing, the prologue, then
 store), at the canary check's failure call `bl __stack_chk_fail`, whose state
 `function_correct_sp`'s overwritten outcome gives with `CanaryExit` (`sp` the body's `B`), there
 is an address the prologue of this activation touched at most 1 KiB above `sp`. A dynamic
-frame's `CanaryExit` is at `x29`, with `sp` wherever the live blocks put it, so its failure call's
-guard is not this one. -/
+frame's `CanaryExit` is at `x29`, with `sp` only aligned and no relation to the live blocks
+beyond the caller's `Sk`, so its failure call's guard is not this one. -/
 theorem fnSP_failGuard [PACFunction] {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
     (hp : c.cfg.stackProtector = true) (hd : c.cfg.dynamic = false)

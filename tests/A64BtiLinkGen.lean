@@ -132,7 +132,8 @@ def marked (t : Target) (ep : Except String AArch64Asm.Program) : Except String 
   | .error _ => false
 
 /-! The far target is padless: the first instruction at `lx_bt_far` in `far`'s checked program
-is `mov x0, #42`, not a pad, yet the BTI bit is set (above). -/
+is neither an entry pad nor a jump pad, yet the BTI bit is set (above). That it is exactly
+`mov x0, #42` is the linked-image check's (`tests/aarch64/bti-link.sh`). -/
 #guard match marked (tB .nonPic) (farProgram (tB .nonPic)) with
   | .ok m => m.checked.program.sections.any fun s =>
       match Bti.landing (s.items.dropWhile (fun it => match it with | .kraken (.label l) => l != "lx_bt_far" | _ => true) |>.drop 1) with

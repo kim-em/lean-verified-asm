@@ -4192,10 +4192,10 @@ gaps from any `lo₀ ≤ E + m`.
   `fnSP_failGuard` states it at a protected static function's failure call
   `bl __stack_chk_fail`, the state `function_correct_sp`'s overwritten outcome reaches
   (`CanaryExit`, at `B`). A protected dynamic function's failure call
-  (`function_correct_dyn_sp`) is told by `x29`, with `sp` wherever the live blocks put it, so
-  its guard is not stated. A protected body's own calls are not covered: no contract describes
-  them at trace level (`function_correct_sp` is an `Eventually` over the body), so there is
-  nothing to derive their `sp` from yet.
+  (`function_correct_dyn_sp`) is told by `x29`: `CanaryExit` gives `sp` aligned and no relation
+  to the live blocks beyond the caller's `Sk`, so its guard is not stated. A protected body's own
+  calls are not covered: no contract describes them at trace level (`function_correct_sp` is an
+  `Eventually` over the body), so there is nothing to derive their `sp` from yet.
 * The code shape the guard reads each step from (`AArch64Asm.Frame.Proof.GuardStep`,
   `Proof.GuardCode`, `Proof.DynGuard`), with no step proof of the body's. `Nexts.op_frame` holds
   for every operation: its fall-through and its branches keep `x29` unless its `Writes.ofOp`
@@ -5068,11 +5068,13 @@ The signed epilogue's outcomes from a tampered return address are `pacEpilogue_i
 
 `Pac.pacIssues t p` (`AArch64Asm.Program.Pac`, step 21.10a) checks, conservatively and over the
 program's items (not runs: "What a certificate says about hardware"), the PAC bit's condition:
-every function in every executable section signs its return address (a path that first ends at
+every callable entry the check finds (`entryLabels`) in every executable section signs its
+return address (a path that first ends at
 a trap, `brk` or `udf`, or at a `bl __stack_chk_fail` to that plain label when the program does
 not define it, need not; every other `bl` to a plain label, and every `blr`, is an ordinary
 call, even to a handler that does not return, and a `bl` to anything but a plain label is
-refused where reachable) and every exit uses it only after authenticating it with the
+refused where reachable) and every exit the check models (returns and tail transfers, not
+unwinding or other nonlocal exits) uses it only after authenticating it with the
 signing key and the signing `sp` (PLAN.md, "ELF hygiene"). The guarantee is one way,
 **`pacIssues_sound : pacIssues t p = [] → PacSpec t p`**; the check may refuse valid code (it
 follows one copy of the authenticated value, for example). The PAC bit is set from it under

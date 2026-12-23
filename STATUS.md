@@ -2728,7 +2728,8 @@ this library at `076f3f98` (the milestone-13 split):
   `pr_correct`), and so is the dynamic self-call with a live block, signed, with either return form
   (`tests/A64DynPacRecursionTests.lean`, `sd_correct`). In Kraken, a tampered record value faults
   at the authenticating instruction (FEAT_FPAC for `autiasp`, FEAT_FPACCOMBINE for `retaa`) or
-  returns to the authenticated value, non-canonical after a failed authentication with valid
+  branches to the form's target (`Pac.authTarget`: the authenticated value for `autiasp; ret`,
+  `branchAddr` of it for `retaa`), non-canonical after a failed authentication with valid
   ranges (`pacEpilogue_failed`); without FPAC/FPACCOMBINE hardware faults at that return branch
   instead, not at the authenticating instruction (A6), so the theorems give no fault location
   there (`pacEpilogue_integrity`,
@@ -3008,9 +3009,11 @@ this library at `076f3f98` (the milestone-13 split):
     accepted before and is refused now. No other frame statement changes; their proofs are
     unchanged. The prologue's items (`proItem`) include the BTI entry pad `bti c`.
   - The specification is about item lists. It does not see a return encoded as bytes or data,
-    and it follows no path. The semantic claim, including that the check runs only after the
-    store, is 21.7's `function_correct_sp` and `function_correct_dyn_sp` with assumption A7, for
-    the code `fnProgSP` emits, not for every program meeting the specification. An unchanged
+    and it follows no path. The semantic side is 21.7's `function_correct_sp` and
+    `function_correct_dyn_sp` with assumption A7, for the code `fnProgSP` emits, not for every
+    program meeting the specification: on the composed run, the head stores the canary before the
+    body, and the body's premise reaches a designated exit's check (or a trap); that is not a
+    trace-level guarantee that every visit to a check follows the store. An unchanged
     `sp` between the store and the check is not checked. The early-exit bracket restores the row
     the exit saved; that it is the body's row at a later failure call is not checked (a
     generated body's code parts carry no CFI). Tail calls and `br` are not returns. The returns'

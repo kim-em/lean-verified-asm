@@ -593,9 +593,11 @@ alias for the word, not necessarily the one a caller had in mind
     indirectly at run time has a compatible landing instruction is its
     reading on the linked code, under BT1–BT4 below and, for a checked
     dispatch, the linked-code premises of `Jump.dispatch_lands_compatible`
-    (the exact linked instruction sequence, the symbols resolved, and
-    `CheckedPre`: the loaded table image and the selected entry's
-    range). The items:
+    (the exact linked instruction sequence, the symbols resolved,
+    `CheckedPre`: the loaded table image and the selected entry's range,
+    an index in bounds, and in the linked unit a `bti j` right after the
+    selected case's first definition: `BtiSpec` checks pads in the
+    object's items, not at the resolved addresses). The items:
     - every escaping code label defined in the object lands on `bti c`,
       `bti jc` or `paciasp`/`pacibsp`, taken with addend 0. A label
       escapes when it is a global, weak or `@function` symbol, a declared
@@ -608,8 +610,9 @@ alias for the word, not necessarily the one a caller had in mind
     - every case of a declared bounds-checked table lands on `bti j` or
       `bti jc`;
     - every `br` either ends an exact bounds-checked dispatch of a
-      registered table, item for item, or goes through `x16`/`x17`. An
-      unchecked dispatch gets no exemption;
+      registered table, item for item, or goes through `x16`/`x17` and
+      is no jump-table dispatch `check` recognizes; an unchecked dispatch
+      gets no exemption, through its register or otherwise;
     - code holds no data.
 
     The bit's promise for the transfers the check does not follow rests
@@ -1512,8 +1515,8 @@ Prove these with it:
   `bti c`, so its entry is a pad only with `pacRet`'s `paciasp`)
   and the
   checked dispatch's landing on a `bti j` already after the selected
-  case's label, in linked code with the table image resolved
-  (`Jump.dispatch_lands_compatible`), under BT1–BT4.
+  case's label, in linked code with the table image resolved and an
+  index in bounds (`Jump.dispatch_lands_compatible`), under BT1–BT4.
 - **Range.** Every relocation is representable under the premises stated
   in the range theorem. The checker's code-model rules establish its
   structural premises: which relocation kinds may appear, and in which
@@ -1684,12 +1687,15 @@ one.
     unaffected by allocation, and a release that does not trap restores
     the mark;
   - the protected and dynamic compositions, which have normal and
-    terminal outcomes: from a body that reaches a protected exit with
-    `CanaryExit` and `K v` (with the canary intact, also the frame
-    invariant, `Q` and `KeysKept`; with it overwritten, in a dynamic
-    frame, `Sk`), a protected function returns when the canary is intact
-    and reaches its `bl __stack_chk_fail` otherwise (on x86-64 for
-    dynamic frames only). On AArch64 a dynamic body, protected or
+    terminal outcomes. On AArch64, from a body that reaches a protected
+    exit with `CanaryExit` and `K v` (with the canary intact, also the
+    frame invariant, `Q` and `KeysKept`; with it overwritten, in a
+    dynamic frame, `Sk`), a protected function returns when the canary
+    is intact and reaches the exit's `bl __stack_chk_fail` otherwise. On
+    x86-64, for dynamic frames only, the body must end in `FrameInvD`
+    with the guard and the `%fs` base kept and `Q`, on either path; the
+    function then returns when the canary is intact and otherwise stops
+    at the shared failure label, before its call. On AArch64 a dynamic body, protected or
     not, may also stop at an allocation's or a release's trap; x86-64's
     compositions have no trap outcome, and its release does not check
     the mark. Every outcome takes the entry premise that the frame and
@@ -2375,8 +2381,10 @@ its plan; they are done.
       - the signed entry boundary's row facts (`boundaryRows`,
         `FnStates.*`);
       - the caller's guard at a dynamic frame's failure call:
-        `fnSP_failGuard` covers static frames only, since a dynamic
-        frame's failure call has `sp` wherever the live blocks put it.
+        `fnSP_failGuard` covers static frames only, since at a dynamic
+        frame's failure call `CanaryExit` gives `sp` aligned and `x29`
+        at the record, and no relation of `sp` to the live blocks beyond
+        what the caller's `Sk` states.
     - **The stack protector's code is per epilogue.** Each epilogue checks
       the canary first, with its own `b.eq` over `bl __stack_chk_fail`,
       not a `b.ne` to one shared failure block. This keeps the failure
