@@ -160,9 +160,28 @@ premises:
   hardware premises (no EL2/EL3 trap of the PAuth instructions, BTI-compatible entry to the
   authenticating instruction, FEAT_GCS off or its return check met), are as there.
 
-That the check passes every program `Frame.functionWith` emits with `pacRet`, under any options,
-is step 21.10b's `Pac.Gen.pacIssues_functionWith` (`AArch64Asm.Frame.Proof.PacSection`);
-`tests/A64PacCheckTests.lean` runs it on every frame shape.
+Step 21.10b's `Pac.Gen.pacIssues_functionWith` (`AArch64Asm.Frame.Proof.PacSection`) proves the
+check passes a program of code `Frame.functionWith` emits with `pacRet`, under any options, when
+it meets `Pac.Gen.PacProgram`:
+* each code section is a run of chunks (`Pac.Gen.PacChunk`): generated functions, and single
+  labels `l` with `Ctx.entry l = false` anywhere among them (before, between or after; a size
+  label `.Lend` is one);
+* each function's body meets the body predicate `Pac.Gen.PacBody`, which `Frame.function` does
+  not enforce: at every state of the body's typing before it (`Pac.Gen.Reach`), each instruction
+  of a code or dispatch part signs and authenticates nothing, writes no `x29` (reads are free;
+  a frameless body may not use it as scratch), writes `x30` only by a call, and stores, where
+  the check places them, miss the record's `x30` cell and store no still-signed `x30`; each
+  `adrp` is completed by the next directive and each instruction has the operand forms; a
+  reached `br` ends a declared bounds-checked table's dispatch whose every case is among the
+  part's declared targets; and no label the parts define is a callable entry (`Ctx.entry`) or
+  names a symbol without a callable binding (`Ctx.uncallable`);
+* each function's emitted frame labels are no callable entry: its probe loop's label if it has
+  one, and its canary checks' labels if it has a stack protector, which also name no symbol
+  without a callable binding;
+* no code section is writable, and labels are defined once;
+* the other sections' items, except at verified table slots (`Ctx.slot`), have the operand
+  forms.
+`tests/A64PacCheckTests.lean` instantiates it, and runs the check on every frame shape.
 -/
 
 @[expose] public section

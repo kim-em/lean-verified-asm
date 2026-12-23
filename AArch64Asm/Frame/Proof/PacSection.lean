@@ -12,20 +12,23 @@ public import AArch64Asm.Frame.Proof.PacGen
 Milestone 21, step 21.10b: **`pacIssues_functionWith`**, that `Pac.pacIssues` is empty for a
 program of functions `Frame.functionWith` emits with `pacRet` (`.adjacent` or `.combined`, under
 any options, `bti` included), whose bodies meet the body predicate (`GeneratedPac`, `PacBody`).
-The premises (`PacProgram`) are the program's: each code section a run of such functions, no
-writable code section, labels defined once, the other sections' items (the verified table
-slots aside) of the operand forms, and the frame's reserved names (`FnPart.isReservedName`: the
-probe loops' and canary checks' labels) no callable entry and no symbol without a callable
-binding. The check is unchanged: its fixpoint (decision 30) is not replaced by the proof's
-typing, and `pacIssues_sound` gives `PacSpec` from the result.
+The premises (`PacProgram`) are the program's: each code section a run of chunks
+(`PacChunk`): generated functions whose emitted frame labels are no callable entry (the probe
+loop's, if any, and the canary checks', if any, which also name no symbol without a callable
+binding: `GenFn`), and single labels `l` with `Ctx.entry l = false` anywhere among them (a size
+label, `.Lend` of `.size f, .Lend - f`, is one); no writable code section; labels defined once;
+and the other sections' items, except at verified table slots, of the operand forms. The check
+is unchanged: its fixpoint (decision 30) is not replaced by the proof's typing, and
+`pacIssues_sound` gives `PacSpec` from the result.
 
 The proof:
 * **items** (`gen_items`): a function's items are directives and notes (`fnItems_dn`), so no
   alignment pads it (`codePads_nil`); its directives are the frame's own (`frB`) or a user
   part's (`fnDirs_cls`), so none is data (`frB_data`, and `Frame.function`'s refusal of data in a
   code part, `userPart_data`) and each has the operand forms (`frB_refs`, `PacBody.refs`);
-* **a section entry** (`entryIssues_gen`): its functions' chains (`fnChain_exists`) make one
-  chain (`SecChain`, `secChain_of`), whose typing `Gen.chain_valid` gives
+* **a section entry** (`entryIssues_gen`): its functions' chains (`fnChain_exists`) and its
+  size labels' (`deadSeg_ok`, a label no state reaches) make one chain (`SecChain`,
+  `secChain_of`), whose typing `Gen.chain_valid` gives
   `PacFix.entryIssues_nil`'s premises, the label typing the segments' (`labOf`, one segment per
   label since the program defines each once);
 * **the program**: no label defined twice (`dupLabels_nil`), no operand-form issue, no writable
@@ -124,6 +127,12 @@ theorem mem_dirsOf {items : List Item} {d : Directive} (h : Item.kraken d ∈ it
     d ∈ dirsOf items := by
   simp only [dirsOf, codeDirs, List.toList_toArray, List.mem_filterMap]
   exact ⟨_, h, rfl⟩
+
+theorem of_mem_dirsOf {items : List Item} {d : Directive} (h : d ∈ dirsOf items) :
+    Item.kraken d ∈ items := by
+  simp only [dirsOf, codeDirs, List.toList_toArray, List.mem_filterMap] at h
+  obtain ⟨it, hit, he⟩ := h
+  cases it <;> simp_all
 
 /-! ## A function's directives -/
 
@@ -252,7 +261,7 @@ theorem gen_items {cx : Ctx} {items : List Item} (h : GeneratedPac cx items) :
 /-! ## A section's chain -/
 
 /-- **Segments of code `D`**: `FnChain`'s facts, for directives `D` that are a run of
-functions, the probe loops' and canary checks' labels (the reserved names) no callable entry. -/
+functions and size labels. -/
 structure SecChain (cx : Ctx) (D : List Directive) (gs : List GSeg) : Prop where
   dirs : gDirs gs = D
   link : LinkedFrom (fun _ => False) gs
@@ -264,20 +273,85 @@ structure SecChain (cx : Ctx) (D : List Directive) (gs : List GSeg) : Prop where
   seam : ∀ b, SeamFrom b gs
   good : ∀ (ds : Array Directive) (fo : Nat) (L : Kraken.Label → St → Prop),
     Placed ds fo D → (∀ l, Kraken.Directive.label l ∈ D → cx.code l = true) →
-    (∀ l, FnPart.isReservedName l = true → cx.entry l = false ∧ cx.uncallable l = false) →
     (∀ g ∈ gs, ∀ l, Kraken.Directive.label l ∈ g.seg.D → ∀ σ, L l σ ↔ g.lab l σ) →
     AllAt (fun off g => Placed ds off g.seg.D → SegGood cx ds L off g) fo gs
 
 theorem secChain_nil (cx : Ctx) : SecChain cx [] [] :=
   ⟨rfl, trivial, fun _ h => h, by simp, by simp, by simp, fun _ => trivial,
-    fun _ _ _ _ _ _ _ => trivial⟩
+    fun _ _ _ _ _ _ => trivial⟩
+
+/-- **A generated function** (`GeneratedPac`) whose frame labels it emits are no callable entry:
+its probe loop's label, if it has a probe loop, and its canary checks' labels (`ok`), if it has a
+stack protector, which the checks branch to, also naming no symbol without a callable
+binding. -/
+def GenFn (cx : Ctx) (items : List Item) : Prop :=
+  ∃ cfg name parts opts, cfg.pacRet.isSome = true ∧
+    functionWith cfg name parts opts = .ok items ∧ PacBody cfg name parts cx ∧
+    (Item.kraken (.label (probeLabel name)) ∈ items → cx.entry (probeLabel name) = false) ∧
+    ∀ n, Item.kraken (.label (okLabel name n)) ∈ items →
+      cx.entry (okLabel name n) = false ∧ cx.uncallable (okLabel name n) = false
+
+theorem GenFn.gen {cx : Ctx} {items : List Item} (h : GenFn cx items) : GeneratedPac cx items := by
+  obtain ⟨cfg, name, parts, opts, hp, hf, hpac, -⟩ := h
+  exact ⟨cfg, name, parts, opts, hp, hf, hpac⟩
+
+/-- **A piece of a code section of generated code**: a generated function, or a label that is no
+callable entry (a function's size label, `.size f, .Lend - f`, between or after them). -/
+def PacChunk (cx : Ctx) (items : List Item) : Prop :=
+  GenFn cx items ∨ ∃ l, items = [.kraken (.label l)] ∧ cx.entry l = false
+
+/-- A label nothing reaches. -/
+def deadSeg (l : Kraken.Label) : GSeg :=
+  ⟨⟨[.label l], fun _ _ => False⟩, fun _ _ => False, fun _ => False, fun _ => False⟩
+
+/-- **A label no state reaches** as a segment: no callable entry and no edge to it (its typing
+empty), the state after it is none. -/
+theorem deadSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
+    {off : Nat} {l : Kraken.Label} {Tn : St → Prop} (hent : cx.entry l = false)
+    (hL : ∀ σ, L l σ → False) :
+    SegOk cx ds L off (deadSeg l).seg Tn := by
+  refine ⟨fun i hi σ hσ => ?_, fun i hi C hC f hf => ?_, fun i hi Hf C hH hC _ => ?_⟩ <;>
+    simp only [deadSeg, List.length_singleton, Nat.lt_one_iff] at hi <;> subst hi
+  · rcases σ with _ | σ
+    · simp only [deadSeg, List.getElem_singleton, RealOk]; split <;> rfl
+    · exact hσ.elim
+  · rcases hc : C (off + 0) with _ | x
+    · simp only [deadSeg, List.getElem_singleton, edgeFlows, hc] at hf
+      split at hf
+      · cases hf
+      · simp only [List.mem_singleton] at hf; subst hf; trivial
+    · rw [hc] at hC; exact hC.elim
+  · simp only [deadSeg, List.getElem_singleton, flowAtF, Seg.after, List.length_singleton,
+      Nat.lt_irrefl, ite_false, hent, Bool.false_eq_true]
+    have := hH l
+    revert this
+    cases Hf l with
+    | none => intro; trivial
+    | some x => exact fun h => (hL x h).elim
+
+theorem secChain_dead {cx : Ctx} {l : Kraken.Label} (hent : cx.entry l = false) :
+    SecChain cx [.label l] [deadSeg l] := by
+  refine ⟨rfl, ⟨fun _ h => h, trivial⟩, fun _ h => h, ?_, ?_, ?_, fun b => ?_, ?_⟩
+  · simp only [List.mem_singleton]; rintro g rfl
+    exact ⟨fun _ _ h => h.elim, fun h => by simp [deadSeg] at h⟩
+  · simp only [List.mem_singleton]; rintro g rfl _ _ a b ha hb
+    cases a <;> cases b <;> simp_all [Ok, join, deadSeg]
+  · simp only [List.mem_singleton]; rintro g rfl
+    exact loopFree_of (by simp [deadSeg, subsp1, Frame.subImm, Emit.ins])
+  · exact ⟨fun _ => by simp [deadSeg, subsp1, Frame.subImm, Emit.ins], trivial⟩
+  · intro ds fo L _ _ hL
+    exact ⟨fun _ Tn _ => deadSeg_ok hent (fun σ h =>
+      (hL _ List.mem_cons_self l (by simp [deadSeg]) σ).mp h), trivial⟩
 
 theorem secChain_fn {cfg : FrameConfig} {name : String} {parts : List FnPart} {cx : Ctx}
-    {gs : List GSeg} (h : FnChain cfg name parts cx gs) : SecChain cx (fnDirs cfg name parts) gs :=
-  ⟨h.dirs, h.link, h.out, h.pass, h.join, h.lf, h.seam, fun ds fo L hpl hc hr hL =>
-    h.good ds fo L hpl hc
-      (fun n => hr _ (by simp [FnPart.isReservedName, isOkName_okLabel]))
-      (hr _ (by simp [FnPart.isReservedName, isProbeName_probeLabel])).1 hL⟩
+    {gs : List GSeg} (h : FnChain cfg name parts cx gs)
+    (hp : Kraken.Directive.label (probeLabel name) ∈ fnDirs cfg name parts →
+      cx.entry (probeLabel name) = false)
+    (hok : ∀ n, Kraken.Directive.label (okLabel name n) ∈ fnDirs cfg name parts →
+      cx.entry (okLabel name n) = false ∧ cx.uncallable (okLabel name n) = false) :
+    SecChain cx (fnDirs cfg name parts) gs :=
+  ⟨h.dirs, h.link, h.out, h.pass, h.join, h.lf, h.seam, fun ds fo L hpl hc hL =>
+    h.good ds fo L hpl hc hok hp hL⟩
 
 theorem secChain_append {cx : Ctx} {D₁ D₂ : List Directive} {gs₁ gs₂ : List GSeg}
     (h₁ : SecChain cx D₁ gs₁) (h₂ : SecChain cx D₂ gs₂) : SecChain cx (D₁ ++ D₂) (gs₁ ++ gs₂) := by
@@ -295,32 +369,37 @@ theorem secChain_append {cx : Ctx} {D₁ D₂ : List Directive} {gs₁ gs₂ : L
   · intro g hg; rcases List.mem_append.mp hg with hg | hg
     · exact h₁.lf g hg
     · exact h₂.lf g hg
-  · intro ds fo L hpl hc hr hL
+  · intro ds fo L hpl hc hL
     obtain ⟨hp₁, hp₂⟩ := placed_append hpl
-    refine (allAt_append _ _ _ _).mpr ⟨h₁.good ds fo L hp₁ (fun l hl => hc l (by simp [hl])) hr
+    refine (allAt_append _ _ _ _).mpr ⟨h₁.good ds fo L hp₁ (fun l hl => hc l (by simp [hl]))
       (fun g hg => hL g (by simp [hg])), ?_⟩
     rw [h₁.dirs]
-    exact h₂.good ds _ L hp₂ (fun l hl => hc l (by simp [hl])) hr (fun g hg => hL g (by simp [hg]))
+    exact h₂.good ds _ L hp₂ (fun l hl => hc l (by simp [hl])) (fun g hg => hL g (by simp [hg]))
 
-/-- **A run of generated functions has its chain of segments.** -/
+/-- **A run of generated functions and size labels has its chain of segments.** -/
 theorem secChain_of {cx : Ctx} :
-    ∀ fns : List (List Item), (∀ items ∈ fns, GeneratedPac cx items) →
+    ∀ fns : List (List Item), (∀ items ∈ fns, PacChunk cx items) →
       ∃ gs, SecChain cx (dirsOf fns.flatten) gs
   | [], _ => ⟨[], secChain_nil cx⟩
   | items :: fns, h => by
-    obtain ⟨cfg, name, parts, opts, hp, hf, hpac⟩ := h items List.mem_cons_self
-    obtain ⟨c, hc, hok, -⟩ := functionWith_eq hf
-    have hv : cfg.valid = true := by
-      unfold FrameConfig.checked at hc
-      split at hc
-      · rename_i h; simp [FrameConfig.valid, h]
-      · cases hc
-    obtain ⟨pr, hpr⟩ := Option.isSome_iff_exists.mp hp
-    obtain ⟨gs₁, h₁⟩ := fnChain_exists hpr hv hok hpac
     obtain ⟨gs₂, h₂⟩ := secChain_of fns (fun it hit => h it (List.mem_cons_of_mem _ hit))
-    refine ⟨gs₁ ++ gs₂, ?_⟩
-    rw [List.flatten_cons, dirsOf_append, dirsOf_functionWith hp hf]
-    exact secChain_append (secChain_fn h₁) h₂
+    rw [List.flatten_cons, dirsOf_append]
+    rcases h items List.mem_cons_self with
+      ⟨cfg, name, parts, opts, hp, hf, hpac, hpr, hokl⟩ | ⟨l, rfl, hent⟩
+    · obtain ⟨c, hc, hok, -⟩ := functionWith_eq hf
+      have hv : cfg.valid = true := by
+        unfold FrameConfig.checked at hc
+        split at hc
+        · rename_i h; simp [FrameConfig.valid, h]
+        · cases hc
+      obtain ⟨pr, hpr'⟩ := Option.isSome_iff_exists.mp hp
+      obtain ⟨gs₁, h₁⟩ := fnChain_exists hpr' hv hok hpac
+      refine ⟨gs₁ ++ gs₂, ?_⟩
+      rw [dirsOf_functionWith hp hf]
+      have hd := dirsOf_functionWith hp hf
+      exact secChain_append (secChain_fn h₁ (fun h => hpr (of_mem_dirsOf (hd ▸ h)))
+        (fun n h => hokl n (of_mem_dirsOf (hd ▸ h)))) h₂
+    · exact ⟨deadSeg l :: gs₂, secChain_append (secChain_dead hent) h₂⟩
 
 /-! ## The program -/
 
@@ -328,6 +407,17 @@ theorem gen_dn {cx : Ctx} {items : List Item} (h : GeneratedPac cx items) :
     ∀ it ∈ items, DirOrNote it := by
   obtain ⟨cfg, name, parts, opts, hp, hf, -⟩ := h
   exact fnItems_dn hp hf
+
+/-- **A chunk's items** hold no data and no alignment, and have the operand forms. -/
+theorem chunk_items {cx : Ctx} {items : List Item} (h : PacChunk cx items) :
+    ∀ it ∈ items, DirOrNote it ∧ execData it = false ∧ itemRefsOk cx.code it = true := by
+  rcases h with h | ⟨l, rfl, -⟩
+  · have hg := h.gen
+    obtain ⟨h1, -, h3⟩ := gen_items hg
+    exact fun it hit => ⟨gen_dn hg it hit, h1 it hit, h3 it hit⟩
+  · intro it hit
+    simp only [List.mem_singleton] at hit; subst hit
+    exact ⟨.inl ⟨_, rfl⟩, rfl, rfl⟩
 
 theorem dupLabels_nil : ∀ {seen : Std.HashSet Kraken.Label} {L : List Kraken.Label}, L.Nodup →
     (∀ x ∈ L, seen.contains x = false) → dupLabels seen L = []
@@ -341,50 +431,45 @@ theorem dupLabels_nil : ∀ {seen : Std.HashSet Kraken.Label} {L : List Kraken.L
       simp only [beq_eq_false_iff_ne]; rintro rfl; exact hl hx
     simp [Std.HashSet.contains_insert, hx', hs x (List.mem_cons_of_mem _ hx)]
 
-/-- **A code section of generated functions has no issues**: its items a run of functions
-`Frame.functionWith` emits with `pacRet` whose bodies meet the body predicate, its labels defined
-once and code labels, the reserved names no callable entry. -/
+/-- **A code section of generated code has no issues**: its items a run of chunks (`PacChunk`),
+its labels defined once and code labels. -/
 theorem entryIssues_gen {cx : Ctx} {si : Nat} {s : Section} {fns : List (List Item)}
-    (hs : s.items = fns.flatten) (hg : ∀ items ∈ fns, GeneratedPac cx items)
-    (hnd : (itemLabels s.items).Nodup) (hcode : ∀ l ∈ itemLabels s.items, cx.code l = true)
-    (hres : ∀ l, FnPart.isReservedName l = true → cx.entry l = false ∧ cx.uncallable l = false) :
+    (hs : s.items = fns.flatten) (hg : ∀ items ∈ fns, PacChunk cx items)
+    (hnd : (itemLabels s.items).Nodup) (hcode : ∀ l ∈ itemLabels s.items, cx.code l = true) :
     entryIssues cx si s = [] := by
   obtain ⟨gs, hc⟩ := secChain_of fns hg
   have hD : dirsOf s.items = gDirs gs := by rw [hs, hc.dirs]
   have hcd : codeDirs s.items = (gDirs gs).toArray := by rw [← hD]; simp [dirsOf]
   have hnd' : (labelsOf (gDirs gs)).Nodup := by rw [← hD, ← itemLabels_eq]; exact hnd
-  have hmem : ∀ it ∈ s.items, ∃ items ∈ fns, it ∈ items := fun it hit => by
-    rw [hs] at hit; exact List.mem_flatten.mp hit
+  have hmem : ∀ it ∈ s.items, DirOrNote it ∧ execData it = false := fun it hit => by
+    rw [hs] at hit
+    obtain ⟨items, hi, hit⟩ := List.mem_flatten.mp hit
+    exact ⟨(chunk_items (hg items hi) it hit).1, (chunk_items (hg items hi) it hit).2.1⟩
   rw [← hs] at hc
   have hgood := hc.good (gDirs gs).toArray 0 (labOf gs) (by rw [hD]; exact placed_self _)
     (fun l hl => hcode l (by rw [itemLabels_eq, hD]; exact mem_labelsOf.mpr (hD ▸ hl)))
-    hres (fun g hg l hl σ => labOf_iff hnd' hg hl σ)
+    (fun g hg l hl σ => labOf_iff hnd' hg hl σ)
   obtain ⟨hv, hreal, hend⟩ := chain_valid cx gs hnd' hc.link hc.out hc.pass hc.join hc.lf
     (hc.seam false) (allAt_imp (fun off g h hp _ => h hp) hgood)
   rw [← hcd] at hv hreal hend
-  refine entryIssues_nil cx si s _ hv hreal hend (fun it hit => ?_) ?_
-  · obtain ⟨items, hi, hit⟩ := hmem it hit
-    exact (gen_items (hg items hi)).1 it hit
-  · rw [codePads_nil (fun it hit => by
-      obtain ⟨items, hi, hit⟩ := hmem it hit
-      exact gen_dn (hg items hi) it hit)]
-    simp
+  refine entryIssues_nil cx si s _ hv hreal hend (fun it hit => (hmem it hit).2) ?_
+  rw [codePads_nil (fun it hit => (hmem it hit).1)]
+  simp
 
-/-- **A program of generated functions** (see the module documentation): each code section a
-run of functions `Frame.functionWith` emits with `pacRet` whose bodies meet the body predicate in
-the program's context; no writable code section; labels defined once; the other sections' items,
-the verified table slots aside, of the operand forms; and the frame's reserved names (the probe
-loops' and canary checks' labels) no callable entry and no symbol without a callable binding. -/
+/-- **A program of generated code** (see the module documentation): each code section a run of
+functions `Frame.functionWith` emits with `pacRet` whose bodies meet the body predicate in the
+program's context, with their frame labels no callable entry (`GenFn`), and labels that are no
+callable entry (size labels) between or after them (`PacChunk`); no writable code section;
+labels defined once; and the other sections' items, the verified table slots aside, of the
+operand forms. -/
 structure PacProgram (t : Target) (p : Program) : Prop where
   code : ∀ s ∈ p.sections, s.name.isCode = true → ∃ fns : List (List Item),
-    s.items = fns.flatten ∧ ∀ items ∈ fns, GeneratedPac (Ctx.of t p) items
+    s.items = fns.flatten ∧ ∀ items ∈ fns, PacChunk (Ctx.of t p) items
   noWx : ∀ s ∈ p.sections, s.name.isCode = true → s.name.flags.write = false
   once : (allLabels p).Nodup
   refs : ∀ si s, p.sections[si]? = some s → s.name.isCode = false → ∀ ii it,
     s.items[ii]? = some it → (Ctx.of t p).slot (si, ii) = false →
       itemRefsOk (Ctx.of t p).code it = true
-  reserved : ∀ l, FnPart.isReservedName l = true →
-    (Ctx.of t p).entry l = false ∧ (Ctx.of t p).uncallable l = false
 
 theorem itemLabels_sub {p : Program} {s : Section} (hs : s ∈ p.sections) :
     List.Sublist (itemLabels s.items) (allLabels p) := by
@@ -399,7 +484,7 @@ theorem code_of_mem {t : Target} {p : Program} {s : Section} (hs : s ∈ p.secti
   simp only [codeLabels, List.mem_flatMap]
   exact ⟨s, hs, by simp [hc, hl]⟩
 
-/-- **The PAC check passes every program of generated functions** (milestone 21, step 21.10b):
+/-- **The PAC check passes every program of generated code** (milestone 21, step 21.10b):
 `pacIssues` is empty, so the program has `PacSpec` (`pacIssues_sound`). -/
 theorem pacIssues_functionWith {t : Target} {p : Program} (h : PacProgram t p) :
     pacIssues t p = [] := by
@@ -419,7 +504,7 @@ theorem pacIssues_functionWith {t : Target} {p : Program} (h : PacProgram t p) :
       have hm := List.mem_of_getElem? hit'
       rw [he] at hm
       obtain ⟨items, hi, hm⟩ := List.mem_flatten.mp hm
-      simp [(gen_items (hg items hi)).2.2 it hm]
+      simp [(chunk_items (hg items hi) it hm).2.2]
   · rintro ⟨s, si⟩ hs
     have hs₀ : p.sections[si]? = some s := by simpa using List.mem_zipIdx_iff_getElem?.mp hs
     have hs' : s ∈ p.sections := List.mem_of_getElem? hs₀
@@ -427,7 +512,7 @@ theorem pacIssues_functionWith {t : Target} {p : Program} (h : PacProgram t p) :
     · rename_i hc
       obtain ⟨fns, he, hg⟩ := h.code s hs' hc
       exact entryIssues_gen he hg (h.once.sublist (itemLabels_sub hs'))
-        (fun l hl => code_of_mem hs' hc hl) h.reserved
+        (fun l hl => code_of_mem hs' hc hl)
     · rfl
   · unfold wxIssues
     simp only [List.filterMap_eq_nil_iff]

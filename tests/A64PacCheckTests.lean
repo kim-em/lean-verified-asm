@@ -6,6 +6,7 @@ import AArch64Asm.Program.Pac
 import AArch64Asm.Frame.Function
 import AArch64Asm.Jump.Table
 import AArch64Asm.Decode.Decode
+import AArch64Asm.Frame.Proof.PacSection
 
 /-!
 # The PAC check's fixtures (milestone 21, step 21.10a)
@@ -388,5 +389,83 @@ def wxProg : AArch64Asm.Program :=
 #guard why [lb "f", paci, auti] == ["falls off the end of the section's code"]
 -- A label defined twice.
 #guard why [lb "f", paci, auti, ret, lb ".Lx", lb ".Lx"] == ["the label .Lx is defined twice"]
+
+/-! ## The completeness theorem, instantiated
+
+`Pac.Gen.pacIssues_functionWith` on a generated function with a probe loop, the stack protector
+and an early return, followed by its size label `.Lend`: the program meets `Pac.Gen.PacProgram`,
+so the check passes it by the theorem, not by running it. -/
+
+def genCfg : FrameConfig :=
+  { pacRet := some .adjacent, stackProtector := true, slots := [slot 100000] }
+def genParts : List FnPart := [.earlyReturn]
+
+def genItems : List Item := match functionWith genCfg "f" genParts {} with
+  | .ok i => i
+  | .error _ => []
+
+theorem gen_ok : functionWith genCfg "f" genParts {} = .ok genItems := by
+  have h : ((functionWith genCfg "f" genParts {}) matches .ok _) = true := by decide +kernel
+  unfold genItems
+  revert h
+  cases functionWith genCfg "f" genParts {} <;> simp
+
+def genProg : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := genItems ++ [lb ".Lend"] }], symbols := [fnSym "f"] }
+
+theorem gen_entries : ∀ l ∈ Pac.entryLabels {} genProg (Pac.slotSet {} genProg),
+    FnPart.isReservedName l = false := by decide +kernel
+
+theorem gen_entry {l : Kraken.Label} (h : FnPart.isReservedName l = true ∨ l = ".Lend") :
+    (Pac.Ctx.of {} genProg).entry l = false := by
+  simp only [Pac.Ctx.of, Std.HashSet.contains_ofList]
+  cases hc : (Pac.entryLabels {} genProg (Pac.slotSet {} genProg)).contains l
+  · rfl
+  · have hm := List.contains_iff_mem.mp hc
+    rcases h with h | rfl
+    · rw [gen_entries l hm] at h; cases h
+    · revert hm; decide +kernel
+
+theorem gen_uncallable (l : Kraken.Label) : (Pac.Ctx.of {} genProg).uncallable l = false := by
+  simp only [Pac.Ctx.of, genProg, nullableName, List.find?, List.any_cons, List.any_nil]
+  cases h : (fnSym "f").name == l <;> simp [fnSym, Symbol.nullable, Symbol.isCommon]
+
+theorem genProg_pac : Pac.Gen.PacProgram {} genProg where
+  code s hs _ := by
+    simp only [genProg, List.mem_singleton] at hs
+    subst hs
+    refine ⟨[genItems, [lb ".Lend"]], by simp, ?_⟩
+    simp only [List.mem_cons, List.mem_nil_iff, or_false]
+    rintro items (rfl | rfl)
+    · refine .inl ⟨genCfg, "f", genParts, {}, rfl, gen_ok, ?_, fun _ => gen_entry (.inl ?_),
+        fun n _ => ⟨gen_entry (.inl ?_), gen_uncallable _⟩⟩
+      · have key : ∀ A q B, genParts = A ++ q :: B → q = .earlyReturn := by
+          intro A q B h
+          rcases A with _ | ⟨a, A⟩
+          · simp only [genParts, List.nil_append, List.cons.injEq] at h; exact h.1.symm
+          · simp [genParts] at h
+        have nu : ∀ A q B f, genParts = A ++ q :: B → Pac.Gen.UserPart q f → False := by
+          intro A q B f h hu
+          rcases key A q B h with rfl
+          rcases hu with h | ⟨ts, h⟩ <;> cases h
+        refine ⟨fun A q B f h hu => (nu A q B f h hu).elim,
+          fun A q B f h hu => (nu A q B f h hu).elim, fun A q B f h hu => (nu A q B f h hu).elim,
+          fun A f ts B h => ?_, fun q hq l hl => ?_⟩
+        · cases key A _ B h
+        · simp only [genParts, List.mem_singleton] at hq; subst hq
+          simp [FnPart.labels, FnPart.dynLabels] at hl
+      · simp [FnPart.isReservedName, BtiGen.isProbeName_probeLabel]
+      · simp [FnPart.isReservedName, BtiGen.isOkName_okLabel]
+    · exact .inr ⟨_, rfl, gen_entry (.inr rfl)⟩
+  noWx := by decide
+  once := by decide +kernel
+  refs si s hs hc := by
+    match si, hs with
+    | 0, hs => simp [genProg] at hs; subst hs; cases hc
+
+example : Pac.pacIssues {} genProg = [] := Pac.Gen.pacIssues_functionWith genProg_pac
+-- The check agrees, and the program has the probe loop and both canary checks.
+#guard Pac.pacIssues {} genProg == [] &&
+  [probeLabel "f", okLabel "f" 0, okLabel "f" 1].all (Pac.itemLabels genItems).contains
 
 end A64PacCheckTests
