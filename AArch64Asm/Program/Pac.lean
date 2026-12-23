@@ -12,11 +12,12 @@ public import AArch64Asm.Frame.Code
 
 Milestone 21, step 21.10a. Under `--pac-ret` the object's `GNU_PROPERTY_AARCH64_FEATURE_1_AND`
 note may declare PAC only when every function in every executable section signs its return
-address and every exit uses it only after authenticating it with the signing key and the same
-modifier (PLAN.md, *ELF hygiene*). `pacIssues` checks this, conservatively, by a syntactic trace
-of the incoming return address over each code section entry's directives, in the style of
-x86-64's `shstkIssues`, which produces a **certificate**: an abstract state at every point
-(`St`). `PacSpec` is the declarative rule system the certificate satisfies, and
+address (a path that first ends at a trap or at a call that does not return, such as
+`__stack_chk_fail`'s, need not) and every exit uses it only after authenticating it with the
+signing key and the same modifier (PLAN.md, *ELF hygiene*). `pacIssues` checks this, conservatively,
+by a syntactic trace of the incoming return address over each code section entry's directives, in
+the style of x86-64's `shstkIssues`, which produces a **certificate**: an abstract state at every
+point (`St`). `PacSpec` is the declarative rule system the certificate satisfies, and
 `pacIssues_sound : pacIssues t p = [] → PacSpec t p` is the one-way guarantee: the check passes
 only programs with one, and may refuse valid code. Step 21.12 sets the bit from it.
 
@@ -37,6 +38,7 @@ the exit then authenticates whatever the cell holds. Storing a reloaded signed v
 second placed cell makes that cell the save cell (intended: the reload carries the provenance).
 
 **The rules** (`DirRule`, `KindRule`, `EntryRules`, `PacSpec`):
+* **no writable code** (`PacSpec.noWx`): no executable section is writable;
 * **coverage**: a callable entry (`entryLabels`: a global, weak or function symbol's label; a
   `bl` target; a label any instruction but a direct branch refers to; a data word's label, but at
   a verified slot of a declared bounds-checked table (`slotSet`, `Interface.validSlots`); a
@@ -103,20 +105,27 @@ Soundness needs nothing of the iteration: whatever states it computes, a program
 has them as a certificate (`entryRules_of_issues`).
 
 **What a certificate says about hardware.** `PacSpec` is about the program's items; it is not
-proved against Kraken runs (milestone 21's Q3 a). Read against hardware: on every path from a
-callable entry that does not first end at a trap or at `bl __stack_chk_fail` (A7), `x30` is
-signed by `paciasp`/`pacibsp` at the entry `sp` before any branch, and
-every exit returns through, or tail-calls with, the result of an `autiasp`/`autibsp` or
-`retaa`/`retab` with the signing key at the entry `sp`, applied to the signed value itself or to
-what the function reloaded from its save cell. That is the claim, and it needs no premise about
-stores the trace cannot place: such a store may change the save cell, and then the
-authentication is applied to whatever it holds. What an authentication of a changed value does
-is A6's, not this check's: Kraken faults at the authenticating instruction (FEAT_FPAC,
-FEAT_FPACCOMBINE), other hardware returns a non-canonical value that faults at the branch through
-it (after a tail call, possibly once the callee has run), and a value validly signed with the same
-key and modifier elsewhere (a replay) authenticates. The overlap test that forgets the save cell
-compares integer addresses derived from `E`; an aliasing it misses (data top-byte-ignore) is such a
-store too, so it needs no address premise either. The premises:
+proved against Kraken runs (milestone 21's Q3 a). Read against hardware, as an instruction
+sequence under the premises below: on every path from a callable entry that does not first end
+at a trap or at `bl __stack_chk_fail` (A7), `paciasp`/`pacibsp` runs on `x30` at the entry `sp`
+before any branch, and every exit returns through, or tail-calls with, the result of an
+`autiasp`/`autibsp` or `retaa`/`retab` with the signing key at the entry `sp`, applied to the
+signed value itself or to what the function reloaded from its save cell. That these
+instructions actually sign and authenticate needs more: FEAT_PAuth, and the key enabled
+(SCTLR_EL1.EnIA or EnIB). Without FEAT_PAuth the separate forms are `nop`s and `retaa`/`retab`
+is UNDEFINED; with the key disabled they sign and authenticate nothing (`Frame.Pac`). A3 keeps
+the configuration; it does not say the key was enabled. The claim needs no premise about stores the
+trace cannot place, as long as they do not change the code that runs (P0): such a store may change
+the save cell, and then the authentication is applied to whatever it holds. What an authentication
+of a changed value does is A6's, not this check's: Kraken faults at the authenticating instruction
+(FEAT_FPAC, FEAT_FPACCOMBINE), other hardware returns a non-canonical value that faults at the
+branch through it (after a tail call, possibly once the callee has run), and a value validly signed
+with the same key and modifier elsewhere (a replay) authenticates. The overlap test that forgets the
+save cell compares integer addresses derived from `E`; an aliasing it misses (data top-byte-ignore)
+is such a store too, so it needs no address premise either. The premises:
+* **P0, code image**: the instructions that run are the checked items, as linked and loaded,
+  for every fetch: the check refuses writable executable sections (`noWx`), but nothing it sees
+  stops another link input, the loader or a later `mprotect` from changing the code;
 * **P1, entry**: control enters the program's code only at callable entries, at the instruction
   after a call (its return), and at a recognized dispatch's cases from that dispatch's `br`; a
   callee returns with `sp` and `x29` as they were (AAPCS64). It is a premise for every
@@ -124,16 +133,21 @@ store too, so it needs no address premise either. The premises:
   formed by register arithmetic or loaded from memory): `refs` only checks operand forms and
   collects the labels they name as entries;
 * **P3, checked dispatches**: `check`'s table check (`CheckedProgram.tables_ok`) establishes the
-  program's items; its remaining premises are this check's too: the linked code is those items,
-  control enters a dispatch only at its first instruction (no other link input branches into it
+  program's items; its remaining premises are this check's too: P0, control enters a dispatch
+  only at its first instruction (no other link input branches into it
   past that, as 21.9's BT4), and the table's loaded image is the assembled one, read-only at run
   time;
 * **P4, no wrap**: `sp` moves by the amounts the trace computes;
-* **P5, external tail targets**: a name the program does not define that a tail call reaches
-  has a present, callable binding at run time (the check refuses a name the symbol table
-  declares undefined weak, which may be absent with address 0, but cannot see one it does not
-  list), and a GOT tail call's slot holds that binding's address when the `ldr` reads it
-  (`LinkModel.GotFilled`, as `Frame`'s call proofs assume);
+* **P5, linked tail destinations**: the destination a recognized tail call actually reaches
+  after linking and loading is a present, callable function that expects its return address in
+  `x30`. That covers a name the program does not define, and also a replacement binding of a
+  defined weak or preemptible symbol. The check refuses a target it can see is no function: a
+  label of no executable section, or a name the symbol table declares undefined weak (possibly
+  absent, address 0) or common (`.comm` data). It cannot see a binding made at link or load
+  time. For a GOT tail call, the `adrp`/`ldr` pair must also be relocated to that symbol's slot
+  (no silently wrapped `R_AARCH64_ADR_GOT_PAGE`, which GNU `ld` can produce out of range: the
+  guide's "`ADR_GOT_PAGE`'s range is an unchecked hypothesis"), and the slot must hold the binding's
+  address when the `ldr` reads it (`LinkModel.GotFilled`, as `Frame`'s call proofs assume);
 * **A7** (`__stack_chk_fail` does not return), and `brk`/`udf` do not resume;
 * **A8**: PSTATE.PACM is clear at every signing and authentication. The code never sets it (the
   check refuses the hint, its only setter in the instruction stream), and the platform does not
@@ -548,9 +562,9 @@ structure Ctx where
   code : Kraken.Label → Bool
   /-- The verified slots of the declared bounds-checked tables (`slotSet`). -/
   slot : Layout.ItemPos → Bool
-  /-- Names the symbol table declares undefined weak (`nullableName`): possibly absent, with
-  address 0, so no callable binding. -/
-  nullable : Kraken.Label → Bool
+  /-- Names with no callable binding the symbol table shows: declared undefined weak
+  (`nullableName`: possibly absent, with address 0) or common (`.comm`: data with no label). -/
+  uncallable : Kraken.Label → Bool
 
 /-- A direct branch that is not a call: `b`, `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`. -/
 def isJump : Instr → Bool
@@ -607,7 +621,8 @@ def Ctx.of (t : Target) (p : Program) : Ctx :=
   { entry := E.contains, defined := D.contains,
     failExtern := !D.contains Frame.stackChkFail,
     tables := t.jumpTables.filter (·.dflt.isSome), code := K.contains, slot := S.contains,
-    nullable := nullableName p.symbols }
+    uncallable := fun l => nullableName p.symbols l ||
+      p.symbols.any fun s => s.name == l && s.isCommon }
 
 /-! ## Escaping code addresses -/
 
@@ -661,10 +676,11 @@ def adrpMsg : String :=
   :got_lo12: of the same label, into the same register): the page base it leaves is no label's \
   address"
 
-/-- **An item escapes only labels' addresses**: an instruction other than a direct branch (whose
-target `dest` classifies) forms no `.`-relative address and no code label plus addend, and a
-data word no code label plus addend. Such an address would be a callable entry with no label,
-which the trace could not start from. -/
+/-- **The operand forms of an item**: an instruction other than a direct branch (whose target
+`dest` classifies) has no `.`-relative operand, no code label plus addend and no literal
+`adr`/`adrp` displacement, and a data word no code label plus addend. An operand naming a label
+names it exactly, so the label is collected as an entry (`entryLabels`). This restricts forms
+only: an address formed later by register arithmetic is P1's (the module documentation). -/
 def itemRefsOk (code : Kraken.Label → Bool) : Item → Bool
   | .kraken (.instr i) =>
     isJump i || (pcRelOk i && (AArch64.instrConsts i).all fun (_, c) => !hasDot c && constOk code c)
@@ -706,10 +722,10 @@ def hereOf (ds : Array Directive) : Kraken.Label → Bool :=
   (Std.HashSet.ofList (dirLabels ds)).contains
 
 /-- Where a direct branch (or a resolved `br`) goes, from a section entry defining the labels
-`here`: to a label of no executable section or a name the symbol table declares undefined weak,
-nowhere callable (`bad`); to a callable entry or a name not defined in the program, it leaves the
-function (`exit`); to another label of the entry, it is an edge; anything else the trace cannot
-follow (`bad`). -/
+`here`: to a label of no executable section, or a name the symbol table declares undefined weak
+or common, nowhere callable (`bad`); to a callable entry or a name not defined in the program, it
+leaves the function (`exit`); to another label of the entry, it is an edge; anything else the trace
+cannot follow (`bad`). -/
 inductive Dest where
   | edge (l : Kraken.Label)
   | exit
@@ -723,7 +739,7 @@ def Dest.isEdge : Dest → Bool
 
 def dest (cx : Ctx) (here : Kraken.Label → Bool) : ConstExpr → Dest
   | .label l =>
-    if cx.nullable l || (cx.defined l && !cx.code l) then .bad
+    if cx.uncallable l || (cx.defined l && !cx.code l) then .bad
     else if cx.entry l then .exit else if here l then .edge l else if cx.defined l then .bad
     else .exit
   | _ => .bad
@@ -925,10 +941,11 @@ def execData : Item → Bool
   | .zero n => n != 0
   | _ => false
 
-/-- **What `--pac-ret` needs of a program** (see the module documentation): no data in code,
-labels defined once, code addresses escaping only as labels, and a certificate for every code
-section entry. -/
+/-- **What `--pac-ret` needs of a program** (see the module documentation): no writable code, no
+data in code, labels defined once, the operand forms (`itemRefsOk`, which also collects the
+labels operands name as entries), and a certificate for every code section entry. -/
 structure PacSpec (t : Target) (p : Program) : Prop where
+  noWx : ∀ s ∈ p.sections, s.name.isCode = true → s.name.flags.write = false
   noData : ∀ s ∈ p.sections, s.name.isCode = true → ∀ it ∈ s.items, execData it = false
   once : (allLabels p).Nodup
   refs : ∀ si s, p.sections[si]? = some s → ∀ ii it, s.items[ii]? = some it →
@@ -1014,7 +1031,7 @@ def need (b : Bool) (msg : String) : List String := if b then [] else [msg]
 /-- A branch to `Dest.bad`. -/
 def destMsg : String :=
   "a branch the trace cannot follow (to another section's label that is no entry, to a label \
-  of no executable section, to an undefined weak symbol, or not to a label)"
+  of no executable section, to an undefined weak or common symbol, or not to a label)"
 
 /-- The issues of a transfer (`EdgeRule`). -/
 def edgeIssues (H : Kraken.Label → Option St) (σ s : Option St) : Dest → List String
@@ -1178,13 +1195,23 @@ def refIssues (cx : Ctx) (p : Program) : List (Pos × String) :=
   p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.filterMap fun (it, ii) =>
     if !cx.slot (si, ii) && !itemRefsOk cx.code it then some (Pos.item si ii, refMsg) else none
 
+/-- A writable executable section: its code may change after the check. -/
+def wxMsg : String :=
+  "a writable executable section: the code that runs may not be the code checked"
+
+/-- The writable executable sections. -/
+def wxIssues (p : Program) : List (Pos × String) :=
+  p.sections.zipIdx.filterMap fun (s, si) =>
+    if s.name.isCode && s.name.flags.write then some (.section si, wxMsg) else none
+
 /-- **The PAC check**, conservative: a program without issues has `PacSpec`
 (`pacIssues_sound`); a program with some may still meet PLAN.md's policy. -/
 def pacIssues (t : Target) (p : Program) : List (Pos × String) :=
   let cx := Ctx.of t p
   ((dupLabels {} (allLabels p)).map fun l => (.section 0, s!"the label {l} is defined twice")) ++
   refIssues cx p ++
-  (p.sections.zipIdx.flatMap fun (s, si) => if s.name.isCode then entryIssues cx si s else [])
+  (p.sections.zipIdx.flatMap fun (s, si) => if s.name.isCode then entryIssues cx si s else []) ++
+  wxIssues p
 
 /-! ## The check is sound -/
 
@@ -1309,7 +1336,7 @@ theorem entryRules_of_issues {cx : Ctx} {si : Nat} {s : Section} (h : entryIssue
 theorem pacIssues_sound {t : Target} {p : Program} (h : pacIssues t p = []) : PacSpec t p := by
   unfold pacIssues at h
   simp only [List.append_eq_nil_iff, List.map_eq_nil_iff, List.flatMap_eq_nil_iff] at h
-  obtain ⟨⟨hdup, hrefs⟩, hsec⟩ := h
+  obtain ⟨⟨⟨hdup, hrefs⟩, hsec⟩, hwx⟩ := h
   have key : ∀ s ∈ p.sections, s.name.isCode = true →
       (∀ it ∈ s.items, execData it = false) ∧
         ∃ C H, EntryRules (Ctx.of t p) (codeDirs s.items) (codePads s.items) C H := by
@@ -1318,8 +1345,13 @@ theorem pacIssues_sound {t : Target} {p : Program} (h : pacIssues t p = []) : Pa
     have := hsec (s, k) (List.mem_zipIdx_iff_getElem?.mpr (by simpa using hk))
     simp only [hc, ite_true] at this
     exact entryRules_of_issues this
-  refine ⟨fun s hs hc => (key s hs hc).1, (nodup_of_dupLabels hdup).1, ?_,
+  refine ⟨fun s hs hc => ?_, fun s hs hc => (key s hs hc).1, (nodup_of_dupLabels hdup).1, ?_,
     fun s hs hc => (key s hs hc).2⟩
+  · unfold wxIssues at hwx
+    simp only [List.filterMap_eq_nil_iff] at hwx
+    obtain ⟨k, hk⟩ := List.mem_iff_getElem?.mp hs
+    have := hwx (s, k) (List.mem_zipIdx_iff_getElem?.mpr (by simpa using hk))
+    simpa [hc] using this
   intro si s hs ii it hit hslot
   unfold refIssues at hrefs
   simp only [List.flatMap_eq_nil_iff, List.filterMap_eq_nil_iff] at hrefs

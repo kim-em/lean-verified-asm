@@ -4668,11 +4668,13 @@ The integrity of a tampered return address is `pacEpilogue_integrity`
 ### The PAC check
 
 `Pac.pacIssues t p` (`AArch64Asm.Program.Pac`, step 21.10a) checks, conservatively, the PAC
-bit's condition: every function in every executable section signs its return address and every
-exit uses it only after authenticating it with the signing key and the signing `sp` (PLAN.md,
-"ELF hygiene"). The guarantee is one way, **`pacIssues_sound : pacIssues t p = [] → PacSpec t p`**;
-the check may refuse valid code (it follows one copy of the authenticated value, for example).
-Step 21.12 sets the bit from it; until then nothing calls it.
+bit's condition: every function in every executable section signs its return address (a path
+that first ends at a trap or at a call that does not return, such as `__stack_chk_fail`'s, need
+not) and every exit uses it only after authenticating it with the signing key and the signing
+`sp` (PLAN.md, "ELF hygiene"). The guarantee is one way,
+**`pacIssues_sound : pacIssues t p = [] → PacSpec t p`**; the check may refuse valid code (it
+follows one copy of the authenticated value, for example). Step 21.12 sets the bit from it; until
+then nothing calls it.
 
 It is a syntactic trace, like x86-64's `shstkIssues`, of the incoming return address over each
 code section entry's directives, which computes a **certificate**: an abstract state before
@@ -4689,6 +4691,7 @@ makes that cell the save cell, on purpose. `PacSpec t p` is
 the declarative rule system the certificate satisfies (`DirRule`, `KindRule`, `EntryRules`). The
 rules:
 
+* **no writable code**: no executable section is writable (`PacSpec.noWx`);
 * **coverage**: a callable entry (`entryLabels`: a global, weak or function symbol's label, a
   `bl` target, a label any instruction but a direct branch refers to, a data word's label except
   at a verified slot of a declared bounds-checked table (`slotSet`, `Interface.validSlots`), a
@@ -4733,8 +4736,8 @@ rules:
   a declared bounds-checked table's whole dispatch (`JumpTableDecl.dispatch`) goes to the table's
   cases; `bl` to a plain label and `blr` are calls, followed. Any other transfer (a `br` the trace
   cannot resolve, a `bl` to no plain label, a branch or resolved `br` to a label of no executable
-  section or to a name the symbol table declares undefined weak, a branch to another section
-  entry's label that is no callable entry, or to no label) is refused where reachable;
+  section or to a name the symbol table declares undefined weak or common, a branch to another
+  section entry's label that is no callable entry, or to no label) is refused where reachable;
 * **after the authentication, an allowlist**: from an authentication to the exit, whatever `x30`
   then holds, only register moves, the exit, and the target setup of a recognized tail call (the
   `adr`, `adrp`/`add` or GOT `adrp`/`ldr` resolved for the `br` that follows); no label, call,
@@ -4745,20 +4748,28 @@ rules:
   it).
 
 **What a certificate says about hardware.** `PacSpec` is about the program's items; it is not
-proved against Kraken runs. Read against hardware: on every path from a callable entry that does
-not first end at a trap or at `bl __stack_chk_fail` (A7), `x30` is signed by `paciasp` or
-`pacibsp` at the entry `sp` before any branch, and every exit returns through, or tail-calls
-with, the result of an `autiasp`/`autibsp` or `retaa`/`retab` with the
-signing key at the entry `sp`, applied to the signed value itself or to what the function
-reloaded from its save cell. This needs no premise about stores the trace cannot place: such a
-store may change the save cell, and the authentication is then applied to whatever it holds, which
-is what the PAC bit promises. What authenticating a changed value does is A6's: Kraken faults at
-the authenticating instruction (FEAT_FPAC, FEAT_FPACCOMBINE); other hardware returns a
-non-canonical value, which faults at the branch through it (after a tail call, possibly once the
-callee has run); and a value validly signed with the same key and modifier elsewhere (a replay)
-authenticates. The save cell's overlap test compares integer addresses derived from `E`; an
-alias it misses (data top-byte-ignore) is such a store too. The premises:
+proved against Kraken runs. Read against hardware, as an instruction sequence under the premises
+below: on every path from a callable entry that does not first end at a trap or at
+`bl __stack_chk_fail` (A7), `paciasp` or `pacibsp` runs on `x30` at the entry `sp` before any
+branch, and every exit returns through, or tail-calls with, the result of an `autiasp`/`autibsp`
+or `retaa`/`retab` with the signing key at the entry `sp`, applied to the signed value itself or
+to what the function reloaded from its save cell. That these instructions actually sign and
+authenticate also needs FEAT_PAuth and the key enabled (SCTLR_EL1.EnIA or EnIB): without
+FEAT_PAuth the separate forms are `nop`s and `retaa`/`retab` is UNDEFINED, and with the key
+disabled they sign and authenticate nothing; A3 keeps the configuration but does not say the key
+was enabled. The claim needs no premise about stores the trace cannot place, as long as they do
+not change the code that runs (P0): such a store may change the save cell, and the
+authentication is then applied to whatever it holds, which is what the PAC bit promises. What
+authenticating a changed value does is A6's: Kraken faults at the authenticating instruction
+(FEAT_FPAC, FEAT_FPACCOMBINE); other hardware returns a non-canonical value, which faults at the
+branch through it (after a tail call, possibly once the callee has run); and a value validly signed
+with the same key and modifier elsewhere (a replay) authenticates. The save cell's overlap test
+compares integer addresses derived from `E`; an alias it misses (data top-byte-ignore) is such a
+store too. The premises:
 
+* **P0, code image**: the instructions that run are the checked items, as linked and loaded, at
+  every fetch. The check refuses writable executable sections, but cannot see another link
+  input, the loader or a later `mprotect` changing the code;
 * **P1, entry**: control enters the program's code only at callable entries, at the
   instruction after a call (its return), and at a recognized dispatch's cases from that
   dispatch's `br`; a callee returns with `sp` and `x29` as they were (AAPCS64). This is a
@@ -4766,14 +4777,19 @@ alias it misses (data top-byte-ignore) is such a store too. The premises:
   pointer's, any address formed by register arithmetic or loaded from memory): `refs` only
   checks operand forms and collects the labels they name;
 * **P3, checked dispatches**: `check`'s table check establishes the program's items
-  (`CheckedProgram.tables_ok`); its remaining premises are this check's too: the linked code is
-  those items, control enters a dispatch only at its first instruction (no other link input
+  (`CheckedProgram.tables_ok`); its remaining premises are this check's too: P0, control enters
+  a dispatch only at its first instruction (no other link input
   branches into it past that, as 21.9's BT4), and the table's loaded image is the assembled one,
   read-only at run time;
 * **P4**: `sp` moves by the amounts the trace computes (the stack does not wrap);
-* **P5, external tail targets**: a name the program does not define that a tail call reaches has
-  a present, callable binding at run time (the check refuses a name the symbol table declares
-  undefined weak, but cannot see one it does not list), and a GOT tail call's slot holds that
+* **P5, linked tail destinations**: the destination a recognized tail call actually reaches
+  after linking and loading is a present, callable function that expects its return address in
+  `x30`. That covers a name the program does not define, and also a replacement binding of a
+  defined weak or preemptible symbol. The check refuses targets it can see are no function: a
+  label of no executable section, or a name the symbol table declares undefined weak or common.
+  It cannot see a binding made at link or load time. For a GOT tail call, the `adrp`/`ldr` pair
+  must also be relocated to that symbol's slot (no silently wrapped `ADR_GOT_PAGE`: see
+  "`ADR_GOT_PAGE`'s range is an unchecked hypothesis" above), and the slot must hold the
   binding's address when the `ldr` reads it (`LinkModel.GotFilled`, as `Frame`'s call proofs
   assume);
 * **A7** (`__stack_chk_fail` does not return), and traps (`brk`, `udf`) do not resume;

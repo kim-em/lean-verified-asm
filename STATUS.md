@@ -2742,25 +2742,32 @@ this library at `076f3f98` (the milestone-13 split):
   (`pacIssues_sound : pacIssues t p = [] → PacSpec t p`); it is conservative and may refuse valid
   code. `PacSpec` is not proved against runs. Its hardware reading (every exit authenticates,
   with the signing key at the entry `sp`, the signed value or what the function reloaded from
-  its save cell, the cell it last stored a signed value in: provenance, not contents) needs no
-  premise about stores the trace cannot place: what authenticating a
+  its save cell, the cell it last stored a signed value in: provenance, not contents) is about
+  the instruction sequence; that signing and authentication actually happen also needs
+  FEAT_PAuth and the key enabled. It needs no premise about stores the trace cannot place that
+  leave the code unchanged: what authenticating a
   changed value does is A6's (a fault at the authentication under FPAC, at the branch otherwise,
-  and a same-key, same-modifier replay authenticating). It rests on P1 (control enters only at
-  callable entries, call returns and recognized dispatch cases; callees keep `sp` and `x29`;
-  a premise for every indirect target the trace does not resolve: `PacSpec.refs` only checks
+  and a same-key, same-modifier replay authenticating). It rests on P0 (the code that runs is
+  the checked items, at every fetch; the check refuses writable executable sections), P1 (control
+  enters only at callable entries, call returns and recognized dispatch cases; callees keep `sp` and
+  `x29`; a premise for every indirect target the trace does not resolve: `PacSpec.refs` only checks
   operand forms and collects the labels they name), P3
-  (`check`'s table check, plus its remaining premises: the linked code is the items, entry to a
-  dispatch only at its start, the loaded table image read-only), P4 (no stack wrap), P5 (an external
-  tail target has a present, callable binding, and a GOT tail call's slot is filled when loaded:
-  `LinkModel.GotFilled`), A7, traps
+  (`check`'s table check, plus its remaining premises: P0, entry to a
+  dispatch only at its start, the loaded table image read-only), P4 (no stack wrap), P5 (the linked
+  destination of a recognized tail call is a present, callable function, whatever binding the
+  link or the loader chose, including a replacement of a defined weak or preemptible symbol; a
+  GOT tail call's pair is relocated to the symbol's slot, with no wrapped `ADR_GOT_PAGE`, and
+  the slot is filled when loaded: `LinkModel.GotFilled`), A7, traps
   terminal, and A8 (PACM clear at each signing and authentication: finding F2, Kraken has no
   `hint` instruction and the decoder decodes `hint #39` as nothing, so the hint can only be data,
   which the check refuses in code; and no PACM injected on exception return). Key B is accepted
   with the key tracked (mixed keys refused), `ret xN` through a register a move put the
   authenticated value in, and `br` only to a checked table's cases or to an address formed just
-  before it, to a code label or a name not declared undefined weak; code addresses escape only
-  as labels (literal `adr`/`adrp` displacements and an `adrp` not completed by the next
-  instruction refused).
+  before it, to a code label or a name not declared undefined weak or common. The operand forms
+  are restricted (no code label plus an addend or `.`-relative address outside a direct branch,
+  no literal `adr`/`adrp` displacement, no `adrp` not completed by the next instruction in the
+  same register), and the labels operands name are collected as entries; coverage of any other
+  indirect target is P1.
   The signing and authentication phase is tracked apart from `x30`, so overwriting `x30` drops
   no obligation, and after an authentication only an allowlist runs (moves, the exit, a
   recognized tail call's target setup; no alignment padding). The signing claim excludes paths
@@ -2770,7 +2777,10 @@ this library at `076f3f98` (the milestone-13 split):
   states only grow, but the transfer is not monotone: a store the trace cannot place keeps the
   save cell) and an invariant over every frame shape's prologue and epilogue states and the
   body's, with a body predicate (no PAC instruction, `x30` written only by calls, placed stores
-  missing the record's `x30` cell); `tests/A64PacCheckTests.lean` runs the check on every shape
+  missing the record's `x30` cell, and the checker's operand forms: no code label plus an addend
+  or `.`-relative address outside a direct branch, no literal `adr`/`adrp` displacement, every
+  `adrp` completed by the next instruction in the same register, no data, no `.align` after the
+  authentication); `tests/A64PacCheckTests.lean` runs the check on every shape
   instead. Nothing calls the check until 21.12 sets the PAC bit from it.
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
   gate is open (see "Waiting on").

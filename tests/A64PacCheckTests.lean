@@ -342,6 +342,17 @@ def weakTail : AArch64Asm.Program :=
       ins (.BR (xz .X16)), lb ".Lend"]⟩], [fnSym "f", weakSym], []⟩
 #guard (Pac.pacIssues {} weakTail).map (·.2) == [Pac.destMsg]
 #guard why [lb "f", paci, auti, bI "w", lb ".Lend"] == []
+def commSym : Symbol := { name := "c", type := .object, definition := some (.common 8 8) }
+def commTail : AArch64Asm.Program :=
+  ⟨[⟨.text, [lb "f", paci, auti, adrpI (.got_entry GotEntry.got "c"),
+      ins (.LDR (xz .X16) (.addr ⟨x16s, .imm ⟨.got_entry_lo12 GotEntry.got "c", none⟩⟩)),
+      ins (.BR (xz .X16)), lb ".Lend"]⟩], [fnSym "f", commSym], []⟩
+#guard (Pac.pacIssues {} commTail).map (·.2) == [Pac.destMsg]
+-- A writable executable section: the code that runs may not be the code checked.
+def wxProg : AArch64Asm.Program :=
+  ⟨[⟨.custom ".wx" { exec := true, write := true }, [lb "f", paci, auti, ret, lb ".Lend"]⟩],
+    [fnSym "f"], []⟩
+#guard (Pac.pacIssues {} wxProg).map (·.2) == [Pac.wxMsg]
 -- Alignment padding runs as no-ops: none after the authentication.
 #guard why [lb "f", paci, auti, .align 2 .explicit, ret, lb ".Lend"] == [win "alignment padding"]
 #guard why [lb "f", .align 2 .explicit, paci, auti, ret, lb ".Lend"] == []
