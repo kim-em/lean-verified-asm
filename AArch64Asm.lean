@@ -91,6 +91,10 @@ public import AArch64Asm.Frame.Proof.PacBody
 public import AArch64Asm.Frame.Proof.PacParts
 public import AArch64Asm.Frame.Proof.PacDyn
 public import AArch64Asm.Frame.Proof.PacFrame
+public import AArch64Asm.Frame.Proof.PacChain
+public import AArch64Asm.Frame.Proof.PacForms
+public import AArch64Asm.Frame.Proof.PacReach
+public import AArch64Asm.Frame.Proof.PacFn
 public import AArch64Asm.Feasibility.ConstPool
 public import AArch64Asm.Feasibility.JumpTable
 public import AArch64Asm.Program.AArch64
