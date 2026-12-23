@@ -22,9 +22,11 @@ the accepted forms and give each refusal's example with its reason.
   store (the store's `str` removed); a store after an instruction that is not the prologue's; a
   return outside a procedure (`.cfi_startproc` removed); an instruction that is not the
   epilogue's between the check and the return (a `nop`, an `add` that does not adjust `sp`, an
-  `add sp` by a register other than `x16`, an `ldr` not from `[sp, #imm]`, a 32-bit reload); an early exit without its `.cfi_restore_state`, or without its
-  `.cfi_remember_state`; a `__stack_chk_fail` that is weak, defined in the object, or not
-  declared; a probe other than `ldr xzr, [sp]` before the store; a body that names a skip label other than by
+  `add sp` by a register other than `x16`, an `ldr` not from `[sp, #imm]`, a 32-bit reload, a
+  reload into `x0` or of the frame record without its post-index); an early exit without its
+  `.cfi_restore_state`, or without its `.cfi_remember_state`; a `__stack_chk_fail` that is weak,
+  defined in the object, or not declared, also when its only call is `bl __stack_chk_fail + 0`;
+  a probe other than `ldr xzr, [sp]` before the store; a body that names a skip label other than by
   its check (`adr x0, .Lssp_ok0.f`, which `Frame.function` accepts: the generated theorem's
   `PartOkFree` premise); a data word naming one.
 -/
@@ -119,8 +121,17 @@ def afterOk (d : Kraken.AArch64.Directive) (items : List AArch64Asm.Item) : List
 #guard refusedWith "a return without the stack protector's canary check"
   (editedIssues prot [] (afterOk (ins (.LDR (xr .X0) (.addr
     { base := xs .X1, off := .imm { imm := .int64 0, index := none } })))))
--- The epilogue's own forms there pass: `add sp, sp, #16` (an epilogue moves `sp` up).
+-- A reload that is not the epilogue's: `ldr x0, [sp, #8]` (the result register), and the frame
+-- record's `ldp x29, x30` without its post-index.
+#guard refusedWith "a return without the stack protector's canary check"
+  (editedIssues prot [] (afterOk (ldrSp .X0 8)))
+#guard refusedWith "a return without the stack protector's canary check"
+  (editedIssues prot [] (afterOk (ldpSp .X29 .X30 16)))
+-- The epilogue's own forms there pass: `add sp, sp, #16` (an epilogue moves `sp` up), and the
+-- reloads `ldr x19, [sp, #8]` and `ldp x19, x20, [sp, #16]`.
 #guard passes (editedIssues prot [] (afterOk (addImm spReg spReg 16)))
+#guard passes (editedIssues prot [] (afterOk (ldrSp .X19 8)))
+#guard passes (editedIssues prot [] (afterOk (ldpSp .X19 .X20 16)))
 
 -- An early exit without its `.cfi_restore_state`, or without its `.cfi_remember_state`.
 #guard refusedWith "an early exit (.cfi_remember_state after its canary check) whose return is \
@@ -149,6 +160,22 @@ def failSyms (syms : List Symbol) : List (Pos × String) :=
 #guard match failSyms [chkGuard] with
   | [(.item 0 _, e)] => e.startsWith "a call to __stack_chk_fail, the stack protector's failure \
       handler, which the symbol table does not declare"
+  | _ => false
+
+-- A failure call spelled `bl __stack_chk_fail + 0` also needs the import: with the check's
+-- `bl __stack_chk_fail` so spelled and the handler undeclared, it is reported at that call.
+def failCallPlus0 : Kraken.AArch64.Directive :=
+  ins (.BL (.add (.label stackChkFail) (.int64 0)))
+
+#guard match (do
+    let items ← Frame.function prot "f" []
+    let items := items.map fun it => if itemKey it == "bl __stack_chk_fail" then
+      .kraken failCallPlus0 else it
+    let p : AArch64Asm.Program :=
+      { sections := [{ name := .text, items }], symbols := [chkGuard] }
+    return protectorIssues p : Except String _) with
+  | .ok ((.item 0 _, e) :: _) => e.startsWith "a call to __stack_chk_fail, the stack protector's \
+      failure handler, which the symbol table does not declare"
   | _ => false
 
 -- A probe other than `ldr xzr, [sp]` before the store: a 32-bit one, or one at `sp + 8`.

@@ -6,6 +6,7 @@ module
 
 public import AArch64Asm.Frame.Code
 public import Kraken.AArch64.LabelSet
+public import AArch64Asm.Program.AArch64
 
 /-!
 # The stack-protector check: `ProtectorSpec` and `protectorIssues`
@@ -28,9 +29,10 @@ functions pass it.
      into `x16`, `cmp x17, x16`, both registers cleared, `b.eq ok; bl __stack_chk_fail; ok:`),
      for an early exit `.cfi_remember_state` (`exitOpen`), then only the epilogue (`epiItem`, the
      64-bit forms `Frame`'s epilogue emits: `add sp, sp, #imm`, `add sp, sp, x16, uxtx`,
-     `add sp, x29, #0`, the reloads `ldr Xn, [sp, #imm]` and `ldp Xn, Xm` from `[sp, #imm]` or
-     `[sp], #imm`, `movz`/`movk x16`, `autiasp`/`autibsp`, and notes, `noteItem`: CFI other than
-     `.cfi_startproc`, `.cfi_endproc`, `.cfi_remember_state` and `.cfi_restore_state`,
+     `add sp, x29, #0`, the reloads of `x19`–`x28` (`ldr Xn, [sp, #imm]` and
+     `ldp Xn, Xm, [sp, #imm]`, no writeback), the frame record's `ldp x29, x30, [sp], #imm`
+     (post-index only), `movz`/`movk x16`, `autiasp`/`autibsp`, and notes, `noteItem`: CFI
+     other than `.cfi_startproc`, `.cfi_endproc`, `.cfi_remember_state` and `.cfi_restore_state`,
      comments, `.loc` and TLS-descriptor call markers). So no label, store or branch is between
      the check and the return; `ok` has the reserved prefix `.Lssp_ok` (`isOkName`);
    * after it, notes and then `.cfi_restore_state` for an early exit, `.cfi_endproc` for the
@@ -50,18 +52,23 @@ functions pass it.
    a `b.eq ok` directly followed by `bl __stack_chk_fail` and the definition `ok:`;
 3. *the failure handler* (`fail`): if any section calls it (`bl __stack_chk_fail`), the symbol
    table declares `__stack_chk_fail` an imported global function (`FailImport`: no definition in
-   this object, global, of type function). So it is not nullable, its `bl` is a branch in every
-   code model (`callAccess`), and it is the C library's, not a definition of this object.
+   this object, global, of type function). So it is not nullable and its `bl` is a branch in
+   every code model (`callAccess`). Which object supplies the definition (the C library, another
+   linked object or an interposer) is not checked: the resolved handler is assumption A7's. A
+   call is recognised with its target spelled `__stack_chk_fail` or with a zero addend,
+   `__stack_chk_fail + 0` (`isFailCall`, through `AArch64.labelAddend`, as the encoder reads it);
+   the return windows match only the exact `failCall`.
 
 **What it gives, and what it does not.** It is about item lists, not runs: every return
 instruction item of a code section has before it the check of the slot its procedure's prologue
 stored, then only the epilogue, and the only items that name a check's skip label are that
 check's `b.eq`. It does not see a return encoded otherwise (raw bytes or a data word in a code
 section), and it does not follow paths. What the comparison means (the slot is the canary above
-every local, at the `sp` the store used, so a sequential overflow from below changes it before
-it reaches the record), and that the check is reached only after the store, are step 21.7's:
-`function_correct_sp` for generated frames, not for arbitrary code that happens to have this
-shape. Not checked here:
+every local, at the `sp` the store used, so a sequential overwrite from the locals towards the
+frame record crosses the slot before it reaches the record, and the check detects it only if it
+leaves a value `v ≠ G` there, the guard `G`), and that the check is reached only after the
+store, are step 21.7's: `function_correct_sp` for generated frames, not for arbitrary code that
+happens to have this shape. Not checked here:
 * that `sp` is the same at the store and at the check (a generated body does not move it);
 * branches by literal displacement, which name no label (`Frame.function` refuses them in a
   body), and jumps out of the function: a `br` (a tail call or a table dispatch) or a `b` to
@@ -146,9 +153,15 @@ def isZr {w : RegWidth} : RegOrZr w → Bool
   | .low .XZR _ => true
   | _ => false
 
-/-- An x-register (not the zero register), as a register-or-zero operand. -/
-def isXReg {w : RegWidth} : RegOrZr w → Bool
-  | .low (.reg _) _ => true
+/-- A callee-saved register `x19`–`x28` (`CalleeSaved.xreg`), the registers `Frame` saves and
+reloads. -/
+def isSavedX : XReg → Bool
+  | .X19 | .X20 | .X21 | .X22 | .X23 | .X24 | .X25 | .X26 | .X27 | .X28 => true
+  | _ => false
+
+/-- A callee-saved register `x19`–`x28` (`isSavedX`), as a register-or-zero operand. -/
+def isSavedReg {w : RegWidth} : RegOrZr w → Bool
+  | .low (.reg r) _ => isSavedX r
   | _ => false
 
 /-- The writeback of an access `[sp, #imm]` (`none`, `.Pre` or `.Post`), if the access is one. -/
@@ -163,10 +176,10 @@ def spPlain (m : AddrExpr) : Bool :=
   | some none => true
   | _ => false
 
-/-- An access `[sp, #imm]` with no writeback or with a post-index (`[sp], #imm`). -/
+/-- An access `[sp], #imm` (a post-index). -/
 def spPost (m : AddrExpr) : Bool :=
   match spIndex m with
-  | some none | some (some .Post) => true
+  | some (some .Post) => true
   | _ => false
 
 /-- **An operation of a prologue** (64-bit, `proItem`): a store to `[sp, #imm]` (`stp`, `str`,
@@ -199,14 +212,17 @@ def adjAmount : ExtOrImmReg → Bool
 
 /-- **An operation of an epilogue** (64-bit, `epiItem`), the forms `Frame`'s epilogue emits:
 `add sp, sp, #imm` or `add sp, sp, x16, uxtx` (`addSp`), `add sp, x29, #0` (`fromFp`), the
-reloads of saved registers and of the frame record, `ldr Xn` from `[sp, #imm]` and `ldp Xn, Xm`
-from `[sp, #imm]` or `[sp], #imm` (`reloadsProg`, `popProg`), `movz`/`movk x16` (a large
-adjustment's amount) and `autiasp`/`autibsp`. None of them stores or branches. -/
+reloads of callee-saved registers `x19`–`x28` (`isSavedReg`), `ldr Xn, [sp, #imm]` and
+`ldp Xn, Xm, [sp, #imm]` with no writeback (`Geometry.reloadProg`), the frame record's reload
+`ldp x29, x30, [sp], #imm` with a post-index only (`popProg`), `movz`/`movk x16` (a large
+adjustment's amount) and `autiasp`/`autibsp`. None of them stores, branches, or writes a register
+other than `sp`, `x16`, `x19`–`x30`. -/
 def epiOp {w : RegWidth} : Operation w → Bool
   | .ADD_e d s o => isSp d &&
     ((isSp s && adjAmount o) || (isRegSp .X29 s && decide (o = imm12 0)))
-  | .LDR d (.addr m) => isXReg d && spPlain m
-  | .LDP d1 d2 m => isXReg d1 && isXReg d2 && spPost m
+  | .LDR d (.addr m) => isSavedReg d && spPlain m
+  | .LDP d1 d2 m => (isSavedReg d1 && isSavedReg d2 && spPlain m) ||
+    (isRegZr .X29 d1 && isRegZr .X30 d2 && spPost m)
   | .MOVZ d _ _ | .MOVK d _ _ => isRegZr .X16 d
   | .AUTISP _ => true
   | _ => false
@@ -282,8 +298,12 @@ def failImport (s : Symbol) : Bool :=
 def FailImport (syms : List Symbol) : Prop :=
   ∃ s, syms.find? (·.name == stackChkFail) = some s ∧ failImport s = true
 
-/-- A failure call, `bl __stack_chk_fail`. -/
-def isFailCall (x : Item) : Bool := decide (dirOf x = some failCall)
+/-- **A failure call**: a `bl` whose target is `__stack_chk_fail` with a zero addend
+(`AArch64.labelAddend`: `__stack_chk_fail`, `__stack_chk_fail + 0` or `__stack_chk_fail - 0`,
+which the encoder emits alike). Broader than `failCall`, which the return windows match. -/
+def isFailCall : Item → Bool
+  | .kraken (.instr ⟨_, .BL t⟩) => AArch64.labelAddend t == some (stackChkFail, 0)
+  | _ => false
 
 /-- **The stack-protector specification** (see the module documentation). -/
 structure ProtectorSpec (p : Program) : Prop where
@@ -293,7 +313,8 @@ structure ProtectorSpec (p : Program) : Prop where
   /-- Clause 2: reserved skip labels are named only by their checks' `b.eq`. -/
   refs : ∀ s ∈ p.sections, ∀ pre it post, s.items = pre ++ it :: post → FailRef it post
   /-- Clause 3: if any section calls the failure handler, it is an imported global function, so
-  not defined here and not nullable: its call is a branch to the C library's. -/
+  not defined here and not nullable: its call is a branch to the symbol's definition, whichever
+  object supplies it. -/
   fail : (∃ s ∈ p.sections, ∃ x ∈ s.items, isFailCall x = true) → FailImport p.symbols
 
 /-! ## Recognising a store and a check
@@ -508,7 +529,8 @@ def failIssues (p : Program) : List (Pos × String) :=
       if failImport s then []
       else [(.symbol (p.symbols.findIdx (·.name == stackChkFail)), "__stack_chk_fail, the stack \
         protector's failure handler, is not an imported global function: it must not be defined \
-        in this object, weak or not a function, so that its call is a branch to the C library's")]
+        in this object, weak or not a function, so that it is not nullable and its call is a \
+        branch")]
 
 /-- **The stack-protector check** (`ProtectorSpec`): the failure handler's issue and every section
 entry's issues (`sectionIssues`). -/

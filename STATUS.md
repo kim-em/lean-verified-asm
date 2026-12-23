@@ -2752,15 +2752,21 @@ this library at `076f3f98` (the milestone-13 split):
 - **The stack-protector check (milestone 21, step 21.11).** New modules, nothing breaking:
   `AArch64Asm.Program.Protector` and `AArch64Asm.Frame.Proof.ProtectorCheck`
   (`docs/ASM-aarch64.md`, "The stack-protector check").
-  - `Protector.protectorIssues p` checks the protector's shape in one linear pass. Every return
+  - `Protector.protectorIssues p` checks the protector's shape: a scan of the returns, linear
+    in the number of items, and a scan of the references, linear for bounded operand
+    expressions (see below). Every return
     instruction item in code comes right after a canary check of a slot (`b.eq` to a reserved
     `.Lssp_ok` label past `bl __stack_chk_fail`), for an early exit `.cfi_remember_state`, and
     then only the epilogue's 64-bit forms (`add sp` by an immediate or `x16, uxtx`,
-    `add sp, x29, #0`, x-register reloads from `[sp]`, `movz`/`movk x16`, `autiasp`) and notes. After it come notes and then `.cfi_restore_state` (an early exit) or `.cfi_endproc`
+    `add sp, x29, #0`, reloads of `x19`–`x28` from `[sp, #imm]`, the frame record's
+    post-indexed `ldp x29, x30`, `movz`/`movk x16`, `autiasp`) and notes. After it come notes
+    and then `.cfi_restore_state` (an early exit) or `.cfi_endproc`
     (the last). Its procedure begins, after `.cfi_startproc`, with prologue items and then the
     canary store of that slot. Every item naming a skip label is that label's `b.eq`, before
     the failure call and the label. If any section calls `__stack_chk_fail`, it is declared an
-    imported global function (not defined in the object, not weak). The specification is the
+    imported global function (not defined in the object, not weak; a call with target
+    `__stack_chk_fail + 0` counts too). Which object supplies the handler is A7's, not
+    checked. The specification is the
     declarative `ProtectorSpec`, and `protectorIssues_eq_nil_iff` proves that the check passes
     exactly when the specification holds (`protectorIssues_sound` is the forward direction).
   - `protectorIssues_function`: a program whose `__stack_chk_fail` is an imported global
@@ -2787,9 +2793,10 @@ this library at `076f3f98` (the milestone-13 split):
     with every return form and four bodies, plus the call bodies under each code model,
     accepted; one refusal each, with its reason: no check, a check of a slot the prologue did
     not store, a store after a non-prologue instruction, a return outside a procedure,
-    non-epilogue instructions before the return (including a 32-bit reload and `add sp` by
-    `x0`), an early exit without its `.cfi_restore_state` or `.cfi_remember_state`, a
-    `__stack_chk_fail` that is weak, defined in the object or undeclared, a non-`ldr xzr, [sp]`
+    non-epilogue instructions before the return (including a 32-bit reload, `ldr x0, [sp, #8]`,
+    the record's `ldp` without its post-index, and `add sp` by `x0`), an early exit without its
+    `.cfi_restore_state` or `.cfi_remember_state`, a `__stack_chk_fail` that is weak, defined
+    in the object or undeclared (also with only `bl __stack_chk_fail + 0`), a non-`ldr xzr, [sp]`
     probe before the store, a body's `adr` of a skip label, a data word naming one).
 - **The signed entry boundary (milestone 21, step 21.8b).** Earlier statements change only as
   listed here.

@@ -744,25 +744,43 @@ theorem stepProg_epi {s : Step} (h : isEpiStep s = true) (lbl : Kraken.Label) :
       · simp only [List.mem_singleton] at hd; subst hd; rfl
   | pushRecord _ | down _ | setFp | realign _ _ | probe | probeLoop _ => simp [isEpiStep] at h
 
-theorem reloadsProg_epi (depth : Nat) (regs : List (XReg × Nat × List CfiDirective)) :
-    EpiCode (reloadsProg depth regs).prog := by
+theorem reloadsProg_epi (depth : Nat) (regs : List (XReg × Nat × List CfiDirective))
+    (hr : ∀ x ∈ regs, isSavedX x.1 = true) : EpiCode (reloadsProg depth regs).prog := by
   intro d hd
   simp only [reloadsProg, concat_prog, List.mem_flatMap, List.mem_map] at hd
-  obtain ⟨f, ⟨⟨⟨a, ka, ca⟩, b⟩, -, rfl⟩, hd⟩ := hd
+  obtain ⟨f, ⟨⟨⟨a, ka, ca⟩, b⟩, hab, rfl⟩, hd⟩ := hd
+  have hm := mem_pairs (List.mem_reverse.mp hab)
+  have ha : isSavedX a = true := hr _ hm.1
   cases b with
-  | none => simp [piece] at hd; subst hd; rfl
-  | some b => obtain ⟨b, kb, cb⟩ := b; simp [piece] at hd; subst hd; rfl
+  | none =>
+    simp [piece] at hd; subst hd
+    change (isSavedX a && true) = true
+    rw [ha]; rfl
+  | some b =>
+    obtain ⟨b, kb, cb⟩ := b
+    have hb : isSavedX b = true := hr _ (hm.2 _ rfl)
+    simp [piece] at hd; subst hd
+    change ((isSavedX a && isSavedX b && true) || (isRegZr .X29 (xz a) && isRegZr .X30 (xz b) &&
+      spPost (spAddr ((depth - ka : Nat) : Int)))) = true
+    rw [ha, hb]; rfl
+
+/-- The reloads of the saved registers are of the epilogue's kinds: each is `x19`–`x28`. -/
+theorem reloadProg_epi (g : Geometry) : EpiCode g.reloadProg.prog := by
+  refine reloadsProg_epi _ _ ?_
+  simp only [List.mem_map]
+  rintro _ ⟨⟨r, k⟩, -, rfl⟩
+  cases r <;> rfl
 
 /-- **The epilogue's code is of the epilogue's kinds.** -/
 theorem leaveProg_epi (cfg : FrameConfig) : EpiCode (geometry cfg).leaveProg := by
   have hs := epilogue_epiStep cfg
   rcases List.eq_nil_or_concat (geometry cfg).epilogue with h | ⟨init, last, h⟩
-  · rw [Geometry.leaveProg_eq_nil _ h]; exact reloadsProg_epi _ _
+  · rw [Geometry.leaveProg_eq_nil _ h]; exact reloadProg_epi _
   · rw [List.concat_eq_append] at h
     rw [Geometry.leaveProg_eq_snoc _ h]
     rw [geometry_epilogue] at h
     rw [h] at hs
-    refine EpiCode.append ?_ ((reloadsProg_epi _ _).append (stepProg_epi (hs last (by simp)) _))
+    refine EpiCode.append ?_ ((reloadProg_epi _).append (stepProg_epi (hs last (by simp)) _))
     intro d hd
     obtain ⟨s, hs', hd⟩ := List.mem_flatMap.mp hd
     exact stepProg_epi (hs s (List.mem_append_left _ hs')) _ d hd

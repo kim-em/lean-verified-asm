@@ -4073,8 +4073,8 @@ lists of the program's sections and its symbol table, and has three clauses:
      `b.eq ok; bl __stack_chk_fail; ok:` with `ok` a reserved `.Lssp_ok` label), for an early
      exit `.cfi_remember_state`, then only epilogue items (`epiItem`, the 64-bit forms the
      epilogue emits: `add sp, sp, #imm`, `add sp, sp, x16, uxtx`, `add sp, x29, #0`, the
-     reloads `ldr Xn, [sp, #imm]` and `ldp Xn, Xm` from `[sp, #imm]` or `[sp], #imm`,
-     `movz`/`movk x16`, `autiasp`/`autibsp`, and notes: CFI other than the procedures' and the
+     reloads of `x19`–`x28` (`ldr Xn, [sp, #imm]` and `ldp Xn, Xm, [sp, #imm]`, no writeback),
+     the frame record's `ldp x29, x30, [sp], #imm` (post-index only), `movz`/`movk x16`, `autiasp`/`autibsp`, and notes: CFI other than the procedures' and the
      early exits' bounds, comments, `.loc` and TLS-descriptor call markers);
    * after it, notes and then `.cfi_restore_state` for an early exit, `.cfi_endproc` for the last.
      So an early exit restores, after its return, the unwind row it saved before its epilogue.
@@ -4091,8 +4091,11 @@ lists of the program's sections and its symbol table, and has three clauses:
    followed by `bl __stack_chk_fail` and the label;
 3. if any section calls `__stack_chk_fail`, the symbol table declares it an imported global
    function (`FailImport`: no definition in this object, global, of type function). So it is not
-   nullable, its `bl` is a branch in every code model, and it is the C library's handler, not a
-   definition of this object.
+   nullable and its `bl` is a branch in every code model. Which object supplies the definition
+   (the C library, another linked object or an interposer) is not checked; the resolved handler
+   is assumption A7's. A call counts with its target `__stack_chk_fail` or
+   `__stack_chk_fail + 0` (a zero addend, which the encoder emits alike); the return windows
+   match only the exact `bl __stack_chk_fail`.
 
 `protectorIssues_eq_nil_iff` proves that the check passes exactly when the specification holds.
 `protectorIssues_sound` is its forward direction. The returns' check is linear in the number of
@@ -4143,8 +4146,10 @@ Each refusal has an example and its reason: no check; a check of a slot the prol
 store; a store after an instruction that is not the prologue's; a return outside a procedure;
 an instruction that is not the epilogue's between the check and the return (a `nop`, an `add`
 that does not adjust `sp`, an `add sp` by a register other than `x16`, an `ldr` not from
-`[sp, #imm]`, a 32-bit reload); an early exit without its `.cfi_restore_state` or its
-`.cfi_remember_state`; a `__stack_chk_fail` that is weak, defined in the object or not declared;
+`[sp, #imm]`, a 32-bit reload, `ldr x0, [sp, #8]`, the frame record's `ldp` without its
+post-index); an early exit without its `.cfi_restore_state` or its `.cfi_remember_state`; a
+`__stack_chk_fail` that is weak, defined in the object or not declared, also when its only call
+is `bl __stack_chk_fail + 0`;
 a probe other than `ldr xzr, [sp]` before the store; a body's `adr` of a
 skip label; and a data word naming one. The check is not yet wired into `check`,
 `--stack-protector` or the driver; that is step 21.12.
