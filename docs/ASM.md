@@ -1369,16 +1369,17 @@ exit 3, with the decoder's error, for one that does not decode (each of `invalid
 
 ```
 lean-verified-asm input.json -o out.s --target=x86_64|aarch64 [--pic|--pie] [--features=f1,f2,...]
-            [--cet] [--stack-protector] [--assume-copy-relocs] [--assume-canonical-plt]
-            [--peephole] [--emit=asm|obj] [--decls-at-use]
+            [--cet] [--bti] [--pac-ret] [--stack-protector] [--assume-copy-relocs]
+            [--assume-canonical-plt] [--peephole] [--emit=asm|obj] [--decls-at-use]
 lean-verified-asm inline-asm --target=x86_64 [--clobbers cc,memory,...] [--output REG]...
             [--implicit-cc] [--features=...] TEMPLATE
 ```
 
 `--target=` is required, in both forms (exit 1 without it). The CLI has two targets, `x86_64`
-and `aarch64`; any other name is a usage error (exit 1). `--cet` is x86-64's own option: with
-another target it is refused (exit 1, `--cet applies only to --target=x86_64, not
---target=aarch64`), as are features the target does not know; the other options are common to
+and `aarch64`; any other name is a usage error (exit 1). `--cet` is x86-64's own option, and
+`--bti` and `--pac-ret` AArch64's: with another target each is refused (exit 1, `--cet applies
+only to --target=x86_64, not --target=aarch64`, `--bti applies only to --target=aarch64, not
+--target=x86_64`), as are features the target does not know; the other options are common to
 every target. The program's own `"target"` (see "JSON") must be `--target`'s: an unknown
 target, a missing one or another backend's (an x86-64 program with `--target=aarch64`) is an
 invalid program (exit 3). The tool is the core driver (`VerifiedAsm.Driver`, which owns the
@@ -1386,8 +1387,8 @@ options, the input, the format, version and target checks, the output and the ex
 a table of backends (`VerifiedAsm.Driver.Backend`; `X86Asm.backend` for x86-64,
 `AArch64Asm.backend` for AArch64), which decode, check and write a program for their target. A
 backend refuses an option or form it does not support yet with `Driver.Refusal.unsupported
-what` (exit 2, `not yet supported: what`): for `--target=aarch64`, `--emit=obj`, `--peephole`
-and `--stack-protector` ([`ASM-aarch64.md`](ASM-aarch64.md), "The AArch64 backend of the CLI").
+what` (exit 2, `not yet supported: what`): for `--target=aarch64`, `--emit=obj` and `--peephole`
+([`ASM-aarch64.md`](ASM-aarch64.md), "The AArch64 backend of the CLI").
 `--assume-copy-relocs` and `--assume-canonical-plt` are supported for both targets. `inline-asm` with a target that has no such subcommand (`aarch64`) exits 2 too. The
 driver can also reserve a target name (refused with exit 2); none is reserved now.
 
@@ -1402,15 +1403,21 @@ forms, `vfmadd231sd` and the like; see [`ASM-x86_64.md`](ASM-x86_64.md), "Fused 
 peephole pass") on the checked program, before either output; `--emit=asm` is the default.
 `--decls-at-use` prints each symbol's declarations where it is first mentioned
 (`PrintOptions.declsAtUse`, see "Printing"); it is a printing option, and is refused with
-`--emit=obj` (exit 1). Under `--stack-protector` a `ret` without the canary check is a checker
-error (exit 4). The CLI's target has no `landingPads`; under `--cet` the address-taken code
+`--emit=obj` (exit 1). Under `--stack-protector`, on both targets, a return without the canary
+check is a checker error (exit 4). The property note's feature bits are set from checks that
+mark rather than refuse: under `--cet`, IBT, and SHSTK when the shadow-stack check passes
+(x86-64); under `--bti` and `--pac-ret`, BTI and PAC each when its check passes, with no note
+when neither is set (AArch64; [`ASM-aarch64.md`](ASM-aarch64.md), "The property note's bits").
+On both targets an omitted bit's reasons are printed on stderr as notes, in one format
+(`VerifiedAsm.reasonLines`: `note: OPTION: the BIT bit of the property note is not set; N
+reason(s):`, then each issue's position and reason), and the exit code is 0. The CLI's target has no `landingPads`; under `--cet` the address-taken code
 labels must be landing pads (see [`ASM-x86_64.md`](ASM-x86_64.md), "CET landing pads").
 
 | Exit code | Meaning |
 |---|---|
 | 0 | success: the output is written |
-| 1 | bad command line (including no `--target=`, an unknown target, or `--cet` without `--target=x86_64`), or the input cannot be read |
-| 2 | not yet supported: an option or form the target's backend does not support yet (for `--target=aarch64`: `--emit=obj`, `--peephole`, `--stack-protector`), or `inline-asm` for a target without it |
+| 1 | bad command line (including no `--target=`, an unknown target, `--cet` without `--target=x86_64`, or `--bti` or `--pac-ret` without `--target=aarch64`), or the input cannot be read |
+| 2 | not yet supported: an option or form the target's backend does not support yet (for `--target=aarch64`: `--emit=obj`, `--peephole`), or `inline-asm` for a target without it |
 | 3 | not UTF-8, not valid JSON, or not a valid program (including an unsupported format version, and a missing or unknown `"target"` or one other than `--target`'s) |
 | 4 | the checker rejects the program (every error is printed, with its position) |
 | 5 | the output cannot be written (a failed write or flush, e.g. to `/dev/full`) |
@@ -1452,7 +1459,7 @@ subcommand).
 | `--target=` | JSON `"target"` | State |
 |---|---|---|
 | `x86_64` | `"x86_64"` | the backend `X86Asm.backend`; [`ASM-x86_64.md`](ASM-x86_64.md) |
-| `aarch64` | `"aarch64"` | the backend `AArch64Asm.backend`: integer instructions, assembly source; `--emit=obj`, `--peephole`, `--stack-protector` and `inline-asm` are not yet supported (exit 2); `--assume-copy-relocs` and `--assume-canonical-plt` are supported; [`ASM-aarch64.md`](ASM-aarch64.md) |
+| `aarch64` | `"aarch64"` | the backend `AArch64Asm.backend`: integer instructions, assembly source; `--emit=obj`, `--peephole` and `inline-asm` are not yet supported (exit 2); `--assume-copy-relocs`, `--assume-canonical-plt`, `--stack-protector`, `--bti` and `--pac-ret` are supported; [`ASM-aarch64.md`](ASM-aarch64.md) |
 
 What is x86-64-only today, and which AArch64 milestone covers it, is listed in STATUS.md,
 "Gaps: what is x86-64-only".

@@ -22,7 +22,7 @@ echo '{}' > "$tmp/in.json"
 # Every run is for x86-64 (`--target=x86_64`, required), but those checking the target itself.
 x=--target=x86_64
 expect 0 --help
-"$exe" --help | grep -q '^  --target=aarch64$' || { echo "FAIL: --help does not list --target=aarch64"; fail=1; }
+"$exe" --help | grep -q '^  --target=aarch64; options: --bti --pac-ret$' || { echo "FAIL: --help does not list --target=aarch64 with its options"; fail=1; }
 expect 1
 expect 1 "$tmp/in.json"
 expect 1 "$tmp/in.json" $x
@@ -54,9 +54,10 @@ expect 3 tests/json/invalid/version2.json -o "$tmp/out.s" $x
 # AArch64 (`--target=aarch64`): source output, with the code models, `--decls-at-use` and the
 # `pauth` feature (which `.arch_extension pauth` starts) and the opt-ins `--assume-copy-relocs`
 # and `--assume-canonical-plt`; a `bl` to an undefined weak symbol is refused, and a call through
-# its GOT slot accepted; `--emit=obj`, `--peephole` and `--stack-protector` are not yet
-# supported (exit 2, nothing written, even for a program that does not decode); a rejected
-# program is exit 4.
+# its GOT slot accepted; `--emit=obj` and `--peephole` are not yet supported (exit 2, nothing
+# written, even for a program that does not decode); a rejected program is exit 4, as is one
+# without the canary check under `--stack-protector`; `--bti` and `--pac-ret` are AArch64's
+# (exit 1 on x86-64) and mark rather than refuse (exit 0).
 a=--target=aarch64
 a64=tests/json/aarch64/valid/hello.json
 expect 0 tests/json/invalid/target_aarch64.json -o "$tmp/out.s" $a
@@ -76,7 +77,12 @@ expect 4 tests/json/aarch64/valid/weak_call.json -o "$tmp/out.s" $a
 expect 0 tests/json/aarch64/valid/weak_got_call.json -o "$tmp/out.s" --pic $a
 expect 3 "$a64" -o "$tmp/out.s" $x
 expect 3 tests/json/aarch64/invalid/unknown_op.json -o "$tmp/out.s" $a
-for o in --emit=obj --peephole --stack-protector; do
+expect 4 "$a64" -o "$tmp/out.s" --stack-protector $a
+expect 0 tests/json/aarch64/valid/hardened.json -o "$tmp/out.s" --stack-protector --bti --pac-ret $a
+expect 0 "$a64" -o "$tmp/out.s" --bti --pac-ret $a
+expect 1 tests/json/valid/hello.json -o "$tmp/out.s" --bti $x
+expect 1 tests/json/valid/hello.json -o "$tmp/out.s" --pac-ret $x
+for o in --emit=obj --peephole; do
   rm -f "$tmp/out.s"
   expect 2 "$a64" -o "$tmp/out.s" $o $a
   expect 2 "$a64" -o "$tmp/out.s" $o --emit=asm $a

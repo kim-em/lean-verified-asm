@@ -158,15 +158,18 @@ lake exe lean-verified-asm input.json -o out.s --target=x86_64 [--pic|--pie] \
     [--assume-copy-relocs] [--assume-canonical-plt] [--peephole] [--emit=asm|obj] \
     [--decls-at-use]
 lake exe lean-verified-asm input.json -o out.s --target=aarch64 [--pic|--pie] \
-    [--features=pauth] [--decls-at-use]
+    [--features=pauth,lse,rcpc] [--stack-protector] [--bti] [--pac-ret] \
+    [--assume-copy-relocs] [--assume-canonical-plt] [--decls-at-use]
 lake exe lean-verified-asm inline-asm --target=x86_64 [--clobbers cc,memory,...] \
     [--output REG]... [--implicit-cc] [--features=...] TEMPLATE
 ```
 
 The input is a program in the JSON format (`docs/ASM.md`, "JSON"), whose `"target"` must be
 `--target`'s; `--target=` is required. For `aarch64` the CLI writes assembly source;
-`--emit=obj`, `--peephole`, `--stack-protector` and `inline-asm` are refused as not yet
-supported there (exit 2; `docs/ASM-aarch64.md`, "The AArch64 backend of the CLI").
+`--emit=obj`, `--peephole` and `inline-asm` are refused as not yet supported there (exit 2;
+`docs/ASM-aarch64.md`, "The AArch64 backend of the CLI"). `--bti` and `--pac-ret` are AArch64's:
+each sets its bit of the property note when its check passes, and otherwise prints the reasons
+on stderr and still writes the output (exit 0).
 `--assume-copy-relocs` and `--assume-canonical-plt` are supported for both targets: under the
 default non-PIC code model they let direct references rely on copy relocations and canonical
 PLT entries (`docs/ASM-aarch64.md`, "Code models on AArch64"). `inline-asm` parses and checks a GNU

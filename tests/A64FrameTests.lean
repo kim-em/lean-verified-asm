@@ -6,7 +6,7 @@ import AArch64Asm.Frame.Function
 import AArch64Asm.Frame.Spec
 import AArch64Asm.Frame.Proof.Protector
 import AArch64Asm.Encode.BitMask
-import AArch64Asm.Interface
+import AArch64Asm.Marking
 import CfiRows
 
 /-!
