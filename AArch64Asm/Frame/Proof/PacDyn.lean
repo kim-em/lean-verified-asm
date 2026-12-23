@@ -11,8 +11,8 @@ public import AArch64Asm.Frame.Proof.PacParts
 
 Milestone 21, step 21.10b. The code `Frame.function` puts in the body itself, the dynamic-area
 parts (`Frame.dynAlloc`, `alloca`, `mark`, `release`) and each exit's canary check, is a segment
-of the body's states (`frameSeg_ok`): every instruction of it is a `FrameI`, one that keeps the
-body's states and branches only to the code's own labels. In a dynamic frame `sp` may move down
+of any closed typing of the body's states (`frameSeg_ok`): every instruction of it is a
+`FrameI`, one that keeps the body's states and branches only to the code's own labels. In a dynamic frame `sp` may move down
 (`sub sp`, the descent's probe loop, whose exit `Gen.body_counted` keeps) or to an unknown value
 (`sub sp, sp, x17`, the release's `mov sp, x16`), which `SpOk` allows; the marks are stored below
 the record, missing its `x30` cell. The canary check's failure call writes `x30`, which a
@@ -67,29 +67,26 @@ theorem frameI_sp {g : Geometry} {x : Instr} (hsp : ∀ σ, Body g σ → SpOk g
 
 /-! ## A segment of frame code -/
 
-/-- **Frame code in the body** as a segment of the body's states: its labels the function's own,
-its instructions `FrameI`, branching to its own labels, with a probe loop only where its exit
-keeps the body's states. -/
+/-- **Frame code in the body** as a segment of a closed typing of the body's states: its labels
+the function's own, its instructions `FrameI`, branching to its own labels. -/
 theorem frameSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
-    {g : Geometry} {off : Nat} {D : List Directive} {Tn : St → Prop}
+    {g : Geometry} {off : Nat} {D : List Directive} {T : Nat → St → Prop} {Tn : St → Prop}
     (hplace : ∀ k (h : k < D.length), ds[off + k]? = some D[k])
-    (hTn : ∀ σ, Body g σ → Tn σ)
-    (hlab : ∀ l, Kraken.Directive.label l ∈ D → Inner cx ds L g l)
+    (hTB : ∀ i σ, i < D.length → T i σ → Body g σ) (hcl : Closed D T L Tn)
+    (hlab : ∀ l, Kraken.Directive.label l ∈ D → Inner cx ds l)
     (hadrp : ∀ i x, D[i]? = some (Kraken.Directive.instr x) → adrpPaired D.toArray i x = true)
     (hfi : ∀ x, Kraken.Directive.instr x ∈ D → FrameI g x)
     (htg : ∀ x t, Kraken.Directive.instr x ∈ D → FnPart.branchTarget? x = some t →
-      ∃ l, t = .label l ∧ Kraken.Directive.label l ∈ D)
-    (hloop : ∀ x, Kraken.Directive.instr x ∈ D → ∀ r l, x = ⟨.W64, .CBNZ r (.label l)⟩ →
-      ∀ σ, Body g σ → Body g (counted σ)) :
-    SegOk cx ds L off ⟨D, fun _ => Body g⟩ Tn := by
-  refine partSeg_ok hTn hlab fun i x hx => ?_
+      ∃ l, t = .label l ∧ Kraken.Directive.label l ∈ D) :
+    SegOk cx ds L off ⟨D, T⟩ Tn := by
+  refine closedSeg_ok hplace (fun i σ hi h => (hTB i σ hi h).ph) hcl
+    (fun l hl => (hlab l hl).entry) (fun i x hx => ?_)
   have hm := List.mem_of_getElem? hx
   have hf := hfi x hm
-  refine ⟨adrpPaired_place hplace (hadrp i x hx), hf.sign, hf.auth, hf.keep, ?_⟩
-  refine kindB_gen (fun h => by rw [hf.ret] at h; cases h) hf.bl (fun t ht => ?_)
-    (fun r l he _ => hloop x hm r l he) (fun h => ?_)
+  refine ⟨adrpPaired_place hplace (hadrp i x hx), hf.sign, hf.auth, ?_⟩
+  refine kindT_gen (fun h => by rw [hf.ret] at h; cases h) hf.bl (fun t ht => ?_) (fun h => ?_)
   · obtain ⟨l, rfl, hl⟩ := htg x t hm ht
-    exact ⟨l, rfl, hlab l hl⟩
+    exact ⟨l, rfl, hlab l hl, fun σ hσ => hcl.edge i x l hx ht σ hσ⟩
   · have := isReturn_of_isBr' h
     rw [hf.ret] at this; cases this
 
@@ -252,18 +249,16 @@ theorem adrp_none {D : List Directive} (h : ∀ x, Kraken.Directive.instr x ∈ 
     ∀ i x, D[i]? = some (Kraken.Directive.instr x) → adrpPaired D.toArray i x = true :=
   fun _ x hx => adrpPaired_of (h x (List.mem_of_getElem? hx))
 
-/-- **Frame code in the body**, from its instructions: a segment of the body's states. -/
+/-- **Frame code in the body**, from its instructions: a segment of a closed typing. -/
 theorem frameCode_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
-    {g : Geometry} {off : Nat} {D : List Directive} {Tn : St → Prop}
+    {g : Geometry} {off : Nat} {D : List Directive} {T : Nat → St → Prop} {Tn : St → Prop}
     (hplace : ∀ k (h : k < D.length), ds[off + k]? = some D[k])
-    (hTn : ∀ σ, Body g σ → Tn σ)
-    (hlab : ∀ l, Kraken.Directive.label l ∈ D → Inner cx ds L g l)
-    (hin : ∀ x, Kraken.Directive.instr x ∈ D → FrameIn g D x)
-    (hloop : ∀ x, Kraken.Directive.instr x ∈ D → ∀ r l, x = ⟨.W64, .CBNZ r (.label l)⟩ →
-      ∀ σ, Body g σ → Body g (counted σ)) :
-    SegOk cx ds L off ⟨D, fun _ => Body g⟩ Tn :=
-  frameSeg_ok hplace hTn hlab (adrp_none fun x hx => (hin x hx).2.1) (fun x hx => (hin x hx).1)
-    (fun x t hx ht => (hin x hx).2.2 t ht) hloop
+    (hTB : ∀ i σ, i < D.length → T i σ → Body g σ) (hcl : Closed D T L Tn)
+    (hlab : ∀ l, Kraken.Directive.label l ∈ D → Inner cx ds l)
+    (hin : ∀ x, Kraken.Directive.instr x ∈ D → FrameIn g D x) :
+    SegOk cx ds L off ⟨D, T⟩ Tn :=
+  frameSeg_ok hplace hTB hcl hlab (adrp_none fun x hx => (hin x hx).2.1)
+    (fun x hx => (hin x hx).1) (fun x t hx ht => (hin x hx).2.2 t ht)
 
 /-- In a dynamic frame every probe loop's exit keeps the body's states. -/
 theorem loop_dynamic {cfg : FrameConfig} (hd : cfg.dynamic = true) {D : List Directive} :
@@ -507,16 +502,18 @@ theorem canaryAddr_label {co : Nat} {l : Kraken.Label} :
   · simp only [List.mem_append, List.mem_singleton, not_or]
     exact ⟨movInto_label, by simp [Emit.ins]⟩
 
-/-- **The canary check** as a segment of the body's states, in a frame with a record, its label
-`ok` the function's own. -/
+/-- **The canary check** as a segment of a closed typing of the body's states, in a frame with a
+record, its label `ok` the function's own. -/
 theorem canarySeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
-    {g : Geometry} {off co : Nat} {ok : Kraken.Label} {Tn : St → Prop} (hrec : g.record = true)
+    {g : Geometry} {off co : Nat} {ok : Kraken.Label} {T : Nat → St → Prop} {Tn : St → Prop}
+    (hrec : g.record = true)
     (hplace : ∀ k (h : k < (canaryCheckProg co ok).length),
       ds[off + k]? = some (canaryCheckProg co ok)[k])
-    (hTn : ∀ σ, Body g σ → Tn σ) (hI : Inner cx ds L g ok) :
-    SegOk cx ds L off ⟨canaryCheckProg co ok, fun _ => Body g⟩ Tn := by
-  refine frameSeg_ok hplace hTn (fun l hl => ?_) ?_ (fun x hx => (check_in hrec x hx).1)
-    (fun x t hx ht => (check_in hrec x hx).2 t ht) (fun x hx r l he => ?_)
+    (hTB : ∀ i σ, i < (canaryCheckProg co ok).length → T i σ → Body g σ)
+    (hcl : Closed (canaryCheckProg co ok) T L Tn) (hI : Inner cx ds ok) :
+    SegOk cx ds L off ⟨canaryCheckProg co ok, T⟩ Tn := by
+  refine frameSeg_ok hplace hTB hcl (fun l hl => ?_) ?_ (fun x hx => (check_in hrec x hx).1)
+    (fun x t hx ht => (check_in hrec x hx).2 t ht)
   · rw [canaryCheckProg_eq] at hl
     simp only [guardAddrProg, Emit.gotLoad, List.mem_append, List.mem_cons, List.mem_nil_iff,
       or_false] at hl
@@ -533,19 +530,6 @@ theorem canarySeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St 
       · cases hx; exact (canaryLoad_in (g := g) (D := [])).2.1
     · simp only [List.mem_cons, List.mem_nil_iff, or_false] at hx
       rcases hx with hx | hx | hx | hx | hx | hx | hx <;> cases hx <;> rfl
-  · subst he
-    rw [canaryCheckProg_eq] at hx
-    simp only [guardAddrProg, Emit.gotLoad, List.mem_append, List.mem_cons, List.mem_nil_iff,
-      or_false] at hx
-    rcases hx with ((hx | hx) | hx | hx) | hx | hx | hx | hx | hx | hx | hx
-    · unfold canaryAddrProg at hx
-      split at hx
-      · cases hx
-      · simp only [List.mem_append, List.mem_singleton] at hx
-        rcases hx with hx | hx
-        · have := (movInto_facts hx).2; simp [FnPart.branchTarget?] at this
-        · cases hx
-    all_goals cases hx
 
 end AArch64Asm.Pac.Gen
 

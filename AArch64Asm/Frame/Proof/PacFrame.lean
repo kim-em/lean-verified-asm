@@ -1170,10 +1170,16 @@ theorem canaryStoreSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label �
     SegOk cx ds L off ⟨canaryStoreProg (cfg.bodyBase + cfg.canaryOff),
       fun _ => Body (geometry cfg)⟩ Tn := by
   have hin := store_in hpro hv
-  refine frameSeg_ok hplace hTn (fun l hl => ?_) ?_ (fun x hx => (hin x hx).1)
+  have hnl : ∀ l, Kraken.Directive.label l ∉ canaryStoreProg (cfg.bodyBase + cfg.canaryOff) :=
+    fun l hl => ?nolab
+  refine frameSeg_ok hplace (fun _ _ _ h => h) ⟨fun i l h => absurd (List.mem_of_getElem? h) (hnl l),
+    fun i x h _ σ hb => after_const hTn _ ((hin x (List.mem_of_getElem? h)).1.keep σ hb),
+    fun i x l h ht => (by rw [(hin x (List.mem_of_getElem? h)).2] at ht; cases ht),
+    fun i r l h => (by have := (hin _ (List.mem_of_getElem? h)).2; cases this),
+    fun i d h hx hl σ hb => after_const hTn _ hb⟩
+    (fun l hl => absurd hl (hnl l)) ?_ (fun x hx => (hin x hx).1)
     (fun x t hx ht => by rw [(hin x hx).2] at ht; cases ht)
-    (fun x hx r l he => by have := (hin x hx).2; subst he; cases this)
-  · exfalso
+  case nolab =>
     simp only [canaryStoreProg, guardAddrProg, Emit.gotLoad, List.mem_append, List.mem_cons,
       List.mem_nil_iff, or_false] at hl
     rcases hl with (((hl | hl) | hl) | hl) | hl | hl

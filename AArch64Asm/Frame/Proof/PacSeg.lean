@@ -21,9 +21,12 @@ follows a label (`segs_valid`'s seam premise; a straight prologue may start with
 a loop lies in one segment (`loop_local`).
 
 The segments the frame code uses: the function's label (`labelSeg_ok`), straight code from the
-states of a predicate (`straightSeg_ok`, the prologue and the epilogues), code whose states all
-satisfy one predicate closed under every transfer (`bodySeg_ok`, the body and the canary code),
-and the prologue's probe loop (`loopSeg_ok`).
+states of a predicate (`straightSeg_ok`, the prologue and the epilogues), the prologue's probe
+loop (`loopSeg_ok`), and the body's code under any typing of its states (`typedSeg_ok`; for a
+`Closed` typing of placed directives, `closedSeg_ok`). A body typing is any refinement of the
+body's states closed under the code's transfers, so facts the incoming transfers establish (an
+unsigned `x30` after a call, an unknown `sp` after a dynamic allocation) carry across labels
+and from one segment to the next.
 -/
 
 @[expose] public section
@@ -399,53 +402,75 @@ theorem straightSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → S
     · trivial
     · trivial
 
-/-! ## Code of one invariant -/
+/-! ## Typed code -/
 
-/-- What code whose states all satisfy `B` needs of an instruction's transfer: a branch goes to a
-label of the entry whose states include `B`'s, a probe loop's exit keeps `B`, and no exit. -/
-def KindB (cx : Ctx) (here : Kraken.Label → Bool) (B : St → Prop) (L : Kraken.Label → St → Prop) :
-    Kind → Prop
-  | .plain | .call | .stop => True
-  | .jump d | .cond d => ∃ l, d = .edge l ∧ ∀ σ, B σ → L l σ
-  | .loop => ∀ σ, B σ → B (counted σ)
-  | .dispatch cs => ∀ c ∈ cs, ∃ l, dest cx here (.label c) = .edge l ∧ ∀ σ, B σ → L l σ
+/-- An instruction the trace may follow to the next directive: all but `ret`, `retaa`/`retab`,
+`br`, `b`, `brk` and `udf`. -/
+def falls : Instr → Bool
+  | ⟨_, .RET _⟩ | ⟨_, .RETA _⟩ | ⟨_, .BR _⟩ | ⟨_, .B _⟩ | ⟨_, .BRK _⟩ | ⟨_, .UDF _⟩ => false
+  | _ => true
+
+/-- **A transfer to the next directive is of an instruction that `falls`.** -/
+theorem falls_of_kind {cx : Ctx} {here : Kraken.Label → Bool} {ds : Array Directive} {j : Nat}
+    {x : Instr} (h : kind cx here ds j x = .plain ∨ kind cx here ds j x = .call ∨
+      ∃ d, kind cx here ds j x = .cond d) : falls x = true := by
+  unfold falls
+  split
+  all_goals first
+    | rfl
+    | (exfalso
+       rcases h with h | h | ⟨d, h⟩ <;> simp only [kind] at h <;> (repeat' split at h) <;>
+         cases h)
+
+theorem kind_loop' {cx : Ctx} {here : Kraken.Label → Bool} {ds : Array Directive} {j : Nat}
+    {x : Instr} (h : kind cx here ds j x = .loop) :
+    ∃ r l, x = ⟨.W64, .CBNZ r (.label l)⟩ ∧ loopAt ds j l = true := by
+  unfold kind at h
+  repeat' split at h
+  all_goals first
+    | (rename_i hc; simp only [Bool.and_eq_true] at hc; exact ⟨_, _, rfl, hc.1.2⟩)
+    | cases h
+
+/-- **What a body instruction's transfer needs**, from the states `P` before it: a branch goes
+to a label of the entry whose typing includes the states after it, a dispatch to such labels;
+no return or exit. (The next directive's states, and a probe loop's exit, are `typedSeg_ok`'s
+other premises.) -/
+def KindT (cx : Ctx) (here : Kraken.Label → Bool) (P : St → Prop) (x : Instr)
+    (L : Kraken.Label → St → Prop) : Kind → Prop
+  | .plain | .call | .stop | .loop => True
+  | .jump d | .cond d => ∃ l, d = .edge l ∧ ∀ σ, P σ → L l (next σ x)
+  | .dispatch cs => ∀ c ∈ cs, ∃ l, dest cx here (.label c) = .edge l ∧ ∀ σ, P σ → L l (next σ x)
   | _ => False
-
-theorem ok_after {s : Seg} {Tn B : St → Prop} (hT : ∀ i, s.T i = B) (hTn : ∀ σ, B σ → Tn σ)
-    {o : Option St} (h : Ok B o) (k : Nat) : Ok (s.after Tn k) o := by
-  rcases o with _ | x
-  · trivial
-  · simp only [Seg.after]; split
-    · rw [hT]; exact h
-    · exact hTn x h
 
 theorem ok_imp {A B : St → Prop} (h : ∀ σ, A σ → B σ) {o : Option St} (ho : Ok A o) : Ok B o := by
   rcases o with _ | x
   · trivial
   · exact h x ho
 
-theorem ok_map {B : St → Prop} {f : St → St} (hf : ∀ σ, B σ → B (f σ)) {o : Option St}
-    (h : Ok B o) : Ok B (o.map f) := by
-  rcases o with _ | x
+theorem ok_next {A B : St → Prop} {x : Instr} (h : ∀ σ, A σ → B (next σ x)) {o : Option St}
+    (ho : Ok A o) : Ok B (o.map (next · x)) := by
+  rcases o with _ | y
   · trivial
-  · exact hf x h
+  · exact h y ho
 
-/-- **Code of one invariant, with refined states** as a segment: the states before its directives
-(`T i`) satisfy `B`, which no signing or authentication breaks, in the body's phase (so no
-straight-line restriction applies); every instruction takes them to `B` and to the next
-directive's states, a label's states (`B`, the label's typing) to the next directive's, and
-the branches stay in the entry at labels typed by `B`. -/
-theorem bodySegT_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
-    {off : Nat} {B : St → Prop} {T : Nat → St → Prop} {D : List Directive} {Tn : St → Prop}
-    (hph : ∀ σ, B σ → σ.ph = some .body) (hTB : ∀ i σ, i < D.length → T i σ → B σ)
+/-- **Typed body code** as a segment: the states before its directives (`T i`) are in the
+body's phase (so no straight-line restriction applies), with no signing or authentication; a
+label's typing includes the states before it, and its states those after it; an instruction
+that falls through takes the states before it to those after it, its branches go to labels of
+the entry whose typings include the states they carry (`KindT`), and a probe loop's exit, from
+the states three directives before it, to those after it. The typing is any refinement of the
+body's states, so facts the incoming transfers establish (an unsigned `x30` after a call, an
+unknown `sp` after a dynamic allocation) carry across labels and segments. -/
+theorem typedSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
+    {off : Nat} {T : Nat → St → Prop} {D : List Directive} {Tn : St → Prop}
+    (hph : ∀ i σ, i < D.length → T i σ → σ.ph = some .body)
     (hlab : ∀ (i : Nat) l, D[i]? = some (Kraken.Directive.label l) →
-      cx.entry l = false ∧ (∀ σ, L l σ → B σ) ∧ (∀ σ, B σ → L l σ) ∧
-        ∀ σ, B σ → Seg.after ⟨D, T⟩ Tn (i + 1) σ)
+      cx.entry l = false ∧ (∀ σ, T i σ → L l σ) ∧ ∀ σ, L l σ → Seg.after ⟨D, T⟩ Tn (i + 1) σ)
     (hins : ∀ (i : Nat) x, D[i]? = some (Kraken.Directive.instr x) →
       adrpPaired ds (off + i) x = true ∧ isSign x = false ∧ authKey x = none ∧
-      (∀ σ, T i σ → B (next σ x) ∧ Seg.after ⟨D, T⟩ Tn (i + 1) (next σ x)) ∧
-      KindB cx (hereOf ds) B L (kind cx (hereOf ds) ds (off + i) x) ∧
-      (kind cx (hereOf ds) ds (off + i) x = .loop →
+      (falls x = true → ∀ σ, T i σ → Seg.after ⟨D, T⟩ Tn (i + 1) (next σ x)) ∧
+      KindT cx (hereOf ds) (T i) x L (kind cx (hereOf ds) ds (off + i) x) ∧
+      (kind cx (hereOf ds) ds (off + i) x = .loop → 4 ≤ i →
         ∀ σ, T (i - 3) σ → Seg.after ⟨D, T⟩ Tn (i + 1) (counted σ)))
     (hdata : ∀ (i : Nat) d, D[i]? = some d → (∀ x, d ≠ .instr x) → (∀ l, d ≠ .label l) →
       ∀ σ, T i σ → Seg.after ⟨D, T⟩ Tn (i + 1) σ) :
@@ -453,11 +478,7 @@ theorem bodySegT_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
   have hst : ∀ i, i < D.length → ∀ o : Option St, Ok (T i) o → Straight o = false := by
     intro i hi o h; rcases o with _ | x
     · rfl
-    · exact straight_body (hph x (hTB i x hi h))
-  have hokB : ∀ i, i < D.length → ∀ o : Option St, Ok (T i) o → Ok B o := by
-    intro i hi o h; rcases o with _ | x
-    · trivial
-    · exact hTB i x hi h
+    · exact straight_body (hph i x hi h)
   refine ⟨fun i hi σ hσ => ?_, fun i hi C hC f hf => ?_, fun i hi Hf C hH hC hloop => ?_⟩
   · have hi' : i < D.length := hi
     have hget := List.getElem?_eq_getElem hi'
@@ -473,11 +494,11 @@ theorem bodySegT_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
         fun h => ?_, ha, ?_⟩
       · rcases σ with _ | y
         · cases h
-        · rw [authed_body (hph y (hTB i y hi hσ))] at h; cases h
+        · rw [authed_body (hph i y hi hσ)] at h; cases h
       · have h0 := hst i hi σ hσ
         revert hK
         cases kind cx (hereOf ds) ds (off + i) x <;> intro hK <;>
-          simp only [KindB, KindOk, KindOk.DestOk] at hK ⊢
+          simp only [KindT, KindOk, KindOk.DestOk] at hK ⊢
         all_goals first
           | trivial
           | exact h0
@@ -496,30 +517,26 @@ theorem bodySegT_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
       simp only [edgeFlows, (hlab i l hget).1, Bool.false_eq_true, ite_false,
         List.mem_singleton] at hf
       subst hf
-      exact ok_imp (hlab i l hget).2.2.1 (hokB i hi _ hC)
+      exact ok_imp (hlab i l hget).2.1 hC
     | instr x =>
-      obtain ⟨-, -, -, hn, hK, -⟩ := hins i x hget
+      obtain ⟨-, -, -, -, hK, -⟩ := hins i x hget
       simp only [edgeFlows] at hf
-      have hmap : Ok B ((C (off + i)).map (next · x)) := by
-        rcases hc : C (off + i) with _ | y
-        · trivial
-        · rw [hc] at hC; exact (hn y hC).1
       generalize kind cx (hereOf ds) ds (off + i) x = k at hK hf
       cases k with
       | jump d =>
         obtain ⟨l, rfl, hl⟩ := hK
         simp only [List.mem_singleton] at hf; subst hf
-        exact ok_imp hl hmap
+        exact ok_next hl hC
       | cond d =>
         obtain ⟨l, rfl, hl⟩ := hK
         simp only [List.mem_singleton] at hf; subst hf
-        exact ok_imp hl hmap
+        exact ok_next hl hC
       | dispatch cs =>
         simp only [List.mem_filterMap] at hf
         obtain ⟨c, hc, hf⟩ := hf
         obtain ⟨l, hl, hL⟩ := hK c hc
         simp only [hl, Option.some.injEq] at hf; subst hf
-        exact ok_imp hL hmap
+        exact ok_next hL hC
       | _ => cases hf
     | byteArray _ => cases hf
     | word _ _ => cases hf
@@ -531,26 +548,23 @@ theorem bodySegT_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
     cases d with
     | label l =>
       simp only [flowAtF, (hlab i l hget).1, Bool.false_eq_true, ite_false]
-      exact ok_imp (hlab i l hget).2.2.2 (ok_imp (hlab i l hget).2.1 (hH l))
+      exact ok_imp (hlab i l hget).2.2 (hH l)
     | instr x =>
-      obtain ⟨-, -, -, hn, hK, hlp⟩ := hins i x hget
-      have hnext : Ok (Seg.after ⟨D, T⟩ Tn (i + 1)) ((C (off + i)).map (next · x)) := by
-        rcases hc : C (off + i) with _ | y
-        · trivial
-        · rw [hc] at hC; exact (hn y hC).2
+      obtain ⟨-, -, -, hn, -, hlp⟩ := hins i x hget
       simp only [flowAtF]
-      revert hK
-      cases hk : kind cx (hereOf ds) ds (off + i) x <;> intro hK <;> try simp only [KindB] at hK
+      cases hk : kind cx (hereOf ds) ds (off + i) x
       all_goals first
-        | exact hnext
         | trivial
+        | exact ok_next (hn (falls_of_kind (.inl hk))) hC
+        | exact ok_next (hn (falls_of_kind (.inr (.inl hk)))) hC
+        | exact ok_next (hn (falls_of_kind (.inr (.inr ⟨_, hk⟩)))) hC
         | skip
-      obtain ⟨l, hl⟩ := kind_loop hk
-      obtain ⟨-, h3⟩ := hloop l hl
+      obtain ⟨-, l, -, hl⟩ := kind_loop' hk
+      obtain ⟨h4, h3⟩ := hloop l hl
       rcases hc : C (off + i - 3) with _ | y
       · trivial
       · rw [hc] at h3
-        exact hlp hk y h3
+        exact hlp hk h4 y h3
     | byteArray b =>
       have := hdata i _ hget (fun _ h => by cases h) (fun _ h => by cases h)
       simp only [flowAtF]
@@ -564,34 +578,57 @@ theorem bodySegT_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St �
       · trivial
       · rw [hc] at hC; exact this y hC
 
+/-- **A closed typing** of directives `D`, `T i` before `D[i]`, with the label typing `L` and the
+next directive's states `Tn`: a label's typing includes the states before it and its states those
+after it; an instruction that falls through takes its states to the next ones, a branch to a
+label to that label's typing, and the probe loop's `cbnz` (with the loop's `sub sp` three
+directives before) the states there, through the loop's exit (`counted`), to the next ones;
+data passes them on. -/
+structure Closed (D : List Directive) (T : Nat → St → Prop) (L : Kraken.Label → St → Prop)
+    (Tn : St → Prop) : Prop where
+  lab : ∀ (i : Nat) l, D[i]? = some (Kraken.Directive.label l) →
+    (∀ σ, T i σ → L l σ) ∧ ∀ σ, L l σ → Seg.after ⟨D, T⟩ Tn (i + 1) σ
+  fall : ∀ (i : Nat) x, D[i]? = some (Kraken.Directive.instr x) → falls x = true →
+    ∀ σ, T i σ → Seg.after ⟨D, T⟩ Tn (i + 1) (next σ x)
+  edge : ∀ (i : Nat) x l, D[i]? = some (Kraken.Directive.instr x) →
+    Frame.FnPart.branchTarget? x = some (.label l) → ∀ σ, T i σ → L l (next σ x)
+  loop : ∀ (i : Nat) r l, D[i]? = some (Kraken.Directive.instr ⟨.W64, .CBNZ r (.label l)⟩) →
+    4 ≤ i → D[i - 3]? = some subsp1 → ∀ σ, T (i - 3) σ → Seg.after ⟨D, T⟩ Tn (i + 1) (counted σ)
+  data : ∀ (i : Nat) d, D[i]? = some d → (∀ x, d ≠ .instr x) → (∀ l, d ≠ .label l) →
+    ∀ σ, T i σ → Seg.after ⟨D, T⟩ Tn (i + 1) σ
+
 theorem after_const {D : List Directive} {B Tn : St → Prop} (hTn : ∀ σ, B σ → Tn σ) (k : Nat)
     {σ : St} (h : B σ) : Seg.after ⟨D, fun _ => B⟩ Tn k σ := by
   simp only [Seg.after]; split
   · exact h
   · exact hTn σ h
 
-/-- **Code of one invariant** as a segment: every state before its directives satisfies `B`,
-which every instruction keeps, which no signing or authentication breaks, in the body's phase
-(so no straight-line restriction applies), and whose branches stay in the entry at labels
-typed by `B`. -/
-theorem bodySeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
-    {off : Nat} {B : St → Prop} {D : List Directive} {Tn : St → Prop}
-    (hph : ∀ σ, B σ → σ.ph = some .body) (hTn : ∀ σ, B σ → Tn σ)
-    (hlab : ∀ (i : Nat) l, D[i]? = some (Kraken.Directive.label l) →
-      cx.entry l = false ∧ (∀ σ, L l σ → B σ) ∧ (∀ σ, B σ → L l σ))
+/-- A probe loop's exit in placed directives: its `sub sp` three directives before. -/
+theorem loop_placed {ds : Array Directive} {off : Nat} {D : List Directive}
+    (hplace : ∀ k (h : k < D.length), ds[off + k]? = some D[k]) {i : Nat} (hi : i < D.length)
+    {l : Kraken.Label} (hl : loopAt ds (off + i) l = true) (h4 : 4 ≤ i) :
+    D[i - 3]? = some subsp1 := by
+  obtain ⟨-, -, h3⟩ := loopAt_spec hl
+  rw [show off + i - 3 = off + (i - 3) by omega, hplace (i - 3) (by omega)] at h3
+  rw [List.getElem?_eq_getElem (by omega)]; exact h3
+
+/-- `typedSeg_ok` for a closed typing of placed directives. -/
+theorem closedSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
+    {off : Nat} {T : Nat → St → Prop} {D : List Directive} {Tn : St → Prop}
+    (hplace : ∀ k (h : k < D.length), ds[off + k]? = some D[k])
+    (hph : ∀ i σ, i < D.length → T i σ → σ.ph = some .body) (hcl : Closed D T L Tn)
+    (hlab : ∀ l, Kraken.Directive.label l ∈ D → cx.entry l = false)
     (hins : ∀ (i : Nat) x, D[i]? = some (Kraken.Directive.instr x) →
       adrpPaired ds (off + i) x = true ∧ isSign x = false ∧ authKey x = none ∧
-      (∀ σ, B σ → B (next σ x)) ∧
-      KindB cx (hereOf ds) B L (kind cx (hereOf ds) ds (off + i) x)) :
-    SegOk cx ds L off ⟨D, fun _ => B⟩ Tn := by
-  refine bodySegT_ok hph (fun _ _ _ h => h) (fun i l h => ?_) (fun i x h => ?_)
-    (fun _ _ _ _ _ σ h => after_const hTn _ h)
-  · obtain ⟨h1, h2, h3⟩ := hlab i l h
-    exact ⟨h1, h2, h3, fun σ h => after_const hTn _ h⟩
-  · obtain ⟨h1, h2, h3, h4, h5⟩ := hins i x h
-    refine ⟨h1, h2, h3, fun σ h => ⟨h4 σ h, after_const hTn _ (h4 σ h)⟩, h5, fun hk σ h => ?_⟩
-    rw [hk] at h5
-    exact after_const hTn _ (h5 σ h)
+      KindT cx (hereOf ds) (T i) x L (kind cx (hereOf ds) ds (off + i) x)) :
+    SegOk cx ds L off ⟨D, T⟩ Tn := by
+  refine typedSeg_ok hph (fun i l h => ⟨hlab l (List.mem_of_getElem? h), hcl.lab i l h⟩)
+    (fun i x h => ?_) hcl.data
+  obtain ⟨h1, h2, h3, h4⟩ := hins i x h
+  refine ⟨h1, h2, h3, hcl.fall i x h, h4, fun hk h4' σ hσ => ?_⟩
+  have hi : i < D.length := (List.getElem?_eq_some_iff.mp h).1
+  obtain ⟨r, l, rfl, hl⟩ := kind_loop' hk
+  exact hcl.loop i r l h h4' (loop_placed hplace hi hl h4') σ hσ
 
 /-! ## The prologue's probe loop -/
 

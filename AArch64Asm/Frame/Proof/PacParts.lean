@@ -10,14 +10,15 @@ public import AArch64Asm.Frame.Proof.PacBody
 # The body's parts as segments of the PAC check
 
 Milestone 21, step 21.10b. Each part of a generated function's body, and the canary check of
-each exit, is a segment of one invariant, the body's states (`Gen.bodySeg_ok` with `Body g`):
-its labels are the function's own (`Inner`: no callable entry, typed by the body's states), and
-each instruction keeps the body's states and branches only to such labels. For a code part this
-is `Frame.function`'s checks (`problem_instr`: no return or register branch, no write to `sp`
-or to a register the frame keeps, branches to the body's own labels, no mention of a reserved
-label) and the user's `PacOkAt`, from states the part may refine (`codeSeg_ok`, whose states are
-`BodyR`: the body's, and a family `R` that every body state meets after a label); the frame's
-own parts are checked here: a dispatch (`kindB_dispatch`, `dispatch_facts`).
+each exit, is a segment of a typing that refines the body's states (`Gen.closedSeg_ok`, with a
+`Gen.Closed` typing): its labels are the function's own (`Inner`: no callable entry, a name with
+a callable binding, defined in code and in this entry), and each instruction branches only to
+such labels, with no return or exit (`KindT`). For a code part this is `Frame.function`'s checks
+(`problem_instr`: no return or register branch, no write to `sp` or to a register the frame
+keeps, branches to the body's own labels, no mention of a reserved label; `codeSeg_ok`); the
+frame's own parts are checked here: a dispatch (`kindT_dispatch`, `dispatch_facts`). That the
+typing's states are the body's (`Body g`) is the typing's premise; the instructions that keep
+them are `body_next` and `codeIns`.
 -/
 
 @[expose] public section
@@ -32,17 +33,14 @@ open Frame
 /-! ## The function's labels -/
 
 /-- **A label of the function's body** as the check sees it: no callable entry, a name with a
-callable binding, defined in code and in this entry, and typed by the body's states. -/
-structure Inner (cx : Ctx) (ds : Array Directive) (L : Kraken.Label → St → Prop) (g : Geometry)
-    (l : Kraken.Label) : Prop where
+callable binding, defined in code and in this entry. -/
+structure Inner (cx : Ctx) (ds : Array Directive) (l : Kraken.Label) : Prop where
   entry : cx.entry l = false
   unc : cx.uncallable l = false
   code : cx.code l = true
   here : hereOf ds l = true
-  typ : ∀ σ, L l σ ↔ Body g σ
 
-theorem dest_inner {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
-    {g : Geometry} {l : Kraken.Label} (h : Inner cx ds L g l) :
+theorem dest_inner {cx : Ctx} {ds : Array Directive} {l : Kraken.Label} (h : Inner cx ds l) :
     dest cx (hereOf ds) (.label l) = .edge l := by
   simp [dest, h.entry, h.unc, h.code, h.here]
 
@@ -171,150 +169,96 @@ theorem keeps_find {g : Geometry} {w : Writes}
 
 /-! ## A code part's kinds -/
 
-/-- **Transfers that stay in the body**: branches to the body's labels, calls to labels (which
-return, or are the protector's failure call), no return, a `br` only as `hbr` allows, and a
-probe loop only where its exit keeps the body's states. -/
-theorem kindB_gen {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
-    {g : Geometry} {j : Nat} {x : Instr}
+/-- **Transfers that stay in the body**: branches to the body's labels whose typings include the
+states they carry, calls to labels (which return, or are the protector's failure call), no
+return, and a `br` only as `hbr` allows. -/
+theorem kindT_gen {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
+    {P : St → Prop} {j : Nat} {x : Instr}
     (hret : FnPart.isReturn x = true → FnPart.isBr x = true)
     (hbl : ∀ t, x = ⟨.W64, .BL t⟩ → ∃ l, t = .label l)
-    (htg : ∀ t, FnPart.branchTarget? x = some t → ∃ l, t = .label l ∧ Inner cx ds L g l)
-    (hloop : ∀ r l, x = ⟨.W64, .CBNZ r (.label l)⟩ → loopAt ds j l = true →
-      ∀ σ, Body g σ → Body g (counted σ))
-    (hbr : FnPart.isBr x = true → KindB cx (hereOf ds) (Body g) L (kind cx (hereOf ds) ds j x)) :
-    KindB cx (hereOf ds) (Body g) L (kind cx (hereOf ds) ds j x) := by
+    (htg : ∀ t, FnPart.branchTarget? x = some t →
+      ∃ l, t = .label l ∧ Inner cx ds l ∧ ∀ σ, P σ → L l (next σ x))
+    (hbr : FnPart.isBr x = true → KindT cx (hereOf ds) P x L (kind cx (hereOf ds) ds j x)) :
+    KindT cx (hereOf ds) P x L (kind cx (hereOf ds) ds j x) := by
   cases hb : isBranchy x
   · rw [kind_plain hb]; trivial
   have hedge : ∀ t, FnPart.branchTarget? x = some t →
-      ∃ l, dest cx (hereOf ds) t = .edge l ∧ ∀ σ, Body g σ → L l σ := by
+      ∃ l, dest cx (hereOf ds) t = .edge l ∧ ∀ σ, P σ → L l (next σ x) := by
     intro t ht
-    obtain ⟨l, rfl, hI⟩ := htg t ht
-    exact ⟨l, dest_inner hI, fun σ h => (hI.typ σ).2 h⟩
+    obtain ⟨l, rfl, hI, hL⟩ := htg t ht
+    exact ⟨l, dest_inner hI, hL⟩
   rcases x with ⟨w, op⟩
   cases op <;> simp only [isBranchy, Bool.false_eq_true] at hb
   case CBNZ rg tg =>
-    obtain ⟨l, rfl, hI⟩ := htg _ rfl
+    obtain ⟨l, rfl, hI, hL⟩ := htg _ rfl
     cases w
-    · simp only [kind, dest_inner hI, KindB]; exact ⟨l, rfl, fun σ h => (hI.typ σ).2 h⟩
+    · simp only [kind, dest_inner hI, KindT]; exact ⟨l, rfl, hL⟩
     · simp only [kind]
       split
-      · rename_i hc
-        simp only [Bool.and_eq_true] at hc
-        exact hloop _ l rfl hc.1.2
-      · simp only [dest_inner hI, KindB]
-        exact ⟨l, rfl, fun σ h => (hI.typ σ).2 h⟩
+      · trivial
+      · simp only [dest_inner hI, KindT]
+        exact ⟨l, rfl, hL⟩
   case BL t =>
     obtain ⟨l, rfl⟩ := hbl t rfl
     simp only [kind]; split <;> trivial
   all_goals first
     | exact hbr rfl
     | (have := hret rfl; simp [FnPart.isBr] at this; done)
-    | (obtain ⟨l, hl, hL⟩ := hedge _ rfl; simp only [kind, hl, KindB]; exact ⟨l, rfl, hL⟩)
+    | (obtain ⟨l, hl, hL⟩ := hedge _ rfl; simp only [kind, hl, KindT]; exact ⟨l, rfl, hL⟩)
     | trivial
 
 /-- **A code part's transfers** stay in the body: its branches go to the body's labels (which
 `Frame.function` checks), its calls return, and it holds no return; a `br` is a dispatch's. -/
-theorem kindB_of_problem {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
-    {g : Geometry} {cx' : FnPart.Ctx} {br : Bool} {j : Nat} {x : Instr}
+theorem kindT_of_problem {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
+    {P : St → Prop} {cx' : FnPart.Ctx} {br : Bool} {j : Nat} {x : Instr}
     (hp : FnPart.directiveProblem cx' br (.instr x) = none)
-    (hdefs : ∀ l, cx'.defs.contains l = true → Inner cx ds L g l)
-    (hnl : ∀ l, loopAt ds j l = false)
-    (hbr : FnPart.isBr x = true → KindB cx (hereOf ds) (Body g) L (kind cx (hereOf ds) ds j x)) :
-    KindB cx (hereOf ds) (Body g) L (kind cx (hereOf ds) ds j x) := by
+    (hdefs : ∀ l, cx'.defs.contains l = true → Inner cx ds l)
+    (hedge : ∀ l, FnPart.branchTarget? x = some (.label l) → ∀ σ, P σ → L l (next σ x))
+    (hbr : FnPart.isBr x = true → KindT cx (hereOf ds) P x L (kind cx (hereOf ds) ds j x)) :
+    KindT cx (hereOf ds) P x L (kind cx (hereOf ds) ds j x) := by
   obtain ⟨hret, -, -, hbl, htg, -⟩ := problem_instr hp
-  refine kindB_gen (fun h => (hret h).2) hbl (fun t ht => ?_) (fun _ l _ h => by
-    rw [hnl l] at h; cases h) hbr
+  refine kindT_gen (fun h => (hret h).2) hbl (fun t ht => ?_) hbr
   obtain ⟨l, rfl, hd⟩ := htg t ht
-  exact ⟨l, rfl, hdefs l hd⟩
+  exact ⟨l, rfl, hdefs l hd, hedge l ht⟩
 
 /-! ## Body segments -/
-
-/-- **A part of the body** as a segment of the body's states: its labels the function's own, its
-instructions' `adrp`s completed by the next directive of the whole entry (which may be the next
-part's first), keeping the body's states and branching to its labels. -/
-theorem partSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
-    {g : Geometry} {off : Nat} {D : List Directive} {Tn : St → Prop}
-    (hTn : ∀ σ, Body g σ → Tn σ)
-    (hlab : ∀ l, Kraken.Directive.label l ∈ D → Inner cx ds L g l)
-    (hins : ∀ (i : Nat) x, D[i]? = some (Kraken.Directive.instr x) →
-      adrpPaired ds (off + i) x = true ∧ isSign x = false ∧ authKey x = none ∧
-      (∀ σ, Body g σ → Body g (next σ x)) ∧
-      KindB cx (hereOf ds) (Body g) L (kind cx (hereOf ds) ds (off + i) x)) :
-    SegOk cx ds L off ⟨D, fun _ => Body g⟩ Tn :=
-  bodySeg_ok (fun _ h => h.ph) hTn
-    (fun _ l h => let hI := hlab l (List.mem_of_getElem? h)
-      ⟨hI.entry, fun σ => (hI.typ σ).1, fun σ => (hI.typ σ).2⟩)
-    (fun i x h => hins i x h)
 
 theorem pacOk_of {g : Geometry} {x : Instr} (hs : isSign x = false) (ha : authKey x = none)
     (hf : fpFromSp x = false) (hst : store x = none) : PacOk g x :=
   pacOk_mk hs ha hf fun st h => by rw [hst] at h; cases h
 
-/-- **A code part's instruction**, under `Frame.function`'s checks and `PacOk`, keeps the body's
-states and branches to its labels. -/
+/-- **A code part's instruction**, under `Frame.function`'s checks, keeps the body's states
+where it meets `PacOkAt`. -/
 theorem codeIns {g : Geometry} {cx' : FnPart.Ctx} {br : Bool} {x : Instr}
     (hp : FnPart.directiveProblem cx' br (.instr x) = none) (hkeep : cx'.keep = FnPart.keeps g)
-    (hok : PacOk g x) :
-    ∀ σ, Body g σ → Body g (next σ x) := by
+    {σ : St} (hb : Body g σ) (hok : PacOkAt g σ x) : Body g (next σ x) := by
   obtain ⟨-, hsp, hk, -, -, -⟩ := problem_instr hp
   rw [hkeep] at hk
   obtain ⟨h30, h29⟩ := keeps_find hk
-  exact fun σ hb => body_next hb hsp h29 h30 (hok.ok σ hb)
+  exact body_next hb hsp h29 h30 hok
 
-/-- The states of a code part refined by `R`: the body's, and `R i` before its `i`-th directive. -/
-def BodyR (g : Geometry) (R : Nat → St → Prop) (i : Nat) (σ : St) : Prop := Body g σ ∧ R i σ
-
-theorem after_bodyR {g : Geometry} {R : Nat → St → Prop} {D : List Directive} {Tn : St → Prop}
-    (hTn : ∀ σ, Body g σ → Tn σ) {k : Nat} {σ : St} (hb : Body g σ) (hr : R k σ) :
-    Seg.after ⟨D, BodyR g R⟩ Tn k σ := by
-  simp only [Seg.after]; split
-  · exact ⟨hb, hr⟩
-  · exact hTn σ hb
-
-/-- **A code part** as a segment, its states the body's refined by `R`: `R` holds of every body
-state at the part's start and after each of its labels, and each instruction, which
-`Frame.function`'s checks accept, meets `PacOkAt` from the refined states and takes them to the
-next directive's. The canonical `R` is the run of the part's instructions since its last label
-(or start) from any body state, which the check computes exactly. -/
+/-- **A code part** as a segment of a closed typing of the body's states: `Frame.function`'s
+checks accept its directives, its labels are the body's, its instructions sign and authenticate
+nothing, and their `adrp`s are completed by the next directive of the whole entry (which may be
+the next part's first). -/
 theorem codeSeg_ok {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
-    {g : Geometry} {off : Nat} {D : List Directive} {R : Nat → St → Prop} {Tn : St → Prop}
+    {g : Geometry} {off : Nat} {D : List Directive} {T : Nat → St → Prop} {Tn : St → Prop}
     {cx' : FnPart.Ctx} {br : Bool}
-    (hTn : ∀ σ, Body g σ → Tn σ) (hkeep : cx'.keep = FnPart.keeps g)
+    (hplace : ∀ k (h : k < D.length), ds[off + k]? = some D[k])
+    (hTB : ∀ i σ, i < D.length → T i σ → Body g σ) (hcl : Closed D T L Tn)
     (hp : ∀ d ∈ D, FnPart.directiveProblem cx' br d = none)
-    (hlab : ∀ l, Kraken.Directive.label l ∈ D → Inner cx ds L g l)
-    (hdefs : ∀ l, cx'.defs.contains l = true → Inner cx ds L g l)
-    (hnl : ∀ i, i < D.length → ∀ l, loopAt ds (off + i) l = false)
+    (hlab : ∀ l, Kraken.Directive.label l ∈ D → Inner cx ds l)
+    (hdefs : ∀ l, cx'.defs.contains l = true → Inner cx ds l)
     (hbr : ∀ i x, D[i]? = some (Kraken.Directive.instr x) → FnPart.isBr x = true →
-      KindB cx (hereOf ds) (Body g) L (kind cx (hereOf ds) ds (off + i) x))
-    (hRl : ∀ i l, D[i]? = some (Kraken.Directive.label l) → ∀ σ, Body g σ → R (i + 1) σ)
-    (hRi : ∀ i x, D[i]? = some (Kraken.Directive.instr x) →
-      adrpPaired ds (off + i) x = true ∧ isSign x = false ∧ authKey x = none ∧
-      ∀ σ, Body g σ → R i σ → PacOkAt g σ x ∧ R (i + 1) (next σ x)) :
-    SegOk cx ds L off ⟨D, BodyR g R⟩ Tn := by
-  refine bodySegT_ok (fun _ h => h.ph) (fun _ _ _ h => h.1) (fun i l h => ?_) (fun i x h => ?_)
-    (fun i d h hx hl => ?_)
-  · have hI := hlab l (List.mem_of_getElem? h)
-    exact ⟨hI.entry, fun σ => (hI.typ σ).1, fun σ => (hI.typ σ).2,
-      fun σ hb => after_bodyR hTn hb (hRl i l h σ hb)⟩
-  · have hpx := hp _ (List.mem_of_getElem? h)
-    obtain ⟨ha, hs, hk, hR⟩ := hRi i x h
-    obtain ⟨-, hsp, hkp, -, -, -⟩ := problem_instr hpx
-    rw [hkeep] at hkp
-    obtain ⟨h30, h29⟩ := keeps_find hkp
-    have hi : i < D.length := (List.getElem?_eq_some_iff.mp h).1
-    have hnext : ∀ σ, BodyR g R i σ → Body g (next σ x) ∧ R (i + 1) (next σ x) := fun σ hσ =>
-      ⟨body_next hσ.1 hsp h29 h30 (hR σ hσ.1 hσ.2).1, (hR σ hσ.1 hσ.2).2⟩
-    refine ⟨ha, hs, hk, fun σ hσ => ⟨(hnext σ hσ).1, after_bodyR hTn (hnext σ hσ).1
-      (hnext σ hσ).2⟩, kindB_of_problem hpx hdefs (hnl i hi) (hbr i x h), fun hlp => ?_⟩
-    obtain ⟨l, hl⟩ := kind_loop hlp
-    rw [hnl i hi l] at hl; cases hl
-  · exfalso
-    have hpd := hp d (List.mem_of_getElem? h)
-    cases d with
-    | instr x => exact hx x rfl
-    | label l => exact hl l rfl
-    | byteArray _ => simp [FnPart.directiveProblem] at hpd
-    | word _ _ => simp [FnPart.directiveProblem] at hpd
+      KindT cx (hereOf ds) (T i) x L (kind cx (hereOf ds) ds (off + i) x))
+    (hins : ∀ i x, D[i]? = some (Kraken.Directive.instr x) →
+      adrpPaired ds (off + i) x = true ∧ isSign x = false ∧ authKey x = none) :
+    SegOk cx ds L off ⟨D, T⟩ Tn := by
+  refine closedSeg_ok hplace (fun i σ hi h => (hTB i σ hi h).ph) hcl
+    (fun l hl => (hlab l hl).entry) (fun i x h => ?_)
+  obtain ⟨ha, hs, hk⟩ := hins i x h
+  exact ⟨ha, hs, hk, kindT_of_problem (hp _ (List.mem_of_getElem? h)) hdefs
+    (fun l ht σ hσ => hcl.edge i x l h ht σ hσ) (hbr i x h)⟩
 
 theorem isReturn_of_isBr' {x : Instr} (h : FnPart.isBr x = true) : FnPart.isReturn x = true := by
   rcases x with ⟨w, op⟩
@@ -379,13 +323,16 @@ theorem base_of_endsWith {ds : Array Directive} {j : Nat} {d d' : JumpTableDecl}
   simpa using this.symm
 
 /-- **A dispatch's `br`** goes to the cases of the declared bounds-checked tables whose dispatch
-ends there: those with its base, at labels of the body. -/
-theorem kindB_dispatch {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
-    {g : Geometry} {j : Nat} {d : JumpTableDecl} {r : RegOrZr .W64}
+ends there: those with its base, at labels of the body whose typings include the states it
+carries. -/
+theorem kindT_dispatch {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → St → Prop}
+    {P : St → Prop} {j : Nat} {d : JumpTableDecl} {r : RegOrZr .W64}
     (hd : d ∈ cx.tables) (hc : d.cases ≠ []) (he : endsWith ds j d.dispatch = true)
-    (hall : ∀ d' ∈ cx.tables, d'.base = d.base → ∀ c ∈ d'.cases, Inner cx ds L g c) :
-    KindB cx (hereOf ds) (Body g) L (kind cx (hereOf ds) ds j ⟨.W64, .BR r⟩) := by
-  have hmem : ∀ c ∈ dispatchCases cx ds j, Inner cx ds L g c := by
+    (hall : ∀ d' ∈ cx.tables, d'.base = d.base → ∀ c ∈ d'.cases,
+      Inner cx ds c ∧ ∀ σ, P σ → L c (next σ ⟨.W64, .BR r⟩)) :
+    KindT cx (hereOf ds) P ⟨.W64, .BR r⟩ L (kind cx (hereOf ds) ds j ⟨.W64, .BR r⟩) := by
+  have hmem : ∀ c ∈ dispatchCases cx ds j,
+      Inner cx ds c ∧ ∀ σ, P σ → L c (next σ ⟨.W64, .BR r⟩) := by
     intro c hc'
     simp only [dispatchCases, List.mem_flatMap] at hc'
     obtain ⟨d', hd', hc'⟩ := hc'
@@ -402,11 +349,11 @@ theorem kindB_dispatch {cx : Ctx} {ds : Array Directive} {L : Kraken.Label → S
     rw [h] at this; cases this
   rcases hcs : dispatchCases cx ds j with _ | ⟨c₀, cs⟩
   · exact absurd hcs hne
-  · simp only [kind, hcs, KindB]
+  · simp only [kind, hcs, KindT]
     intro c hc'
     rw [← hcs] at hc'
-    have hI := hmem c hc'
-    exact ⟨c, dest_inner hI, fun σ h => (hI.typ σ).2 h⟩
+    obtain ⟨hI, hL⟩ := hmem c hc'
+    exact ⟨c, dest_inner hI, hL⟩
 
 theorem endsWith_of_place {ds : Array Directive} {off : Nat} {D : List Directive}
     (hplace : ∀ k (h : k < D.length), ds[off + k]? = some D[k]) (hD : D ≠ []) :

@@ -23,10 +23,15 @@ state (`add`/`sub x29, sp` by an amount it knows, which would let it read the re
 `x29`), and, at the address the check places from that state, no store into the record's `x30`
 cell and none of `x30` while it is signed (`StoreOkAt`; a store it cannot place, as one through
 `sp` after a dynamic allocation, leaves its save cell as it is).
-The premise is on the state, not on every body state, so a code part's typing may refine the
-body's (`Gen.codeSeg_ok`): after `mov x16, x0` the check knows no `x16`, and after `mov x30, x0`
-no signed `x30`. The frame's own instructions meet it from every body state (`PacOk`, with
-`StoreOk`).
+The premise is on the state, not on every body state: it is asked of the states of a typing of
+the body that refines `Body g` and is closed under the code's transfers (`Gen.Closed`,
+`Gen.codeSeg_ok`), which covers every state of every pass of the check's solver
+(`Pac.certOf_typed`). After a call such a typing may know `x30` unsigned, and after a dynamic
+allocation `sp` unknown, across labels and parts. A store must miss the record's `x30` cell at
+every state of the typing, so on every edge the check follows: a store into a dynamic area after
+an allocation that may be empty does not meet it, since the allocation's `cbz x17` edge skips
+its `sub sp` and reaches its end with `sp` at the fixed depth. The frame's own instructions meet
+the premise from every body state (`PacOk`, with `StoreOk`).
 -/
 
 @[expose] public section
@@ -97,14 +102,21 @@ structure PacOkAt (g : Geometry) (σ : St) (i : Instr) : Prop where
   fp : fpAfter σ i = none
   store : StoreOkAt g σ i
 
+/-- `retaa`/`retab`: an authenticated return. -/
+def isRetA : Instr → Bool
+  | ⟨_, .RETA _⟩ => true
+  | _ => false
+
 /-- **The body predicate on one instruction**, the scope of milestone 21's completeness claim
-(the plan's step 21.10b) at the state `σ` the check computes before it: no signing or
-authentication, no write of `x29` at all, `x30` written only by a call (`bl`, `blr`), and its
+(the plan's step 21.10b), at a state `σ` of the body's typing before it (every state the
+check's solver may compute there, in any pass): no signing or
+authentication (`autiasp`/`autibsp`, `retaa`/`retab`), no write of `x29` at all, `x30` written only by a call (`bl`, `blr`), and its
 stores `StoreOkAt`. Bodies that use `x29` as scratch without a frame pointer, or move a value
 into `x30`, may still pass the check, but the completeness theorem does not cover them. -/
 structure PacBodyAt (g : Geometry) (σ : St) (i : Instr) : Prop where
   sign : isSign i = false
   auth : authKey i = none
+  reta : isRetA i = false
   x29 : (Writes.ofInstr i).xregs.contains .X29 = false
   x30 : (Writes.ofInstr i).xregs.contains .X30 = true → isCallI i = true
   store : StoreOkAt g σ i
