@@ -4120,18 +4120,20 @@ syntactic obligations (`FnPart.ok`):
   or post-indexed access, and `x30` for `bl`, `blr` (a TLS descriptor call's included), `pacisp`
   and `autisp`.
 
-After these, `Frame.function` runs two whole-function checks, each read back as a theorem from
-the function's emission: the body's code is in the shape the caller's guard is proved for
-(`guardCheck`, `function_guard`; see "Probe coverage"), and a frame with a stack (`N > 0`) is
-at the unwind rows the signed entry boundary is proved for (`boundaryRows`,
-`function_boundaryRows`: unsigned CIE rows at the entry and, with `autiasp; ret`, the `ret`;
-CIE rows signed as `pacRet` says where the prologue has `sp` at the entry's and has not set
-`x29`, and at each epilogue's return instruction; `sp` strictly below the entry's, by at most
-`N + realignMax`, at every other prologue and epilogue instruction). A frame with no stack
-(`N = 0`, a leaf) has no such rows to check. Neither check refuses a function the checks above
-accept, in the tests (for `boundaryRows`, every configuration of `tests/A64FrameTests.lean`
-with each `pacRet`, `dynamic` and `stackProtector`, three bodies each); that they refuse none at
-all is not proved.
+After these, `Frame.function` runs two whole-function checks, each read back as a theorem from the
+function's emission: the body's code is in the shape the caller's guard is proved for (`guardCheck`,
+`function_guard`; see "Probe coverage"), and a frame with a stack (`N > 0`) and no stack protector
+is at the unwind rows the signed entry boundary is proved for (`boundaryRows`,
+`function_boundaryRows`: unsigned CIE rows at the entry and, with `autiasp; ret`, the `ret`; CIE
+rows signed as `pacRet` says where the prologue has `sp` at the entry's and has not set `x29`, and
+at each epilogue's return instruction; `sp` strictly below the entry's, by at most `N + realignMax`,
+at every other prologue and epilogue instruction). A frame with no stack (`N = 0`, a leaf) has no
+such rows to check, and neither does a protected one here: `boundaryRows` reads the code without a
+protector (`fnFrag`), a protected function's code (`fnProgSP`) has the canary store and checks at
+other indices, and the protected trace-level contract, which would use the rows, is deferred (step
+21.6). Neither check refuses a function the checks above accept, in the tests (for `boundaryRows`,
+every configuration of `tests/A64FrameTests.lean` with each `pacRet`, `dynamic` and
+`stackProtector`, three bodies each); that they refuse none at all is not proved.
 
 Two obligations are semantic, and are the body's premises in the frame contracts below rather
 than checks: the body leaves the frame record and the saved registers' slots in memory alone
@@ -4600,9 +4602,10 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   `ret` under valid translation parameters that authentication of `Pac.lr pauth .A ret C` is
   `ret` (`Pac.auth_lr`; from `NestedAt`, `NestedAt.auth_signed`), and it is what the
   activation's `paciasp` left. `FnStates.boundary` proves the rows' classification and
-  `NestedAt`, not recovery: an unwinder's recovery of `ret` at a signed row needs `PacReady`'s
-  valid translation parameters and signable `ret` besides (`Pac.ValidRanges`,
-  `Pac.Signable`). Without FEAT_PAuth
+  `NestedAt`, not recovery: an unwinder's recovery of `ret` at a signed row needs FEAT_PAuth
+  present, valid translation parameters in that state's PAuth configuration and a signable
+  `ret` besides (`Pac.ValidRanges`, `Pac.Signable`), which neither `StaysOut` nor the caller's
+  `PacReady` (about its own return address) gives. Without FEAT_PAuth
   `Pac.lr none` is `ret`, and without `pacRet` no row is signed, so the unsigned boundary is
   unchanged (proved: `signedIdx_nil`, for every function `Frame.function` emits, and
   `ownState_unsigned`). `OwnState InFn InCie Signed s ret` exempts a CIE-row state that is
@@ -4613,12 +4616,13 @@ every algorithm. Without `pacRet`, `lr = ra`, and every contract is the unsigned
   excludes a callee state at the caller's `sp` at a signed CIE row with `x30` the signed
   continuation. At an address whose row is unsigned `OwnState` is the old one
   (`OwnState.iff_of_unsigned`). `boundaryRows` checks the rows at the states where an activation is
-  at its entry `sp`; `Frame.function` runs it for every frame with a stack (`N > 0`), in one
+  at its entry `sp`; `Frame.function` runs it for every frame with a stack (`N > 0`) and no
+  stack protector (its code without one, `fnFrag`), in one
   pass linear in the function's length, and `function_boundaryRows` reads it back from a
   function's emission. `FnStates.boundary`
-  (`AArch64Asm.Frame.Proof.Boundary`) proves from the trace decomposition with its frame
-  states that every such state of a function `Frame.function` emits with a stack is the return
-  or a `NestedAt` boundary at a CIE-row address;
+  (`AArch64Asm.Frame.Proof.Boundary`) proves from the trace decomposition with its frame states that
+  every such state of a function `Frame.function` emits with a stack and no stack protector is the
+  return or a `NestedAt` boundary at a CIE-row address;
   `FnStates.staysOut` discharges a recursive call's `StaysOut`, and `FnStates.within` keeps the
   callee's `sp` at or below its entry's and its memory frame at every state
   (`tests/A64CallAlignedTests.lean`: `recSCfg` and `recRCfg`, both return forms, with and

@@ -980,8 +980,10 @@ epilogue is preceded by the canary check with its failure call (`Geometry.canary
 `Geometry.exitFrag`), the `k`-th skipping to `okLabel name k`. The configuration must pass
 `FrameConfig.check`, and the body its control-flow obligations (`FnPart.ok`); the body must be
 in the shape the caller's guard is proved for (`guardCheck`, read back by `function_guard`), and
-a frame with a stack (`N > 0`) must be at the unwind rows the signed entry boundary is proved for
-(`boundaryRows`, read back by `function_boundaryRows`). -/
+a frame with a stack (`N > 0`) and no stack protector must be at the unwind rows the signed entry
+boundary is proved for (`boundaryRows`, read back by `function_boundaryRows`). `boundaryRows`
+reads `fnFrag`, the code without a protector; a protected function's code (`fnProgSP`, with the
+canary store and checks) is not checked, as its trace-level contract is deferred. -/
 def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
     Except String (List Item) := do
   let c ← cfg.checked
@@ -1000,7 +1002,7 @@ def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
   if !guardCheck c name parts then
     throw s!"Frame.function {name}: the body is not in the shape the caller's guard is proved \
       for (Frame.guardCheck)"
-  if !((geometry c.cfg).N == 0 || boundaryRows c parts) then
+  if !((geometry c.cfg).N == 0 || c.cfg.stackProtector || boundaryRows c parts) then
     throw s!"Frame.function {name}: the frame's code is not at the unwind rows the signed entry \
       boundary is proved for (Frame.boundaryRows)"
   let (body, n) := parts.foldl (init := ((#[] : Array Item), 0)) fun (acc, n) p => match p with

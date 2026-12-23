@@ -170,6 +170,8 @@ abbrev sdLen : PacRet → Nat
   | .combined => 44
 
 theorem sd_len (pr : PacRet) : (sdUnit pr sdOff).length = sdLen pr := by cases pr <;> rfl
+
+theorem sdLen_ge (pr : PacRet) : 44 ≤ sdLen pr := by cases pr <;> decide
 theorem sd_off (pr : PacRet) : addr pr 33 + sdOff = addr pr 0 := by cases pr <;> decide +kernel
 theorem sd_addr33 (pr : PacRet) : addr pr 33 = 0x4070 := by cases pr <;> decide +kernel
 
@@ -242,8 +244,10 @@ theorem sd_notIn (pr : PacRet) {k : Nat} (hk : k ∈ [0, 1, 2, 42, 43, 44]) :
   exact sd_notIn_of pr k hk j hj h
 
 /-- **The frame code**: the signing and the prologue (indices 0–4) and the epilogue past its first
-instruction (42 on). The activation's `sp` is above its body's only there, and at its return. -/
-def FrameCode (pr : PacRet) (pc : Int64) : Prop := ∃ n < 45, (n < 5 ∨ 42 ≤ n) ∧ pc = addr pr n
+instruction (42 on, below the function's end `sdLen pr`). The activation's `sp` is above its
+body's only there, and at its return. -/
+def FrameCode (pr : PacRet) (pc : Int64) : Prop :=
+  ∃ n < sdLen pr, (n < 5 ∨ 42 ≤ n) ∧ pc = addr pr n
 
 /-! ## The contract at depth `n` -/
 
@@ -379,7 +383,7 @@ theorem sd_actInv [PACFunction] (M : LinkModel) (pr : PacRet) {e : Nat} {Rt : Me
     have hm : u.data.dmem =⋆ Reserve (stackNeed (sdCfg pr).cfg e t) t.regs.SP.toBitVec ⋆ Rt := by
       rw [hdat]; exact hcall.2.2
     refine ⟨sep_mono (fun _ _ => trivial) (fun _ h => h) hm,
-      .inr ⟨0, by omega, .inl (by omega), hpc'⟩, fun _ hin => ?_⟩
+      .inr ⟨0, by have := sdLen_ge pr; omega, .inl (by omega), hpc'⟩, fun _ hin => ?_⟩
     exact absurd (hpc' ▸ hin) (sd_notIn pr (by simp))
   · -- The prologue, described from the signed entry.
     change ProAt (sdCfg pr) e Rt (sdLr pr ra t)
@@ -392,7 +396,7 @@ theorem sd_actInv [PACFunction] (M : LinkModel) (pr : PacRet) {e : Nat} {Rt : Me
         (t.regs.setXReg .X30 (sdLr pr ra t).toBitVec).SP.toBitVec.toNat := by
       rw [sd_stackNeed, SP_setXReg]; exact hroom
     refine ⟨sep_mono (fun _ _ => trivial) (fun _ h => h) (hat.reserve hneed'),
-      .inr ⟨1 + k, by omega, .inl (by omega), hpc'⟩, fun hlt hin => ?_⟩
+      .inr ⟨1 + k, by have := sdLen_ge pr; omega, .inl (by omega), hpc'⟩, fun hlt hin => ?_⟩
     rcases (by omega : k = 0 ∨ k = 1 ∨ 2 ≤ k) with rfl | rfl | h2
     · exact absurd (hpc' ▸ hin) (sd_notIn pr (by simp))
     · exact absurd (hpc' ▸ hin) (sd_notIn pr (by simp))
@@ -414,6 +418,8 @@ theorem sd_actInv [PACFunction] (M : LinkModel) (pr : PacRet) {e : Nat} {Rt : Me
     · have hpc' : u.pc = addr pr (41 + n) := by
         rw [hpc, addrW, List.length_nil, sd_headLen]
       have hn' : n ≤ 3 := by rw [sd_epiRet] at hn; cases pr <;> simp only [sdLen] at hn <;> omega
+      have hlen : 41 + n < sdLen pr := by
+        rw [sd_epiRet] at hn; cases pr <;> simp only [sdLen] at hn ⊢ <;> omega
       rcases Nat.eq_zero_or_pos n with rfl | hpos
       · obtain rfl := h0 rfl
         have hB := bodySp_lt (cfg := (sdCfg pr).cfg) (E := t.regs.SP.toBitVec)
@@ -425,7 +431,7 @@ theorem sd_actInv [PACFunction] (M : LinkModel) (pr : PacRet) {e : Nat} {Rt : Me
           exact absurd hlt (Nat.lt_irrefl _)
       · have hk : 41 + n ∈ [0, 1, 2, 42, 43, 44] := by
           rcases (by omega : n = 1 ∨ n = 2 ∨ n = 3) with rfl | rfl | rfl <;> simp
-        exact ⟨hkeep, .inr ⟨41 + n, by omega, .inr (by omega), hpc'⟩,
+        exact ⟨hkeep, .inr ⟨41 + n, hlen, .inr (by omega), hpc'⟩,
           fun _ hin => absurd (hpc' ▸ hin) (sd_notIn pr hk)⟩
     · exact ⟨hkeep, .inl (by rw [hr.2]; exact Nat.le_refl _), fun _ _ => hr⟩
 
@@ -446,7 +452,8 @@ theorem sd_of_body [PACFunction] (M : LinkModel) (pr : PacRet) (n : Nat)
     Rt ra t hroom' hcall (sd_linked pr sdOff) (by rw [sd_N]; decide)
     (fun k hk he => by
       rw [sd_headLen] at hk
-      exact hra ⟨k, by omega, .inl hk, by rw [he, addrW, List.length_nil, Nat.zero_add]⟩)
+      exact hra ⟨k, by have := sdLen_ge pr; omega, .inl hk,
+        by rw [he, addrW, List.length_nil, Nat.zero_add]⟩)
     (fun j hj k hk0 hk => by
       rw [sd_exits, List.mem_singleton] at hj
       subst hj
@@ -495,7 +502,8 @@ theorem sdSeg_aligned [PACFunction] {M : LinkModel} {pr : PacRet} {e : Nat} {Rt 
 /-- The return address `addr pr 35` is out of the frame code. -/
 theorem sd_notFrame35 (pr : PacRet) : ¬FrameCode pr (addr pr 35) := by
   rintro ⟨k, hk, hk', he⟩
-  have : ∀ k < 45, (k < 5 ∨ 42 ≤ k) → addr pr 35 ≠ addr pr k := by cases pr <;> decide +kernel
+  have : ∀ k < sdLen pr, (k < 5 ∨ 42 ≤ k) → addr pr 35 ≠ addr pr k := by
+    cases pr <;> decide +kernel
   exact this k hk hk' he
 
 /-- **The caller's unwind cells and rest**, from memory with the caller's frame's parts, its

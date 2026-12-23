@@ -668,7 +668,7 @@ def withState (tr : Except String (Array MachineState)) (k : Nat) (f : MachineDa
 -- `x30` the continuation signed with the caller's `sp`), and at the epilogue's return
 -- instructions once `sp` is restored: `autiasp` (`0x4024` early, `0x4034` final, signed) and
 -- `ret` (`0x4028`, `0x4038`, unsigned, `x30` the continuation again), or `retaa` (`0x4024`,
--- `0x4030`, signed). Each is a CIE-row address that unwinds to the call site under its row
+-- `0x4030`, signed). Each is a CIE-row address with the call site's registers under its row
 -- (`Frame.NestedAt`). Before 21.8b the states after `paciasp` and before `autiasp` were the
 -- caller's own, and this check failed.
 #guard [recSTrace none 2, recSTrace (some (pauthKey 1)) 2].all fun r => match r with

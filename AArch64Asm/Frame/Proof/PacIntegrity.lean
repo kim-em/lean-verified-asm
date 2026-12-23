@@ -30,12 +30,16 @@ overwritten, over Kraken's PAuth model and for every PAC algorithm (`PACFunction
   which the layout cannot know. A unit laid out below `2 ^ bottomPACBit` of the lower range
   meets it (`Pac.codeCanonical_of_lt`, from `Pac.canonical_of_lt`).
 
-**Hardware correspondence (A6).** Kraken faults at the authenticating instruction itself only
-with FEAT_FPAC (`autiasp`) or FEAT_FPACCOMBINE (`retaa`); otherwise the authentication returns a
-corrupted value and hardware without FPAC faults at the branch through it (an instruction abort
-on a non-canonical address), where Kraken branches to it. For `autiasp; ret` and for `retaa` the
-outcomes agree: the run never reaches a canonical address, in particular no address of a unit
-whose code is canonical. All of this is scoped to `Pac.Signable` return addresses signed with
+**Hardware correspondence (A6).** Kraken faults at the authenticating instruction itself only with
+FEAT_FPAC (`autiasp`) or FEAT_FPACCOMBINE (`retaa`); otherwise the authentication returns a
+corrupted value and hardware without FPAC faults at the branch through it (an instruction abort on a
+non-canonical address), where Kraken branches to it. For `autiasp; ret` and for `retaa` the outcomes
+agree: the run never reaches a canonical address, in particular no address of a unit whose code is
+canonical. Kraken's `ret` branches to the authentication's raw result `a`, and hardware's through
+`AArch64_BranchAddr` (`branchAddr a`, which differs from `a` under instruction TBI when `a`'s top
+byte is tagged): the theorems state Kraken's target (`Pac.authTarget`), and the hardware's
+(`Pac.hwTarget`) where they claim it, both non-canonical after a failed authentication, and both
+`ra` for the genuine signature. All of this is scoped to `Pac.Signable` return addresses signed with
 key A and the modifier `sp = E`, the entry `sp`.
 
 **The platforms it holds on.** The correspondence is claimed only for platforms where the
@@ -157,12 +161,26 @@ def authData (m : PacRet) (a : BitVec 64) (u : MachineData) : MachineData :=
   | .adjacent => { u with regs := u.regs.setXReg .X30 a }
   | .combined => u
 
-/-- The return's target after an authentication that gave `a`: `a` itself for `autiasp; ret`
-(`ret` branches to `x30`), `PAuth.branchAddr a` for `retaa`. -/
+/-- The return's target after an authentication that gave `a`, as Kraken models it: `a` itself
+for `autiasp; ret` (`ret` branches to `x30`), `PAuth.branchAddr a` for `retaa`. On hardware,
+plain `ret` too branches through `AArch64_BranchAddr` (`BranchTo`), which under instruction TBI
+clears or sets the top byte: its architectural target is `branchAddr a`, which is `a` when
+`branchAddr a = a` (for a signable `a`, `Pac.branchAddr_signable`). `Pac.hwTarget` is that
+target for both forms. -/
 def authTarget (pa : PAuth) (m : PacRet) (a : BitVec 64) : Int64 :=
   match m with
   | .adjacent => Int64.ofBitVec a
   | .combined => Int64.ofBitVec (pa.branchAddr a)
+
+/-- **The hardware's return target** after an authentication that gave `a`, for both forms:
+`PAuth.branchAddr a` (`BranchTo` applies `AArch64_BranchAddr` to `ret`'s and `retaa`'s target
+alike). It is `authTarget` for `retaa` (`hwTarget_combined`), and for `autiasp; ret` when
+`branchAddr a = a`. -/
+def hwTarget (pa : PAuth) (a : BitVec 64) : Int64 := Int64.ofBitVec (pa.branchAddr a)
+
+theorem hwTarget_combined (pa : PAuth) (a : BitVec 64) :
+    hwTarget pa a = authTarget pa .combined a :=
+  rfl
 
 /-- **The return after an authentication that gave `a`**, from `u` at index `k` (the
 authenticating instruction): `autiasp` steps to `k + 1` with `x30 = a` and `ret` to `a`; `retaa`
@@ -254,6 +272,15 @@ theorem authTarget_not_canonical {pa : PAuth} {m : PacRet} {E a : BitVec 64} {v 
   | adjacent => simpa [authTarget] using failedAuth_not_canonical hv hf ha
   | combined => simpa [authTarget] using failedTarget_not_canonical hv hf ha
 
+/-- **A failed authentication's hardware target is not canonical either**, for both forms:
+`branchAddr a` (`hwTarget`), where plain `ret` under instruction TBI branches on hardware
+(`Pac.failedTarget_not_canonical`). -/
+theorem hwTarget_not_canonical {pa : PAuth} {m : PacRet} {E a : BitVec 64} {v : Int64}
+    (hv : ValidRanges (some pa)) (hf : AuthFails pa .A v.toBitVec E)
+    (ha : pa.auth .A (decide (m = .combined)) v.toBitVec E = some a) :
+    ¬pa.Canonical (hwTarget pa a).toBitVec := by
+  simpa [hwTarget] using failedTarget_not_canonical hv hf ha
+
 /-- **The genuine signature's target is the return address**: for a signable `ra` signed with
 key A and `E`, with valid translation parameters, the authentication gives `ra` and the return
 branches to `ra`. -/
@@ -306,6 +333,14 @@ theorem authTarget_ne_addrOf {pa : PAuth} {m : PacRet} {E a : BitVec 64} {v : In
     authTarget pa m a ≠ W.toExecutable.addrOf k := fun h =>
   authTarget_not_canonical hv hf ha (h ▸ hW k hk)
 
+/-- **Nor does its hardware target** (`hwTarget`, `branchAddr a`, for both forms). -/
+theorem hwTarget_ne_addrOf {pa : PAuth} {m : PacRet} {E a : BitVec 64} {v : Int64}
+    (hv : ValidRanges (some pa)) (hf : AuthFails pa .A v.toBitVec E)
+    (ha : pa.auth .A (decide (m = .combined)) v.toBitVec E = some a) {W : Code} [Layout W]
+    (hW : CodeCanonical pa W) {k : Nat} (hk : k ≤ W.length) :
+    hwTarget pa a ≠ W.toExecutable.addrOf k := fun h =>
+  hwTarget_not_canonical (m := m) hv hf ha (h ▸ hW k hk)
+
 end Pac
 
 /-! ## The signed epilogue's integrity -/
@@ -326,7 +361,9 @@ state `pa`; and there, with `combined` `retaa`'s (`Pac.AuthOutcome`), exactly on
   `.FPACCombine` for both);
 * `pa.auth .A combined v E = some a`: the return branches to `Pac.authTarget` (`a`, after
   `autiasp` writes it to `x30`, for `autiasp; ret`; `branchAddr a` for `retaa`) by determined
-  aligned steps (`Pac.AuthRet`), with `sp = E` and memory as at `s`.
+  aligned steps (`Pac.AuthRet`), with `sp = E` and memory as at `s`. That is Kraken's target;
+  on hardware plain `ret` under instruction TBI branches to `branchAddr a` (`Pac.hwTarget`),
+  the same exactly when `branchAddr a = a`.
 
 The run notion is `exitRetAt`'s (`Guarantee` over raw runs) up to the authenticating instruction,
 and explicit determined steps after it: a `Guarantee` cannot reach a `pac_fail` (it is a
@@ -360,7 +397,9 @@ with valid translation parameters and a failed authentication of `v` (`Pac.AuthF
 stops first at the authenticating instruction, and there either it faults (`pac_fail`; FEAT_FPAC
 at `autiasp`, FEAT_FPACCOMBINE at `retaa`: no step follows) or the return branches (`Pac.AuthRet`)
 to a target that is not canonical (`Pac.failedAuth_not_canonical`,
-`Pac.failedTarget_not_canonical`), so differs from every canonical address: from the return
+`Pac.failedTarget_not_canonical`), and so is the hardware's target `branchAddr a`
+(`Pac.hwTarget`, what plain `ret` branches to under instruction TBI;
+`Pac.hwTarget_not_canonical`), so each differs from every canonical address: from the return
 address of every `Pac.Signable` caller and every address of a unit whose code is canonical
 (`pacEpilogue_failed_outside`). Non-FPAC hardware faults at that branch. The hardware reading
 assumes PSTATE.PACM clear (A8) and FEAT_GCS off or its check met (the module docstring). -/
@@ -378,19 +417,22 @@ theorem pacEpilogue_failed [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolRe
         ((∀ mid, ¬@step1 _ Rs W.toExecutable
           ⟨st.data, W.toExecutable.addrOf (i + (leave c).prog.length)⟩ mid) ∨
           ∃ a, Pac.AuthRet Rs W (i + (leave c).prog.length) pa m a st.data ∧
-            ¬pa.Canonical (Pac.authTarget pa m a).toBitVec))
+            ¬pa.Canonical (Pac.authTarget pa m a).toBitVec ∧
+            ¬pa.Canonical (Pac.hwTarget pa a).toBitVec))
       ⟨s, W.toExecutable.addrOf i⟩ :=
   (pacEpilogue_integrity c Rs hsub hk hm hs hpa).weaken (fun _ h => h)
     fun _ _ ⟨hal, _, _, _, _, ho⟩ => by
       refine ⟨hal, ?_⟩
       rcases ho with ⟨-, he⟩ | ⟨a, ha, hr⟩
       · exact .inl (Pac.stuck_of_pacFail he)
-      · exact .inr ⟨a, hr, Pac.authTarget_not_canonical hv hf ha⟩
+      · exact .inr ⟨a, hr, Pac.authTarget_not_canonical hv hf ha,
+          Pac.hwTarget_not_canonical (m := m) hv hf ha⟩
 
 /-- **A failed authentication never returns into the unit** when its code is at canonical
 addresses (`Pac.CodeCanonical`, the contract premise; `Pac.codeCanonical_of_lt` discharges it for
 a unit below `2 ^ bottomPACBit`): `pacEpilogue_failed`, with the target differing from every
-address of `W`. This theorem, not `pacEpilogue_integrity`, takes the canonical-code premise. The
+address of `W`, and so does the hardware's target (`Pac.hwTarget`). This theorem, not
+`pacEpilogue_integrity`, takes the canonical-code premise. The
 hardware reading assumes PSTATE.PACM clear (A8) and FEAT_GCS off or its check met. -/
 theorem pacEpilogue_failed_outside [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
@@ -406,20 +448,23 @@ theorem pacEpilogue_failed_outside [PACFunction] (c : CheckedFrameConfig) (Rs : 
       (fun st => (∀ mid, ¬@step1 _ Rs W.toExecutable
           ⟨st.data, W.toExecutable.addrOf (i + (leave c).prog.length)⟩ mid) ∨
         ∃ a, Pac.AuthRet Rs W (i + (leave c).prog.length) pa m a st.data ∧
-          ∀ k ≤ W.length, Pac.authTarget pa m a ≠ W.toExecutable.addrOf k)
+          ∀ k ≤ W.length, Pac.authTarget pa m a ≠ W.toExecutable.addrOf k ∧
+            Pac.hwTarget pa a ≠ W.toExecutable.addrOf k)
       ⟨s, W.toExecutable.addrOf i⟩ :=
   (pacEpilogue_integrity c Rs hsub hk hm hs hpa).weaken (fun _ h => h)
     fun _ _ ⟨_, _, _, _, _, ho⟩ => by
       rcases ho with ⟨-, he⟩ | ⟨a, ha, hr⟩
       · exact .inl (Pac.stuck_of_pacFail he)
-      · exact .inr ⟨a, hr, fun k hk => Pac.authTarget_ne_addrOf hv hf ha hW hk⟩
+      · exact .inr ⟨a, hr, fun k hk => ⟨Pac.authTarget_ne_addrOf hv hf ha hW hk,
+          Pac.hwTarget_ne_addrOf (m := m) hv hf ha hW hk⟩⟩
 
 /-- **The genuine signature returns to `ra`** (`pacEpilogue_integrity`): with `v` the
 link-register value of a `Pac.Signable` `ra` for the entry `t` with FEAT_PAuth
 (`t.pauth = some pa`) and valid translation parameters, the authentication gives `ra`
 (`Pac.auth_lr`) and the return branches to `ra` (`Pac.AuthRet`, `Pac.authTarget pa m ra = ra`).
 On hardware, with PSTATE.PACM clear (A8) and FEAT_GCS off or its check met (a GCS whose top
-entry is not `ra` would fault the return). -/
+entry is not `ra` would fault the return); the hardware's target `branchAddr ra` is `ra` too,
+`ra` being signable (`Pac.branchAddr_signable`). -/
 theorem pacEpilogue_genuine [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
     {W : Code} [WellFormedLayout W] {i : Nat} {lv : WellFormedLayout (leave c).prog}
     (hsub : @Sub _ _ (leave c).prog lv.toLayout W _ i)

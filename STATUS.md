@@ -2713,14 +2713,16 @@ this library at `076f3f98` (the milestone-13 split):
   are admitted (21.8b, the signed entry boundary): `cieIdx` ignores the RA-state bit, `signedCode`
   reads it, and `NestedAt` at a signed CIE row asks `x30` the continuation signed with key A and the
   call site's `sp` (`Pac.lr`), whose authentication with the CFA, an unwinder's, gives the
-  continuation given `PacReady`'s valid ranges and signable continuation (`NestedAt.auth_signed`);
+  continuation given FEAT_PAuth, valid ranges in that state's PAuth configuration and a signable
+  continuation (`NestedAt.auth_signed`);
   `FnStates.boundary` and `FnStates.staysOut` (`AArch64Asm.Frame.Proof.Boundary`, for every function
-  `Frame.function` emits with a stack: `Frame.function` checks the rows, in one linear pass,
-  `boundaryRows`, read back by `function_boundaryRows`; it refuses none of the functions the other
-  checks accept in the tests, which is not proved) discharge a recursive call's `StaysOut` from the
-  callee's trace contract, and `FnStates.within` its `sp` bound and kept frame (they classify the
-  rows and prove `NestedAt`'s register equality, not recovery); a signed recursive function is
-  proved at every depth, FEAT_PAuth present and absent (`tests/A64PacRecursionTests.lean`,
+  `Frame.function` emits with a stack and no protector: `Frame.function` checks the rows, in one
+  linear pass, `boundaryRows`, read back by `function_boundaryRows`; it refuses none of the
+  functions the other checks accept in the tests, which is not proved) discharge a recursive call's
+  `StaysOut` from the callee's trace contract, and `FnStates.within` its `sp` bound and kept frame
+  (they classify the rows and prove `NestedAt`'s register equality, not recovery); a signed
+  recursive function is proved at every depth, FEAT_PAuth present and absent
+  (`tests/A64PacRecursionTests.lean`,
   `pr_correct`), and so is the dynamic self-call with a live block, signed, with either return form
   (`tests/A64DynPacRecursionTests.lean`, `sd_correct`). A tampered record value faults at the
   authenticating instruction or returns to the authenticated value (`pacEpilogue_integrity`,
@@ -2757,25 +2759,28 @@ this library at `076f3f98` (the milestone-13 split):
     changed statement is equivalent to the old one (`ownState_unsigned`): the changed
     statements are `OwnState.of_keeps`, `fn_callerGuard_static`, `guard_body_s` and
     `ownState_of_bodyCode`.
-  - Changed: `Frame.function` checks, after `guardCheck`, that a frame with a stack (`N > 0`)
-    is at the unwind rows the signed entry boundary is proved for (`boundaryRows`), and refuses
-    a function that fails with "the frame's code is not at the unwind rows the signed entry
-    boundary is proved for". None of the tests' functions fails it, nor any of a sweep of every
-    configuration of `tests/A64FrameTests.lean` with each `pacRet`, `dynamic` and
-    `stackProtector` and three bodies; that none fails it is not proved. `boundaryRows` runs in
-    one pass linear in the function's code (`cieRowIn`, `cieRowIn_eq`), the prologue's probe
-    loop checked from its first and last pages (`Geometry.proItems`, `proItemsOk`), not once
-    per page probed.
+  - Changed: `Frame.function` checks, after `guardCheck`, that a frame with a stack (`N > 0`) and no
+    stack protector is at the unwind rows the signed entry boundary is proved for (`boundaryRows`),
+    and refuses a function that fails with "the frame's code is not at the unwind rows the signed
+    entry boundary is proved for". None of the tests' functions fails it, nor any of a sweep of
+    every configuration of `tests/A64FrameTests.lean` with each `pacRet`, `dynamic` and
+    `stackProtector` and three bodies; that none fails it is not proved. `boundaryRows` runs in one
+    pass linear in the function's code (`cieRowIn`, `cieRowIn_eq`), the prologue's probe loop
+    checked from its first and last pages (`Geometry.proItems`, `proItemsOk`), not once per page
+    probed. It reads the code without a protector (`fnFrag`); a protected function (`fnProgSP`) is
+    not checked, and `function_boundaryRows` and `FnStates.*` take `stackProtector = false`: their
+    transfer to protected code waits for the protected trace-level contract (a 21.6 deferral).
   - Moved: the frame code's ghosts (`SpAt`, `X16`, `ProOp`, `ProGhost`, `proGhost`,
     `proGhosts`, `EpiOp`, `EpiGhost`, `epiGhost` and their lemmas) from
     `AArch64Asm.Frame.States` to the new `AArch64Asm.Frame.Ghost`, and `cieRowAt`,
     `SpAt.strictlyBelow` and `boundaryRows` to `AArch64Asm.Frame.Function`; `Frame.States`
     imports `Frame.Ghost` and keeps `SpAt.value` and `X16.value`.
   - New: `FnStates.boundary`, `FnStates.staysOut` and `FnStates.within`, for a function's
-    emission (`Frame.function c.cfg name parts = .ok items`) with `0 < N`
-    (`function_boundaryRows`). They classify the rows and prove `NestedAt`'s register equality;
-    an unwinder's recovery of the continuation at a signed row needs `PacReady`'s
-    `Pac.ValidRanges` and `Pac.Signable` besides (`NestedAt.auth_signed`).
+    emission (`Frame.function c.cfg name parts = .ok items`) with `0 < N` and no stack
+    protector (`function_boundaryRows`). They classify the rows and prove `NestedAt`'s register
+    equality; an unwinder's recovery of the continuation at a signed row needs FEAT_PAuth
+    present, `Pac.ValidRanges` in that state's PAuth configuration and a signable continuation
+    besides (`NestedAt.auth_signed`).
 - **Probe coverage of AArch64 frames (milestone 21, step 21.6).** No statement of 21.5b
   changes.
   - Changed: `Frame.function` checks every body's code, static or dynamic, against the shape

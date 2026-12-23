@@ -709,9 +709,14 @@ every state (`CalleeContract`, `EntersValidCallee`): before it returns, a callee
 state that the caller's activation would have to account for, where an unwinder would apply the
 caller's unwind rules to it. For a function, `Own` is `OwnState`: a state at one of its code
 addresses (`fnCode`), unless the address's unwind row is a CIE row (`cieCode`, signed or not)
-and unwinding the state with it gives the call site's frame (`NestedAt`, by the row's signing
-state `signedCode`: `x30` the continuation, or with the row signed the continuation signed with
-the CFA, and `x19`–`x29` the call site's). A callee's own code is not the caller's; a recursive
+and the state has the call site's registers for it (`NestedAt`, by the row's signing state
+`signedCode`: `x30` the continuation, or with the row signed the continuation signed with the
+CFA, and `x19`–`x29` the call site's). That is a register equality: under an unsigned row an
+unwinder recovers the call site's frame from it, and under a signed one only with FEAT_PAuth
+present, valid translation parameters in the state's PAuth configuration and a signable
+continuation (`NestedAt.auth_signed`), which `StaysOut` does not give: the caller's `PacReady`
+is about its own return address, and `ReturnsFrom` compares the PAuth state only at the
+callee's return. A callee's own code is not the caller's; a recursive
 activation of the caller is at the caller's `B` only at its entry, with `pacRet` just after its
 `paciasp`, and once its epilogue has restored `sp`, at the epilogue's return instructions
 (`autiasp` and `ret`, or `retaa`), all CIE-row addresses, and at each it is `NestedAt`
@@ -932,9 +937,12 @@ the `blr`'s included, where its
   `sp = B` is this activation's, so where `BodyInv` applies; and `own` (`OwnState` over
   `fnCode`, every address, `cieCode`, the instructions whose row is a CIE row, signed or not,
   and `signedCode`, the rows' signing states), the states its callees must not be in at `B`:
-  any at its code, but at a CIE-row address one that unwinds under that row to the call site
+  any at its code, but at a CIE-row address one with the call site's registers for that row
   (`NestedAt`: `x30` the continuation, or under a signed row the continuation signed with key A
-  and `B`), as a recursive activation does at its entry, after its `paciasp`, and at its
+  and `B`; a register equality, from which an unwinder recovers the call site under a signed
+  row only with `NestedAt.auth_signed`'s premises: FEAT_PAuth present, valid translation
+  parameters in that state's PAuth configuration, a signable continuation), as a recursive
+  activation does at its entry, after its `paciasp`, and at its
   epilogue's return instructions after the epilogue restored `sp`, `x30`, `x29` and the saved
   registers (`FnStates.boundary`, in `AArch64Asm.Frame.Proof.Boundary`, and
   `FnStates.staysOut`, which discharges a recursive call's `StaysOut` from the callee's

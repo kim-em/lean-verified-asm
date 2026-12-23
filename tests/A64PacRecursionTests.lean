@@ -551,10 +551,10 @@ theorem pr_calleeAt [PACFunction] (M : LinkModel) {n : Nat} (hIH : PrContract M 
       rw [prW_exe]; exact hr
     obtain ⟨items, hf⟩ := prParts_function
     have hN : 0 < (geometry prCfg.cfg).N := by rw [pr_N]; decide
-    obtain ⟨hle, hk⟩ := FnStates.within prCfg prParts hf hN hroom' hcallE
+    obtain ⟨hle, hk⟩ := FnStates.within prCfg prParts hf hN rfl hroom' hcallE
       (fun s' u h => ⟨Nat.le_of_lt (hJb s' u h).1, .inl (hJb s' u h).2⟩) hst' tr u hr'
     refine ⟨⟨hle, hk.elim id id⟩, ?_⟩
-    exact FnStates.staysOut prCfg prParts hf hN (prParts_linked prOff) hroom' hcallE
+    exact FnStates.staysOut prCfg prParts hf hN rfl (prParts_linked prOff) hroom' hcallE
       (fun s' u h he => absurd (congrArg BitVec.toNat he) (Nat.ne_of_lt (hJb s' u h).1)) hst'
       (savedRegs_of_keeps hkp) tr u hr'
   have hG' := (hG.strengthen hP).congrStop

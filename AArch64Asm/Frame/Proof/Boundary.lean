@@ -19,20 +19,21 @@ entry and the `ret` (`signedCode`), with the registers `NestedAt` asks: `x30` th
 continuation, or under a signed row the continuation signed with key A and `E`, and `x19`–`x29`
 the entry's. These theorems classify the rows and prove that register equality; they are not
 unwind recovery of the continuation. Under a signed row an unwinder recovers it by
-authenticating `x30`, which gives the continuation only with FEAT_PAuth's valid translation
-parameters and a signable continuation (`Pac.ValidRanges`, `Pac.Signable`, in `PacReady`):
-`NestedAt.auth_signed`.
+authenticating `x30`, which gives the continuation only with FEAT_PAuth present, valid
+translation parameters in that state's PAuth configuration and a signable continuation
+(`Pac.ValidRanges`, `Pac.Signable`): `NestedAt.auth_signed`.
 
-* `function_boundaryRows`: a function `Frame.function` emits with a stack (`0 < N`) has the
-  rows `boundaryRows` checks, which `Frame.function` checks on emission;
+* `function_boundaryRows`: a function `Frame.function` emits with a stack (`0 < N`) and no
+  stack protector has the rows `boundaryRows` checks, which `Frame.function` checks on emission;
 * `FnStates.boundary`: from the activation's trace decomposition with its frame states
   (`FnStates`), every state of every raw prefix from the entry at the entry `sp` is the return or
-  such a boundary state, for a function `Frame.function` emits with a stack and a body whose own
-  invariant keeps `sp` off `E`;
+  such a boundary state, for a function `Frame.function` emits with a stack and no stack
+  protector and a body whose own invariant keeps `sp` off `E`;
 * `FnStates.staysOut`: so a recursive callee stays out of its caller's own states
   (`StaysOut … OwnState`), the premise `EntersValidCallee` asks at the recursive call;
 * `NestedAt.auth_signed`: at a signed boundary, an unwinder's authentication of `x30` gives the
-  continuation, given `PacReady`'s valid ranges and signable continuation;
+  continuation, given FEAT_PAuth, valid ranges in the state's PAuth configuration and a
+  signable continuation;
 * `signedIdx_nil` and `ownState_unsigned`: without `pacRet` no row of an emitted function is
   signed, and `OwnState` is the unsigned boundary; `OwnState.iff_of_unsigned`: at any address
   whose row is unsigned it is too;
@@ -52,6 +53,13 @@ realignment and protector, matched against `proGhost` and `epiGhost`. The check 
 function's code (`boundaryRows`), not in the pages its prologue probes, and its row queries are
 `cieRowAt`'s (`cieRowIn_eq`). Only the signing bit's absence without `pacRet` is proved
 (`signedIdx_nil`).
+
+**Unprotected code only.** `boundaryRows` reads `fnFrag`, the code `Frame.function` emits
+without a stack protector (`fnProg`), and `Frame.function` runs it only then: a protected
+function's code (`fnProgSP`) has the canary store after the prologue and a canary check before
+each epilogue, at other indices, and its trace-level contract is deferred (step 21.6), so these
+theorems take `stackProtector = false`, as `FunctionContractP` does. Transferring them to
+`fnProgSP` waits for that contract.
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -474,16 +482,17 @@ theorem boundaryRows_spec {c : CheckedFrameConfig} {parts : List FnPart}
     exact ⟨hepiK, hr, fun hadj => ha.resolve_left fun h => h hadj⟩
 
 /-- **Emission checks the boundary rows**: a function that `Frame.function` emits with a stack
-(`0 < N`) has the rows `boundaryRows` checks. -/
+(`0 < N`) and no stack protector has the rows `boundaryRows` checks. -/
 theorem function_boundaryRows {cfg : FrameConfig} {name : String} {parts : List FnPart}
     {items : List Item} (hf : Frame.function cfg name parts = .ok items)
-    {c : CheckedFrameConfig} (hc : cfg.checked = .ok c) (hN : 0 < (geometry c.cfg).N) :
+    {c : CheckedFrameConfig} (hc : cfg.checked = .ok c) (hN : 0 < (geometry c.cfg).N)
+    (hprot : c.cfg.stackProtector = false) :
     boundaryRows c parts = true := by
   cases hb : boundaryRows c parts
   · exfalso
     have hN0 : ((geometry c.cfg).N == 0) = false := by simpa using Nat.ne_of_gt hN
-    simp only [Frame.function, hc, hb, hN0, Bool.or_false, Bool.not_false, ↓reduceIte, bind,
-      Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at hf
+    simp only [Frame.function, hc, hb, hN0, hprot, Bool.or_false, Bool.not_false, ↓reduceIte,
+      bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at hf
     repeat' split at hf
     all_goals cases hf
   · rfl
@@ -512,26 +521,26 @@ theorem NestedAt.auth_signed [PACFunction] {s : MachineData} {ret : Int64} {st :
   exact Pac.auth_lr hv hs .A false _
 
 /-- **The activation's boundary at its entry `sp`** (step 21.8b's signed entry boundary): for a
-function `Frame.function` emits with a stack (`0 < N`; its rows are then those `boundaryRows`
-checks, `function_boundaryRows`), linked as `fl` at `before`, entered in `t` with room and
-`AAPCS64.Call`, and whose body's own invariant `Jb` keeps `sp` off the entry's `E`, its trace
-decomposition with its frame states (`FnStates`) gives: every state of every raw prefix
-from the entry at `sp = E` is the return (`Returned ra E`) or at a CIE-row address (`cieCode`)
-with, under the address's signing state (`signedCode`), the registers `NestedAt` asks: `x30`
-the continuation `ra` (`NestedLr`: signed with key A and `E` under a signed row) and `x19`–`x29`
-as at `t`. This classifies the states and proves the register equality; that an unwinder
-recovers `ra` there under a signed row needs `PacReady`'s `Pac.ValidRanges` and `Pac.Signable`
-besides (`NestedAt.auth_signed`). These states are the entry
-(unsigned), the state after `paciasp` (signed, `x30 = Pac.lr pauth .A ra E`), the epilogue's
-end with `sp` restored (signed before `autiasp` and at `retaa`, `x30` the link-register value
-`lr`; unsigned without `pacRet`), and with `autiasp; ret` the `ret` (unsigned, `x30 = ra`). -/
+function `Frame.function` emits with a stack (`0 < N`) and no stack protector (so its code is
+`fnProg`, and its rows are those `boundaryRows` checks, `function_boundaryRows`), linked as `fl` at
+`before`, entered in `t` with room and `AAPCS64.Call`, and whose body's own invariant `Jb` keeps
+`sp` off the entry's `E`, its trace decomposition with its frame states (`FnStates`) gives: every
+state of every raw prefix from the entry at `sp = E` is the return (`Returned ra E`) or at a CIE-row
+address (`cieCode`) with, under the address's signing state (`signedCode`), the registers `NestedAt`
+asks: `x30` the continuation `ra` (`NestedLr`: signed with key A and `E` under a signed row) and
+`x19`–`x29` as at `t`. This classifies the states and proves the register equality; that an unwinder
+recovers `ra` there under a signed row needs FEAT_PAuth present, `Pac.ValidRanges` in that state's
+PAuth configuration and `Pac.Signable ra` besides (`NestedAt.auth_signed`). These states are the
+entry (unsigned), the state after `paciasp` (signed, `x30 = Pac.lr pauth .A ra E`), the epilogue's
+end with `sp` restored (signed before `autiasp` and at `retaa`, `x30` the link-register value `lr`;
+unsigned without `pacRet`), and with `autiasp; ret` the `ret` (unsigned, `x30 = ra`). -/
 theorem FnStates.boundary [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart)
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))] {name : String}
     {Rs : SymbolResolver} {e : Nat} {R R' : Mem 64 → Prop} {ra : Int64}
     {Q : MachineData → MachineData → Prop} {t : MachineData} {I : MachineState → Prop}
     {Jb : MachineData → MachineState → Prop} {items : List Item}
     (hf : Frame.function c.cfg name parts = .ok items) (hN : 0 < (geometry c.cfg).N)
-    (hlink : LinkedAs (fnProg c name parts) fl)
+    (hprot : c.cfg.stackProtector = false) (hlink : LinkedAs (fnProg c name parts) fl)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t)
     (hJb : ∀ s u, Jb s u → u.data.regs.SP.toBitVec ≠ t.regs.SP.toBitVec)
@@ -546,7 +555,7 @@ theorem FnStates.boundary [PACFunction] (c : CheckedFrameConfig) (parts : List F
           NestedAt (signedCode c parts (before ++ (fl ++ after)) before.length u.pc) t ra u) := by
   intro tr u hr hsp
   obtain ⟨-, hS0, hpro0, hproB, hepi⟩ :=
-    boundaryRows_spec (function_boundaryRows hf (FrameConfig.checked_cfg c) hN)
+    boundaryRows_spec (function_boundaryRows hf (FrameConfig.checked_cfg c) hN hprot)
   have hNE : (geometry c.cfg).N ≤ t.regs.SP.toBitVec.toNat := by omega
   have hm : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat := by omega
   have h30 := toInt64_of_bits hcall.2.1
@@ -677,7 +686,7 @@ theorem FnStates.staysOut [PACFunction] (c : CheckedFrameConfig) (parts : List F
     {Q : MachineData → MachineData → Prop} {t s : MachineData} {I : MachineState → Prop}
     {Jb : MachineData → MachineState → Prop} {items : List Item}
     (hf : Frame.function c.cfg name parts = .ok items) (hN : 0 < (geometry c.cfg).N)
-    (hlink : LinkedAs (fnProg c name parts) fl)
+    (hprot : c.cfg.stackProtector = false) (hlink : LinkedAs (fnProg c name parts) fl)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t)
     (hJb : ∀ s u, Jb s u → u.data.regs.SP.toBitVec ≠ t.regs.SP.toBitVec)
@@ -692,23 +701,23 @@ theorem FnStates.staysOut [PACFunction] (c : CheckedFrameConfig) (parts : List F
           (signedCode c parts (before ++ (fl ++ after)) before.length) s ra)
         ra t.regs.SP.toBitVec u := by
   intro tr u hr hsp hown
-  rcases FnStates.boundary c parts hf hN hlink hroom hcall hJb h tr u hr hsp with
+  rcases FnStates.boundary c parts hf hN hprot hlink hroom hcall hJb h tr u hr hsp with
     hret | ⟨hc, hn⟩
   · exact hret
   · exact absurd ⟨hc, hn.1, savedRegs_trans hs hn.2⟩ hown.2
 
-/-- **The activation stays at or below its entry `sp` and keeps its memory frame**, what a
-recursive caller asks of its callee's states besides `FnStates.staysOut`: for an activation
-entered in `t` with room and `AAPCS64.Call`, of a function `Frame.function` emits with a stack
-(`0 < N`), and whose body's own invariant `Jb` says the same of its states, every state of every
-raw prefix from the entry has `sp` at most the entry's `E`, and memory holding `R` (the entry's
-frame) or `R'` (the exit's) beside the rest. -/
+/-- **The activation stays at or below its entry `sp` and keeps its memory frame**, what a recursive
+caller asks of its callee's states besides `FnStates.staysOut`: for an activation entered in `t`
+with room and `AAPCS64.Call`, of a function `Frame.function` emits with a stack (`0 < N`) and no
+stack protector, and whose body's own invariant `Jb` says the same of its states, every state of
+every raw prefix from the entry has `sp` at most the entry's `E`, and memory holding `R` (the
+entry's frame) or `R'` (the exit's) beside the rest. -/
 theorem FnStates.within [PACFunction] (c : CheckedFrameConfig) (parts : List FnPart)
     {W : Code} [Layout W] {start : Nat} {Rs : SymbolResolver} {X : Executable} {e : Nat}
     {R R' : Mem 64 → Prop} {ra : Int64} {Q : MachineData → MachineData → Prop}
     {t : MachineData} {I : MachineState → Prop} {Jb : MachineData → MachineState → Prop}
     {name : String} {items : List Item} (hf : Frame.function c.cfg name parts = .ok items)
-    (hN : 0 < (geometry c.cfg).N)
+    (hN : 0 < (geometry c.cfg).N) (hprot : c.cfg.stackProtector = false)
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t)
     (hJb : ∀ s u, Jb s u → u.data.regs.SP.toBitVec.toNat ≤ t.regs.SP.toBitVec.toNat ∧
@@ -720,7 +729,7 @@ theorem FnStates.within [PACFunction] (c : CheckedFrameConfig) (parts : List FnP
         ((u.data.dmem =⋆ (fun _ => True) ⋆ R) ∨ (u.data.dmem =⋆ (fun _ => True) ⋆ R')) := by
   intro tr u hr
   obtain ⟨-, -, -, hproB, hepi⟩ :=
-    boundaryRows_spec (function_boundaryRows hf (FrameConfig.checked_cfg c) hN)
+    boundaryRows_spec (function_boundaryRows hf (FrameConfig.checked_cfg c) hN hprot)
   have hNE : (geometry c.cfg).N ≤ t.regs.SP.toBitVec.toNat := by omega
   have hm : (geometry c.cfg).N + c.cfg.realignMax ≤ t.regs.SP.toBitVec.toNat := by omega
   have hneed : stackNeed c.cfg e t ≤ t.regs.SP.toBitVec.toNat :=
