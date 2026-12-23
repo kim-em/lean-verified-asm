@@ -63,18 +63,20 @@ def mapProg (g : Kraken.Directive A.Instr A.Const → Kraken.Directive A.Instr A
   { f with prog := f.prog.map g, tlsdescCalls_lt := by simpa using f.tlsdescCalls_lt }
 
 /-- One fragment after another. -/
-def append [Union C] (a b : Fragment A C) : Fragment A C where
-  prog := a.prog ++ b.prog
-  cfi := a.cfi ++ b.cfi.map fun (k, c) => (k + a.prog.length, c)
-  tlsdescCalls := a.tlsdescCalls ++ b.tlsdescCalls.map fun (k, l) => (k + a.prog.length, l)
-  tlsdescCalls_lt m hm := by
-    simp only [List.mem_append, List.mem_map, List.length_append] at hm ⊢
-    rcases hm with hm | ⟨⟨k, l⟩, hk, rfl⟩
-    · exact Nat.lt_add_right _ (a.tlsdescCalls_lt m hm)
-    · have := b.tlsdescCalls_lt _ hk
-      simp only at this ⊢
-      omega
-  clobbers := a.clobbers ∪ b.clobbers
+def append [Union C] (a b : Fragment A C) : Fragment A C :=
+  -- `a`'s length once, for both shifts, not once per entry of `b`.
+  let n := a.prog.length
+  { prog := a.prog ++ b.prog
+    cfi := a.cfi ++ b.cfi.map fun (k, c) => (k + n, c)
+    tlsdescCalls := a.tlsdescCalls ++ b.tlsdescCalls.map fun (k, l) => (k + n, l)
+    tlsdescCalls_lt m hm := by
+      simp only [n, List.mem_append, List.mem_map, List.length_append] at hm ⊢
+      rcases hm with hm | ⟨⟨k, l⟩, hk, rfl⟩
+      · exact Nat.lt_add_right _ (a.tlsdescCalls_lt m hm)
+      · have := b.tlsdescCalls_lt _ hk
+        simp only at this ⊢
+        omega
+    clobbers := a.clobbers ∪ b.clobbers }
 
 instance [Union C] : Append (Fragment A C) := ⟨append⟩
 
