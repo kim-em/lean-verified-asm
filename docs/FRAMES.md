@@ -178,9 +178,10 @@ The CFI comes from the same numbers:
   bracketed by `.cfi_remember_state` and `.cfi_restore_state`.
 - `Frame.function cfg name parts` checks the configuration (`FrameConfig.checked`) and gives
   the complete item list: label, `.cfi_startproc`, enter, body, epilogue and `.cfi_endproc`.
-  The body is a list of `FnPart`s, `code f` (a `Fragment`) and `earlyReturn`, which becomes
-  `Frame.epilogue c (last := false)`, or the protected epilogue below in a protected frame.
-  These are AArch64's first two `FnPart` constructors. A dynamic frame's `Frame.dynAlloc`,
+  The body is a list of `FnPart`s: `code f` (a `Fragment`); `earlyReturn`, which becomes
+  `Frame.epilogue c (last := false)`, or the protected epilogue below in a protected frame; and
+  `dispatch f targets`, code with an indirect jump and its declared targets (a framed jump
+  table, below). All three are shared with AArch64. A dynamic frame's `Frame.dynAlloc`,
   `alloca`, `mark` and `release` fragments go in code parts.
 - `Frame.function` checks the body (`FnPart.okWith cfg name opts parts`, for
   `functionWith`'s options; `FnPart.ok cfg name parts` for the default ones; the rules of
@@ -194,26 +195,30 @@ The CFI comes from the same numbers:
     in every static frame the epilogue's `addq` (or, realigned, the slots and the canary) needs
     `%rsp` where the prologue left it. A dynamic frame's CFA is `%rbp + 16`, its slots and
     canary are addressed from `%rbp`, and its epilogue restores `%rsp` from `%rbp`, so the
-    dynamic-area fragments (and any other move of `%rsp`) are accepted there. The body must
-    still reach each early return and the final epilogue with `%rsp` 16-byte aligned (as the
-    dynamic-area fragments leave it), leaf or not: in a protected frame a canary mismatch there
-    goes to the failure call before `%rsp` is restored, so a misaligned `%rsp` misaligns the
-    call to `__stack_chk_fail`. That is the caller's obligation, not checked;
+    dynamic-area fragments (and any other move of `%rsp`) are accepted there. In a protected
+    dynamic frame (`stackProtector`) the body must still reach each early return and the final
+    epilogue with `%rsp` 16-byte aligned (as the dynamic-area fragments leave it), leaf or not:
+    a canary mismatch there goes to the failure call before `%rsp` is restored, so a misaligned
+    `%rsp` misaligns the call to `__stack_chk_fail`. An unprotected epilogue restores `%rsp`
+    from `%rbp` first and needs nothing there; alignment at the body's own call sites is the
+    ABI's separate obligation. Neither is checked;
   - writes no callee-saved register the prologue does not push (`FnPart.keeps`), which the CIE
     says still holds the caller's value: with a frame pointer, `%rbp`, the CFA's base;
   - has no CFI directive, so the row at each early return and at the final epilogue is the
     prologue's;
-  - has no `ret`, no call in a leaf frame, and no direct call to a label of the body other than
-    the function's own name; a direct call's target is exactly a label (or `l@PLT`), and a call
-    through a name's GOT slot (`call *l@GOTPCREL(%rip)`, `CodeModel.call`'s form,
-    `Hardening.gotCallTarget`) counts as a call to `l`. Other indirect calls are the caller's
-    contract;
+  - has no `ret`, no call in a leaf frame, and no named call to a label of the body other than
+    the function's own name. Each call and jump target is classified once
+    (`FnPart.Target.ofOperand`, with explicit zero addends folded away, as `as` folds them):
+    exactly a label (`l` or `l@PLT`) or a name's GOT slot (`*l@GOTPCREL(%rip)` at the 64-bit
+    address size, `CodeModel.call`'s form, which reaches `l` as `l@PLT` does), both named `l`;
+    indirect; or any other direct expression (`l+4`, a number), which is refused in every frame.
+    Where an indirect call goes is the caller's contract;
   - in a protected frame, neither calls nor defines the failure label (`opts.fail name`,
     `FnOptions.failLabel` included), which the canary checks enter by a jump: a call would push
     a return address, leaving its unwind row wrong and its call to `__stack_chk_fail`
     misaligned;
-  - branches directly (`jmp`, `jcc`, `jrcxz`) only to exactly a `.L` label a code or dispatch
-    part defines, and indirectly (`jmp *%r`, `jmp *m`) only in a dispatch part,
+  - jumps by name (`jmp`, `jcc`, `jrcxz`) only to a `.L` label a code or dispatch part
+    defines, and indirectly (`jmp *%r`, `jmp *m`) only in a dispatch part,
     `FnPart.dispatch f targets`, whose declared targets must be `.L` labels of the body. A jump
     table is one: `Jump.tablePart`, `Jump.tableCheckedPart` (the cases as the targets). That a
     dispatch's jumps reach only its targets is the caller's obligation, which the jump tables'
@@ -222,9 +227,10 @@ The CFI comes from the same numbers:
     default edge);
   - except that in a frame with nothing to tear down (`FnPart.nothingToTearDown`: no epilogue
     code, so no frame pointer, push or allocation, and no canary) a jump out is allowed, a tail
-    call: `%rsp` is the entry's. A direct jump to a `.L` label must still be to one the body
-    defines (another function's `.L` label would skip its prologue), and an outgoing tail jump
-    must reach an ABI-compatible entry, the caller's obligation.
+    call, and an indirect jump is allowed in a code part: `%rsp` is the entry's. A named jump
+    to a `.L` label must still be to the function's entry (tail recursion, whatever its name) or
+    to one the body defines (another function's `.L` label would skip its prologue), and an
+    outgoing tail jump must reach an ABI-compatible entry, the caller's obligation.
 
   `Frame.dynAlloc` and `Frame.alloca` make their internal labels from `localPrefix lbl`
   (`.L` ++ `lbl`), so their branches are to `.L` labels whatever fresh prefix the caller gives,

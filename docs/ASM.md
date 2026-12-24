@@ -938,7 +938,9 @@ namespace:
 
 * frames: `Frame.FrameConfig`, `FrameConfig.check`/`checked`, `Frame.layout`,
   `Frame.enter`/`leave`/`epilogue`, and `Frame.function cfg name parts` over a list of
-  `Frame.FnPart` (`code f` or `earlyReturn`, where the function puts an early epilogue), which
+  `Frame.FnPart` (`code f`, `earlyReturn`, where the function puts an early epilogue, or
+  `dispatch f targets`, code with an indirect jump and its declared targets, such as a framed
+  jump table: an indirect jump in a `code` part can be refused), which
   it checks (`Frame.FnPart.ok cfg name parts`, each architecture's rules), and the frame
   invariants `Frame.FrameInv`/`FrameInvS`;
 * calls: `Call.classify` of a core `VerifiedAsm.Call.Signature`, giving a `Call.CallLayout`;

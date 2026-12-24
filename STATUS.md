@@ -2824,9 +2824,12 @@ this library at `076f3f98` (the milestone-13 split):
   to a callee-saved register the prologue does not push (`%rbp` with a frame pointer), a CFI
   directive, a `ret`, a call in a leaf, to a label of the body other than the entry or to the
   protector's failure label (`opts.fail name`, overrides included), a definition of that label,
-  a direct branch to anything but exactly a `.L` label the body defines, and an indirect jump
-  outside a dispatch part. A frame with nothing to tear down (no frame pointer, push,
-  allocation or canary) may jump anywhere (a tail call). `Frame.dynAlloc`, `alloca`, `mark` and
+  a named jump to anything but a `.L` label the body defines, an indirect jump outside a
+  dispatch part, and a call or jump whose direct target is not exactly a label (`l+4`; explicit
+  zero addends are folded away, `FnPart.Target`). A frame with nothing to tear down (no frame
+  pointer, push, allocation or canary) may jump out (a tail call, which must reach an
+  ABI-compatible entry) and jump indirectly in a code part, but a named jump to a `.L` label
+  must be to the entry or to one the body defines. `Frame.dynAlloc`, `alloca`, `mark` and
   `release` stay code parts of a dynamic frame (whose CFA is `%rbp`-based).
   - Changed types: `FnPart` gains `dispatch f targets` (AArch64's constructor), for an indirect
     jump with its declared targets (whose jumps must reach only those targets, the caller's
@@ -2836,11 +2839,11 @@ this library at `076f3f98` (the milestone-13 split):
     table in a `code` part is refused, except in a frame with nothing to tear down.
   - Changed code: `Frame.dynAlloc` and `alloca` name their internal labels from `localPrefix
     lbl = .L ++ lbl` (injective, `localPrefix_injective`), so any fresh prefix still passes and
-    distinct prefixes keep distinct labels. Named calls include those through a GOT slot
-    (`Hardening.gotCallTarget`), and a tail jump to a `.L` label must be to one of the body's.
+    distinct prefixes keep distinct labels. Calls and jumps through a name's GOT slot are named
+    by it (`FnPart.Target.ofOperand`).
   - New: `FnPart.okWith` (for `functionWith`'s options) and `ok` (the default options; now a
     shared row of `tests/parity.txt`), `FnPart.check`, `keeps`, `nothingToTearDown`,
-    `Writes.ofInstr`, and the proved guarantees `FnPart.ok_of_functionWith`, `ok_of_function`,
+    `Writes.ofInstr`, `Target` (with `jumpTarget?`, `callTarget?`), and the proved guarantees `FnPart.ok_of_functionWith`, `ok_of_function`,
     `ok_frag`, `ok_code`, `ok_instr` (each rule, direct calls included), `ok_dispatch` and
     `ok_cfi`.
   - No proved statement changes: the check does not discharge `function_correct`'s (or

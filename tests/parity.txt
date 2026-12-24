@@ -209,13 +209,15 @@ aarch64  AArch64Asm.Marking
 type (t : Target) : Frame.FnOptions
 
 # Same signature, each architecture's rules for the body `Frame.function` wraps (issue #115 for
-# x86-64): no CFI in a code part, no return, no call in a leaf or into the body, direct branches
+# x86-64): no CFI in a code part, no return, no call in a leaf or into the body, named branches
 # only to `.L` labels the body defines, register branches only in a `dispatch` part whose
 # declared targets are such labels, and no write to a register the unwind row needs kept.
 # AArch64's also check its dynamic-area parts, data and reserved labels; x86-64's allow a write
 # to `%rsp` in a dynamic frame, whose area is placed in code parts, refuse a call to or a
 # definition of the protector's failure label (`FnPart.okWith`, for `functionWith`'s options),
-# and allow any jump in a frame with nothing to tear down (a tail call).
+# and in a frame with nothing to tear down allow a jump out (a tail call, which must reach an
+# ABI-compatible entry) and an indirect jump in a code part, but a named jump to a `.L` label
+# only to the entry or a label of the body.
 == Frame.FnPart.ok
 x86_64   X86Asm.Frame.Code
 aarch64  AArch64Asm.Frame.Function
@@ -639,7 +641,7 @@ type@aarch64 [Kraken.PACFunction] (bti : Jump.Bti) (jt : Kraken.Label) (cases : 
 == Jump.tableCheckedPart
 x86_64   X86Asm.Jump.Table
 aarch64  AArch64Asm.Jump.Table
-differs: as `Jump.tablePart`
+differs: as `Jump.tablePart`; with no cases x86-64's is the code part `jmp dflt`, while AArch64's refuses them (`tableChecked?`), so shared switch lowering must handle an empty case list on AArch64
 type@x86_64 (form : Jump.Form) (cet : Jump.Cet) (jt dflt : Kraken.Label) (cases : List Kraken.Label) (r : Jump.Regs) : Frame.FnPart
 type@aarch64 [Kraken.PACFunction] (bti : Jump.Bti) (jt dflt : Kraken.Label) (cases : List Kraken.Label) (r : Jump.Regs) : Except String Frame.FnPart
 

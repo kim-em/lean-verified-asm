@@ -533,6 +533,47 @@ def frameTests : TestM Unit := do
   check "functionWith accepts: a call to the default label when overridden"
     (isOk (failWith [code ⸨prog| call .Lssp_fail.f ⸩]))
   accepted "a call to .Lssp_fail.f without a protector" st [code ⸨prog| call .Lssp_fail.f ⸩]
+  -- Targets are classified once (`FnPart.Target`), explicit zero addends folded away: `l+0` is
+  -- `l` for every rule, and any other direct expression is refused in every frame.
+  check "functionWith refuses: a zero-addend GOT call to an overridden failure label"
+    (match failWith [code ⸨prog| call *my_fail@GOTPCREL+0(%rip) ⸩] with
+      | .error e => (e.splitOn "the stack protector's failure path").length > 1
+      | .ok _ => false)
+  refused "a zero-addend GOT call to a label of the body" st
+    [code ⸨prog|
+      inner:
+        call *inner@GOTPCREL+0(%rip)
+    ⸩] "a label of the function's body"
+  refused "a zero-addend call to the failure label" prot [code ⸨prog| call .Lssp_fail.f+0 ⸩]
+    "the stack protector's failure path"
+  accepted "zero-addend branches and calls" st [code ⸨prog|
+    .Lz:
+      jmp .Lz+0
+      call g+0
+      call g@PLT+0
+  ⸩]
+  refused "a zero-addend tail jump to an outside .L label" bare [code ⸨prog| jmp .Lother+0 ⸩]
+    "a .L label the body does not define"
+  refused "a jump with a nonzero addend" st [code ⸨prog|
+    .Lz:
+      jmp .Lz+4
+  ⸩] "a jump whose target is not exactly a label"
+  refused "a tail jump with a nonzero addend" bare [code ⸨prog| jmp g+4 ⸩]
+    "a jump whose target is not exactly a label"
+  refused "a call with a nonzero addend" st [code ⸨prog| call g+4 ⸩]
+    "a call whose target is not exactly a label"
+  accepted "tail jumps by PLT and GOT, nothing to tear down" bare
+    [code ⸨prog|
+      jmp g@PLT
+      jmp *g@GOTPCREL(%rip)
+    ⸩]
+  refused "a GOT jump out of a frame with teardown" st [code ⸨prog| jmp *g@GOTPCREL(%rip) ⸩]
+    "g is not a .L local label"
+  -- Tail recursion to a private (`.L`) entry, with nothing to tear down; not with teardown.
+  check "function accepts: tail recursion to a private entry"
+    (isOk (function bare ".Lpriv" [code ⸨prog| jmp .Lpriv ⸩]))
+  check "function refuses: a jump to a private entry with teardown"
+    (!isOk (function st ".Lpriv" [code ⸨prog| jmp .Lpriv ⸩]))
   -- `dynAlloc`'s internal labels are `.L` labels whatever the prefix, and distinct prefixes
   -- (`scratch`, `.Lscratch`) keep distinct labels (`localPrefix_injective`).
   match withChecked dyn (dynAlloc · (.reg .r10) .r11 "scratch"),
