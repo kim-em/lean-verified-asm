@@ -359,6 +359,111 @@ def frameTests : TestM Unit := do
     e3 := e3 + (p.checkLandingPads req).length
   let t1 ← IO.monoMsNow
   check "landing pads: empty request is free" (e3 == 0 && t1 - t0 < 500) s!"{e3}, {t1 - t0} ms"
+  -- `Frame.function` checks the body (`FnPart.ok`, issue #115): what would leave the frame's
+  -- unwind rows wrong is refused, with the reason.
+  let st : FrameConfig := { slots := [{ size := 8 }] }
+  let fpc : FrameConfig := { framePointer := true, saved := [.rbx], slots := [{ size := 8 }] }
+  let code (p : _root_.Program) : FnPart := .code { prog := p }
+  let refused (what : String) (cfg : FrameConfig) (parts : List FnPart) (needle : String) :
+      TestM Unit :=
+    match function cfg "f" parts with
+    | .ok _ => check s!"function refuses: {what}" false "accepted"
+    | .error e => check s!"function refuses: {what}" ((e.splitOn needle).length > 1) e
+  let accepted (what : String) (cfg : FrameConfig) (parts : List FnPart) : TestM Unit :=
+    match function cfg "f" parts with
+    | .ok _ => check s!"function accepts: {what}" (FnPart.ok cfg "f" parts)
+    | .error e => check s!"function accepts: {what}" false e
+  -- Moving %rsp outside a dynamic frame: the CFA's base without a frame pointer, the base of
+  -- the slots, the canary and the epilogue's `addq` in every static frame.
+  refused "subq in an %rsp-based frame" st [code ⸨prog| subq $8, %rsp ⸩] "a write to %rsp"
+  refused "addq in an %rsp-based frame" st [code ⸨prog| addq $8, %rsp ⸩] "a write to %rsp"
+  refused "pushq" st [code ⸨prog| pushq %rax ⸩] "a write to %rsp"
+  refused "popq" st [code ⸨prog| popq %rax ⸩] "a write to %rsp"
+  refused "leaq to %rsp" st [code ⸨prog| leaq 8(%rsp), %rsp ⸩] "a write to %rsp"
+  refused "movl to %esp" st [code ⸨prog| movl %eax, %esp ⸩] "a write to %rsp"
+  refused "pushq with a frame pointer, no dynamic area" fpc [code ⸨prog| pushq %rax ⸩]
+    "a write to %rsp"
+  -- Writes to %rbp with a frame pointer (the CFA's base), and to callee-saved registers the
+  -- prologue does not push (the CIE says they hold the caller's values).
+  refused "movq to %rbp with a frame pointer" fpc [code ⸨prog| movq %rax, %rbp ⸩]
+    "a write to %rbp"
+  refused "movl to %ebp with a frame pointer" fpc [code ⸨prog| movl $0, %ebp ⸩] "a write to %rbp"
+  refused "xchgq with %rbp" fpc [code ⸨prog| xchgq %rax, %rbp ⸩] "a write to %rbp"
+  refused "leave" fpc [code [.instr (.regular .W64 .W64 .leave false)]] "a write to"
+  refused "an unpushed %r12" fpc [code ⸨prog| movq $1, %r12 ⸩] "a write to %r12"
+  refused "%bh, an unpushed %rbx" st [code ⸨prog| movb $0, %bh ⸩] "a write to %rbx"
+  refused "%rbp without a frame pointer, not saved" st [code ⸨prog| movq $0, %rbp ⸩]
+    "a write to %rbp"
+  -- CFI in a code part.
+  refused "a CFI directive" st [.code { prog := ⸨prog| nop ⸩, cfi := [(1, .defCfaOffset 16)] }]
+    "a CFI directive"
+  refused "a CFI directive, with a frame pointer" fpc
+    [.code { prog := [], cfi := [(0, .rememberState)] }] "a CFI directive"
+  -- Branches out of the body.
+  refused "jmp to a label outside the body" st [code ⸨prog| jmp .Lelsewhere ⸩]
+    "which the body does not define"
+  refused "jne to a label outside the body" st [code ⸨prog| jne .Lelsewhere ⸩]
+    "which the body does not define"
+  refused "jmp to a symbol (a tail call)" st [code ⸨prog| jmp g ⸩] "not a .L local label"
+  refused "jmp to a non-.L label of the body" st [code ⸨prog|
+    g:
+      jmp g
+  ⸩] "not a .L local label"
+  refused "jmp to a displacement" st
+    [code [.instr (.regular .W64 .W64 (.jmp (.rel (.int64 0)) false) false)]]
+    "not exactly a label"
+  refused "jmp to the failure call's label" { st with stackProtector := true }
+    [code ⸨prog| jmp .Lssp_fail.f ⸩] "which the body does not define"
+  -- Leaving other than by the epilogues, and calls the frame cannot take.
+  refused "ret" st [code ⸨prog| ret ⸩] "a return in the body"
+  refused "a call in a leaf" { st with leaf := true } [code ⸨prog| call g ⸩] "a call in a leaf"
+  refused "a call into the body" st [code ⸨prog|
+    .Lx:
+      call .Lx
+  ⸩] "a label of the function's body"
+  refused "a call to a displacement" st
+    [code [.instr (.regular .W64 .W64 (.call (.rel (.int64 0)) false) false)]]
+    "not exactly a label"
+  -- What the frame allows: `dynAlloc`, `mark`, `release` and any other move of %rsp in a dynamic
+  -- frame (whose CFA is %rbp-based and whose epilogue restores %rsp from %rbp).
+  let dynParts : Except String (List FnPart) := do
+    let c ← dyn.checked
+    let m ← mark c 0
+    let a ← dynAlloc c (.reg .r10) .r11 ".Ldyn" 5
+    let r ← release c 0
+    return [.code (m ++ a), .code { prog := ⸨prog| pushq %rax; popq %rax ⸩ }, .earlyReturn,
+      .code r]
+  match dynParts with
+  | .ok ps => accepted "dynAlloc, mark, release and push/pop in a dynamic frame" dyn ps
+  | .error e => check "function accepts: dynAlloc" false e
+  match withChecked dynA (alloca · (.imm 64) .rax ".La") with
+  | .ok a => accepted "alloca" dynA [.code a]
+  | .error e => check "function accepts: alloca" false e
+  accepted "a pushed register" fpc [code ⸨prog| movq $1, %rbx; movb $0, %bh ⸩]
+  accepted "%rbp saved without a frame pointer" { st with saved := [.rbp] }
+    [code ⸨prog| movq $0, %rbp ⸩]
+  accepted "a 64-bit self-move" st [code ⸨prog| movq %rbx, %rbx ⸩]
+  accepted "branches to the body's labels" st [code ⸨prog|
+      jne .Lb
+      jmp .La
+    .La:
+  ⸩, .earlyReturn, code ⸨prog|
+    .Lb:
+      jmp .La
+  ⸩]
+  accepted "calls: recursion, a name, PLT, indirect" st [code ⸨prog|
+      call f
+      call g
+      call *%rax
+      call *8(%rax)
+  ⸩, code [.instr (.regular .W64 .W64
+      (.call (.rel (.sub (.sym .plt "g") .after_current_instruction)) false) false)]]
+  accepted "an indirect jump" st [code ⸨prog| jmp *%rax ⸩]
+  accepted "the scratch and argument registers" st [code ⸨prog|
+      movq $1, %rax
+      movq $1, %r11
+      xorl %edi, %edi
+  ⸩]
   check "function: rejects" <|
     !isOk (function { dynamic := true, slots := [{ size := 8, log2Align := 5 }] } "f" [])
   -- The exact red-zone extent: one 120-byte, 16-aligned slot fits below the entry %rsp.

@@ -270,7 +270,7 @@ def trap : _root_.Program := ⸨prog|
 def throwE {α : Type} [Inhabited α] (e : Except String α) : α :=
   match e with
   | .ok a => a
-  | .error _ => panic! "frames-gen: a Frame operation rejected its arguments"
+  | .error e => panic! s!"frames-gen: a Frame operation rejected its arguments: {e}"
 
 instance : Inhabited Fragment := ⟨{ prog := [] }⟩
 

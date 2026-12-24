@@ -938,8 +938,9 @@ namespace:
 
 * frames: `Frame.FrameConfig`, `FrameConfig.check`/`checked`, `Frame.layout`,
   `Frame.enter`/`leave`/`epilogue`, and `Frame.function cfg name parts` over a list of
-  `Frame.FnPart` (`code f` or `earlyReturn`, where the function puts an early epilogue), and the
-  frame invariants `Frame.FrameInv`/`FrameInvS`;
+  `Frame.FnPart` (`code f` or `earlyReturn`, where the function puts an early epilogue), which
+  it checks (`Frame.FnPart.ok cfg name parts`, each architecture's rules), and the frame
+  invariants `Frame.FrameInv`/`FrameInvS`;
 * calls: `Call.classify` of a core `VerifiedAsm.Call.Signature`, giving a `Call.CallLayout`;
 * varargs: `Varargs.Start.ofSignature : Signature → Except String Start`, `Varargs.Addr` (a base
   register and an `Int` displacement), `Varargs.StartOps.check va save cfa scratch`,
@@ -1105,7 +1106,7 @@ Two tests complement it. The examples of `tests/ModuleUse.lean` use each entry p
 downstream `module` on both architectures, by `decide`, `rfl` or applying a contract, so they
 fail to elaborate if an entry point is missing or its body hidden. They include AArch64's
 frame-facing varargs (`FrameConfig.ofSignature`, `Frame.geometry`, `Frame.slotAddr`,
-`Frame.vaOps`, `Frame.vaStart`) and `FnPart.ok`, both architectures' `enterVerified` and
+`Frame.vaOps`, `Frame.vaStart`), both architectures' `FnPart.ok`, `enterVerified` and
 `leaveVerified`, x86-64's `functionWith` and `Varargs.spill`, and the invariants and contracts: x86-64's `FrameInv`, and
 AArch64's `FrameInv`, `FrameInvS` and contracts (`EnterContract`, `LeaveContract`,
 `FunctionContract`, `CallRule`, `StartContract`, `FrameStartContract`), each applied to every

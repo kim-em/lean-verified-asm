@@ -911,7 +911,8 @@
     `docs/ASM.md`, "Architecture parity").
     - x86-64's `Frame.function` and `functionWith` take a `List FnPart` (`code f` or
       `earlyReturn`), `Varargs.Start.ofSignature` returns `Except String Start`, and
-      `StartOps.clobbers` is new. AArch64's raw `va_start` is `Varargs.start s o :
+      `StartOps.clobbers` is new; their body check, `FnPart.ok`, came with issue #115 (see
+      "Notes for consumers"). AArch64's raw `va_start` is `Varargs.start s o :
       Kraken.AArch64.Program`, x86-64's shape, and `AArch64Asm.Verified G` has x86-64's
       definition.
     - The parity table `tests/parity.txt` and `scripts/check-parity.py` (CI step "Architecture
@@ -2815,6 +2816,28 @@ this library at `076f3f98` (the milestone-13 split):
   `v4.38.0-rc1` tag, and its `v4.37.0` tag does not build on rc1.
 
 ## Notes for consumers
+
+- **x86-64's `Frame.function` checks the body (issue #115).** Breaking for bodies: `Frame.function`
+  and `Frame.functionWith` now refuse, with the reason, a code part that would make the emitted
+  CFI wrong, as AArch64's do (`docs/FRAMES.md`, "Code and CFI (`X86Asm.Frame.Code`)"): a write
+  to `%rsp` outside a dynamic frame (`sub`/`add`, `push`/`pop`, `leave` and any other), a write
+  to a callee-saved register the prologue does not push (`%rbp` with a frame pointer), a CFI
+  directive, a `ret`, a call in a leaf or to a label of the body other than the entry, and a
+  direct branch to anything but exactly a `.L` label a code part defines. `Frame.dynAlloc`,
+  `alloca`, `mark` and `release` stay code parts of a dynamic frame (whose CFA is
+  `%rbp`-based). New: `FnPart.ok` (now a shared row of `tests/parity.txt`), `FnPart.check`,
+  `FnPart.keeps`, `Writes.ofInstr`, and the proved guarantees `FnPart.ok_of_functionWith`,
+  `ok_of_function`, `ok_code`, `ok_instr` and `ok_cfi`. No proved statement changes: the check
+  does not discharge `function_correct`'s (or `function_correct_dyn`'s and
+  `function_correct_dyn_sp`'s) body premises, which are about a body program, not
+  `Frame.function`'s items, and are semantic (`FrameInv` kept) or cover every label the body
+  names (call targets and data addresses included), while the check closes only direct
+  branches. One generated body was refused, wrongly: the frames generator's directed
+  `movq %rbx, %rbx` (for the peephole pass) in a frame that does not save `%rbx`, which changes
+  nothing, so a 64-bit move of a register to itself counts as no write (`Writes.selfMove`); no
+  generator changed but the frames generator's failure message, which now gives
+  `Frame.function`'s reason. Tests: `tests/Tests.lean` (each refused case and the accepted
+  ones), `tests/ModuleUse.lean`.
 
 - **Architecture parity for the hardening (milestone 21, step 21.17).** Additive: no proved
   statement changes.

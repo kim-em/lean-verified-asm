@@ -207,9 +207,14 @@ x86_64   X86Asm.Interface
 aarch64  AArch64Asm.Marking
 type (t : Target) : Frame.FnOptions
 
+# Same signature, each architecture's rules for the body `Frame.function` wraps (issue #115 for
+# x86-64): no CFI in a code part, no return, no call in a leaf or into the body, direct branches
+# only to `.L` labels the body defines, and no write to a register the unwind row needs kept.
+# AArch64's also check its `dispatch` and dynamic-area parts, data and reserved labels; x86-64's
+# allow a write to `%rsp` in a dynamic frame, whose area is placed in code parts.
 == Frame.FnPart.ok
+x86_64   X86Asm.Frame.Code
 aarch64  AArch64Asm.Frame.Function
-only aarch64: the body's control-flow obligations, which AArch64's `Frame.function` checks; x86-64 gets no new control-flow checks in milestone 17
 type (cfg : Frame.FrameConfig) (entry : Kraken.Label) (parts : List Frame.FnPart) : Bool
 
 == Frame.FrameInv
