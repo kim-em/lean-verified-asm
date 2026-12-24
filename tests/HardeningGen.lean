@@ -127,7 +127,8 @@ def switchFn (t : Target) (name : String) (cet : Jump.Cet) (n : Nat) :
   let r : Jump.Regs := ⟨.rdi, .rcx, by decide, by decide, by decide⟩
   let block := Jump.tableChecked (Jump.Form.ofCodeModel t.codeModel) cet jt dflt cases r
   let entry : Fragment := if t.cet then frag ⸨prog| endbr64 ⸩ else frag []
-  let body : List FnPart := .code block.toFragment :: (List.range n).flatMap (fun j =>
+  let body : List FnPart := Jump.tableCheckedPart (Jump.Form.ofCodeModel t.codeModel) cet jt dflt
+      cases r :: (List.range n).flatMap (fun j =>
       [.code (frag [.label (cases.getD j "")] ++ entry ++
         frag ⸨prog| movq $❰.int64 (.ofNat (100 + 7 * j))❱, %rax ⸩), .earlyReturn]) ++
     [.code (frag [.label dflt] ++ entry ++ frag ⸨prog| movq $-1, %rax ⸩)]

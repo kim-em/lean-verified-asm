@@ -182,11 +182,14 @@ The CFI comes from the same numbers:
   `Frame.epilogue c (last := false)`, or the protected epilogue below in a protected frame.
   These are AArch64's first two `FnPart` constructors. A dynamic frame's `Frame.dynAlloc`,
   `alloca`, `mark` and `release` fragments go in code parts.
-- `Frame.function` checks the body (`FnPart.ok cfg name parts`, the rules of AArch64's
-  `FnPart.ok` where x86-64 has the same reason for them) and refuses, with the reason, a body
-  that would make its unwind rows wrong. By what each instruction writes (`Writes.ofInstr`:
-  destination registers; `%rsp` for `push`, `pop`, `leave` and `ret`; none of the checked
-  registers for a `call`, whose callee keeps them; nothing for `movq %r, %r`), a code part:
+- `Frame.function` checks the body (`FnPart.okWith cfg name opts parts`, for
+  `functionWith`'s options; `FnPart.ok cfg name parts` for the default ones; the rules of
+  AArch64's `FnPart.ok` where x86-64 has the same reason for them) and refuses, with the reason,
+  a body that would make its unwind rows wrong. By what each instruction writes
+  (`Writes.ofInstr`: destination registers; `%rsp` for `push`, `pop`, `leave` and `ret`; none of
+  the checked registers for a `call`, whose callee keeps them; nothing for a move of a register
+  to itself at 8, 16 or 64 bits, such as `movq %r, %r` or `movb %bh, %bh`, but a write for
+  `movl %ebx, %ebx`, which clears the upper half), a code part:
   - writes `%rsp` only in a dynamic frame. Without a frame pointer `%rsp` is the CFA's base, and
     in every static frame the epilogue's `addq` (or, realigned, the slots and the canary) needs
     `%rsp` where the prologue left it. A dynamic frame's CFA is `%rbp + 16`, its slots and
@@ -197,17 +200,35 @@ The CFI comes from the same numbers:
   - has no CFI directive, so the row at each early return and at the final epilogue is the
     prologue's;
   - has no `ret`, no call in a leaf frame, and no direct call to a label of the body other than
-    the function's own name;
-  - branches directly (`jmp`, `jcc`, `jrcxz`) only to exactly a `.L` label a code part
-    defines.
+    the function's own name; a direct call's target is exactly a label (or `l@PLT`);
+  - in a protected frame, neither calls nor defines the failure label (`opts.fail name`,
+    `FnOptions.failLabel` included), which the canary checks enter by a jump: a call would push
+    a return address, leaving its unwind row wrong and its call to `__stack_chk_fail`
+    misaligned;
+  - branches directly (`jmp`, `jcc`, `jrcxz`) only to exactly a `.L` label a code or dispatch
+    part defines, and indirectly (`jmp *%r`, `jmp *m`) only in a dispatch part,
+    `FnPart.dispatch f targets`, whose declared targets must be `.L` labels of the body. A jump
+    table is one: `Jump.tablePart`, `Jump.tableCheckedPart` (the cases as the targets). That a
+    dispatch's jumps reach only its targets is the caller's obligation, which the jump tables'
+    theorems discharge (`table_jumps`, `checked_runs`, for an in-bounds index);
+  - except that in a frame with nothing to tear down (`FnPart.nothingToTearDown`: no epilogue
+    code, so no frame pointer, push or allocation, and no canary) every jump is allowed: `%rsp`
+    is the entry's, so a jump out is a tail call.
 
-  Indirect jumps, data in a code part, stores over the save area or return address, and what
-  callees do are not checked: they are the body's semantic obligations. The check's guarantees
-  are proved: `FnPart.ok_of_function` (a body `Frame.function` emits passes `FnPart.ok`), `FnPart.ok_code`
-  (no CFI in a code part), `FnPart.ok_instr` (each rule, per instruction) and `FnPart.ok_cfi`
-  (a body without early returns has no CFI). Tested in `tests/Tests.lean` (each refused case
-  with its reason, and the accepted ones, `dynAlloc` included) and by the frames,
-  dynamic-stack and hardening generators, whose bodies all pass.
+  `Frame.dynAlloc` and `Frame.alloca` make their internal labels from `localPrefix lbl` (`lbl`
+  if it starts with `.L`, else `.L` ++ `lbl`), so their branches are to `.L` labels whatever
+  fresh prefix the caller gives.
+
+  Data in a code part, stores over the save area or return address, where a dispatch's jumps go,
+  and what callees do are not checked: they are the body's semantic obligations. The check's
+  guarantees are proved: `FnPart.ok_of_functionWith` and `ok_of_function` (a body
+  `Frame.functionWith` emits passes `okWith` for its options), `FnPart.ok_frag` and `ok_code`
+  (no CFI in a code or dispatch part), `FnPart.ok_instr` (each rule, per instruction, direct
+  calls included), `FnPart.ok_dispatch` (a dispatch's targets are `.L` labels of the body) and
+  `FnPart.ok_cfi` (a body without early returns has no CFI). Tested in `tests/Tests.lean` (each
+  refused case with its reason, and the accepted ones: `dynAlloc` with any prefix, both jump
+  table parts, tail jumps) and by the frames, dynamic-stack and hardening generators, whose
+  bodies all pass.
 - The standalone emitters `Frame.enter`, `Frame.leave` and `Frame.epilogue` take a
   `CheckedFrameConfig` (below), so composing them by hand cannot bypass the check: they never
   emit an out-of-range immediate (`addq $2147483656, %rsp` for a 2 GiB slot) or a realignment
@@ -304,9 +325,12 @@ reserves for callees. `hd` requires `frameBytes + e < 2^64`.
   `function_correct` is about `fnProg cfg body`, one body program with no early return and no
   protector, not about `Frame.function`'s items; its body premise is semantic (the body takes
   `FrameInv` back to `FrameInv`, which a body passing the check can break by storing over the
-  save area); and its label premise (`body.usedLabels ⊆ labels body`) covers every label the
-  body names, including the call targets and data addresses (`call g`, `leaq x(%rip)`) that
-  the check allows, while the check closes only the direct branches (`FnPart.ok_instr`).
+  save area); and its label premise (`body.usedLabels ⊆ labels body`) covers every layout label
+  the body names (Kraken's `usedLabels`, which leaves out the operands under a relocation
+  modifier, such as `g@PLT` and `x@GOTPCREL`, that the symbol resolver supplies), including the
+  plain call targets and data addresses (`call g`, `leaq x(%rip)`) that the check allows, while
+  the check closes only the direct branches and the dispatch targets (`FnPart.ok_instr`,
+  `ok_dispatch`).
   x86-64 has no theorem about the unwind rows themselves (no row model, unlike AArch64's
   `fnRows`): its CFI theorems are positional (`enterCfi_le`, `leaveCfi_le`, the core's
   `Fragment.cfi_le`), so the check's CFI guarantee is `FnPart.ok_cfi`.

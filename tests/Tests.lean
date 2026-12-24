@@ -401,9 +401,9 @@ def frameTests : TestM Unit := do
     [.code { prog := [], cfi := [(0, .rememberState)] }] "a CFI directive"
   -- Branches out of the body.
   refused "jmp to a label outside the body" st [code ⸨prog| jmp .Lelsewhere ⸩]
-    "which the body does not define"
+    "the body does not define"
   refused "jne to a label outside the body" st [code ⸨prog| jne .Lelsewhere ⸩]
-    "which the body does not define"
+    "the body does not define"
   refused "jmp to a symbol (a tail call)" st [code ⸨prog| jmp g ⸩] "not a .L local label"
   refused "jmp to a non-.L label of the body" st [code ⸨prog|
     g:
@@ -413,7 +413,7 @@ def frameTests : TestM Unit := do
     [code [.instr (.regular .W64 .W64 (.jmp (.rel (.int64 0)) false) false)]]
     "not exactly a label"
   refused "jmp to the failure call's label" { st with stackProtector := true }
-    [code ⸨prog| jmp .Lssp_fail.f ⸩] "which the body does not define"
+    [code ⸨prog| jmp .Lssp_fail.f ⸩] "the body does not define"
   -- Leaving other than by the epilogues, and calls the frame cannot take.
   refused "ret" st [code ⸨prog| ret ⸩] "a return in the body"
   refused "a call in a leaf" { st with leaf := true } [code ⸨prog| call g ⸩] "a call in a leaf"
@@ -443,6 +443,13 @@ def frameTests : TestM Unit := do
   accepted "%rbp saved without a frame pointer" { st with saved := [.rbp] }
     [code ⸨prog| movq $0, %rbp ⸩]
   accepted "a 64-bit self-move" st [code ⸨prog| movq %rbx, %rbx ⸩]
+  accepted "a 16-bit self-move of %sp" st [code ⸨prog| movw %sp, %sp ⸩]
+  accepted "an 8-bit self-move of %bh" st [code ⸨prog| movb %bh, %bh ⸩]
+  accepted "an 8-bit self-move of %bl" st [code ⸨prog| movb %bl, %bl ⸩]
+  refused "a 32-bit self-move (clears the upper half)" st [code ⸨prog| movl %ebx, %ebx ⸩]
+    "a write to %rbx"
+  refused "a 32-bit self-move of %esp" st [code ⸨prog| movl %esp, %esp ⸩] "a write to %rsp"
+  refused "a move of %bl to %bh" st [code ⸨prog| movb %bl, %bh ⸩] "a write to %rbx"
   accepted "branches to the body's labels" st [code ⸨prog|
       jne .Lb
       jmp .La
@@ -458,7 +465,60 @@ def frameTests : TestM Unit := do
       call *8(%rax)
   ⸩, code [.instr (.regular .W64 .W64
       (.call (.rel (.sub (.sym .plt "g") .after_current_instruction)) false) false)]]
-  accepted "an indirect jump" st [code ⸨prog| jmp *%rax ⸩]
+  -- Indirect jumps only in a dispatch part, whose declared targets are `.L` labels of the body
+  -- (`Jump.tableCheckedPart`).
+  refused "an indirect jump in a code part" st [code ⸨prog| jmp *%rax ⸩] "an indirect jump"
+  refused "an indirect jump through memory" st [code ⸨prog| jmp *8(%rax) ⸩] "an indirect jump"
+  let jr : Jump.Regs := ⟨.rdi, .rcx, by decide, by decide, by decide⟩
+  let jcases := [".Lc0", ".Lc1"]
+  let caseParts : List FnPart := [code [.label ".Lc0"], .earlyReturn, code [.label ".Lc1"],
+    .earlyReturn, code [.label ".Ld"]]
+  for form in [Jump.Form.abs, .rel] do
+    accepted s!"a checked jump table {repr form}" st
+      (Jump.tableCheckedPart form .off ".LT" ".Ld" jcases jr :: caseParts)
+    accepted s!"a jump table {repr form}" st
+      (Jump.tablePart form .notrack ".LT" jcases jr :: caseParts)
+  refused "a dispatch target outside the body" st
+    (Jump.tableCheckedPart .rel .off ".LT" ".Ld" [".Lc0", ".Lnowhere"] jr :: caseParts)
+    "a dispatch target: the body does not define .Lnowhere"
+  refused "a dispatch target that is not .L" st
+    (.dispatch { prog := ⸨prog| jmp *%rax ⸩ } ["g"] :: [code [.label "g"]])
+    "a dispatch target: g is not a .L local label"
+  refused "a dispatch without targets" st [.dispatch { prog := ⸨prog| jmp *%rax ⸩ } []]
+    "no targets"
+  -- A frame with nothing to tear down (no frame pointer, push, allocation or canary): a jump
+  -- out is a tail call.
+  let bare : FrameConfig := { leaf := true }
+  accepted "a direct tail jump, nothing to tear down" bare [code ⸨prog| jmp g ⸩]
+  accepted "a conditional tail jump, nothing to tear down" bare [code ⸨prog| jne g ⸩]
+  accepted "an indirect tail jump, nothing to tear down" bare [code ⸨prog| jmp *%rax ⸩]
+  refused "a tail jump with a pushed register" { bare with saved := [.rbx] }
+    [code ⸨prog| jmp g ⸩] "g is not a .L local label"
+  refused "a tail jump in a protected leaf" { bare with stackProtector := true }
+    [code ⸨prog| jmp g ⸩] "g is not a .L local label"
+  -- The stack protector's failure path is entered by a jump from a canary check: no call to it,
+  -- and no definition of it, with the default label or an override.
+  let prot : FrameConfig := { st with stackProtector := true }
+  refused "a call to the failure label" prot [code ⸨prog| call .Lssp_fail.f ⸩]
+    "the stack protector's failure path"
+  refused "a definition of the failure label" prot [code [.label ".Lssp_fail.f"]]
+    "the stack protector's failure label"
+  let failWith (parts : List FnPart) : Except String (List Item) :=
+    functionWith prot "f" parts { failLabel := some "my_fail" }
+  check "functionWith refuses: a call to an overridden failure label"
+    (match failWith [code ⸨prog| call my_fail ⸩] with
+      | .error e => (e.splitOn "the stack protector's failure path").length > 1
+      | .ok _ => false)
+  check "functionWith accepts: a call to the default label when overridden"
+    (isOk (failWith [code ⸨prog| call .Lssp_fail.f ⸩]))
+  accepted "a call to .Lssp_fail.f without a protector" st [code ⸨prog| call .Lssp_fail.f ⸩]
+  -- `dynAlloc`'s internal labels are `.L` labels whatever the prefix.
+  match withChecked dyn (dynAlloc · (.reg .r10) .r11 "alloc1") with
+  | .ok a =>
+    accepted "dynAlloc with a non-.L prefix" dyn [.code a]
+    check "dynAlloc: a non-.L prefix gives .L labels" (a.prog.all fun
+      | .label l => l.startsWith ".Lalloc1_" | _ => true)
+  | .error e => check "dynAlloc with a non-.L prefix" false e
   accepted "the scratch and argument registers" st [code ⸨prog|
       movq $1, %rax
       movq $1, %r11

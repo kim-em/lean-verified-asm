@@ -2822,22 +2822,33 @@ this library at `076f3f98` (the milestone-13 split):
   CFI wrong, as AArch64's do (`docs/FRAMES.md`, "Code and CFI (`X86Asm.Frame.Code`)"): a write
   to `%rsp` outside a dynamic frame (`sub`/`add`, `push`/`pop`, `leave` and any other), a write
   to a callee-saved register the prologue does not push (`%rbp` with a frame pointer), a CFI
-  directive, a `ret`, a call in a leaf or to a label of the body other than the entry, and a
-  direct branch to anything but exactly a `.L` label a code part defines. `Frame.dynAlloc`,
-  `alloca`, `mark` and `release` stay code parts of a dynamic frame (whose CFA is
-  `%rbp`-based). New: `FnPart.ok` (now a shared row of `tests/parity.txt`), `FnPart.check`,
-  `FnPart.keeps`, `Writes.ofInstr`, and the proved guarantees `FnPart.ok_of_functionWith`,
-  `ok_of_function`, `ok_code`, `ok_instr` and `ok_cfi`. No proved statement changes: the check
-  does not discharge `function_correct`'s (or `function_correct_dyn`'s and
-  `function_correct_dyn_sp`'s) body premises, which are about a body program, not
-  `Frame.function`'s items, and are semantic (`FrameInv` kept) or cover every label the body
-  names (call targets and data addresses included), while the check closes only direct
-  branches. One generated body was refused, wrongly: the frames generator's directed
-  `movq %rbx, %rbx` (for the peephole pass) in a frame that does not save `%rbx`, which changes
-  nothing, so a 64-bit move of a register to itself counts as no write (`Writes.selfMove`); no
-  generator changed but the frames generator's failure message, which now gives
-  `Frame.function`'s reason. Tests: `tests/Tests.lean` (each refused case and the accepted
-  ones), `tests/ModuleUse.lean`.
+  directive, a `ret`, a call in a leaf, to a label of the body other than the entry or to the
+  protector's failure label (`opts.fail name`, overrides included), a definition of that label,
+  a direct branch to anything but exactly a `.L` label the body defines, and an indirect jump
+  outside a dispatch part. A frame with nothing to tear down (no frame pointer, push,
+  allocation or canary) may jump anywhere (a tail call). `Frame.dynAlloc`, `alloca`, `mark` and
+  `release` stay code parts of a dynamic frame (whose CFA is `%rbp`-based).
+  - Changed types: `FnPart` gains `dispatch f targets` (AArch64's constructor), for an indirect
+    jump with its declared targets; `Jump.tablePart` and `Jump.tableCheckedPart` build one from a
+    jump table. A jump table in a frame body must now be one of these, not a `code` part.
+  - Changed code: `Frame.dynAlloc` and `alloca` name their internal labels from `localPrefix
+    lbl` (`.L` ++ `lbl` unless `lbl` starts with `.L`), so any fresh prefix still passes.
+  - New: `FnPart.okWith` (for `functionWith`'s options) and `ok` (the default options; now a
+    shared row of `tests/parity.txt`), `FnPart.check`, `keeps`, `nothingToTearDown`,
+    `Writes.ofInstr`, and the proved guarantees `FnPart.ok_of_functionWith`, `ok_of_function`,
+    `ok_frag`, `ok_code`, `ok_instr` (each rule, direct calls included), `ok_dispatch` and
+    `ok_cfi`.
+  - No proved statement changes: the check does not discharge `function_correct`'s (or
+    `function_correct_dyn`'s and `function_correct_dyn_sp`'s) body premises, which are about a
+    body program, not `Frame.function`'s items, and are semantic (`FrameInv` kept) or cover
+    every layout label the body names (plain call targets and data addresses included), while
+    the check closes only direct branches and dispatch targets.
+  - One generated body was refused, wrongly: the frames generator's directed `movq %rbx, %rbx`
+    (for the peephole pass) in a frame that does not save `%rbx`, which changes nothing, so a
+    move of a register to itself at 8, 16 or 64 bits counts as no write (`Writes.selfMove`).
+    The hardening generator's switch functions use `Jump.tableCheckedPart`; the frames
+    generator's failure message now gives `Frame.function`'s reason.
+  - Tests: `tests/Tests.lean` (each refused case and the accepted ones), `tests/ModuleUse.lean`.
 
 - **Architecture parity for the hardening (milestone 21, step 21.17).** Additive: no proved
   statement changes.

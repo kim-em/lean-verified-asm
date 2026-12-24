@@ -45,13 +45,14 @@ Each push is followed by `.cfi_offset r, -(8 + 8j)` (its slot relative to the CF
 `.cfi_restore r`. An epilogue in the middle of the function is bracketed by
 `.cfi_remember_state` / `.cfi_restore_state`, so the rows after it are the body's again.
 
-**`Frame.function`** wraps a body, a list of `FnPart`s (code fragments and `earlyReturn`s, where
-it puts an early epilogue), in the prologue and epilogues, after checking it (`FnPart.ok`, the
-rules of AArch64's `AArch64Asm.Frame.FnPart.ok` where x86-64 has the same reason for them), so
-that the unwind rows it emits stay right at every instruction of the body and at each epilogue.
-By what each instruction writes (`Writes.ofInstr`: destination registers, and `%rsp` for `push`,
-`pop`, `leave` and `ret`; a `call` writes none of the registers checked, the callee keeping them),
-a code part:
+**`Frame.function`** wraps a body, a list of `FnPart`s (code fragments, `earlyReturn`s, where
+it puts an early epilogue, and `dispatch`es, code with an indirect jump and its declared
+targets), in the prologue and epilogues, after checking it (`FnPart.okWith`, the rules of
+AArch64's `AArch64Asm.Frame.FnPart.ok` where x86-64 has the same reason for them), so that the
+unwind rows it emits stay right at every instruction of the body and at each epilogue. By what
+each instruction writes (`Writes.ofInstr`: destination registers, and `%rsp` for `push`, `pop`,
+`leave` and `ret`; a `call` writes none of the registers checked, the callee keeping them; a move
+of a register to itself at 8, 16 or 64 bits writes nothing), a code or dispatch part:
 * writes `%rsp` only in a dynamic frame (`FrameConfig.dynamic`): without a frame pointer `%rsp`
   is the CFA's base, and in every static frame the epilogue's `addq` (or, realigned, the slots
   and the canary) assumes the body left it where the prologue did; a dynamic frame's CFA is
@@ -60,20 +61,25 @@ a code part:
   it there;
 * writes no callee-saved register the prologue does not push (`FnPart.keeps`), whose unwind
   rule is the CIE's, the caller's value in the register: with a frame pointer this is `%rbp`,
-  the CFA's base (a 64-bit move of a register to itself writes nothing);
+  the CFA's base;
 * has no CFI directive, so the row at each `earlyReturn` and at the final epilogue is the one
   the prologue leaves, which the epilogue's CFI starts from;
 * has no `ret` (the body leaves through the generated epilogues), no call in a leaf frame, and
   no direct call to a label the body defines, other than the function's own entry (recursion);
-* branches directly (`jmp`, `jcc`, `jrcxz`) only to exactly a `.L` local label a code part of the
-  body defines, so control stays in the body, under its row (a non-`.L` label could be preempted
-  at link time).
-Not checked: indirect jumps (`jmp *%rax`, a jump table's dispatch), data in a code part (the
-TLS general-dynamic sequence's prefixes are data), stores over the save area or the return
-address, and what a callee does; these are the body's semantic obligations, as in
-`function_correct`'s body premise. What the check guarantees is `FnPart.ok_code`,
-`FnPart.ok_instr` and `FnPart.ok_cfi`, and every body `Frame.function` emits passes it
-(`FnPart.ok_of_function`).
+  a direct call targets exactly a label;
+* in a protected frame, neither calls nor defines the failure label (`opts.fail name`), which
+  the canary checks enter by a jump (a call would push a return address under the body's row);
+* unless the frame has nothing to tear down (`FnPart.nothingToTearDown`, where a jump out is a
+  tail call), branches directly (`jmp`, `jcc`, `jrcxz`) only to exactly a `.L` local label a code
+  or dispatch part of the body defines, so control stays in the body, under its row (a non-`.L`
+  label could be preempted at link time), and indirectly only in a dispatch part, whose declared
+  targets are such labels (`Jump.tableCheckedPart`).
+Not checked: where a dispatch's indirect jumps go (the jump tables' theorems), data in a code
+part (the TLS general-dynamic sequence's prefixes are data), stores over the save area or the
+return address, and what a callee does; these are the body's semantic obligations, as in
+`function_correct`'s body premise. What the check guarantees is `FnPart.ok_frag`,
+`FnPart.ok_instr`, `FnPart.ok_dispatch` and `FnPart.ok_cfi`, and every body `Frame.functionWith`
+emits passes it (`FnPart.ok_of_functionWith`).
 -/
 
 open Kraken.X64.Parser
@@ -511,6 +517,13 @@ def dynAllocProg (size : DynSize) (k O : Nat) (lbl : String) : _root_.Program :=
 def dynResult (O : Nat) (dst : Reg64) : _root_.Program :=
   ⸨prog| leaq ❰.int64 (.ofNat O)❱(%rsp), %❰Reg.low dst .W64❱ ⸩
 
+/-- The label prefix of `dynAlloc`'s internal labels for a caller's prefix `lbl`: `lbl` if it is
+a `.L` local label, else `.L` ++ `lbl`, so that the labels never reach the symbol table and the
+body's branches to them are to `.L` labels (`FnPart.ok`), whatever fresh prefix the caller
+chose. -/
+def localPrefix (lbl : String) : String :=
+  if Names.isLocalLabel lbl then lbl else ".L" ++ lbl
+
 /-- `Frame.dynAlloc`: allocate `size` bytes (a register, unchanged, or a constant) aligned to
 `2 ^ max 4 log2Align`, and leave the block's address in `%dst`.
 
@@ -532,7 +545,8 @@ its own value. A zero-distance allocation touches nothing.
 Clobbers: `%rsp`, `%r11`, `%dst` and the flags. `%dst` must not be `%rsp` or `%rbp` (the
 frame pointer and CFA base); it may be the size register or `%r11` (it is written last). A size
 register must not be `%rsp` or `%r11`; a constant size must be below `2 ^ 31`. `lbl` must be a
-fresh label prefix (`lbl_probe`, `lbl_overflow`, `lbl_last`, `lbl_done`). -/
+fresh label prefix: the labels are `P_probe`, `P_overflow`, `P_last` and `P_done` for
+`P = localPrefix lbl` (`lbl` itself if it starts with `.L`, else `.L` ++ `lbl`). -/
 def dynAlloc (c : CheckedFrameConfig) (size : DynSize) (dst : Reg64) (lbl : String)
     (log2Align : Nat := 4) : Except String Fragment := do
   let cfg := c.cfg
@@ -550,7 +564,7 @@ def dynAlloc (c : CheckedFrameConfig) (size : DynSize) (dst : Reg64) (lbl : Stri
   let k := max 4 log2Align
   let O := outgoingArea cfg
   return {
-    prog := dynAllocProg size k O lbl ++ dynResult O dst
+    prog := dynAllocProg size k O (localPrefix lbl) ++ dynResult O dst
     clobbers := { gprs := [.rsp, dynScratch, dst], flags := true } }
 
 /-- `Frame.alloca`: `dynAlloc` without a mark, for `alloca`: the block lives until the function
@@ -658,18 +672,23 @@ def endbrProg : _root_.Program := ⸨prog| endbr64 ⸩
 
 /-- A part of a function body: code, or an early return (`Frame.function` puts the epilogue
 there: `epilogue c (last := false)`, or `protectedEpilogue c (opts.fail name) (last := false)` in
-a protected frame). The constructors are AArch64's `AArch64Asm.Frame.FnPart`'s first two;
-`Frame.function` checks the code parts (`FnPart.ok`), and a dynamic frame's area is placed in
-them. Not the proof-side `BodyPart` (`X86Asm.Frame.Body`). -/
+a protected frame), or a dispatch (an indirect jump with its declared targets). The
+constructors are the first three of AArch64's `AArch64Asm.Frame.FnPart`; `Frame.function`
+checks the code and dispatch parts (`FnPart.okWith`), and a dynamic frame's area is placed in
+code parts. Not the proof-side `BodyPart` (`X86Asm.Frame.Body`). -/
 inductive FnPart where
   | code (f : Fragment)
   | earlyReturn
+  /-- A code part whose indirect jumps reach the labels `targets`, each a `.L` label defined in
+  the body (a jump table's dispatch, `Jump.tableCheckedPart`); its other directives are checked
+  as a code part's. That its jumps reach only `targets` is the caller's obligation. -/
+  | dispatch (f : Fragment) (targets : List Kraken.Label)
 
 namespace FnPart
 
 /-- A part as a fragment: `early` for an `earlyReturn`. -/
 def frag (early : Fragment) : FnPart → Fragment
-  | .code f => f
+  | .code f | .dispatch f _ => f
   | .earlyReturn => early
 
 /-- What `expand` accumulates: a fragment's directives, CFI entries, TLS-descriptor call markers
@@ -797,10 +816,11 @@ def Writes.dst {w : Width} : RegOrMem w → List Reg64
   | .reg r => [Writes.reg r]
   | .mem _ => []
 
-/-- A 64-bit move of a register to itself (`movq %r, %r`), which leaves every register as it is
-(a narrower one, such as `movl %ebx, %ebx`, clears the upper half). -/
+/-- A move of a register to itself at 8, 16 or 64 bits (`movq %r, %r`, `movw %sp, %sp`,
+`movb %bh, %bh`), which leaves every register and the flags as they are; at 32 bits
+(`movl %ebx, %ebx`) it clears the upper half, so it is a write. -/
 def Writes.selfMove {w : Width} : RegOrMem w → Operand w → Bool
-  | .reg (.low r _), .regOrMem (.reg (.low r' _)) => r == r' && w == .W64
+  | .reg r, .regOrMem (.reg r') => r == r' && w != .W32
   | _, _ => false
 
 /-- **The general-purpose registers an operation writes**: its destination register, if any, and
@@ -808,8 +828,8 @@ the registers it writes implicitly (`%rsp` for `push`, `pop` and `ret`, `%rsp` a
 `leave`, the accumulator and data registers of the multiplications and divisions, the string
 operations' pointers and count, `cmpxchg`'s accumulator). A `call` counts as writing nothing:
 the callee returns with `%rsp` as before the call and the callee-saved registers kept (System
-V), which is its contract, not this function's, and a 64-bit move of a register to itself
-(`selfMove`) writes nothing. Memory and the flags are not counted. Every
+V), which is its contract, not this function's, and a move of a register to itself at 8, 16
+or 64 bits (`selfMove`) writes nothing. Memory and the flags are not counted. Every
 operation is listed, so that a new Kraken operation must be classified here. -/
 def Writes.ofOp {w : Width} : Operation w → List Reg64
   | .mov d s => if Writes.selfMove d s then [] else Writes.dst d
@@ -851,12 +871,19 @@ def Writes.ofInstr : _root_.Instr → List Reg64
 
 namespace FnPart
 
-/-- The labels a code part defines, which the body's branches may target. -/
+/-- The fragment of a part the check reads, and whether it is a `dispatch` (whose indirect jumps
+are allowed); `none` for an `earlyReturn`. -/
+def body? : FnPart → Option (Fragment × Bool)
+  | .code f => some (f, false)
+  | .dispatch f _ => some (f, true)
+  | .earlyReturn => none
+
+/-- The labels a code or dispatch part defines, which the body's branches may target. -/
 def labels : FnPart → List Kraken.Label
-  | .code f => f.prog.filterMap fun | .label l => some l | _ => none
+  | .code f | .dispatch f _ => f.prog.filterMap fun | .label l => some l | _ => none
   | .earlyReturn => []
 
-/-- The labels a body's code parts define. -/
+/-- The labels a body's code and dispatch parts define. -/
 def bodyLabels (parts : List FnPart) : List Kraken.Label := parts.flatMap labels
 
 /-- The callee-saved registers, with their names, that a body in a frame `cfg` must leave as they
@@ -866,19 +893,31 @@ are: those the prologue does not push (`FrameConfig.pushes`), whose unwind rule 
 def keeps (cfg : FrameConfig) : List (Reg64 × String) :=
   (CalleeSaved.all.filter fun r => !cfg.pushes.contains r).map fun r => (r.reg64, r.name)
 
+/-- The frame has nothing to tear down: no epilogue code (no frame pointer, push or allocation)
+and no canary. `%rsp` is then the entry's throughout, so a jump out of the body is a tail call. -/
+def nothingToTearDown (cfg : FrameConfig) : Bool :=
+  cfg.leaveProg.isEmpty && !cfg.stackProtector
+
 /-- What the checks of a body read: the configuration's `leaf`, whether the body may move `%rsp`
-(`moveRsp`: in a dynamic frame, `cfg.dynamic`), the registers it must keep (`keeps`), the
-function's entry symbol, and the labels the body defines (`defs`, its branch targets). -/
+(`moveRsp`: in a dynamic frame, `cfg.dynamic`), whether it may jump anywhere (`tail`:
+`nothingToTearDown`), the registers it must keep (`keeps`), the function's entry symbol, the
+stack protector's failure label if the frame is protected (`fail`), and the labels the body
+defines (`defs`, its branch targets). -/
 structure Ctx where
   leaf : Bool
   moveRsp : Bool
+  tail : Bool
   keep : List (Reg64 × String)
   entry : Kraken.Label
+  fail : Option Kraken.Label
   defs : Std.HashSet Kraken.Label
 
-/-- The context of a body `parts` of the function `entry` in a frame `cfg`. -/
-def Ctx.of (cfg : FrameConfig) (entry : Kraken.Label) (parts : List FnPart) : Ctx :=
-  { leaf := cfg.leaf, moveRsp := cfg.dynamic, keep := keeps cfg, entry,
+/-- The context of a body `parts` of the function `entry` in a frame `cfg`, emitted with the
+options `opts` (whose failure label is `opts.fail entry`). -/
+def Ctx.of (cfg : FrameConfig) (entry : Kraken.Label) (opts : FnOptions) (parts : List FnPart) :
+    Ctx :=
+  { leaf := cfg.leaf, moveRsp := cfg.dynamic, tail := nothingToTearDown cfg, keep := keeps cfg,
+    entry, fail := if cfg.stackProtector then some (opts.fail entry) else none,
     defs := Std.HashSet.ofList (bodyLabels parts) }
 
 /-- The label a direct branch or call operand is exactly (`l`, printed as `l`: Kraken's
@@ -895,9 +934,20 @@ def branchTarget? : _root_.Instr → Option (Option Kraken.Label)
   | .regular _ _ (.jmp (.rel e) _) _ => some (exactLabel false e)
   | _ => none
 
+/-- The target of a direct call (`call` to a constant), if the instruction is one: `some (some l)`
+for exactly a label `l` or `l@PLT`, `some none` for any other constant. -/
+def callTarget? : _root_.Instr → Option (Option Kraken.Label)
+  | .regular _ _ (.call (.rel e) _) _ => some (exactLabel true e)
+  | _ => none
+
 /-- The instruction is a call (direct or indirect). -/
 def isCall : _root_.Instr → Bool
   | .regular _ _ (.call _ _) _ => true
+  | _ => false
+
+/-- The instruction is an indirect jump (`jmp *%r`, `jmp *m`). -/
+def isIndirectJump : _root_.Instr → Bool
+  | .regular _ _ (.jmp (.reg _) _) _ | .regular _ _ (.jmp (.mem _) _) _ => true
   | _ => false
 
 /-- The instruction is a `ret`. -/
@@ -905,78 +955,139 @@ def isRet : _root_.Instr → Bool
   | .regular _ _ .ret _ => true
   | _ => false
 
-/-- Why a branch to `l` breaks the body's obligations: it must be a `.L` local label the body
-defines, so control stays in the body, under the body's unwind row. -/
-def targetProblem (cx : Ctx) (what : String) (l : Kraken.Label) : Option String :=
-  if !Names.isLocalLabel l then some s!"a branch to {l}, which is not a .L local label: {what}"
-  else if !cx.defs.contains l then some s!"a branch to {l}, which the body does not define: {what}"
+/-- A problem `what` with the instruction `i`, which is printed only here, when a rule fails. -/
+def err (what : String) (i : _root_.Instr) : Option String :=
+  some s!"{what}: {x86_64.printInstr i}"
+
+/-- Why a branch to `l` (or a dispatch target `l`) breaks the body's obligations: it must be a
+`.L` local label the body defines, so control stays in the body, under the body's unwind row. -/
+def labelProblem (cx : Ctx) (l : Kraken.Label) : Option String :=
+  if !Names.isLocalLabel l then some s!"{l} is not a .L local label"
+  else if !cx.defs.contains l then some s!"the body does not define {l}"
   else none
 
-/-- Why a directive of a code part breaks the body's obligations, in the context `cx`; `none` if
-it does not (see `ok`). -/
-def directiveProblem (cx : Ctx) : _root_.Directive → Option String
-  | .instr i =>
-    let what := x86_64.printInstr i
-    let w := Writes.ofInstr i
-    if isRet i then some s!"a return in the body: {what}"
-    else if cx.leaf && isCall i then some s!"a call in a leaf function: {what}"
-    else if !cx.moveRsp && w.contains .rsp then
-      some s!"a write to %rsp in the body of a frame without a dynamic area: {what}"
-    else if let some (_, n) := cx.keep.find? (w.contains ·.1) then
-      some s!"a write to %{n}, which the body must keep: {what}"
-    else match i with
-      | .regular _ _ (.call (.rel e) _) _ =>
-        match exactLabel true e with
-        | none => some s!"a call whose target is not exactly a label: {what}"
-        | some l =>
-          if l != cx.entry && cx.defs.contains l then
-            some s!"a call to {l}, a label of the function's body: {what}"
-          else none
-      | _ => match branchTarget? i with
-        | none => none
-        | some (some l) => targetProblem cx what l
-        | some none => some s!"a branch whose target is not exactly a label of the body: {what}"
+/-- A `ret`: the body leaves through the generated epilogues. -/
+def retRule (i : _root_.Instr) : Option String :=
+  if isRet i then err "a return in the body" i else none
+
+/-- A call in a leaf. -/
+def leafRule (cx : Ctx) (i : _root_.Instr) : Option String :=
+  if cx.leaf && isCall i then err "a call in a leaf function" i else none
+
+/-- A write to `%rsp` where the body may not move it. -/
+def rspRule (cx : Ctx) (w : List Reg64) (i : _root_.Instr) : Option String :=
+  if !cx.moveRsp && w.contains .rsp then
+    err "a write to %rsp in the body of a frame without a dynamic area" i
+  else none
+
+/-- A write to a register the body must keep. -/
+def keepRule (cx : Ctx) (w : List Reg64) (i : _root_.Instr) : Option String :=
+  match cx.keep.find? (w.contains ·.1) with
+  | some (_, n) => err s!"a write to %{n}, which the body must keep" i
+  | none => none
+
+/-- A direct call must target exactly a label (or `l@PLT`), not the stack protector's failure
+path (entered by a jump from a canary check, not by a call), and not a label the body defines
+but the function's entry (a recursive call). -/
+def callRule (cx : Ctx) (i : _root_.Instr) : Option String :=
+  match callTarget? i with
+  | none => none
+  | some none => err "a call whose target is not exactly a label" i
+  | some (some l) =>
+    if cx.fail == some l then err s!"a call to {l}, the stack protector's failure path" i
+    else if l != cx.entry && cx.defs.contains l then
+      err s!"a call to {l}, a label of the function's body" i
+    else none
+
+/-- Jumps (unless the frame has nothing to tear down, `Ctx.tail`, where a jump out is a tail
+call): a direct one must target exactly a `.L` label the body defines; an indirect one must be
+in a `dispatch` part (`disp`), whose declared targets are checked instead. -/
+def jumpRule (cx : Ctx) (disp : Bool) (i : _root_.Instr) : Option String :=
+  if cx.tail then none
+  else match branchTarget? i with
+    | some (some l) => (labelProblem cx l).bind fun e => err s!"a branch out of the body ({e})" i
+    | some none => err "a branch whose target is not exactly a label of the body" i
+    | none =>
+      if isIndirectJump i && !disp then
+        err "an indirect jump outside a dispatch part (FnPart.dispatch)" i
+      else none
+
+/-- Why an instruction of a code part (a dispatch part, with `disp`) breaks the body's
+obligations; `none` if it does not. Each rule is tried in turn, and the instruction is printed
+only in the message of one that fails. -/
+def instrProblem (cx : Ctx) (disp : Bool) (i : _root_.Instr) : Option String :=
+  let w := Writes.ofInstr i
+  (retRule i).or <| (leafRule cx i).or <| (rspRule cx w i).or <| (keepRule cx w i).or <|
+    (callRule cx i).or (jumpRule cx disp i)
+
+/-- Why a directive of a code part (a dispatch part, with `disp`) breaks the body's
+obligations; `none` if it does not (see `ok`). A body may not define the failure label. -/
+def directiveProblem (cx : Ctx) (disp : Bool) : _root_.Directive → Option String
+  | .instr i => instrProblem cx disp i
+  | .label l =>
+    if cx.fail == some l then some s!"a definition of {l}, the stack protector's failure label"
+    else none
   | _ => none
 
-/-- The first problem of a part, if any: a CFI directive, or a directive's (`directiveProblem`).
-An `earlyReturn` has none. -/
+/-- The first problem of a code or dispatch part's fragment: a CFI directive, or a directive's
+(`directiveProblem`). -/
+def fragProblem (cx : Ctx) (disp : Bool) (f : Fragment) : Option String :=
+  if let (_, d) :: _ := f.cfi then
+    some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
+  else f.prog.findSome? (directiveProblem cx disp)
+
+/-- The first problem of a dispatch's declared targets: there must be one, and each must be a
+`.L` label the body defines. -/
+def targetsProblem (cx : Ctx) (ts : List Kraken.Label) : Option String :=
+  if ts.isEmpty then some "a dispatch part with no targets"
+  else ts.findSome? fun l => (labelProblem cx l).map (s!"a dispatch target: " ++ ·)
+
+/-- The first problem of a part, if any. An `earlyReturn` has none. -/
 def problem? (cx : Ctx) : FnPart → Option String
-  | .code f =>
-    if let (_, d) :: _ := f.cfi then
-      some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
-    else f.prog.findSome? (directiveProblem cx)
+  | .code f => fragProblem cx false f
+  | .dispatch f ts => (targetsProblem cx ts).or (fragProblem cx true f)
   | .earlyReturn => none
 
-/-- **The body's syntactic obligations**, which `Frame.function` checks, of the function `entry`
-in the frame `cfg`: no part of `parts` has a problem (`problem?`) in `Ctx.of cfg entry parts`.
-A code part carries no CFI directive, has no `ret`, moves `%rsp` only in a dynamic frame, writes
-no callee-saved register the prologue does not push (`keeps`: `%rbp` with a frame pointer), has
-no call in a leaf, calls no label of the body but the entry, and branches directly only to `.L`
-labels the body's code parts define. -/
-def ok (cfg : FrameConfig) (entry : Kraken.Label) (parts : List FnPart) : Bool :=
-  let cx := Ctx.of cfg entry parts
+/-- **The body's syntactic obligations** of the function `entry` in the frame `cfg`, emitted with
+the options `opts`: no part of `parts` has a problem (`problem?`) in `Ctx.of cfg entry opts
+parts`. A code or dispatch part carries no CFI directive, has no `ret`, moves `%rsp` only in a
+dynamic frame, writes no callee-saved register the prologue does not push (`keeps`: `%rbp` with
+a frame pointer), has no call in a leaf, calls neither the failure path nor a label of the body
+but the entry, does not define the failure label, and, unless the frame has nothing to tear
+down, jumps directly only to `.L` labels the body defines and indirectly only in a dispatch
+part, whose declared targets are such labels. -/
+def okWith (cfg : FrameConfig) (entry : Kraken.Label) (opts : FnOptions) (parts : List FnPart) :
+    Bool :=
+  let cx := Ctx.of cfg entry opts parts
   parts.all fun p => (p.problem? cx).isNone
 
-/-- The first problem of a body, as `Frame.function` reports it. -/
-def check (cfg : FrameConfig) (entry : Kraken.Label) (parts : List FnPart) :
+/-- `okWith` for the default options (`Frame.function`'s), whose failure label is
+`.Lssp_fail.<entry>`. -/
+def ok (cfg : FrameConfig) (entry : Kraken.Label) (parts : List FnPart) : Bool :=
+  okWith cfg entry {} parts
+
+/-- The first problem of a body, as `Frame.functionWith` reports it. -/
+def check (cfg : FrameConfig) (entry : Kraken.Label) (opts : FnOptions) (parts : List FnPart) :
     Except String Unit :=
-  let cx := Ctx.of cfg entry parts
+  let cx := Ctx.of cfg entry opts parts
   match parts.findSome? (problem? cx) with
   | some e => .error s!"Frame.function {entry}: {e}"
   | none => .ok ()
 
-
 /-! ### What the check guarantees -/
 
-/-- `ok` is every part's having no problem. -/
-theorem ok_iff {cfg : FrameConfig} {entry : Kraken.Label} {parts : List FnPart} :
-    ok cfg entry parts = true ↔ ∀ p ∈ parts, p.problem? (Ctx.of cfg entry parts) = none := by
-  simp [ok]
+/-- `okWith` is every part's having no problem. -/
+theorem okWith_iff {cfg : FrameConfig} {entry : Kraken.Label} {opts : FnOptions}
+    {parts : List FnPart} :
+    okWith cfg entry opts parts = true ↔
+      ∀ p ∈ parts, p.problem? (Ctx.of cfg entry opts parts) = none := by
+  simp [okWith]
 
-/-- `check` passes exactly when `ok` holds. -/
-theorem check_eq_ok_iff {cfg : FrameConfig} {entry : Kraken.Label} {parts : List FnPart} :
-    check cfg entry parts = .ok () ↔ ok cfg entry parts = true := by
-  rw [ok_iff, check]
+/-- `check` passes exactly when `okWith` holds. -/
+theorem check_eq_ok_iff {cfg : FrameConfig} {entry : Kraken.Label} {opts : FnOptions}
+    {parts : List FnPart} :
+    check cfg entry opts parts = .ok () ↔ okWith cfg entry opts parts = true := by
+  rw [okWith_iff, check]
   dsimp only
   split
   · rename_i e h
@@ -987,82 +1098,172 @@ theorem check_eq_ok_iff {cfg : FrameConfig} {entry : Kraken.Label} {parts : List
     simp only [true_iff]
     exact List.findSome?_eq_none_iff.1 h
 
-/-- A code part of a body `ok` accepts has no CFI, and none of its directives has a problem. -/
-theorem ok_code {cfg : FrameConfig} {entry : Kraken.Label} {parts : List FnPart}
-    (h : ok cfg entry parts = true) {f : Fragment} (hf : FnPart.code f ∈ parts) :
-    f.cfi = [] ∧ ∀ d ∈ f.prog, directiveProblem (Ctx.of cfg entry parts) d = none := by
-  have hp := ok_iff.1 h _ hf
-  simp only [problem?] at hp
-  split at hp
-  · exact absurd hp (by simp)
+theorem fragProblem_eq_none {cx : Ctx} {disp : Bool} {f : Fragment}
+    (h : fragProblem cx disp f = none) :
+    f.cfi = [] ∧ ∀ d ∈ f.prog, directiveProblem cx disp d = none := by
+  simp only [fragProblem] at h
+  split at h
+  · exact absurd h (by simp)
   · rename_i hc
-    refine ⟨?_, List.findSome?_eq_none_iff.1 hp⟩
+    refine ⟨?_, List.findSome?_eq_none_iff.1 h⟩
     cases e : f.cfi with
     | nil => rfl
     | cons x xs => exact absurd e (hc x.1 x.2 xs)
 
-/-- What an instruction `directiveProblem` accepts does: it is no `ret`, no call in a leaf, no
-write to `%rsp` unless the body may move it, no write to a register the body must keep, and a
-direct branch's target is exactly a `.L` label the body defines. -/
-theorem directiveProblem_instr {cx : Ctx} {i : _root_.Instr}
-    (h : directiveProblem cx (.instr i) = none) :
+/-- A code or dispatch part of a body `okWith` accepts has no CFI, and none of its directives
+has a problem. -/
+theorem ok_frag {cfg : FrameConfig} {entry : Kraken.Label} {opts : FnOptions}
+    {parts : List FnPart} (h : okWith cfg entry opts parts = true) {p : FnPart} (hp : p ∈ parts)
+    {f : Fragment} {disp : Bool} (hf : p.body? = some (f, disp)) :
+    f.cfi = [] ∧ ∀ d ∈ f.prog, directiveProblem (Ctx.of cfg entry opts parts) disp d = none := by
+  have hn := okWith_iff.1 h _ hp
+  cases p with
+  | code g =>
+    simp only [body?, Option.some.injEq, Prod.mk.injEq] at hf
+    obtain ⟨rfl, rfl⟩ := hf
+    exact fragProblem_eq_none hn
+  | dispatch g ts =>
+    simp only [body?, Option.some.injEq, Prod.mk.injEq] at hf
+    obtain ⟨rfl, rfl⟩ := hf
+    exact fragProblem_eq_none (Option.or_eq_none_iff.1 hn).2
+  | earlyReturn => simp [body?] at hf
+
+/-- `ok_frag` for a code part. -/
+theorem ok_code {cfg : FrameConfig} {entry : Kraken.Label} {opts : FnOptions}
+    {parts : List FnPart} (h : okWith cfg entry opts parts = true) {f : Fragment}
+    (hf : FnPart.code f ∈ parts) :
+    f.cfi = [] ∧ ∀ d ∈ f.prog, directiveProblem (Ctx.of cfg entry opts parts) false d = none :=
+  ok_frag h hf rfl
+
+theorem labelProblem_eq_none {cx : Ctx} {l : Kraken.Label} (h : labelProblem cx l = none) :
+    Names.isLocalLabel l = true ∧ cx.defs.contains l = true := by
+  simp only [labelProblem] at h
+  split at h
+  · exact absurd h (by simp)
+  split at h
+  · exact absurd h (by simp)
+  rename_i h1 h2
+  exact ⟨by simpa using h1, by simpa using h2⟩
+
+/-- **A dispatch part's targets**: in a body `okWith` accepts, a dispatch part declares at least
+one target, each a `.L` label a code or dispatch part of the body defines. That its indirect
+jumps reach only those targets is the caller's obligation (`Jump.tableCheckedPart`'s, by
+`Jump.checked_runs`). -/
+theorem ok_dispatch {cfg : FrameConfig} {entry : Kraken.Label} {opts : FnOptions}
+    {parts : List FnPart} (h : okWith cfg entry opts parts = true) {f : Fragment}
+    {ts : List Kraken.Label} (hf : FnPart.dispatch f ts ∈ parts) :
+    ts ≠ [] ∧ ∀ l ∈ ts, Names.isLocalLabel l = true ∧ l ∈ bodyLabels parts := by
+  have hn := (Option.or_eq_none_iff.1 (okWith_iff.1 h _ hf)).1
+  simp only [targetsProblem] at hn
+  split at hn
+  · exact absurd hn (by simp)
+  rename_i hne
+  refine ⟨by simpa using hne, fun l hl => ?_⟩
+  have := List.findSome?_eq_none_iff.1 hn l hl
+  obtain ⟨h1, h2⟩ := labelProblem_eq_none (by simpa using this)
+  exact ⟨h1, by simpa [Ctx.of, Std.HashSet.contains_ofList] using h2⟩
+
+/-- What an instruction `instrProblem` accepts does: it is no `ret`, no call in a leaf, no write
+to `%rsp` unless the body may move it, no write to a register the body must keep; a direct
+call targets exactly a label, not the failure label, and one the body defines only if it is the
+entry; and unless the frame has nothing to tear down, a direct jump's target is exactly a `.L`
+label the body defines, and an indirect jump is in a dispatch part. -/
+theorem instrProblem_eq_none {cx : Ctx} {disp : Bool} {i : _root_.Instr}
+    (h : instrProblem cx disp i = none) :
     isRet i = false ∧ (cx.leaf = true → isCall i = false) ∧
       (cx.moveRsp = false → (Writes.ofInstr i).contains .rsp = false) ∧
       (∀ r ∈ cx.keep, (Writes.ofInstr i).contains r.1 = false) ∧
-      (∀ t, branchTarget? i = some t →
-        ∃ l, t = some l ∧ Names.isLocalLabel l = true ∧ cx.defs.contains l = true) := by
-  simp only [directiveProblem] at h
-  split at h
-  · exact absurd h (by simp)
-  rename_i hret
-  split at h
-  · exact absurd h (by simp)
-  rename_i hcall
-  split at h
-  · exact absurd h (by simp)
-  rename_i hrsp
-  split at h
-  · exact absurd h (by simp)
-  rename_i hkeep
-  refine ⟨by simpa using hret, fun hl => by simpa [hl] using hcall,
-    fun hm => by simpa [hm] using hrsp, fun r hr => ?_, fun t ht => ?_⟩
-  · have hn : cx.keep.find? (fun x => (Writes.ofInstr i).contains x.1) = none := by
-      cases e : cx.keep.find? (fun x => (Writes.ofInstr i).contains x.1) with
-      | none => rfl
-      | some x => exact absurd e (hkeep x.1 x.2)
-    simpa using List.find?_eq_none.1 hn r hr
-  · split at h
-    · simp [branchTarget?] at ht
-    · rw [ht] at h
-      cases t with
-      | none => exact absurd h (by simp)
-      | some l =>
-        simp only [targetProblem] at h
-        split at h
-        · exact absurd h (by simp)
-        split at h
-        · exact absurd h (by simp)
-        rename_i h1 h2
-        exact ⟨l, rfl, by simpa using h1, by simpa using h2⟩
+      (∀ t, callTarget? i = some t → ∃ l, t = some l ∧ cx.fail ≠ some l ∧
+        (cx.defs.contains l = true → l = cx.entry)) ∧
+      (cx.tail = false → ∀ t, branchTarget? i = some t →
+        ∃ l, t = some l ∧ Names.isLocalLabel l = true ∧ cx.defs.contains l = true) ∧
+      (cx.tail = false → disp = false → isIndirectJump i = false) := by
+  simp only [instrProblem, Option.or_eq_none_iff] at h
+  obtain ⟨hret, hleaf, hrsp, hkeep, hcall, hjump⟩ := h
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · simp only [retRule] at hret; split at hret
+    · exact absurd hret (by simp [err])
+    · rename_i hc; simpa using hc
+  · intro hl; simp only [leafRule, hl, Bool.true_and] at hleaf; split at hleaf
+    · exact absurd hleaf (by simp [err])
+    · rename_i hc; simpa using hc
+  · intro hm; simp only [rspRule, hm, Bool.not_false, Bool.true_and] at hrsp; split at hrsp
+    · exact absurd hrsp (by simp [err])
+    · rename_i hc; simpa using hc
+  · intro r hr
+    simp only [keepRule] at hkeep
+    split at hkeep
+    · exact absurd hkeep (by simp [err])
+    · rename_i hn
+      simpa using List.find?_eq_none.1 hn r hr
+  · intro t ht
+    simp only [callRule, ht] at hcall
+    cases t with
+    | none => exact absurd hcall (by simp [err])
+    | some l =>
+      simp only at hcall
+      split at hcall
+      · exact absurd hcall (by simp [err])
+      split at hcall
+      · exact absurd hcall (by simp [err])
+      rename_i h1 h2
+      refine ⟨l, rfl, by simpa using h1, fun hd => ?_⟩
+      simp only [hd, Bool.and_true] at h2
+      simpa using h2
+  · intro ht t hb
+    simp only [jumpRule, ht, Bool.false_eq_true, ↓reduceIte, hb] at hjump
+    cases t with
+    | none => exact absurd hjump (by simp [err])
+    | some l =>
+      simp only at hjump
+      cases e : labelProblem cx l with
+      | none => exact ⟨l, rfl, labelProblem_eq_none e⟩
+      | some m => rw [e] at hjump; exact absurd hjump (by simp [err])
+  · intro ht hd
+    simp only [jumpRule, ht, Bool.false_eq_true, ↓reduceIte] at hjump
+    cases hb : branchTarget? i with
+    | some t =>
+      cases i with
+      | regular _ _ op _ =>
+        cases op <;> simp_all [branchTarget?, isIndirectJump] <;> rename_i tgt _ <;>
+          cases tgt <;> simp_all
+      | avx => simp [branchTarget?] at hb
+    | none =>
+      rw [hb] at hjump
+      simp only [hd, Bool.not_false, Bool.and_true] at hjump
+      split at hjump
+      · exact absurd hjump (by simp [err])
+      · rename_i hc; simpa using hc
 
-/-- **The body's guarantees**: every instruction of a code part of a body `ok` accepts (so of
-every body `Frame.function` emits, `ok_of_function`) is no `ret`, no call in a leaf, writes `%rsp`
-only in a dynamic frame and no callee-saved register the prologue does not push (`keeps`: `%rbp`
-with a frame pointer), and branches directly only to `.L` labels the body's code parts define;
-and no code part has CFI (`ok_code`). -/
-theorem ok_instr {cfg : FrameConfig} {entry : Kraken.Label} {parts : List FnPart}
-    (h : ok cfg entry parts = true) {f : Fragment} (hf : FnPart.code f ∈ parts)
+/-- **The body's guarantees**: every instruction of a code or dispatch part (`disp` for a
+dispatch) of a body `okWith` accepts (so of every body `Frame.functionWith` emits,
+`ok_of_functionWith`) is no `ret`, no call in a leaf, writes `%rsp` only in a dynamic frame and
+no callee-saved register the prologue does not push (`keeps`: `%rbp` with a frame pointer);
+calls directly only exactly a label, never the protector's failure label (`opts.fail entry` in
+a protected frame), and a label of the body only if it is the entry; and, unless the frame has
+nothing to tear down (`nothingToTearDown`), jumps directly only to `.L` labels the body's code
+and dispatch parts define and indirectly only in a dispatch part. No such part has CFI
+(`ok_frag`), and a dispatch's targets are labels of the body (`ok_dispatch`). -/
+theorem ok_instr {cfg : FrameConfig} {entry : Kraken.Label} {opts : FnOptions}
+    {parts : List FnPart} (h : okWith cfg entry opts parts = true) {p : FnPart} (hp : p ∈ parts)
+    {f : Fragment} {disp : Bool} (hf : p.body? = some (f, disp))
     {i : _root_.Instr} (hi : .instr i ∈ f.prog) :
     isRet i = false ∧ (cfg.leaf = true → isCall i = false) ∧
       (cfg.dynamic = false → (Writes.ofInstr i).contains .rsp = false) ∧
       (∀ r ∈ keeps cfg, (Writes.ofInstr i).contains r.1 = false) ∧
-      (∀ t, branchTarget? i = some t →
-        ∃ l, t = some l ∧ Names.isLocalLabel l = true ∧ l ∈ bodyLabels parts) := by
-  obtain ⟨h1, h2, h3, h4, h5⟩ := directiveProblem_instr ((ok_code h hf).2 _ hi)
-  refine ⟨h1, h2, h3, h4, fun t ht => ?_⟩
-  obtain ⟨l, rfl, hl, hd⟩ := h5 t ht
-  refine ⟨l, rfl, hl, ?_⟩
-  simpa [Ctx.of, Std.HashSet.contains_ofList] using hd
+      (∀ t, callTarget? i = some t → ∃ l, t = some l ∧
+        (cfg.stackProtector = true → l ≠ opts.fail entry) ∧
+        (l ∈ bodyLabels parts → l = entry)) ∧
+      (nothingToTearDown cfg = false → ∀ t, branchTarget? i = some t →
+        ∃ l, t = some l ∧ Names.isLocalLabel l = true ∧ l ∈ bodyLabels parts) ∧
+      (nothingToTearDown cfg = false → disp = false → isIndirectJump i = false) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := instrProblem_eq_none ((ok_frag h hp hf).2 _ hi)
+  refine ⟨h1, h2, h3, h4, fun t ht => ?_, fun hn t ht => ?_, h7⟩
+  · obtain ⟨l, rfl, hfl, hd⟩ := h5 t ht
+    refine ⟨l, rfl, fun hsp he => hfl (by simp [Ctx.of, hsp, he]), fun hm => hd ?_⟩
+    simpa [Ctx.of, Std.HashSet.contains_ofList] using hm
+  · obtain ⟨l, rfl, hl, hd⟩ := h6 hn t ht
+    exact ⟨l, rfl, hl, by simpa [Ctx.of, Std.HashSet.contains_ofList] using hd⟩
 
 /-- A body whose parts' fragments have no CFI has none. -/
 theorem expand_cfi_nil (early : Fragment) (parts : List FnPart)
@@ -1078,15 +1279,16 @@ theorem expand_cfi_nil (early : Fragment) (parts : List FnPart)
     show (Fragment.append _ _).cfi = []
     simp [Fragment.append, ha, h p List.mem_cons_self]
 
-/-- **The body's CFI is the early epilogues'**: in a body `ok` accepts, no part but an
+/-- **The body's CFI is the early epilogues'**: in a body `okWith` accepts, no part but an
 `earlyReturn` has CFI, so one with no `earlyReturn` has none, and the unwind row through it is
 the one the prologue leaves (each `earlyReturn`'s epilogue is bracketed by
 `.cfi_remember_state`/`.cfi_restore_state`, `epilogue`). -/
-theorem ok_cfi {cfg : FrameConfig} {entry : Kraken.Label} {parts : List FnPart}
-    (h : ok cfg entry parts = true) (early : Fragment) (hr : FnPart.earlyReturn ∉ parts) :
-    (expand early parts).cfi = [] :=
+theorem ok_cfi {cfg : FrameConfig} {entry : Kraken.Label} {opts : FnOptions}
+    {parts : List FnPart} (h : okWith cfg entry opts parts = true) (early : Fragment)
+    (hr : FnPart.earlyReturn ∉ parts) : (expand early parts).cfi = [] :=
   expand_cfi_nil early parts fun p hp => match p, hp with
-    | .code _, hp => (ok_code h hp).1
+    | .code _, hp => (ok_frag h hp rfl).1
+    | .dispatch _ _, hp => (ok_frag h hp rfl).1
     | .earlyReturn, hp => absurd hp hr
 
 end FnPart
@@ -1101,7 +1303,7 @@ protected) and `ret`, the failure call if protected (with the body's unwind rows
 def functionWith (cfg : FrameConfig) (name : String) (parts : List FnPart) (opts : FnOptions) :
     Except String (List Item) := do
   let c ← cfg.checked
-  FnPart.check cfg name parts
+  FnPart.check cfg name opts parts
   let sp := cfg.stackProtector
   let fail := opts.fail name
   let pre : Fragment := if opts.endbr then { prog := endbrProg } else { prog := [] }
@@ -1123,17 +1325,17 @@ def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
   functionWith cfg name parts {}
 
 /-- **A body `Frame.function` emits passes the check**: `functionWith` (so `function`) succeeds
-only on a body `FnPart.ok` accepts, whose guarantees are `FnPart.ok_code` and
-`FnPart.ok_instr`. -/
+only on a body `FnPart.okWith` accepts for its options, whose guarantees are `FnPart.ok_frag`,
+`FnPart.ok_instr`, `FnPart.ok_dispatch` and `FnPart.ok_cfi`. -/
 theorem FnPart.ok_of_functionWith {cfg : FrameConfig} {name : String} {parts : List FnPart}
     {opts : FnOptions} {items : List Item} (h : functionWith cfg name parts opts = .ok items) :
-    FnPart.ok cfg name parts = true := by
+    FnPart.okWith cfg name opts parts = true := by
   refine FnPart.check_eq_ok_iff.1 ?_
   unfold functionWith at h
   cases hc : cfg.checked with
   | error e => simp [hc, bind, Except.bind] at h
   | ok c =>
-    cases hk : FnPart.check cfg name parts with
+    cases hk : FnPart.check cfg name opts parts with
     | error e => simp [hc, hk, bind, Except.bind] at h
     | ok u => rfl
 

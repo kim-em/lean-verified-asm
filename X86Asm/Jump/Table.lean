@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import X86Asm.Linked
+public import X86Asm.Frame.Code
 public import X86Asm.Program.LandingPads
 import X86Asm.Feasibility.JumpTable
 import Kraken.Tactics
@@ -610,5 +611,21 @@ def tableChecked (form : Form) (cet : Cet) (jt dflt : Kraken.Label) (cases : Lis
   spec Rs _ W _ i _ hsub A R hres s hs :=
     checked_runs Rs form jt dflt cases r cet (by have := hs.1; omega) W i hsub.get A hres R s
       hs.2.2.2
+
+/-- **`Jump.table` as a frame body part**: its code as a `Frame.FnPart.dispatch` whose declared
+targets are the cases, which `Frame.function` checks are `.L` labels of the body (its indirect
+`jmp` is allowed only in such a part). `table_jumps` is the dispatch's obligation that its jump
+reaches only those targets (for an in-bounds index). The table itself (`dataSections`) is
+emitted apart, as for `Jump.table`. -/
+def tablePart (form : Form) (cet : Cet) (jt : Kraken.Label) (cases : List Kraken.Label)
+    (r : Regs) : Frame.FnPart :=
+  .dispatch (table form cet jt cases r).toFragment cases
+
+/-- **`Jump.tableChecked` as a frame body part** (see `tablePart`; `checked_runs` is its
+obligation). `dflt`, reached by a `jae`, must be a `.L` label of the body too, as every direct
+branch's target. -/
+def tableCheckedPart (form : Form) (cet : Cet) (jt dflt : Kraken.Label)
+    (cases : List Kraken.Label) (r : Regs) : Frame.FnPart :=
+  .dispatch (tableChecked form cet jt dflt cases r).toFragment cases
 
 end X86Asm.Jump
