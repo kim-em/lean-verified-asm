@@ -1176,9 +1176,9 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
   hidden and default-visible imports a regular object defines); to a name a shared library
   defines it fails, `relocation truncated to fit`. A default-visible import may be either, so
   the checker refuses it (conservative: with a regular object defining it, it links).
-  x86-64's `ld` refuses every GOT, PLT and TLS relocation from a non-allocated section
-  (2.46-3ubuntu2.2, PR ld/34444; upstream 2.46 rewrites a lone non-allocated reference only for
-  a symbol of local binding), and the x86-64 checker refuses them all (`X86Asm.Ref.gotPltTls`),
+  x86-64's `ld` refuses every GOT, PLT and TLS relocation from a non-allocated, non-debugging
+  section (2.46-3ubuntu2.2, PR ld/34444; upstream 2.46 rewrites a lone non-allocated reference
+  only for a symbol of local binding), and the x86-64 checker refuses them all (`X86Asm.Ref.gotPltTls`),
   so the exemption is per architecture (the link oracle's `A64TlsLinkSample.nonAllocCases`, each
   executable linked with `--no-as-needed`, so dynamic under every gcc default);
 * initial-exec not to a name whose offset from the thread pointer the unit already shows to be

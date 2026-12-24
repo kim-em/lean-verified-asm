@@ -307,7 +307,8 @@ def main (args : List String) : IO UInt32 := do
   -- (`link-refused`: a conservative refusal of a case that links).
   let mut na := ""
   for (name, mode, iePic, p, ok, outcome) in A64TlsLinkSample.nonAllocCases do
-    let t := { tgt (modeModel mode) with iePic }
+    -- `nopie-def` and `pie-def` link with `na-def.o` under `nopie` and `pie`, as the script does.
+    let t := { tgt (modeModel ((mode.dropSuffix "-def").toString)) with iePic }
     unless accepted t p == ok && (ok == (outcome == "link")) do
       IO.eprintln s!"FAIL nonalloc-{name}: check does not {if ok then "accept" else "refuse"} it, or an accepted case is not listed as linking: {(errs t p).take 3}"
       bad := true
