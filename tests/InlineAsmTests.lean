@@ -15,7 +15,8 @@ import Lean.Data.Json
 * `parseTemplate` on the instructions Kraken lacks (`opaques`, as their bytes) and an unknown
   mnemonic before bad operands;
 * `checkClobbers`: register names at every width, stores, the red zone's bounds, `%rsp`, the
-  direction flag, unknown names, `implicitCc`, flags read that are not set on every path (made undefined, zero counts, backward jumps), the
+  direction flag, unknown names, `implicitCc`, flags read that are not set on every path (made
+  undefined, zero counts, counts in `%cl`, jumps to known targets, indirect jumps), the
   write sets of `opaques`, uninterpreted data;
 * **the write set against Kraken's semantics.** Every instruction of the inline-asm corpus
   (`tests/inline-asm/corpus.json`, the accepted templates) and of `extra` below (the integer,
@@ -27,9 +28,9 @@ import Lean.Data.Json
   in the state, or for dynamic and implicit stores only some store declared, which is enough
   since every such store needs `"memory"`; the program counter: only a branch may leave the
   fall-through); and `InlineAsm.flagUse` (`flagProblems`): changing the flags an instruction
-  does not read changes nothing but the flags, nor those it sets, and those it sets do not vary
-  with the resolution of Kraken's nondeterminism (as a flag the semantics leaves undefined
-  does). Runs that fault (a load outside the filled window, a division error, an
+  does not read changes nothing but the flags, nor those it sets, nor a flag that stays defined
+  when that flag is kept, and neither those it sets nor those that stay defined vary with the
+  resolution of Kraken's nondeterminism (as a flag the semantics leaves undefined does). Runs that fault (a load outside the filled window, a division error, an
   out-of-range jump) are skipped; every instruction must complete at least one run, except
   `ud2` and `hlt`. Instructions naming a label are not run (the synthetic layout defines none;
   Kraken panics on an unresolved label).
@@ -401,6 +402,30 @@ def clobberTests : T Unit := do
   let i ← items! "shll %cl, %eax; setc %dl"
   check "shift by %cl may set nothing" (implicitIssues i [.gpr .rax, .gpr .rdx] [] ==
     [.flagsInput [.cf]])
+  -- A shift or rotate by `%cl` keeps some flags defined: unchanged for a zero count, set
+  -- otherwise.
+  let regs := [.gpr .rax, .gpr .rbx, .gpr .rdx]
+  for (t, exp) in [
+      ("testl %eax, %eax; shll %cl, %edx; setz %al", []),
+      ("testl %eax, %eax; shll %cl, %edx; setp %al", []),
+      ("testl %eax, %eax; shll %cl, %edx; sets %al", []),
+      ("testl %eax, %eax; shll %cl, %edx; seto %al", [.flagsInput [.of]]),
+      ("addl %eax, %eax; shll %cl, %edx; setc %al", []),
+      ("addl %eax, %eax; shrq %cl, %rdx; setc %al", []),
+      ("addl %eax, %eax; shlb %cl, %dl; setc %al", [.flagsInput [.cf]]),
+      ("addl %eax, %eax; shrw %cl, %dx; setc %al", [.flagsInput [.cf]]),
+      ("addl %eax, %eax; sarb %cl, %dl; setc %al", []),
+      ("addl %eax, %eax; shlb %cl, %dl; setz %al", []),
+      ("addl %eax, %eax; rolb %cl, %dl; setc %al", []),
+      ("addl %eax, %eax; rorq %cl, %rdx; setc %al", []),
+      ("addl %eax, %eax; rolb %cl, %dl; seto %al", [.flagsInput [.of]]),
+      ("addl %eax, %eax; shldl %cl, %ebx, %edx; setc %al", []),
+      ("addl %eax, %eax; shrdq %cl, %rbx, %rdx; setz %al", []),
+      ("addl %eax, %eax; shldl %cl, %ebx, %edx; seto %al", [.flagsInput [.of]]),
+      ("addl %eax, %eax; shldw %cl, %bx, %dx; setz %al", [.flagsInput [.zf]]),
+      ("addl %eax, %eax; shll %cl, %edx; adcl %ebx, %ebx", []),
+      ("shll %cl, %edx; setz %al", [.flagsInput [.zf]])] do
+    check s!"by %cl: {t}" (implicitIssues (← items! t) regs [] == exp)
   let i ← items! "shll $1, %eax; seto %dl"
   check "shift by 1 sets OF" (implicitIssues i [.gpr .rax, .gpr .rdx] [] == [])
   let i ← items! "shll $2, %eax; seto %dl"
@@ -444,9 +469,32 @@ def clobberTests : T Unit := do
   check "rcl of a byte by 9 keeps CF" (implicitIssues i [.gpr .rax, .gpr .rdx] [] == [])
   let i ← items! "rcll $3, %eax"
   check "rcl by 3 reads CF" (implicitIssues i [.gpr .rax] [] == [.flagsInput [.cf]])
-  -- A backward jump re-enters the block with the flags set at the jump.
-  let i ← items! "testl %eax, %eax; seto %al; shll $2, %ecx; jmp .-8"
+  -- A backward jump re-enters the block at its target with the flags set at the jump: to
+  -- `seto` here, after `shll $2` has made `OF` undefined.
+  let i ← items! "testl %eax, %eax; seto %al; shll $2, %ecx; jmp .-6"
   check "backward jump" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [.flagsInput [.of]])
+  -- To `testl`, which sets `OF` again before `seto`.
+  let i ← items! "testl %eax, %eax; seto %al; shll $2, %ecx; jmp .-8"
+  check "backward jump to the setting" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [])
+  -- A forward jump skips `imull` (which makes `ZF` undefined), and does not fall through.
+  let i ← items! "testl %eax, %eax; jmp .+5; imull %ecx, %ecx; sete %al"
+  check "forward jump over an undefining" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [])
+  let i ← items! "testl %eax, %eax; jmp .+2; imull %ecx, %ecx; sete %al"
+  check "forward jump to the undefining" (implicitIssues i [.gpr .rax, .gpr .rcx] [] ==
+    [.flagsInput [.zf]])
+  -- A jump out of the block leaves it: what follows the jump runs only from a jump to it.
+  let i ← items! "imull %ecx, %ecx; jmp .+100; sete %al"
+  check "jump out" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [])
+  let i ← items! "jmp .+7; sete %al; jmp .+100; imull %ecx, %ecx; jmp .-8"
+  check "jump back to the read" (implicitIssues i [.gpr .rax, .gpr .rcx] [] ==
+    [.flagsInput [.zf]])
+  -- An indirect jump may still reach every item.
+  let i ← items! "testl %eax, %eax; seto %al; shll $2, %ecx; jmp *%rdx"
+  check "indirect jump" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [.flagsInput [.of]])
+  -- So may every branch when the layout is not fixed (a relaxable `jne`).
+  let i ← items! "testl %eax, %eax; seto %al; jne foo; shll $2, %ecx; jmp .-8"
+  check "jump with a relaxable branch" (implicitIssues i [.gpr .rax, .gpr .rcx] [] ==
+    [.flagsInput [.of], .branchIntoInstruction])
   let i ← items! "testl %eax, %eax; jne foo; sete %al"
   check "set before a branch" (implicitIssues i [.gpr .rax] [] == [])
   -- A forward branch may skip a later setting.
@@ -540,7 +588,14 @@ def extra : List String :=
     "rcrb $18, %al", "rcrw $17, %ax", "rclw $16, %dx", "rcll $31, %eax", "rolw $16, %ax",
     "rorb $0, %al", "shldl $0, %eax, %ebx", "shrdw $16, %cx, %dx", "rcll %cl, %eax",
     "rolq %cl, %rax", "sarl %cl, %edx", "btsl $5, %eax", "incb %al", "imulq %rcx",
-    "bsfl %eax, %ecx", "tzcntl %eax, %ecx", "adoxq %rax, %rbx", "divl %ecx" ]
+    "bsfl %eax, %ecx", "tzcntl %eax, %ecx", "adoxq %rax, %rbx", "divl %ecx",
+    -- Shifts and rotates by `%cl` at every width, for the flags that stay defined.
+    "shlb %cl, %al", "shlw %cl, %dx", "shll %cl, %ebx", "shlq %cl, (%rdi)", "shrb %cl, (%rsi)",
+    "shrl %cl, %eax", "shrq %cl, %rdx", "sarb %cl, %al", "sarw %cl, %dx", "sarq %cl, %rbx",
+    "rolb %cl, %al", "rolw %cl, %dx", "roll %cl, (%rdi)", "rorb %cl, %bl", "rorl %cl, %eax",
+    "rorq %cl, %rdx", "rclb %cl, %al", "rclw %cl, %dx", "rclq %cl, %rbx", "rcrw %cl, %ax",
+    "rcrl %cl, %edx", "rcrq %cl, (%rdi)", "shldw %cl, %ax, %bx", "shldq %cl, %rax, (%rdi)",
+    "shrdw %cl, %cx, (%rsi)", "shrdl %cl, %ebx, %eax", "shrdq %cl, %rax, %rbx" ]
 
 /-- The corpus's accepted templates (`expect: accept`), as `(template, features)`. -/
 def corpusTemplates : IO (List (String × FeatureSet)) := do
@@ -631,9 +686,11 @@ def flagOf (s : StatusFlags) : Flag → Bool
 open Kraken.X64 in
 /-- What `flagUse i` gets wrong from `s`: one step of `i` from `s` and from `s` with the flags
 it does not read replaced by `other`, under the same resolution of Kraken's nondeterminism,
-must agree on everything but the flags, and on the flags `i` sets; and one step from `s` under
-two resolutions (so that a flag Kraken leaves undefined differs) must agree on the flags it
-sets; and the flags it preserves must be unchanged. `none`: a step faulted (skipped). -/
+must agree on everything but the flags, and on the flags `i` sets; for each flag `f` that stays
+defined, one step from `s` and from `s` with the flags other than `f` and those read replaced
+by `other` must agree on `f`; one step from `s` under two resolutions (so that a flag Kraken
+leaves undefined differs) must agree on the flags it sets and on those that stay defined; and
+the flags it preserves must be unchanged. `none`: a step faulted (skipped). -/
 def flagProblems (i : Instr) (s : MachineData) (other : StatusFlags) (seed : UInt64) :
     Option (List String) :=
   let p : _root_.Program := [.instr i, .instr (.regular .W64 .W64 (.nop 1) false)]
@@ -657,7 +714,17 @@ def flagProblems (i : Instr) (s : MachineData) (other : StatusFlags) (seed : UIn
           some s!"{f.name} is undefined" else none) ++
       ((fu.preserves.filter (!fu.sets.contains ·)).filterMap fun f =>
         if flagOf a.data.status f != flagOf s.status f || flagOf c.data.status f != flagOf s.status f
-        then some s!"{f.name} is not preserved" else none)
+        then some s!"{f.name} is not preserved" else none) ++
+      (fu.staysDefined.filterMap fun f =>
+        let d := { s with status := mixFlags s.status other (f :: fu.reads) }
+        match run d h with
+        | .ok b' =>
+          if flagOf a.data.status f != flagOf b'.data.status f then
+            some s!"{f.name} depends on a flag other than itself it does not read"
+          else if flagOf a.data.status f != flagOf c.data.status f then
+            some s!"{f.name} does not stay defined"
+          else none
+        | .error _ => some "a flag it does not read changed whether it faults")
   | .error _, .error _, _ => none
   | .ok _, .error _, _ | .error _, .ok _, _ => some ["a flag it does not read changed whether it faults"]
   | _, _, .error _ => none
