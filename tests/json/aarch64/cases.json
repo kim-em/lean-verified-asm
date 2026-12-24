@@ -52,7 +52,7 @@
   {"file": "invalid/unknown_field.json", "schema": false, "error": "sections[0].items[0].instr(RET): unknown field \"size\""},
   {"file": "invalid/negate_ra_state_key.json", "schema": false, "error": "sections[0].items[2].cfi: unknown field \"reg\""},
   {"file": "invalid/unknown_op.json", "schema": false, "error": "sections[0].items[0].instr(MOV): unknown instruction \"MOV\""},
-  {"file": "invalid/width_mismatch.json", "schema": true, "error": "sections[0].items[0].instr(CLZ).src: \"w1\" is not a 64-bit general-purpose register or xzr"},
+  {"file": "invalid/width_mismatch.json", "schema": false, "error": "sections[0].items[0].instr(CLZ).src: \"w1\" is not a 64-bit general-purpose register or xzr"},
   {"file": "invalid/x31.json", "schema": false, "error": "sections[0].items[0].instr(BR).target: \"x31\" is not a 64-bit general-purpose register or xzr"},
   {"file": "invalid/x86_instr.json", "schema": false, "error": "sections[0].items[0].instr(mov): unknown instruction \"mov\""},
   {"file": "invalid/zr_not_sp.json", "schema": false, "error": "sections[0].items[0].instr(ADD_e).dst: \"xzr\" is not a 64-bit general-purpose register or sp"}

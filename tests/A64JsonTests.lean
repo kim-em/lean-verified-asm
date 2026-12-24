@@ -16,6 +16,9 @@ tool does not run AArch64 programs yet (it exits 2 for `--target=aarch64`, which
   class, enumeration value and constant-expression constructor in some position. `json-gen`
   writes it as `a64-all-instrs.json`, which `tests/json/run.py` validates against the
   schema's `aarch64` branch.
+* `registerProbes`: those instructions with one register name or the `size` changed, each with
+  whether it decodes. `json-gen` writes them as `a64-register-probes.json`, and
+  `tests/json/run.py` checks that the schema accepts exactly the ones that decode.
 * `failures`: the text round trip of every instruction and of the whole program (the `Json`-level
   round trip is the theorem `AArch64Asm.JsonFmt.decodeJson_encodeJson`), and the fixtures of
   `tests/json/aarch64/` as `tests/json/aarch64/cases.json` lists them: a valid fixture decodes and
@@ -249,6 +252,72 @@ def allProgram : Program testArch :=
     sections := [{ name := .text, items := [.label "f"] ++ allInstrs.map (.kraken ∘ .instr) ++
                     [.label ".Lend"] },
                  { name := .data, items := consts.map (.kraken ∘ .word 8) }] }
+
+/-! ## Register probes
+
+The schema's `aarch64` branch must refuse exactly the register names the decoder refuses, in
+every register position: a width-dependent register at each `size`, a fixed-width one, a memory
+base, an extended or index register. `registerProbes` is every instruction of `allInstrs` with
+one register name changed (at any depth) to one of `probeNames`, or with its `size` changed to
+the other width, each with whether `decInstr` decodes it. `json-gen` writes them as
+`a64-register-probes.json`, and `tests/json/run.py` checks that the schema accepts exactly the
+probes that decode. -/
+
+/-- Whether `s` names a general-purpose register in some position: `x0` … `x30`, `w0` … `w30`,
+`sp`, `wsp`, `xzr` or `wzr`. -/
+def isRegName (s : String) : Bool :=
+  (A64.zrwOf s).isSome || (A64.spOf .W64 s).isSome || (A64.spOf .W32 s).isSome
+
+/-- The names a probe writes into a register position: each width's first and last register,
+register 31 as the stack pointer and as the zero register at each width, and `x31`, which is no
+register. -/
+def probeNames : List String := ["x0", "x30", "w0", "w30", "sp", "wsp", "xzr", "wzr", "x31"]
+
+/-- Every change of one register name in `j`, at any depth but the mnemonic, to another of
+`probeNames`. -/
+partial def regMutants : Json → List Json
+  | .str s => if isRegName s then (probeNames.filter (· != s)).map .str else []
+  | .arr a => (List.range a.size).flatMap fun i => (regMutants a[i]!).map (.arr <| a.set! i ·)
+  | j@(.obj kvs) => kvs.toList.flatMap fun (k, v) =>
+      if k == "op" then [] else (regMutants v).map (j.setObjVal! k ·)
+  | _ => []
+
+/-- `j` with its `size` changed to the other width, if it has one. -/
+def sizeFlips (j : Json) : List Json :=
+  match j.getObjValAs? Nat "size" with
+  | .ok 32 => [j.setObjVal! "size" (64 : Nat)]
+  | .ok 64 => [j.setObjVal! "size" (32 : Nat)]
+  | _ => []
+
+/-- `j` with every value but its mnemonic, `size` and register names erased: two instructions
+with the same skeleton have the same register positions, with the same names. -/
+partial def skeleton : Json → Json
+  | .str s => if isRegName s then .str s else .null
+  | .arr a => .arr (a.map skeleton)
+  | .obj kvs => .obj (kvs.map fun k v => if k == "op" || k == "size" then v else skeleton v)
+  | _ => .null
+
+/-- The register probes (`regMutants` and `sizeFlips` of the instructions of `allInstrs`, one
+per `skeleton`, each probe once), with whether each decodes. -/
+def registerProbes : List (Json × Bool) := Id.run do
+  let mut skeletons : Std.HashSet String := {}
+  let mut seen : Std.HashSet String := {}
+  let mut out := #[]
+  for i in allInstrs do
+    let j := A64.encInstr i
+    let sk := (skeleton j).compress
+    if skeletons.contains sk then continue
+    skeletons := skeletons.insert sk
+    for m in sizeFlips j ++ regMutants j do
+      let key := m.compress
+      unless seen.contains key do
+        seen := seen.insert key
+        out := out.push (m, (A64.decInstr m).toBool)
+  return out.toList
+
+/-- The probes as `json-gen` writes them: `[{"instr": …, "decodes": …}, …]`. -/
+def registerProbesJson : Json :=
+  .arr (registerProbes.map fun (m, ok) => Json.mkObj [("instr", m), ("decodes", ok)]).toArray
 
 /-! ## Tests -/
 

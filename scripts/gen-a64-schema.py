@@ -13,8 +13,8 @@ below (one per constructor of Kraken's AArch64 `Operation`, with the fields and 
 of `AArch64Asm.Json.AArch64`'s encoder), copies `a64Item` and `a64Section` from x86-64's `item`
 and `section` with the instruction and constant references replaced, and sets the top-level
 `target`, `sections` and `if`/`then`/`else`. It also writes x86-64's `const`, from the same
-`const_schema` as `a64Const` (so both stay linear-time). Everything else in the file is left as
-it is.
+`const_schema` as `a64Const` (so both stay a small multiple of a minimal schema's validation
+time at every depth). Everything else in the file is left as it is.
 The file is written as `json.dumps(indent=2, ensure_ascii=False)` plus a newline, the format it
 has. `--check` (run by tests/json/run.py, in every mode) regenerates in memory and compares the
 text, so it also fails when x86-64's `item` or `section` changed and the AArch64 copies were not
@@ -31,22 +31,28 @@ def const_schema(description, modifiers, self_ref, unary):
     """A constant-expression schema (`ConstExpr`), with the binary operators `add` and `sub`, the
     unary operators `unary` and the relocation `modifiers`; `self_ref` names it.
 
-    Validation time is linear in the nesting depth. There is no `oneOf` over the forms: each
-    form is described by keywords that apply to one JSON type only and ignore the others
-    (`minimum` for integers, `pattern` for strings, `properties` and `required` for objects,
-    `prefixItems` and `minItems` for arrays), and the operands' schema is chosen by `if`/`then` on
-    the operator. So validating an operator's array creates no failed alternative (Python's
-    `jsonschema` formats the whole failing instance into each error message, which made a
-    `oneOf` quadratic in the depth, and trying several recursive alternatives exponential), and
-    each operand is validated once."""
+    There is no `oneOf` over the forms: each form is described by keywords that apply to one JSON
+    type only and ignore the others (`minimum` for integers, `pattern` for strings, `properties`,
+    `minProperties` and the `dependent…` keywords for objects, `prefixItems` and `minItems` for
+    arrays), so validating an operator's array creates no failed alternative (Python's
+    `jsonschema` formats the whole failing instance into each error message, which made a `oneOf`
+    quadratic in the depth, and trying several recursive alternatives exponential), and each
+    operand is validated once, by the top-level `prefixItems`. With unary operators, one `if` on
+    the operator gives the length: two items for a unary operator (`then`), and otherwise a
+    binary operator and three items (`else`). The condition is on the operator alone, as a
+    failing condition's error message (discarded, but formatted) holds the instance it fails on:
+    a condition on the array, such as its length, would format the whole rest of the expression
+    at every level.
+
+    The keywords are few because each one costs Python's `jsonschema` a generator at every level,
+    and CPython resumes a generator in time proportional to the depth of the chain of generators
+    it runs inside (so even a minimal recursive schema takes time quadratic in the depth): the
+    validation time is a small constant multiple of a minimal schema's at every depth
+    (`tests/json/run.py`, `deep_nesting`). An object is a label (`dependentSchemas`: `label` is
+    the only key) or a symbol with its modifier (`dependentRequired`: each of `sym` and `modifier`
+    needs the other), and not empty."""
     ref = lambda n: {"$ref": f"#/$defs/{n}"}
-    ops = ["add", "sub"] + unary
-    allof = [{"if": {"prefixItems": [{"enum": ["add", "sub"]}]},
-              "then": {"prefixItems": [True, ref(self_ref), ref(self_ref)], "minItems": 3}}]
-    if unary:
-        allof.append({"if": {"prefixItems": [{"enum": unary}]},
-                      "then": {"prefixItems": [True, ref(self_ref)], "maxItems": 2}})
-    return {
+    s = {
         "description": description + " An integer, {\"label\": l}, {\"sym\": l, \"modifier\": m}, "
             "\"before_current_instruction\" or \"after_current_instruction\", or [operator, operands...].",
         "type": ["integer", "string", "object", "array"],
@@ -54,11 +60,67 @@ def const_schema(description, modifiers, self_ref, unary):
         # `(?![\\s\\S])`, not `$`: Python's `re` (jsonschema) lets `$` match before a final newline.
         "pattern": "^(before_current_instruction|after_current_instruction)(?![\\s\\S])",
         "properties": {"label": ref("name"), "sym": ref("name"), "modifier": {"enum": modifiers}},
-        "additionalProperties": False,
-        "if": {"required": ["label"]}, "then": {"maxProperties": 1},
-        "else": {"required": ["sym", "modifier"]},
-        "prefixItems": [{"enum": ops}], "minItems": 2, "maxItems": 3,
-        "allOf": allof}
+        "additionalProperties": False, "minProperties": 1,
+        "dependentRequired": {"sym": ["modifier"], "modifier": ["sym"]},
+        "dependentSchemas": {"label": {"maxProperties": 1}}}
+    binary = ["add", "sub"]
+    if unary:
+        s.update({"prefixItems": [True, ref(self_ref), ref(self_ref)], "minItems": 2, "maxItems": 3,
+                  "if": {"prefixItems": [{"enum": unary}]}, "then": {"maxItems": 2},
+                  "else": {"prefixItems": [{"enum": binary}], "minItems": 3}})
+    else:
+        s.update({"prefixItems": [{"enum": binary}, ref(self_ref), ref(self_ref)], "minItems": 3, "maxItems": 3})
+    return s
+
+
+def fields_schema(sized, fs, mov, T, WT):
+    """The schema of an operation's object, but for `op` (which `a64Instr` checks): its fields
+    `fs`, with `size` if `sized`. A field whose class is in `WT` has the width `size` gives, as
+    the decoder checks it: `if` `size` is 32 the 32-bit class, `else` the 64-bit one (a missing
+    or invalid `size` fails `required` or `a64Width` already). The move-wide shifts 32 and 48 are
+    only at size 64 (`MovShift`, `mov`)."""
+    props = {"op": True}
+    req = ["op"]
+    if sized:
+        props["size"] = {"$ref": "#/$defs/a64Width"}
+        req.append("size")
+    w32, w64 = {}, {}
+    for f, t, r in fs:
+        if t in WT:
+            props[f] = True
+            w32[f], w64[f] = WT[t]
+        else:
+            props[f] = T[t]
+        if r:
+            req.append(f)
+    if mov:
+        w32["shift"] = {"enum": [0, 16]}
+    s = {"properties": props, "required": req, "additionalProperties": False}
+    if w32:
+        s["if"] = {"properties": {"size": {"const": 32}}, "required": ["size"]}
+        s["then"] = {"properties": w32}
+        s["else"] = {"properties": w64}
+    return s
+
+
+def dispatch(leaves):
+    """A binary search for an instruction's schema by its `op`: `leaves` is a list of (op names,
+    schema), and each node asks `if` `op` is one of the first half's names, `then` searches
+    those, `else` the rest. An instruction is checked against `log2 len(leaves)` guards, not
+    every operation's (a flat `allOf` of one `if` per operation took 1.5 ms per instruction with
+    Python's `jsonschema`). An `op` that is not an operation fails `a64Instr`'s `enum`; it
+    reaches the last leaf, which is guarded too, so no other error is reported for it."""
+    def guard(names):
+        return {"properties": {"op": {"enum": names}}, "required": ["op"]}
+
+    def node(ls, last):
+        if len(ls) == 1:
+            names, sch = ls[0]
+            return {"if": guard(names), "then": sch} if last else sch
+        mid = len(ls) // 2
+        return {"if": guard([n for names, _ in ls[:mid] for n in names]),
+                "then": node(ls[:mid], False), "else": node(ls[mid:], last)}
+    return node(leaves, True)
 
 
 def generate(s):
@@ -75,19 +137,20 @@ def generate(s):
     ref = lambda n: {"$ref": f"#/$defs/{n}"}
     A = {}
     A['a64Width'] = {"description": "An operation width (`size`), for the constructors that take one.", "enum": [32, 64]}
-    A['a64RegSp'] = {"description": "A general-purpose register where register 31 is the stack pointer (Kraken's RegOrSp): x0-x30 or sp at size 64, w0-w30 or wsp at size 32 (the decoder checks the width).", "enum": X + ["sp"] + W + ["wsp"]}
-    A['a64RegZr'] = {"description": "A general-purpose register where register 31 is the zero register (Kraken's RegOrZr): x0-x30 or xzr at size 64, w0-w30 or wzr at size 32 (the decoder checks the width; in an extended or index register, the name gives it).", "enum": X + ["xzr"] + W + ["wzr"]}
-    A['a64Reg64Sp'] = {"description": "A 64-bit register or sp (a memory base).", "enum": X + ["sp"]}
-    A['a64Reg64Zr'] = {"description": "A 64-bit register or xzr.", "enum": X + ["xzr"]}
-    A['a64Reg32Zr'] = {"description": "A 32-bit register or wzr.", "enum": W + ["wzr"]}
+    A['a64RegZr'] = {"description": "A general-purpose register of either width where register 31 is the zero register (Kraken's RegOrZrW): an extended or index register, whose name gives its width.", "enum": X + ["xzr"] + W + ["wzr"]}
+    A['a64Reg64Sp'] = {"description": "A 64-bit register or sp (Kraken's RegOrSp .W64): a memory base, or a stack-pointer position at size 64.", "enum": X + ["sp"]}
+    A['a64Reg32Sp'] = {"description": "A 32-bit register or wsp (Kraken's RegOrSp .W32): a stack-pointer position at size 32.", "enum": W + ["wsp"]}
+    A['a64Reg64Zr'] = {"description": "A 64-bit register or xzr (Kraken's RegOrZr .W64).", "enum": X + ["xzr"]}
+    A['a64Reg32Zr'] = {"description": "A 32-bit register or wzr (Kraken's RegOrZr .W32).", "enum": W + ["wzr"]}
     A['a64Cond'] = {"description": "A condition (Kraken's CondCode).", "enum": ["eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv"]}
     A['a64Const'] = const_schema("A constant expression (Kraken's AArch64 ConstExpr).",
                                  ["got", "gottprel", "tlsdesc", "tprel"], "a64Const",
                                  ["pg_hi21", "lo12", "hi12"])
-    A['a64ShiftReg'] = {"description": "A shifted register (Kraken's ShiftRegExpr), or a register name alone for lsl #0.", "oneOf": [
-        ref("a64RegZr"),
-        {"type": "object", "properties": {"reg": ref("a64RegZr"), "shift": {"enum": ["lsl", "lsr", "asr", "ror"]}, "amount": I64},
-         "required": ["reg"], "additionalProperties": False}]}
+    for n in (32, 64):
+        A[f'a64ShiftReg{n}'] = {"description": f"A shifted {n}-bit register (Kraken's ShiftRegExpr .W{n}), or a register name alone for lsl #0.", "oneOf": [
+            ref(f"a64Reg{n}Zr"),
+            {"type": "object", "properties": {"reg": ref(f"a64Reg{n}Zr"), "shift": {"enum": ["lsl", "lsr", "asr", "ror"]}, "amount": I64},
+             "required": ["reg"], "additionalProperties": False}]}
     A['a64ExtOrImm'] = {"description": "An arithmetic immediate or an extended register (Kraken's ExtOrImmReg).", "oneOf": [
         {"type": "object", "properties": {"imm": ref("a64Const"), "shift": {"enum": [0, 12]}}, "required": ["imm"], "additionalProperties": False},
         {"type": "object", "properties": {"reg": ref("a64RegZr"), "extend": {"enum": ["uxtb", "sxtb", "uxth", "sxth", "uxtw", "sxtw", "uxtx", "sxtx"]},
@@ -107,9 +170,9 @@ def generate(s):
         {"type": "object", "properties": {"pool": ref("a64Const")}, "required": ["pool"], "additionalProperties": False}]}
 
     T = {
-     'zr': ref("a64RegZr"), 'sp': ref("a64RegSp"), 'zr64': ref("a64Reg64Zr"), 'zr32': ref("a64Reg32Zr"),
+     'zr64': ref("a64Reg64Zr"), 'zr32': ref("a64Reg32Zr"),
      'const': ref("a64Const"), 'nat': ref("nat"), 'cond': ref("a64Cond"), 'addr': ref("a64Addr"),
-     'uaddr': ref("a64Unscaled"), 'addrOrLit': ref("a64AddrOrLit"), 'shiftReg': ref("a64ShiftReg"),
+     'uaddr': ref("a64Unscaled"), 'addrOrLit': ref("a64AddrOrLit"),
      'extOrImm': ref("a64ExtOrImm"), 'movShift': {"enum": [0, 16, 32, 48]}, 'key': {"enum": ["a", "b"]},
      'prfop': {"enum": [f"p{k}l{l}{p}" for k in ("ld", "li", "st") for l in (1, 2, 3) for p in ("keep", "strm")]},
      'bti': {"enum": ["c", "j", "jc"]}, 'sysreg': {"enum": ["tpidr_el0"]}, 'name': ref("name"),
@@ -118,6 +181,10 @@ def generate(s):
      'atomicOp': {"enum": ["add", "clr", "eor", "set", "swp"]},
      'order': {"enum": ["plain", "acquire", "release", "acquire_release"]},
     }
+    # The classes whose width is the instruction's `size`, as the decoder's `zr`, `sp` and
+    # `decShiftReg` take it: at size 32 and at size 64.
+    WT = {'zr': (ref("a64Reg32Zr"), ref("a64Reg64Zr")), 'sp': (ref("a64Reg32Sp"), ref("a64Reg64Sp")),
+          'shiftReg': (ref("a64ShiftReg32"), ref("a64ShiftReg64"))}
     # (op, sized, [(field, type, required)])
     def F(*fs): return [(f, t, True) for f, t in fs]
     ops = []
@@ -200,24 +267,16 @@ def generate(s):
     for n in ("CASB", "CASH"): op(n, False, ("order", "order"), ("cmp", "zr32"), ("new", "zr32"), ("addr", "base"))
     op("CASP", True, ("order", "order"), ("cmp1", "zr"), ("cmp2", "zr"), ("new1", "zr"), ("new2", "zr"), ("addr", "base"))
     assert len({o[0] for o in ops}) == len(ops)
-    allof = []
+    # The operations with the same fields (names, classes, whether required) and `size` share
+    # one schema (`fields_schema`), in the order of their first operation.
+    groups = {}
     for name, sized, fs in ops:
-        props = {"op": {"const": name}}
-        req = ["op"]
-        if sized:
-            props["size"] = ref("a64Width"); req.append("size")
-        for f, t, r in fs:
-            props[f] = T[t]
-            if r: req.append(f)
-        then = {"properties": props, "required": req, "additionalProperties": False}
-        if name in ("MOVZ", "MOVK", "MOVN"):
-            # Shifts 32 and 48 only at size 64 (`MovShift`).
-            then["if"] = {"properties": {"size": {"const": 32}}, "required": ["size"]}
-            then["then"] = {"properties": {"shift": {"enum": [0, 16]}}}
-        allof.append({"if": {"properties": {"op": {"const": name}}, "required": ["op"]},
-                      "then": then})
+        assert not any(t in WT for _, t, _ in fs) or sized, name
+        groups.setdefault((sized, tuple(fs), name in ("MOVZ", "MOVK", "MOVN")), []).append(name)
+    leaves = [(names, fields_schema(sized, fs, mov, T, WT)) for (sized, fs, mov), names in groups.items()]
     A['a64Instr'] = {"description": "An AArch64 instruction: Kraken's AArch64 Instr, under its Operation constructor name, with \"size\" for the constructors that take the width.",
-                     "type": "object", "required": ["op"], "properties": {"op": {"enum": [o[0] for o in ops]}}, "allOf": allof}
+                     "type": "object", "required": ["op"], "properties": {"op": {"enum": [o[0] for o in ops]}},
+                     **dispatch(leaves)}
     item = copy.deepcopy(d['item'])
     t = json.dumps(item).replace('"#/$defs/instr"', '"#/$defs/a64Instr"').replace('"#/$defs/const"', '"#/$defs/a64Const"')
     item = json.loads(t)
@@ -230,7 +289,7 @@ def generate(s):
     s["title"] = "lean-verified-asm program, format lean-verified-asm version 1, targets x86_64 and aarch64"
     s["description"] = ("An assembly program for lean-verified-asm (see docs/ASM.md, \"JSON\"): \"target\" selects the instruction schema, "
         "x86-64's (instr; docs/ASM-x86_64.md) for \"x86_64\" and AArch64's (a64Instr; docs/ASM-aarch64.md) for \"aarch64\". "
-        "The schema checks the shape; symbol resolution, register widths and operand legality are checked by the Lean decoder and checker.")
+        "The schema checks the shape (on AArch64, register widths too); symbol resolution, x86-64 register widths and operand legality are checked by the Lean decoder and checker.")
     p = s["properties"]
     p["target"] = {"enum": ["x86_64", "aarch64"]}
     p["sections"] = {"type": "array"}

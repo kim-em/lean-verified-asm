@@ -333,6 +333,20 @@
   they are compared byte for byte with `as` whatever form the encoder selects, unit tests of
   bytes and relocation offsets, `ElfTests`, and the displacement sweep, whose accepted object is
   byte-identical to `as`'s with identical relocations.
+- **AArch64 schema: register widths and validation cost** (branch `json-schema-precision`,
+  issue #70; docs/ASM-aarch64.md, "JSON on AArch64"): the schema's `aarch64` branch checks a
+  register's width against `size` as the decoder does (`a64Reg32Sp`, `a64ShiftReg32`/`64`; an
+  extended or index register still has either width), so `invalid/width_mismatch.json` now
+  fails the schema too. `tests/json/run.py` compares the schema's verdict with the decoder's on
+  8793 register probes (`A64JsonTests.registerProbes`, via `json-gen`). Operations with the same
+  fields share one schema, found by a binary search on `op` (59 schemas for 136 operations, 5
+  to 7 guards): 10,000 `NOP`s validate in 2.1 s, from 14.7 s. `a64Const` and x86-64's `const`
+  have fewer keywords per level and no `allOf`: 4000 levels of `lo12` validate in 0.71 s, from
+  5.3 s, and every form stays within 2.5 times a minimal recursive schema's time from 250 to
+  4000 levels; `deep_nesting` now checks that ratio at four depths and that it does not grow.
+  The decoder's `fixed` takes the operands' decoder as a function, as `sized` does, so the
+  operands are decoded after the key check. x86-64's schema still checks no register width
+  and has the flat `allOf` (1.8 ms per instruction).
 - **Relative CFI directives and comment items** (branch `cfi-comment`, issue #33; on top of
   13.3):
   - **`CfiDirective.adjustCfaOffset delta` and `relOffset reg off`** (`.cfi_adjust_cfa_offset`,

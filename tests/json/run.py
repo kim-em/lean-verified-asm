@@ -40,7 +40,9 @@
 3. Generates the sample programs (`lake exe json-gen`), validates every one against the schema,
    and runs the CLI on those that should pass `check`, assembling and comparing repeat runs
    (and the direct object, as in 2). The AArch64 program `a64-all-instrs` (every constructor of
-   Kraken's AArch64 `Operation`) is validated against the schema only.
+   Kraken's AArch64 `Operation`) is validated against the schema only, and each of the AArch64
+   register probes (`a64-register-probes.json`) must pass the schema if and only if the decoder
+   decodes it (`register_probes`).
 4. The AArch64 fixtures (`tests/json/aarch64/{valid,invalid}`, listed in
    `tests/json/aarch64/cases.json`): each is validated against the schema's `aarch64` branch, and
    passes or fails as its case says, and the CLI runs on it with `--target=aarch64`: a fixture
@@ -49,8 +51,9 @@
    (or the case's `stderr`) on stderr. (The Lean decoder's verdict on each, and its error
    message, are checked by `lake test`: `tests/A64JsonTests.lean`.) The end-to-end programs of
    `tests/aarch64/e2e/` must be valid against the schema too (`tests/aarch64/e2e.sh` runs them).
-5. Deep nesting: constants nested 2000 levels deep validate in at most 16 times the time a
-   minimal recursive schema takes on them, for both targets (`deep_nesting`).
+5. Deep nesting: constants nested 250 to 2000 levels deep validate in at most 4 times the time
+   a minimal recursive schema takes on them, for both targets, a ratio that does not grow with
+   the depth (`deep_nesting`).
 6. Output failures: writing to `/dev/full` (the flush fails; also with `--emit=obj`) and past a file-size limit with
    `SIGXFSZ` ignored (the write fails) exit 5. (With the default disposition the limit kills
    the process with `SIGXFSZ`; that is not tested.)
@@ -565,22 +568,29 @@ def aarch64_fixtures(v, tmp):
 
 
 def deep_nesting(v):
-    """Validating deeply nested constant expressions costs no more than validating them against
-    a minimal recursive schema, up to a constant factor. A program whose constant nests 2000
-    levels deep (unary and binary AArch64 operators, and x86-64's `add`) is validated against
-    the schema, and its constant alone against `reference` (any integer, string or array of
-    them), and the test fails if the first takes more than 16 times as long as the second.
+    """Validating deeply nested constant expressions costs a small constant multiple of
+    validating them against a minimal recursive schema, `reference` (any integer, string or
+    array of them), at every depth. A program whose constant nests `DEPTHS` levels deep (unary
+    and binary AArch64 operators, both mixed, and x86-64's `add`) is validated against the
+    schema, and its constant alone against `reference`; at each depth the ratio of the two
+    times must be at most `RATIO`, and it must not grow with the depth: the ratio at the deepest
+    level is at most `GROWTH` times the ratio at the shallowest.
 
-    The bound is relative, not a wall-clock limit, so that a loaded machine does not fail the
-    test (#94, as #91 did for the link oracle): each time is the fastest of three runs, the two
-    validations alternate, and both run in the same process and validator class. It is not a
-    ratio between depths: `jsonschema` itself is super-linear in the nesting depth (4.26 takes
-    4 to 5 times as long at 2000 levels as at 1000, for the reference schema too), so a depth
-    ratio cannot tell this schema from a quadratic one. Measured with `jsonschema` 4.26 the
-    schema takes 4 to 8 times as long as the reference. A schema whose failed alternatives
-    (`oneOf`) format the rest of the expression in their error messages, as an earlier draft
-    of the AArch64 branch did, takes 32 to 48 times as long (6 to 9 s); one that tries every
-    recursive alternative on each operand takes time exponential in the depth."""
+    The test compares growth shapes, not a wall-clock limit, so that a loaded machine does not
+    fail it (#94, as #91 did for the link oracle): each time is the CPU time of this thread, the
+    fastest of three runs, the two validations alternate, and both run in the same process and
+    validator class. The comparison is with `reference` because `jsonschema` itself is
+    super-linear in the depth: it validates with generators, nested once per level, and CPython
+    runs a generator in time proportional to the number of generators it is nested in
+    (`reference` takes 3 times as long at 2000 levels as at 1000, and 5 times at 4000 as at
+    2000). Measured with `jsonschema` 4.26 on Python 3.12, the schema takes 1.1 to 2.5 times as
+    long as `reference` at every depth from 250 to 4000 (issue #70). The schema before #70 took
+    up to 9 times as long, growing with the depth (`if` conditions in an `allOf` on each array,
+    so a longer chain of generators per level); a schema whose failed alternatives (`oneOf`)
+    format the rest of the expression in their error messages took 32 to 48 times as long; one
+    that tries every recursive alternative on each operand takes time exponential in the
+    depth."""
+    DEPTHS, RATIO, GROWTH = [250, 500, 1000, 2000], 4.0, 1.5
     sys.setrecursionlimit(max(sys.getrecursionlimit(), 100000))
     reference = type(v)({"$ref": "#/$defs/e", "$defs": {"e": {
         "type": ["integer", "string", "array"], "items": {"$ref": "#/$defs/e"}}}})
@@ -601,32 +611,70 @@ def deep_nesting(v):
     def x86(e):
         return prog("x86_64", {"op": "jmp", "size": 64, "target": {"rel": e}})
     timings = []
-    for name, e, wrap in [
-            ("aarch64 lo12", chain(2000, lambda e: ["lo12", e]), a64),
-            ("aarch64 add", chain(2000, lambda e: ["add", e, 1]), a64),
-            ("aarch64 mixed", chain(1000, lambda e: ["sub", 4, ["hi12", e]]), a64),
-            ("x86_64 add", chain(2000, lambda e: ["add", e, 1]), x86)]:
-        doc = wrap(e)
-        ok, ref_ok, t, r = True, True, None, None
-        # CPU time of this thread, so time spent descheduled on a loaded machine counts
-        # towards neither measurement.
-        for _ in range(3):
-            t0 = time.thread_time()
-            ok = v.is_valid(doc) and ok
-            t1 = time.thread_time()
-            ref_ok = reference.is_valid(e) and ref_ok
-            t2 = time.thread_time()
-            t = t1 - t0 if t is None else min(t, t1 - t0)
-            r = t2 - t1 if r is None else min(r, t2 - t1)
-        if not ok:
-            fail(f"deep nesting ({name}): the schema refuses it")
-        elif not ref_ok:
-            fail(f"deep nesting ({name}): the reference schema refuses it")
-        elif t > 16 * r:
-            fail(f"deep nesting ({name}): validation took {t:.2f} s, {t / r:.1f} times the "
-                 f"reference schema's {r:.2f} s (limit 16)")
-        timings.append(f"{name} {t:.2f} s ({t / r:.1f}x)")
-    print(f"json: deep nesting against the reference schema: {', '.join(timings)}")
+    for name, step, levels, wrap in [
+            ("aarch64 lo12", lambda e: ["lo12", e], 1, a64),
+            ("aarch64 add", lambda e: ["add", e, 1], 1, a64),
+            ("aarch64 mixed", lambda e: ["sub", 4, ["hi12", e]], 2, a64),
+            ("x86_64 add", lambda e: ["add", e, 1], 1, x86)]:
+        ratios = []
+        for depth in DEPTHS:
+            e = chain(depth // levels, step)
+            doc = wrap(e)
+            ok, ref_ok, t, r = True, True, None, None
+            # CPU time of this thread, so time spent descheduled on a loaded machine counts
+            # towards neither measurement.
+            for _ in range(3):
+                t0 = time.thread_time()
+                ok = v.is_valid(doc) and ok
+                t1 = time.thread_time()
+                ref_ok = reference.is_valid(e) and ref_ok
+                t2 = time.thread_time()
+                t = t1 - t0 if t is None else min(t, t1 - t0)
+                r = t2 - t1 if r is None else min(r, t2 - t1)
+            if not ok:
+                fail(f"deep nesting ({name}, {depth} levels): the schema refuses it")
+                break
+            if not ref_ok:
+                fail(f"deep nesting ({name}, {depth} levels): the reference schema refuses it")
+                break
+            ratios.append(t / max(r, 1e-6))
+            if ratios[-1] > RATIO:
+                fail(f"deep nesting ({name}, {depth} levels): validation took {t:.3f} s, "
+                     f"{ratios[-1]:.1f} times the reference schema's {r:.3f} s (limit {RATIO})")
+        else:
+            if ratios[-1] > GROWTH * ratios[0]:
+                fail(f"deep nesting ({name}): the ratio to the reference schema grows from "
+                     f"{ratios[0]:.1f} at {DEPTHS[0]} levels to {ratios[-1]:.1f} at {DEPTHS[-1]} "
+                     f"(limit {GROWTH} times)")
+            timings.append(f"{name} " + "/".join(f"{x:.1f}" for x in ratios) + "x")
+    print(f"json: deep nesting at {'/'.join(map(str, DEPTHS))} levels, times the reference "
+          f"schema's: {', '.join(timings)}")
+
+
+def register_probes(v, path):
+    """The schema's `aarch64` branch refuses exactly the register names the decoder refuses
+    (issue #70): every probe of `a64-register-probes.json` (`A64JsonTests.registerProbes`: an
+    instruction of every constructor with one register name, at any depth, or its `size`
+    changed) passes the schema if and only if `decInstr` decodes it. Returns the number of
+    probes."""
+    with open(path) as f:
+        probes = load_exact(f)
+    wrong = []
+    for p in probes:
+        doc = {"format": "lean-verified-asm", "version": 1, "target": "aarch64",
+               "sections": [{"name": ".text", "items": [{"instr": p["instr"]}]}]}
+        if v.is_valid(doc) != p["decodes"]:
+            wrong.append(p)
+    if not any(p["decodes"] for p in probes) or all(p["decodes"] for p in probes):
+        fail(f"a64-register-probes: {len(probes)} probes, not both verdicts among them")
+    for p in wrong[:5]:
+        fail(f'a64-register-probes: the schema {"refuses" if p["decodes"] else "accepts"} '
+             f'{json.dumps(p["instr"], default=str)}, which the decoder '
+             f'{"decodes" if p["decodes"] else "refuses"}')
+    if len(wrong) > 5:
+        fail(f"a64-register-probes: {len(wrong) - 5} more probes where the schema and the "
+             f"decoder disagree")
+    return len(probes)
 
 
 def write_failures(tmp):
@@ -714,8 +762,9 @@ def main():
             errs = sorted(v.iter_errors(doc), key=lambda e: list(e.path))
             if errs:
                 fail(f'generated a64-all-instrs: schema: {errs[0].message[:200]} at {list(errs[0].path)}')
+            nprobes = register_probes(v, os.path.join(gen, "a64-register-probes.json"))
             print(f"json: {len(cases)} fixture cases, {na64} AArch64 fixture cases, "
-                  f"{len(index)} generated programs")
+                  f"{len(index)} generated programs, {nprobes} AArch64 register probes")
     for kind, n in sorted(skipped.items()):
         print(f"json: {MODE}: left out {kind} for {n} program(s)")
     if failures:

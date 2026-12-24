@@ -2557,12 +2557,22 @@ the table and rerun the script rather than the schema. `tests/json/run.py` runs 
 `section` (which the AArch64 copies follow) without regenerating, fails the test. The branch
 says what JSON Schema can of the same format: the op names and each one's fields, the register
 classes per position (fixed-width positions included), the enumerations and integer ranges. It
-checks a move-wide shift against `size` (32 and 48 only at 64), but not a register's width (the
-decoder does). A constant expression's schema (`a64Const`, and x86-64's `const`, built the same
-way) has no `oneOf`: one schema per JSON type, with each operator selecting its operands' schema
-by `if`/`then`, so each operand is validated once and no failed alternative formats the rest of
-the expression into an error message. Validation time is then linear in the nesting depth
-(`tests/json/run.py` checks 2000 levels in under 5 s).
+checks against `size` what the decoder does: the width of every register that has the
+instruction's width, a shifted register's included (`w…`, `wzr` and `wsp` at 32, `x…`, `xzr` and
+`sp` at 64), and the move-wide shift (32 and 48 only at 64); an extended or index register's
+name gives its own width. `tests/json/run.py` checks that the schema accepts exactly what the
+decoder decodes, on every instruction constructor with each register position changed to each
+class of name, and with the other `size` (`a64-register-probes.json`, from `json-gen`). The
+operations with the same fields share one schema, and `a64Instr` finds an instruction's by a
+binary search on `op` (`if` it is one of the first half's, `then` those, `else` the rest), so
+an instruction meets one guard per level of the search, not one per operation. A constant
+expression's schema (`a64Const`, and x86-64's `const`, built the same way) has no `oneOf`: one
+schema per JSON type, with one `if` on a unary operator giving the array's length, so each
+operand is validated once and no failed alternative formats the rest of the expression into an
+error message. Python's `jsonschema` is itself super-linear in the nesting depth (it nests a
+generator per level, and CPython runs a generator in time proportional to how many it is nested
+in), so `tests/json/run.py` checks the time against a minimal recursive schema's, at depths 250
+to 2000: at most 4 times as long, and a ratio that does not grow with the depth.
 
 ## Testing on AArch64
 
