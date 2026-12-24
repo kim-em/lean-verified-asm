@@ -471,20 +471,19 @@ narrows `-4294967295(%rax)` to `1(%rax)` (`disp8`) at a 64-bit address size too;
     (.W32, .W32, -4294967168), (.W64, .W32, -4294967168), (.W32, .W32, 2147483648)].all
   fun (aw, w, d) => (solo (leaEcx aw w (.reg .rax) d)).encodeObject matches .ok _
 
-/-- The accumulator to or from an absolute address at a 32-bit address size: `as` writes the
-`moffs32` form (`67 A1 imm32`, 6 bytes), the encoder a ModRM operand (8 bytes): refused, for
-loads, stores and symbolic addresses. Another register, or a 64-bit address size, is accepted. -/
+/-- The accumulator to or from an absolute address at a 32-bit address size: the encoder writes
+the `moffs32` form (`67 A1 disp32`, 6 bytes), as `as` does (issue #57), so the writer accepts
+loads, stores and symbolic addresses (`R_X86_64_32` at offset 2, after `67 A1`), as it does
+another register (ModRM `04 25 disp32`) and a 64-bit address size. -/
 def absMov (aw : Width) (store : Bool) (r : Reg64) (d : ConstExpr) : Item :=
   let a := mem none d
   if store then insn .W32 (.mov (.mem a) (.regOrMem (.reg (.low r .W32)))) aw
   else insn .W32 (.mov (.reg (.low r .W32)) (.regOrMem (.mem a))) aw
 
-#guard refused (solo (absMov .W32 false .rax (.int64 15)))
-#guard refused (solo (absMov .W32 true .rax (.int64 15)))
-#guard refused (solo (absMov .W32 false .rax (.label "dat")))
-#guard (solo (absMov .W32 false .rcx (.int64 15))).encodeObject matches .ok _
-#guard (solo (absMov .W64 false .rax (.int64 15))).encodeObject matches .ok _
-#guard (solo (absMov .W64 true .rax (.label "dat"))).encodeObject matches .ok _
+#guard [absMov .W32 false .rax (.int64 15), absMov .W32 true .rax (.int64 15),
+    absMov .W32 false .rax (.label "dat"), absMov .W32 false .rcx (.int64 15),
+    absMov .W64 false .rax (.int64 15), absMov .W64 true .rax (.label "dat")].all
+  fun it => (solo it).encodeObject matches .ok _
 
 /-- `lea 4294967289(%rip), %ecx` is `lea -7(%rip), %ecx`: it reaches back into the relaxable
 `jmp` before it, so its span is the narrowed one and it is refused. -/

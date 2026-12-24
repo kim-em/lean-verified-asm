@@ -319,6 +319,20 @@
   Default output unchanged. Tests: `tests/json` `decl_order`/`comm_order`, whose
   `--decls-at-use` objects have the symbol table, in order, of GCC 14's output for the same C
   (`symorder`, `tests/json/conventional/`); the data oracle's `comm`/`u-comm` fixtures.
+- **`moffs32` accumulator moves** (branch `moffs`, issue #57; docs/ENCODING.md, "Canonical
+  choices and alternatives"): at a 32-bit address size a `mov` between `%al`/`%ax`/`%eax`/`%rax`
+  and an absolute address (symbolic or numeric, any segment override) is encoded as GNU `as`
+  2.41 and 2.46 write it, `[seg] 67 [66] [REX.W] A0`–`A3 disp32` (`Encode.moffs32`): `addr32
+  movl sym, %eax` is `67 a1`, `R_X86_64_32` at offset 2, where the encoder wrote `67 8b 04 25`
+  with the relocation at 4. The field is the ModRM form's, so the same values and modifiers are
+  accepted or refused. The direct object writer no longer refuses these moves
+  (`Elf.asLengthDiffers`). The inverse theorem covers the form (`Decode.mov_moffs`, now for
+  both address sizes, the decoder having read `67 A0`–`A3` already). Tests: the encoding
+  oracle's `moffs32` fixtures (every width, both directions, symbols with addends, `sym - .`
+  with its `R_X86_64_PC32` addend, boundary constants, `%fs:`/`%gs:`), marked `exact` so that
+  they are compared byte for byte with `as` whatever form the encoder selects, unit tests of
+  bytes and relocation offsets, `ElfTests`, and the displacement sweep, whose accepted object is
+  byte-identical to `as`'s with identical relocations.
 - **Relative CFI directives and comment items** (branch `cfi-comment`, issue #33; on top of
   13.3):
   - **`CfiDirective.adjustCfaOffset delta` and `relOffset reg off`** (`.cfi_adjust_cfa_offset`,

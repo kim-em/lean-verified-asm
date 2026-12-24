@@ -257,8 +257,6 @@ def encDispWidth (m : Mem Value) : Option Nat :=
 relaxes is a relaxable branch here):
 * `xchg` of `%ax` or `%rax` with itself: `as` writes `66 90` and `90`, the encoder
   `66 87 c0` and `48 87 c0`;
-* a `mov` between the accumulator and an absolute address (no base, no index) at a 32-bit
-  address size: `as` writes the `moffs32` form (`67 A0`–`A3`), the encoder a ModRM operand;
 * a displacement field whose width differs: the encoder's (`encDispWidth`, of the operand it
   lowers, whose constant displacement it narrows to signed 32 bits at a 32-bit address size or
   in a `lea` into a 16- or 32-bit register) against `as`'s (`asDispWidth`, of the value as
@@ -272,19 +270,15 @@ def asLengthDiffers (i : Instr) : Option String :=
   if selfXchg then some "GNU `as` encodes `xchg` of the accumulator with itself as a `nop`" else
   match loweredMem i with
   | none => none
-  | some (n, m, v) =>
-    let acc := n.args.any fun | .reg r => isAcc r | _ => false
-    if n.addr == .W32 && n.mnem == .mov && m.base.isNone && m.index.isNone && acc then
-      some "GNU `as` encodes a `mov` between the accumulator and an absolute address at a \
-        32-bit address size with a `moffs32` operand"
-    else match encDispWidth m with
-      | some w =>
-        let asw := asDispWidth m.base v
-        if w != asw then
-          some s!"GNU `as` writes a {asw}-byte displacement field (from the value as written), \
-            the encoder a {w}-byte one"
-        else none
-      | none => none
+  | some (_, m, v) =>
+    match encDispWidth m with
+    | some w =>
+      let asw := asDispWidth m.base v
+      if w != asw then
+        some s!"GNU `as` writes a {asw}-byte displacement field (from the value as written), \
+          the encoder a {w}-byte one"
+      else none
+    | none => none
 
 /-- How an item is laid out. -/
 inductive Shape where

@@ -231,18 +231,19 @@ def relocKindOfElf (plt : Bool) : String → Option RelocKind
   | "R_X86_64_TPOFF64" => some .tpoff64 | "R_X86_64_DTPOFF32" => some .dtpoff32
   | "R_X86_64_DTPOFF64" => some .dtpoff64 | _ => none
 
-/-- The ADX and BMI2 forms, the legacy SSE operations (packed and scalar) and conversions, and
-the FMA3 scalar forms must match GNU `as`'s bytes exactly, with no decoded-equal fallback, unless the object writer
-refuses them as a documented length difference (`asLengthDiffers`). -/
-def exactRequired (i : Instr) : Bool :=
-  let family := match lower i with
+/-- The ADX and BMI2 forms, the legacy SSE operations (packed and scalar) and conversions, the
+FMA3 scalar forms and the instances marked `exact` (the `moffs32` fixtures, issue #57) must
+match GNU `as`'s bytes exactly, with no decoded-equal fallback, unless the object writer refuses
+them as a documented length difference (`asLengthDiffers`). -/
+def exactRequired (c : Case) : Bool :=
+  let family := match lower c.instr with
     | .ok n => match n.mnem with
       | .adx _ | .mulx | .rorx | .shiftx _ => true
       | .sseOp _ | .cvtsi2ss | .cvtsi2sd | .cvttss2si | .cvttsd2si => true
       | .fma .. => true
       | _ => false
     | .error _ => false
-  family && (X86Asm.Elf.asLengthDiffers i).isNone
+  (family || c.exact) && (X86Asm.Elf.asLengthDiffers c.instr).isNone
 
 /-- Whether an instance names a symbol with a relocation modifier `md`. -/
 def usesModifier (md : SymModifier) (i : Instr) : Bool :=
@@ -352,7 +353,7 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         else if ours == asBytes then
           if !sameOffsets then failures := failures.push (fail "relocation offsets differ")
           else exact := exact + 1
-        else if exactRequired c.instr then
+        else if exactRequired c then
           failures := failures.push (fail s!"bytes differ (byte identity required): ours [{hex ours}] as [{hex asBytes}]")
         else if !extern.isEmpty then
           -- Different bytes with unresolved fields: the resolved check below compares them.

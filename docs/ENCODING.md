@@ -172,7 +172,7 @@ Canonical conventions:
   (`$255` and `$-1` are the same 8-bit immediate, and `$-129` is `$127`; `$-256` is rejected, as
   GNU `as` warns about it); 8-bit counts (shifts,
   `shld`/`shrd`, the bit offsets of `bt`/`bts`/`btr`/`btc $i`) are unsigned `0..255`, and the `pshufd` selector is `-128..255`, kept
-  unsigned; displacements are signed 32-bit (64-bit for `moffs`); branch targets are the displacement from the end of
+  unsigned; displacements are signed 32-bit (64-bit for `moffs64`); branch targets are the displacement from the end of
   the instruction (Kraken's `.rel` convention).
 * Aliases merged by `lower`: `imul $i, r` = `imul $i, r, r`; `test r, m` = `test m, r`;
   `xchg acc, r` = `xchg r, acc` (16/32/64 bits, `r` ≠ accumulator).
@@ -198,7 +198,7 @@ Kraken has:
 |---|---|
 | `add or adc sbb and sub xor cmp` | `rm, r` (`00`+…), `r, m` (`02`+…), `al/ax/eax/rax, imm` (`04`/`05`+…), `rm, imm8` (`83`), `rm, imm` (`80`/`81`) |
 | `test` | `rm, r` (`84`/`85`), `acc, imm` (`A8`/`A9`), `rm, imm` (`F6`/`F7 /0`) |
-| `mov` | `rm, r` (`88`/`89`), `r, m` (`8A`/`8B`), `r, imm` (`B0`/`B8`+r, `REX.W C7 /0`, `REX.W B8`+r imm64 = `movabs`), `m, imm` (`C6`/`C7`), accumulator to/from a 64-bit absolute address (`A0`–`A3` `moffs64`) |
+| `mov` | `rm, r` (`88`/`89`), `r, m` (`8A`/`8B`), `r, imm` (`B0`/`B8`+r, `REX.W C7 /0`, `REX.W B8`+r imm64 = `movabs`), `m, imm` (`C6`/`C7`), accumulator to/from an absolute address (`A0`–`A3` `moffs64`; `67 A0`–`A3` `moffs32` at a 32-bit address size) |
 | `movsx movzx movslq` | `0F BE/BF`, `0F B6/B7`, `REX.W 63` |
 | `lea` | `8D` (16/32/64) |
 | `xchg xadd cmpxchg cmpxchg16b` | `86`/`87`, `90`+r, `0F C0/C1`, `0F B0/B1`, `REX.W 0F C7 /1` |
@@ -247,7 +247,14 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   (`04 25 disp32`) when the address fits a signed 32-bit displacement, and otherwise (constant
   addresses only, at a 64-bit address size) the `moffs64` forms `A0`–`A3` for a move between the
   accumulator and memory, as GNU `as` does (`movabs`); any other operand at such an address is
-  unencodable. The decoder also accepts `67 A0`–`A3` (`moffs32`);
+  unencodable. At a 32-bit address size a move between the accumulator and an absolute address
+  always takes `moffs32` (`67 A0`–`A3`, `Encode.moffs32`), byte for byte as GNU `as` writes it
+  (issue #57): `addr32 movl sym, %eax` is `67 A1 disp32` with `R_X86_64_32` at offset 2, where
+  the ModRM form `67 8B 04 25 disp32` would put it at 4. Its field is the one the ModRM form
+  would get (a signed 32-bit constant, `R_X86_64_32` for a symbol, `R_X86_64_PC32` for
+  `sym - .`, with the field's offset as addend, modifiers refused as there), and the inverse
+  theorem covers it (`Decode.mov_moffs`). `Program.check` refuses a `sym - .` absolute memory
+  operand (`operandShape`), so only the encoder (`encode`, `checkInstr`) produces that one;
 * immediates: the sign-extended `imm8` form (`83`, `6B`, `6A`) when a constant fits, else the
   accumulator short form (`04`/`05`+op, `A8`/`A9`) for `al/ax/eax/rax`, else the full form;
   symbols always get the full-width field. `mov $imm, %r32` uses `B8`+r; a 64-bit `mov` uses
@@ -256,7 +263,7 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   `movabs` explicitly (`encode i bs (movabs := true)`, likewise `encodeNorm`, `normalise` and
   `checkInstr`): every 64-bit `mov` of an immediate to a register then takes `REX.W B8`+r imm64,
   with `R_X86_64_64` for a symbol (GNU `as`'s `movabsq $sym, %r`), and every `mov` between the
-  accumulator and an absolute address takes `moffs64` (`A0`–`A3`), with `R_X86_64_64` for a
+  accumulator and an absolute address at a 64-bit address size takes `moffs64` (`A0`–`A3`), with `R_X86_64_64` for a
   symbol (`movabsq sym, %rax`; `normalise` keeps its address at 64 bits);
 * GNU `as` picks a field's width from the value as written, so for a negated spelling it may
   use a wider field than the canonical value needs (`addw $-65535, %ax`, which is `$1`: `as`
@@ -265,9 +272,7 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   which `as` accepts silently, are refused (`immOutOfRange`), so our lengths are `as`'s. A
   negated 32-bit displacement (`-4294967295(%rax)` for a 32-bit `lea`: `as` uses `disp32`, we
   use `disp8`) is still accepted, and the oracle checks it as a decoded-equal alternative; the
-  direct object writer refuses it (`Elf.asLengthDiffers`), as it does a `mov` between the
-  accumulator and an absolute address at a 32-bit address size, which `as` writes as
-  `moffs32` (`67 A1`) where the encoder uses `67 8B 04 25`;
+  direct object writer refuses it (`Elf.asLengthDiffers`);
 * shifts by the constant 1 use `D0`/`D1`;
 * **VEX** (SDM Vol. 2A, §2.3.5): the BMI2 and FMA3 forms always take the three-byte prefix `C4 [R̄ X̄ B̄
   m-mmmm] [W v̄v̄v̄v̄ L pp]` (`vexC4`), with the inverted `R̄`, `X̄`, `B̄` of the ModRM `reg`, the
