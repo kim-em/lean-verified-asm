@@ -623,9 +623,13 @@ def tablePart (form : Form) (cet : Cet) (jt : Kraken.Label) (cases : List Kraken
 
 /-- **`Jump.tableChecked` as a frame body part** (see `tablePart`; `checked_runs` is its
 obligation). `dflt`, reached by a `jae`, must be a `.L` label of the body too, as every direct
-branch's target. -/
+branch's target. With no cases every index takes the default edge, so the part is a code part
+`jmp dflt`, with no indirect jump (and no table to emit). -/
 def tableCheckedPart (form : Form) (cet : Cet) (jt dflt : Kraken.Label)
     (cases : List Kraken.Label) (r : Regs) : Frame.FnPart :=
-  .dispatch (tableChecked form cet jt dflt cases r).toFragment cases
+  if cases.isEmpty then
+    .code { prog := [.instr (.regular .W64 .W64
+      (.jmp (.rel (.sub (.label dflt) .after_current_instruction)) false) false)] }
+  else .dispatch (tableChecked form cet jt dflt cases r).toFragment cases
 
 end X86Asm.Jump

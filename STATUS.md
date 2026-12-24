@@ -2829,10 +2829,15 @@ this library at `076f3f98` (the milestone-13 split):
   allocation or canary) may jump anywhere (a tail call). `Frame.dynAlloc`, `alloca`, `mark` and
   `release` stay code parts of a dynamic frame (whose CFA is `%rbp`-based).
   - Changed types: `FnPart` gains `dispatch f targets` (AArch64's constructor), for an indirect
-    jump with its declared targets; `Jump.tablePart` and `Jump.tableCheckedPart` build one from a
-    jump table. A jump table in a frame body must now be one of these, not a `code` part.
+    jump with its declared targets (whose jumps must reach only those targets, the caller's
+    obligation: `FnPart.dispatch`, `docs/FRAMES.md`). `Jump.tablePart` and
+    `Jump.tableCheckedPart` are conveniences that build one from a jump table (with no cases,
+    `tableCheckedPart` is the code part `jmp dflt`); a caller may also build its own. A jump
+    table in a `code` part is refused, except in a frame with nothing to tear down.
   - Changed code: `Frame.dynAlloc` and `alloca` name their internal labels from `localPrefix
-    lbl` (`.L` ++ `lbl` unless `lbl` starts with `.L`), so any fresh prefix still passes.
+    lbl = .L ++ lbl` (injective, `localPrefix_injective`), so any fresh prefix still passes and
+    distinct prefixes keep distinct labels. Named calls include those through a GOT slot
+    (`Hardening.gotCallTarget`), and a tail jump to a `.L` label must be to one of the body's.
   - New: `FnPart.okWith` (for `functionWith`'s options) and `ok` (the default options; now a
     shared row of `tests/parity.txt`), `FnPart.check`, `keeps`, `nothingToTearDown`,
     `Writes.ofInstr`, and the proved guarantees `FnPart.ok_of_functionWith`, `ok_of_function`,

@@ -194,13 +194,20 @@ The CFI comes from the same numbers:
     in every static frame the epilogue's `addq` (or, realigned, the slots and the canary) needs
     `%rsp` where the prologue left it. A dynamic frame's CFA is `%rbp + 16`, its slots and
     canary are addressed from `%rbp`, and its epilogue restores `%rsp` from `%rbp`, so the
-    dynamic-area fragments (and any other move of `%rsp`) are accepted there;
+    dynamic-area fragments (and any other move of `%rsp`) are accepted there. The body must
+    still reach each early return and the final epilogue with `%rsp` 16-byte aligned (as the
+    dynamic-area fragments leave it), leaf or not: in a protected frame a canary mismatch there
+    goes to the failure call before `%rsp` is restored, so a misaligned `%rsp` misaligns the
+    call to `__stack_chk_fail`. That is the caller's obligation, not checked;
   - writes no callee-saved register the prologue does not push (`FnPart.keeps`), which the CIE
     says still holds the caller's value: with a frame pointer, `%rbp`, the CFA's base;
   - has no CFI directive, so the row at each early return and at the final epilogue is the
     prologue's;
   - has no `ret`, no call in a leaf frame, and no direct call to a label of the body other than
-    the function's own name; a direct call's target is exactly a label (or `l@PLT`);
+    the function's own name; a direct call's target is exactly a label (or `l@PLT`), and a call
+    through a name's GOT slot (`call *l@GOTPCREL(%rip)`, `CodeModel.call`'s form,
+    `Hardening.gotCallTarget`) counts as a call to `l`. Other indirect calls are the caller's
+    contract;
   - in a protected frame, neither calls nor defines the failure label (`opts.fail name`,
     `FnOptions.failLabel` included), which the canary checks enter by a jump: a call would push
     a return address, leaving its unwind row wrong and its call to `__stack_chk_fail`
@@ -210,14 +217,20 @@ The CFI comes from the same numbers:
     `FnPart.dispatch f targets`, whose declared targets must be `.L` labels of the body. A jump
     table is one: `Jump.tablePart`, `Jump.tableCheckedPart` (the cases as the targets). That a
     dispatch's jumps reach only its targets is the caller's obligation, which the jump tables'
-    theorems discharge (`table_jumps`, `checked_runs`, for an in-bounds index);
+    theorems discharge (`table_jumps`, `checked_runs`, for an in-bounds index).
+    `Jump.tableCheckedPart` with no cases is a code part `jmp dflt` (every index takes the
+    default edge);
   - except that in a frame with nothing to tear down (`FnPart.nothingToTearDown`: no epilogue
-    code, so no frame pointer, push or allocation, and no canary) every jump is allowed: `%rsp`
-    is the entry's, so a jump out is a tail call.
+    code, so no frame pointer, push or allocation, and no canary) a jump out is allowed, a tail
+    call: `%rsp` is the entry's. A direct jump to a `.L` label must still be to one the body
+    defines (another function's `.L` label would skip its prologue), and an outgoing tail jump
+    must reach an ABI-compatible entry, the caller's obligation.
 
-  `Frame.dynAlloc` and `Frame.alloca` make their internal labels from `localPrefix lbl` (`lbl`
-  if it starts with `.L`, else `.L` ++ `lbl`), so their branches are to `.L` labels whatever
-  fresh prefix the caller gives.
+  `Frame.dynAlloc` and `Frame.alloca` make their internal labels from `localPrefix lbl`
+  (`.L` ++ `lbl`), so their branches are to `.L` labels whatever fresh prefix the caller gives,
+  and distinct prefixes give distinct labels (`localPrefix_injective`; `scratch` and
+  `.Lscratch` give `.Lscratch_*` and `.L.Lscratch_*`). A scheme that kept `.L` prefixes as they
+  are could not be injective.
 
   Data in a code part, stores over the save area or return address, where a dispatch's jumps go,
   and what callees do are not checked: they are the body's semantic obligations. The check's

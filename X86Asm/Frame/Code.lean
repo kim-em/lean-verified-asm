@@ -66,11 +66,12 @@ of a register to itself at 8, 16 or 64 bits writes nothing), a code or dispatch 
   the prologue leaves, which the epilogue's CFI starts from;
 * has no `ret` (the body leaves through the generated epilogues), no call in a leaf frame, and
   no direct call to a label the body defines, other than the function's own entry (recursion);
-  a direct call targets exactly a label;
+  a direct call targets exactly a label, and a call through a name's GOT slot
+  (`Hardening.gotCallTarget`) is a call to that name;
 * in a protected frame, neither calls nor defines the failure label (`opts.fail name`), which
   the canary checks enter by a jump (a call would push a return address under the body's row);
 * unless the frame has nothing to tear down (`FnPart.nothingToTearDown`, where a jump out is a
-  tail call), branches directly (`jmp`, `jcc`, `jrcxz`) only to exactly a `.L` local label a code
+  tail call, though a direct one to a `.L` label must be to one the body defines), branches directly (`jmp`, `jcc`, `jrcxz`) only to exactly a `.L` local label a code
   or dispatch part of the body defines, so control stays in the body, under its row (a non-`.L`
   label could be preempted at link time), and indirectly only in a dispatch part, whose declared
   targets are such labels (`Jump.tableCheckedPart`).
@@ -517,12 +518,15 @@ def dynAllocProg (size : DynSize) (k O : Nat) (lbl : String) : _root_.Program :=
 def dynResult (O : Nat) (dst : Reg64) : _root_.Program :=
   ⸨prog| leaq ❰.int64 (.ofNat O)❱(%rsp), %❰Reg.low dst .W64❱ ⸩
 
-/-- The label prefix of `dynAlloc`'s internal labels for a caller's prefix `lbl`: `lbl` if it is
-a `.L` local label, else `.L` ++ `lbl`, so that the labels never reach the symbol table and the
-body's branches to them are to `.L` labels (`FnPart.ok`), whatever fresh prefix the caller
-chose. -/
-def localPrefix (lbl : String) : String :=
-  if Names.isLocalLabel lbl then lbl else ".L" ++ lbl
+/-- The label prefix of `dynAlloc`'s internal labels for a caller's prefix `lbl`: `.L` ++ `lbl`,
+so that the labels never reach the symbol table and the body's branches to them are to `.L`
+labels (`FnPart.ok`), whatever fresh prefix the caller chose. It is injective
+(`localPrefix_injective`), so distinct prefixes keep distinct labels: no scheme that left `.L`
+prefixes as they are could be, since it would have to send some other prefix to one of them. -/
+def localPrefix (lbl : String) : String := ".L" ++ lbl
+
+theorem localPrefix_injective : Function.Injective localPrefix := fun _ _ h => by
+  simpa [localPrefix] using h
 
 /-- `Frame.dynAlloc`: allocate `size` bytes (a register, unchanged, or a constant) aligned to
 `2 ^ max 4 log2Align`, and leave the block's address in `%dst`.
@@ -546,7 +550,7 @@ Clobbers: `%rsp`, `%r11`, `%dst` and the flags. `%dst` must not be `%rsp` or `%r
 frame pointer and CFA base); it may be the size register or `%r11` (it is written last). A size
 register must not be `%rsp` or `%r11`; a constant size must be below `2 ^ 31`. `lbl` must be a
 fresh label prefix: the labels are `P_probe`, `P_overflow`, `P_last` and `P_done` for
-`P = localPrefix lbl` (`lbl` itself if it starts with `.L`, else `.L` ++ `lbl`). -/
+`P = localPrefix lbl = .L ++ lbl`. -/
 def dynAlloc (c : CheckedFrameConfig) (size : DynSize) (dst : Reg64) (lbl : String)
     (log2Align : Nat := 4) : Except String Fragment := do
   let cfg := c.cfg
@@ -934,10 +938,14 @@ def branchTarget? : _root_.Instr → Option (Option Kraken.Label)
   | .regular _ _ (.jmp (.rel e) _) _ => some (exactLabel false e)
   | _ => none
 
-/-- The target of a direct call (`call` to a constant), if the instruction is one: `some (some l)`
-for exactly a label `l` or `l@PLT`, `some none` for any other constant. -/
+/-- The target of a named call, if the instruction is one: a direct call (`call` to a constant),
+`some (some l)` for exactly a label `l` or `l@PLT` and `some none` for any other constant; or a
+call through a name's GOT slot, `call *l@GOTPCREL(%rip)` (`Hardening.gotCallTarget`, as
+`CodeModel.call` emits it), `some (some l)`. Other indirect calls are `none`: where they go is the
+caller's contract. -/
 def callTarget? : _root_.Instr → Option (Option Kraken.Label)
   | .regular _ _ (.call (.rel e) _) _ => some (exactLabel true e)
+  | .regular as _ (.call (.mem a) _) _ => (Hardening.gotCallTarget as a).map some
   | _ => none
 
 /-- The instruction is a call (direct or indirect). -/
@@ -999,11 +1007,19 @@ def callRule (cx : Ctx) (i : _root_.Instr) : Option String :=
       err s!"a call to {l}, a label of the function's body" i
     else none
 
-/-- Jumps (unless the frame has nothing to tear down, `Ctx.tail`, where a jump out is a tail
-call): a direct one must target exactly a `.L` label the body defines; an indirect one must be
-in a `dispatch` part (`disp`), whose declared targets are checked instead. -/
+/-- Jumps: a direct one must target exactly a `.L` label the body defines; an indirect one must be
+in a `dispatch` part (`disp`), whose declared targets are checked instead. In a frame with
+nothing to tear down (`Ctx.tail`) a jump out is a tail call, allowed but to a `.L` label the body
+does not define (another function's body label, which would skip its prologue): an outgoing
+tail jump must reach an ABI-compatible entry, the caller's obligation. -/
 def jumpRule (cx : Ctx) (disp : Bool) (i : _root_.Instr) : Option String :=
-  if cx.tail then none
+  if cx.tail then
+    match branchTarget? i with
+    | some (some l) =>
+      if Names.isLocalLabel l && !cx.defs.contains l then
+        err s!"a tail jump to {l}, a .L label the body does not define" i
+      else none
+    | _ => none
   else match branchTarget? i with
     | some (some l) => (labelProblem cx l).bind fun e => err s!"a branch out of the body ({e})" i
     | some none => err "a branch whose target is not exactly a label of the body" i
@@ -1177,10 +1193,12 @@ theorem instrProblem_eq_none {cx : Ctx} {disp : Bool} {i : _root_.Instr}
         (cx.defs.contains l = true → l = cx.entry)) ∧
       (cx.tail = false → ∀ t, branchTarget? i = some t →
         ∃ l, t = some l ∧ Names.isLocalLabel l = true ∧ cx.defs.contains l = true) ∧
-      (cx.tail = false → disp = false → isIndirectJump i = false) := by
+      (cx.tail = false → disp = false → isIndirectJump i = false) ∧
+      (∀ l, branchTarget? i = some (some l) → Names.isLocalLabel l = true →
+        cx.defs.contains l = true) := by
   simp only [instrProblem, Option.or_eq_none_iff] at h
   obtain ⟨hret, hleaf, hrsp, hkeep, hcall, hjump⟩ := h
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · simp only [retRule] at hret; split at hret
     · exact absurd hret (by simp [err])
     · rename_i hc; simpa using hc
@@ -1234,6 +1252,18 @@ theorem instrProblem_eq_none {cx : Ctx} {disp : Bool} {i : _root_.Instr}
       split at hjump
       · exact absurd hjump (by simp [err])
       · rename_i hc; simpa using hc
+  · intro l hb hl
+    cases htl : cx.tail with
+    | true =>
+      simp only [jumpRule, htl, ↓reduceIte, hb, hl, Bool.true_and] at hjump
+      split at hjump
+      · exact absurd hjump (by simp [err])
+      · rename_i hc; simpa using hc
+    | false =>
+      simp only [jumpRule, htl, Bool.false_eq_true, ↓reduceIte, hb] at hjump
+      cases e : labelProblem cx l with
+      | none => exact (labelProblem_eq_none e).2
+      | some m => rw [e] at hjump; exact absurd hjump (by simp [err])
 
 /-- **The body's guarantees**: every instruction of a code or dispatch part (`disp` for a
 dispatch) of a body `okWith` accepts (so of every body `Frame.functionWith` emits,
@@ -1242,7 +1272,10 @@ no callee-saved register the prologue does not push (`keeps`: `%rbp` with a fram
 calls directly only exactly a label, never the protector's failure label (`opts.fail entry` in
 a protected frame), and a label of the body only if it is the entry; and, unless the frame has
 nothing to tear down (`nothingToTearDown`), jumps directly only to `.L` labels the body's code
-and dispatch parts define and indirectly only in a dispatch part. No such part has CFI
+and dispatch parts define and indirectly only in a dispatch part; and in every frame, a direct
+jump to a `.L` label is to one the body defines (an outgoing tail jump, in a frame with nothing
+to tear down, must reach an ABI-compatible entry: the caller's obligation). Named calls include
+the calls through a name's GOT slot (`callTarget?`). No such part has CFI
 (`ok_frag`), and a dispatch's targets are labels of the body (`ok_dispatch`). -/
 theorem ok_instr {cfg : FrameConfig} {entry : Kraken.Label} {opts : FnOptions}
     {parts : List FnPart} (h : okWith cfg entry opts parts = true) {p : FnPart} (hp : p ∈ parts)
@@ -1256,14 +1289,17 @@ theorem ok_instr {cfg : FrameConfig} {entry : Kraken.Label} {opts : FnOptions}
         (l ∈ bodyLabels parts → l = entry)) ∧
       (nothingToTearDown cfg = false → ∀ t, branchTarget? i = some t →
         ∃ l, t = some l ∧ Names.isLocalLabel l = true ∧ l ∈ bodyLabels parts) ∧
-      (nothingToTearDown cfg = false → disp = false → isIndirectJump i = false) := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := instrProblem_eq_none ((ok_frag h hp hf).2 _ hi)
-  refine ⟨h1, h2, h3, h4, fun t ht => ?_, fun hn t ht => ?_, h7⟩
+      (nothingToTearDown cfg = false → disp = false → isIndirectJump i = false) ∧
+      (∀ l, branchTarget? i = some (some l) → Names.isLocalLabel l = true →
+        l ∈ bodyLabels parts) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := instrProblem_eq_none ((ok_frag h hp hf).2 _ hi)
+  refine ⟨h1, h2, h3, h4, fun t ht => ?_, fun hn t ht => ?_, h7, fun l hb hl => ?_⟩
   · obtain ⟨l, rfl, hfl, hd⟩ := h5 t ht
     refine ⟨l, rfl, fun hsp he => hfl (by simp [Ctx.of, hsp, he]), fun hm => hd ?_⟩
     simpa [Ctx.of, Std.HashSet.contains_ofList] using hm
   · obtain ⟨l, rfl, hl, hd⟩ := h6 hn t ht
     exact ⟨l, rfl, hl, by simpa [Ctx.of, Std.HashSet.contains_ofList] using hd⟩
+  · simpa [Ctx.of, Std.HashSet.contains_ofList] using h8 l hb hl
 
 /-- A body whose parts' fragments have no CFI has none. -/
 theorem expand_cfi_nil (early : Fragment) (parts : List FnPart)

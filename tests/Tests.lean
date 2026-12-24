@@ -478,6 +478,8 @@ def frameTests : TestM Unit := do
       (Jump.tableCheckedPart form .off ".LT" ".Ld" jcases jr :: caseParts)
     accepted s!"a jump table {repr form}" st
       (Jump.tablePart form .notrack ".LT" jcases jr :: caseParts)
+  accepted "a checked jump table with no cases" st
+    [Jump.tableCheckedPart .rel .off ".LT" ".Ld" [] jr, code [.label ".Ld"]]
   refused "a dispatch target outside the body" st
     (Jump.tableCheckedPart .rel .off ".LT" ".Ld" [".Lc0", ".Lnowhere"] jr :: caseParts)
     "a dispatch target: the body does not define .Lnowhere"
@@ -492,6 +494,14 @@ def frameTests : TestM Unit := do
   accepted "a direct tail jump, nothing to tear down" bare [code ⸨prog| jmp g ⸩]
   accepted "a conditional tail jump, nothing to tear down" bare [code ⸨prog| jne g ⸩]
   accepted "an indirect tail jump, nothing to tear down" bare [code ⸨prog| jmp *%rax ⸩]
+  refused "a tail jump to another function's .L label" bare [code ⸨prog| jmp .Lother ⸩]
+    "a .L label the body does not define"
+  refused "a conditional tail jump to an outside .L label" bare [code ⸨prog| je .Lother ⸩]
+    "a .L label the body does not define"
+  accepted "a jump to the body's own label, nothing to tear down" bare [code ⸨prog|
+    .Lb:
+      jmp .Lb
+  ⸩]
   refused "a tail jump with a pushed register" { bare with saved := [.rbx] }
     [code ⸨prog| jmp g ⸩] "g is not a .L local label"
   refused "a tail jump in a protected leaf" { bare with stackProtector := true }
@@ -509,15 +519,43 @@ def frameTests : TestM Unit := do
     (match failWith [code ⸨prog| call my_fail ⸩] with
       | .error e => (e.splitOn "the stack protector's failure path").length > 1
       | .ok _ => false)
+  -- Named calls through the GOT (`CodeModel.call`'s form) are named calls.
+  let gotCall (l : Kraken.Label) : FnPart := code [.instr (.regular .W64 .W64 (.call (.mem
+    ⟨some .rip, none, .sub (.sym .got l) .after_current_instruction, none⟩) false) false)]
+  check "functionWith refuses: a GOT call to an overridden failure label"
+    (match failWith [gotCall "my_fail"] with
+      | .error e => (e.splitOn "the stack protector's failure path").length > 1
+      | .ok _ => false)
+  refused "a GOT call to a label of the body" st [code [.label "inner"], gotCall "inner"]
+    "a label of the function's body"
+  accepted "a GOT call to another function" st [gotCall "g"]
+  accepted "an indirect call through a register" st [code ⸨prog| call *%rax ⸩]
   check "functionWith accepts: a call to the default label when overridden"
     (isOk (failWith [code ⸨prog| call .Lssp_fail.f ⸩]))
   accepted "a call to .Lssp_fail.f without a protector" st [code ⸨prog| call .Lssp_fail.f ⸩]
-  -- `dynAlloc`'s internal labels are `.L` labels whatever the prefix.
+  -- `dynAlloc`'s internal labels are `.L` labels whatever the prefix, and distinct prefixes
+  -- (`scratch`, `.Lscratch`) keep distinct labels (`localPrefix_injective`).
+  match withChecked dyn (dynAlloc · (.reg .r10) .r11 "scratch"),
+      withChecked dyn (dynAlloc · (.reg .r10) .r11 ".Lscratch") with
+  | .ok a, .ok b =>
+    match function dyn "f" [.code a, .code b] with
+    | .ok items =>
+      let p : X86Asm.Program := {
+        sections := [{ name := .text, items }]
+        symbols := [{ name := "f", type := .function, definition := some (.atLabel (.bytes 0)) }] }
+      check "dynAlloc: prefixes scratch and .Lscratch compose" p.check.isEmpty
+        s!"{p.check.take 3}"
+    | .error e => check "dynAlloc: prefixes scratch and .Lscratch compose" false e
+  | _, _ => check "dynAlloc: prefixes scratch and .Lscratch" false
   match withChecked dyn (dynAlloc · (.reg .r10) .r11 "alloc1") with
   | .ok a =>
     accepted "dynAlloc with a non-.L prefix" dyn [.code a]
     check "dynAlloc: a non-.L prefix gives .L labels" (a.prog.all fun
       | .label l => l.startsWith ".Lalloc1_" | _ => true)
+    check "dynAlloc: a .L prefix is prefixed too" (match withChecked dyn
+      (dynAlloc · (.reg .r10) .r11 ".La") with
+      | .ok f => f.prog.all fun | .label l => l.startsWith ".L.La_" | _ => true
+      | .error _ => false)
   | .error e => check "dynAlloc with a non-.L prefix" false e
   accepted "the scratch and argument registers" st [code ⸨prog|
       movq $1, %rax
