@@ -216,12 +216,16 @@ kept, and, if `v ≠ G`, in the caller's `Sk`, a predicate the check keeps (it r
 * **overwritten** (`v ≠ G`): the run reaches the exit's failure call `bl __stack_chk_fail`
   (`fl`'s `bl` there, as linked), with `x29` at the record and the memory the check read
   (`CanaryExit`) and `Sk`. Nothing else of the frame need be intact;
-* **trapped**: the run stops at a trap of the body, with `Tr t i`.
+* **trapped**: the run stops at a trap of an allocation, `alloca` or release part
+  (`DynTrapAtSP`), with `Tr t i`.
 
-The no-wrap premise is the body premise's, as in `FunctionContractD`: an intact exit is in
-`FrameInvD`, whose allocations stayed within the reservation. The guard and the keys are asked
-for at body entry and at the chosen exit only, as in `function_correct_sp`, whose premises the
-others are. -/
+Every outcome takes the entry premise that the frame and the reservation fit below the entry
+`sp` (no wrap). The body premise is an `Eventually` with an exit postcondition: its `FrameInvD`
+bounds the live blocks within the reservation at the chosen intact exit only, not at every state
+of the body. As in `function_correct_sp`, whose premises the others are, the guard and the keys
+are asked for at body entry; at a protected exit the guard's cells are asked through
+`CanaryExit` on both branches, the keys (`KeysKept`) only at an intact one, and a trap asks
+neither. -/
 theorem function_correct_dyn_sp [PACFunction] (c : CheckedFrameConfig)
     (hsp : c.cfg.stackProtector = true)
     (parts : List FnPart) (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]

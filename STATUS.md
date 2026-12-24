@@ -2632,14 +2632,14 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6) | `X86Asm.Verified` | done (17.1a: `VerifiedAsm.Fragment`, `VerifiedAsm.Verified`, `AArch64Asm.Clobbers`) |
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | done for the supported non-TLS kinds (the 17 of the encoder's table): the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (`CodeModel.access`, `callAccess`, `Emit`, `CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`; TLS: 20); the relocations `as` generates for metadata (`.eh_frame` from the CFI directives) are not modelled or checked (not assigned) |
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
-| ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harness done (19.9: `tests/aarch64/pic-harness.sh`; thread-local data since 20.12); the TLS harness (20.12: `tests/aarch64/tls/run.sh`) |
+| ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (the property note since 21.1 and 21.12), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harness done (19.9: `tests/aarch64/pic-harness.sh`; thread-local data since 20.12); the TLS harness (20.12: `tests/aarch64/tls/run.sh`); the BTI link oracle (21.16: `tests/aarch64/bti-link.sh`, `tests/A64BtiLinkGen.lean`, CI step "AArch64: BTI link oracle": `ld`'s `bti c` stub for a far `bl` to a padless target, run with BTI enforced on the local QEMU gate only, and the BTI PLT shapes, `-z force-bti -z bti-report=error` and the PAC bit's AND, per `ld` version) |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions (`AdrpFits`, `Prel32Fits`, `relTable`) and stepping lemmas done (19.1: `AArch64Asm.Linked`, `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result`) |
-| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`), and their proofs (19.10–19.16: `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned`), every shape, realignment included, which x86-64's proofs of static and dynamic frames do not cover; the frames harness (17.8: `tests/aarch64/frames/`); the layout of protected and dynamic frames (21.2: the canary, no `onePush`, the outgoing area's room); stack probes of static and realigned frames, the probe loop and the frame pointer forced at 64 KiB (21.3); the stack protector of static frames, its code and `function_correct_sp` (21.7: `AArch64Asm.Frame.Proof.Protector`); the dynamic-area blocks `Frame.dynAlloc`, `Frame.alloca`, `Frame.mark` and `Frame.release`, probed, with their contracts (21.4: `AArch64Asm.Frame.Dynamic`, `AArch64Asm.Frame.Proof.Dynamic`); dynamic frames' bodies: the dynamic-area parts, `FrameInvD` across each, the call rules at the call site's `sp`, and the exits from `x29` (21.5a: `AArch64Asm.Frame.Function`, `Frame.DynSpec`, `Frame.Proof.DynFrame`, `Frame.Proof.DynCall`); the function's contracts of a dynamic frame, total and trace-level, with the body's traps as a terminal outcome (21.5b: `AArch64Asm.Frame.DynFunction`, `Frame.Proof.DynFunction`), with bodies composed part by part, `BodyInvD` inside the dynamic-area parts, `sp` within the reservation at every state, and a call in the body, with a recursive function whose block is live across its call proved at every depth (21.5b: `Frame.Proof.DynStates`, `Frame.Proof.DynSteps`, `Frame.Proof.DynBody`, `Frame.Proof.DynBodyCall`, `Frame.Proof.DynScopeExample`, `tests/A64DynRecursionTests.lean`); the probe coverage of the prologue and of dynamic allocations, with the caller's guard at every call of every dynamic body `Frame.function` emits, which checks the guard's code shape, and of every static body (21.6: `VerifiedAsm.Touches`, `Frame.Proof.Touch`, `Frame.Proof.DynTouches`, `Frame.Proof.Spacing`, `Frame.Proof.EnterTouches`, `Frame.Proof.GuardStep`, `Frame.Proof.GuardCode`, `Frame.Proof.DynGuard`), which x86-64 has no theorem for (a recorded follow-up); return-address signing, its code (`paciasp`, `autiasp; ret` or `retaa`) and the function contracts generalised to the link-register value `lr`, for `pauth = none` and `some pa` and every PAC algorithm (21.8a: `AArch64Asm.Frame.Pac`, `Frame.Proof.Pac`), the signed entry boundary, so signed nested activations, with a signed recursive function proved at every depth under every PAuth state (21.8b: `Frame.Proof.Boundary`, `tests/A64PacRecursionTests.lean`, `tests/A64DynPacRecursionTests.lean`, `Frame.Proof.PacIntegrity`); the BTI entry pad (`Frame.functionWith` with `bti`, of which `Frame.function` is the default options), the frame contracts, total and trace-level, lifted to the padded code, `check` refusing declared branch targets and cases with the frame code's reserved prefixes, and the BTI check, its table-slot exemption positional, decided and proved to pass for generated programs, with the bounds-checked dispatch's landing (21.9: `AArch64Asm.Bti`, `Program.Bti`, `Frame.Bti`, `Frame.Proof.Bti`, `Frame.Proof.BtiFunction`, `Frame.Reserved`, `Jump.Bti`; the BTI bit itself: 21.12); the dynamic-stack harness (21.13: `tests/aarch64/dynstack/`, CI step "AArch64: dynamic-stack harness": VLA loops, `alloca`, unwinding through unsigned dynamic frames and the guard gap, per code model, each claim with a negative control; unwinding through signed frames is the hardening harness's, 21.14); the stack protector of dynamic frames, the canary at `x29 − 8`, and `function_correct_dyn_sp` (21.7: `Frame.Proof.ProtectorDyn`). The saves of `d8`–`d15`: 18 |
+| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`), and their proofs (19.10–19.16: `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned`), every shape, realignment included, which x86-64's proofs of static and dynamic frames do not cover; the frames harness (17.8: `tests/aarch64/frames/`); the layout of protected and dynamic frames (21.2: the canary, no `onePush`, the outgoing area's room); stack probes of static and realigned frames, the probe loop and the frame pointer forced at 64 KiB (21.3); the stack protector of static frames, its code and `function_correct_sp` (21.7: `AArch64Asm.Frame.Proof.Protector`); the dynamic-area blocks `Frame.dynAlloc`, `Frame.alloca`, `Frame.mark` and `Frame.release`, probed, with their contracts (21.4: `AArch64Asm.Frame.Dynamic`, `AArch64Asm.Frame.Proof.Dynamic`); dynamic frames' bodies: the dynamic-area parts, `FrameInvD` across each, the call rules at the call site's `sp`, and the exits from `x29` (21.5a: `AArch64Asm.Frame.Function`, `Frame.DynSpec`, `Frame.Proof.DynFrame`, `Frame.Proof.DynCall`); the function's contracts of a dynamic frame, total and trace-level, with the allocation, `alloca` and release parts' designated traps as a terminal outcome (21.5b: `AArch64Asm.Frame.DynFunction`, `Frame.Proof.DynFunction`), with bodies composed part by part, `BodyInvD` inside the dynamic-area parts, `sp` within the reservation at every state, and a call in the body, with a recursive function whose block is live across its call proved at every depth (21.5b: `Frame.Proof.DynStates`, `Frame.Proof.DynSteps`, `Frame.Proof.DynBody`, `Frame.Proof.DynBodyCall`, `Frame.Proof.DynScopeExample`, `tests/A64DynRecursionTests.lean`); the probe coverage of the prologue and of dynamic allocations, with the caller's guard at the own calls of every dynamic and every static body `Frame.function` emits (it checks the guard's code shape), under the premises of `fn_callerGuard` and `fn_callerGuard_static` (`docs/ASM-aarch64.md`, "Probe coverage"), the unprotected body contracts among them (21.6: `VerifiedAsm.Touches`, `Frame.Proof.Touch`, `Frame.Proof.DynTouches`, `Frame.Proof.Spacing`, `Frame.Proof.EnterTouches`, `Frame.Proof.GuardStep`, `Frame.Proof.GuardCode`, `Frame.Proof.DynGuard`), which x86-64 has no theorem for (a recorded follow-up); return-address signing, its code (`paciasp`, `autiasp; ret` or `retaa`) and the function contracts generalised to the link-register value `lr`, for `pauth = none` and `some pa` (the `retaa` form only with FEAT_PAuth, by `PacReady`) and every PAC algorithm (21.8a: `AArch64Asm.Frame.Pac`, `Frame.Proof.Pac`), the signed entry boundary, so signed nested activations, with a signed recursive function (the adjacent form) proved at every depth, FEAT_PAuth present and absent, under the premises of `pr_correct` (21.8b: `Frame.Proof.Boundary`, `tests/A64PacRecursionTests.lean`, `tests/A64DynPacRecursionTests.lean`, `Frame.Proof.PacIntegrity`); the BTI entry pad (`Frame.functionWith` with `bti`, of which `Frame.function` is the default options), the frame contracts, total and trace-level, lifted to the padded code, `check` refusing declared branch targets and cases with the frame code's reserved prefixes, and the BTI check, its table-slot exemption positional, decided and proved to pass for programs of BTI-padded generated functions under the premises of `Frame.btiIssues_functionWith`, with the bounds-checked dispatch's landing on a `bti j` right after the selected case under the premises of `Jump.dispatch_lands_compatible` (21.9: `AArch64Asm.Bti`, `Program.Bti`, `Frame.Bti`, `Frame.Proof.Bti`, `Frame.Proof.BtiFunction`, `Frame.Reserved`, `Jump.Bti`; the BTI bit itself: 21.12); the dynamic-stack harness (21.13: `tests/aarch64/dynstack/`, CI step "AArch64: dynamic-stack harness": VLA loops, `alloca`, unwinding through unsigned dynamic frames and the guard gap, per code model, each claim with a negative control; unwinding through signed frames is the hardening harness's, 21.14); the stack protector of dynamic frames, the canary at `x29 − 8`, and `function_correct_dyn_sp` (21.7: `Frame.Proof.ProtectorDyn`). The saves of `d8`–`d15`: 18 |
 | The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | done for integer, pointer and non-HFA composite arguments and results: `Signature` and the AAPCS64 type layout (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the classifier (17.6: `AArch64Asm.Call.Classify`, `Properties`, every passing row of the probe tables checked); `va_start` (17.7: `AArch64Asm.Call.Varargs`, the `va` rows checked; its contract stated in 17.5 and proved in 19.13, where x86-64 has no execution theorem for `va_start`); the calls and varargs harness with the acceptance test (17.9: `tests/aarch64/calls-harness.sh`). HFAs, floating-point arguments and results and the FP/SIMD save area: 18 |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | done, each with its proof: `Block.copy`/`set` (19.4, 19.5: `AArch64Asm.Block.Code` and `AArch64Asm.Block.Spec`, returning a plain `Fragment` where x86-64's return the `Verified` one, tied by `copy_eq_ok`/`set_eq_ok`); `Jump.table`/`tableChecked` (19.7: `AArch64Asm.Jump.Table`, a `br` dispatch in a frame body as `Frame.FnPart.dispatch`, `bti j` landing pads checked by `AArch64Asm.Program.LandingPads`); the builtins `bswap`, `clz`, `ctz`, `trap`, `Select.gpr`/`csel` and the AArch64-only `Const.movImm` (19.2: `AArch64Asm.Builtin`, `Select`, `Const.MovImm`) |
 | Atomics and thread-local storage | `X86Asm.Atomic`, `X86Asm.Tls`, `X86Asm.Link.Tls` | 20 |
-| The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21; the property note is generic (21.1: `VerifiedAsm.Program.Property`, `Arch.featureAndNote`, `AArch64.propertyNote_bytes`) and `.cfi_negate_ra_state` is in the core (21.1: `Arch.cfiRaStateReg`), and `AArch64Asm.print` writes the BTI and PAC bits the checks justify (21.12: `AArch64Asm.Marking`, `CheckedProgram.bti_bit_iff`, `pac_bit_iff`); the PAC check, conservative and proved sound against its rules (21.10a: `AArch64Asm.Program.Pac`; its completeness for generated code, 21.10b: `Pac.Gen.pacIssues_functionWith`); the stack-protector check in `check` under `--stack-protector` (21.11, 21.12); the hardening harness (21.14: `tests/aarch64/hardening/`, `tests/A64HardeningGen.lean`, CI step "AArch64: hardening harness": the GNU-stack flags, the notes and their AND over links, BTI enforcement with padless controls (local QEMU gate only: the hosted runner hides BTI, and the job asserts `HWCAP2_BTI = 0`), bit-54 flips faulting at `autiasp` and `retaa` (the hosted job pins FPAC and FPACCOMBINE), the hint-only path on `cortex-a57`, stack smashing with glibc's handler and a replacement, in static frames and in a protected dynamic one (its canary at `x29 − 8` with a block live, every byte of each copy run with `sp` at the block, with controls without the failure call, with the canary moved, with the block freed before the copy and with `sp` moved for the copy's first byte only), and unwinding through signed dynamic frames); protected dynamic frames in the frames harness (21.15: `tests/A64FramesGen.lean`, the canary at `x29 − 8` checked at the protector trap and with the block live, the smash runs, with `sp` at the failure call below a live block, `check_cfi.py --forms` and the CFI, with the `nocheck`, `moveslot` and `relfail` controls) |
+| The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | done (21; PLAN.md's milestone 21 lists the open follow-ups; the parity rows 21.17): the property note is generic (21.1: `VerifiedAsm.Program.Property`, `Arch.featureAndNote`, `AArch64.propertyNote_bytes`) and `.cfi_negate_ra_state` is in the core (21.1: `Arch.cfiRaStateReg`), and `AArch64Asm.print` writes the BTI and PAC bits the checks justify (21.12: `AArch64Asm.Marking`, `CheckedProgram.bti_bit_iff`, `pac_bit_iff`); the PAC check, conservative and proved sound against its rules (21.10a: `AArch64Asm.Program.Pac`; its completeness for generated code with `pacRet` that meets `Pac.Gen.PacProgram`, 21.10b: `Pac.Gen.pacIssues_functionWith`); the stack-protector check in `check` under `--stack-protector` (21.11, 21.12); the hardening harness (21.14: `tests/aarch64/hardening/`, `tests/A64HardeningGen.lean`, CI step "AArch64: hardening harness": the GNU-stack flags, the notes and their AND over links, BTI enforcement with padless controls (local QEMU gate only: the hosted runner hides BTI, and the job asserts `HWCAP2_BTI = 0`), bit-54 flips faulting at `autiasp` and `retaa` (the hosted job pins FPAC and FPACCOMBINE), the hint-only path on `cortex-a57`, stack smashing with glibc's handler and a replacement, in static frames and in a protected dynamic one (its canary at `x29 − 8` with a block live, every byte of each copy that does not overflow run with `sp` at the block, with controls without the failure call, with the canary moved, with the block freed before the copy and with `sp` moved for the copy's first byte only), and unwinding through signed dynamic frames); protected dynamic frames in the frames harness (21.15: `tests/A64FramesGen.lean`, the canary at `x29 − 8` checked at the protector trap and with the block live, the smash runs, with `sp` at the failure call below a live block, `check_cfi.py --forms` and the CFI, with the `nocheck`, `moveslot` and `relfail` controls) |
 | The peephole pass (`Flags`, `RInstr`, the observation relation over x86-64's `step1`) | `X86Asm.Peephole` | 22 |
 | The direct object's assembler (layout, relaxation, relocation targets, the `as` fill); mapping symbols; the line program checked against AArch64 `as` | `X86Asm.Elf.Object` | 22 |
 | Inline assembly (the AT&T parser, templates, the clobber check) | `X86Asm.InlineAsm`, `X86Asm.Att` | not assigned in PLAN.md (needs Kraken's AArch64 parser; milestone 15's checker exists) |
@@ -2713,30 +2713,30 @@ this library at `076f3f98` (the milestone-13 split):
   are admitted (21.8b, the signed entry boundary): `cieIdx` ignores the RA-state bit, `signedCode`
   reads it, and `NestedAt` at a signed CIE row asks `x30` the continuation signed with key A and the
   call site's `sp` (`Pac.lr`), whose authentication with the CFA, an unwinder's, gives the
-  continuation given FEAT_PAuth, valid ranges in that state's PAuth configuration and a signable
-  continuation (`NestedAt.auth_signed`);
+  continuation under the premises of `NestedAt.auth_signed`;
   `FnStates.boundary` and `FnStates.staysOut` (`AArch64Asm.Frame.Proof.Boundary`, for every function
   `Frame.functionWith` emits, with any options, with a stack and no protector; for the BTI-padded
   code along the pad's step, `AArch64Asm.Frame.Proof.BoundaryBti`: `Frame.function` checks the rows, in one
   linear pass, `boundaryRows`, read back by `function_boundaryRows`; it refuses none of the
   functions the other checks accept in the tests, which is not proved) discharge a recursive call's
-  `StaysOut` from the callee's trace contract, given a body invariant excluding states at the
-  callee's entry `sp`, and `FnStates.within` its `sp` bound and kept frame
+  `StaysOut` from the callee's trace contract, under their premises, and `FnStates.within` its
+  `sp` bound and kept frame
   (they classify the rows and prove `NestedAt`'s register equality, not recovery); a signed
-  recursive function is proved at every depth, FEAT_PAuth present and absent
-  (`tests/A64PacRecursionTests.lean`,
-  `pr_correct`), and so is the dynamic self-call with a live block, signed, with either return form
-  (`tests/A64DynPacRecursionTests.lean`, `sd_correct`). In Kraken, a tampered record value faults
-  at the authenticating instruction (FEAT_FPAC for `autiasp`, FEAT_FPACCOMBINE for `retaa`) or
-  returns to the authenticated value, non-canonical after a failed authentication; without
-  FPAC/FPACCOMBINE hardware faults at that return branch instead, not at the authenticating
-  instruction (A6), so the premises below give no fault location (`pacEpilogue_integrity`,
-  `AArch64Asm.Frame.Proof.PacIntegrity`); as hardware behaviour, with PSTATE.PACM clear (A8:
-  FEAT_PAuth_LR's second modifier unused), no EL2 or EL3 trap of the PAuth instructions
-  (`HCR_EL2.API` and `SCR_EL3.API` set, as Kraken assumes), entry to `autiasp`/`retaa` that passes
-  the BTI check (Kraken's PAuth model has no BTYPE check; the epilogue reaches them in sequence)
-  and FEAT_GCS off or its return check met (Kraken models no GCS), and the epilogue laid out as
-  AArch64 instructions (`A64Layout`: 4 bytes each, at multiples of 4).
+  recursive function (the adjacent form) is proved at every depth, FEAT_PAuth present and absent,
+  under the premises of `pr_correct` (`tests/A64PacRecursionTests.lean`), and so is the dynamic
+  self-call with a live block under those of `sd_correct` (`tests/A64DynPacRecursionTests.lean`):
+  with either return form when FEAT_PAuth is present, and only the adjacent form when it is
+  absent (`sd_correct_none`; `PacReady` excludes `retaa` without FEAT_PAuth). Under the premises of
+  `pacEpilogue_integrity` (`AArch64Asm.Frame.Proof.PacIntegrity`; `docs/ASM-aarch64.md`, the
+  module table's `PacIntegrity` row), in which only the saved return-address value is arbitrary,
+  the signed epilogue in Kraken faults at the authenticating instruction (FEAT_FPAC for
+  `autiasp`, FEAT_FPACCOMBINE for `retaa`) or branches to the form's target (`Pac.authTarget`:
+  the authenticated value for `autiasp; ret`, `branchAddr` of it for `retaa`), and under those of
+  `pacEpilogue_failed` that target is non-canonical; without FPAC/FPACCOMBINE hardware faults at
+  that return branch instead, not at the authenticating instruction (A6), so the theorems give no
+  fault location there. The hardware reading's assumptions (PSTATE.PACM clear, A8; no EL2 or EL3
+  trap of the PAuth instructions; BTI-compatible entry to `autiasp`/`retaa`; FEAT_GCS off or its
+  return check met; an `A64Layout` epilogue) are listed in those theorems' docstrings.
 - **Step 21.10a's PAC check and its deferral** (`docs/ASM-aarch64.md`, "The PAC check").
   `Pac.pacIssues` (`AArch64Asm.Program.Pac`) traces the incoming return address over every
   code section entry and is proved sound, one way, against its declarative rules
@@ -2778,37 +2778,10 @@ this library at `076f3f98` (the milestone-13 split):
   that first end at a trap or `bl __stack_chk_fail`.
   **Done in step 21.10b:** `Pac.Gen.pacIssues_functionWith`, that programs of code
   `Frame.functionWith` emits with `pacRet`, under any options (`bti` included), pass when they meet
-  `Pac.Gen.PacProgram`; the check and its fixpoint are unchanged. The premise:
-  * each code section is a run of chunks (`Pac.Gen.PacChunk`): generated functions, and single
-    labels `l` with `Ctx.entry l = false` anywhere among them (before, between or after the
-    functions; a size label, the `.Lend` of `.size f, .Lend - f`, is one);
-  * each function's body meets the body predicate `Pac.Gen.PacBody`, which `Frame.function` does
-    not enforce:
-    * at every state of the body's typing before it (`Pac.Gen.Reach`, the states the check's
-      solver may compute there), each instruction of a code or dispatch part meets
-      `Pac.Gen.PacBodyAt`: no signing or authentication (`paciasp`/`pacibsp`,
-      `autiasp`/`autibsp`, `retaa`/`retab`); no write of `x29` (reading it is free, but a
-      frameless body may not use it as scratch); `x30` written only by a call (`bl`, `blr`); and
-      every store the check places (from `sp` or `x29` at a depth it knows) misses the record's
-      `x30` cell and does not store `x30` while it is still signed (`Pac.Gen.StoreOkAt`);
-    * every `adrp` is completed by the next directive (`Pac.adrpPaired` in the function's
-      directives), and every instruction has the check's operand forms (`Pac.itemRefsOk`);
-    * a `br` of a dispatch part that the typing reaches ends a declared bounds-checked table's
-      dispatch (`Pac.dispatchCases` nonempty), and every case it recognizes is among the part's
-      declared targets;
-    * no label the parts define is a callable entry (`Ctx.entry`, from `Pac.entryLabels`: a
-      symbol defined at it that is global, weak or a function, not a local non-function one; an
-      operand of an instruction other than a direct jump, in any section; a data word, outside a
-      verified table slot; a target's branch target) or names a symbol without a callable binding
-      (`Ctx.uncallable`: declared undefined weak, or common);
-  * each function's emitted frame labels are no callable entry: its probe loop's label if it has
-    a probe loop, and its canary checks' labels if it has a stack protector, which also name no
-    symbol without a callable binding;
-  * no code section is writable, and labels are defined once;
-  * the other sections' items, except at verified table slots (`Ctx.slot`), have the operand
-    forms.
-  `Frame.function` already refuses data and branches out of the body. The label premises are
-  stated on the check's context (`Ctx.of`); deriving them from the program's symbols, branch
+  `Pac.Gen.PacProgram`; the check and its fixpoint are unchanged. `PacProgram` and the body
+  predicate `Pac.Gen.PacBody`, which `Frame.function` does not enforce, are spelled out in
+  `docs/ASM-aarch64.md`, "The PAC check". `Frame.function` already refuses data and branches
+  out of the body. The label premises are stated on the check's context (`Ctx.of`); deriving them from the program's symbols, branch
   targets and other sections is not done. The proof types each section entry by segments: the
   head's by the frame's exact states (each prologue form, the probe loop, the canary store), the
   body's by its least typing from the prologue's end (dynamic areas, early returns and canary
@@ -2817,20 +2790,19 @@ this library at `076f3f98` (the milestone-13 split):
   early return, a size label) and still runs the check on every shape.
   Step 21.12 sets the PAC bit from it (`AArch64Asm.Marking`).
 - **Step 21.9's deferrals.** `Bti.BtiSpec`'s soundness over runs is not a theorem (Kraken checks
-  no landing pad, gap L4); it rests on assumptions BT1 (indirect transfers target escaping
-  entries), BT2 (`ld`'s stubs: a veneer only for a padless target in the same link unit, not an
-  `SHN_ABS` symbol, and a canonical PLT entry with a compatible pad), BT3 (return-address
-  integrity, a premise for signed functions too: 21.8b's `pacEpilogue_failed_outside` excludes
-  a failed authentication's return into canonical code, not a replayed signature) and BT4 (no other link input
-  branches into a checked dispatch past its first instruction), and enforced runs are the
-  hardening harness's (21.14, local QEMU gate). Separately, the checked dispatch's run
+  no landing pad, gap L4); its hardware reading is qualified in full in PLAN.md (*ELF
+  hygiene*, the BTI bit), by the assumptions BT1–BT4 (`docs/ASM-aarch64.md`, "BTI"; BT3,
+  return-address integrity, stays a premise for signed functions: 21.8b's
+  `pacEpilogue_failed_outside` excludes a failed authentication's return into canonical code,
+  not a replayed signature) and the linked-code premises, and enforced runs are the hardening
+  harness's (21.14, local QEMU gate). Separately, the checked dispatch's run
   (`Jump.checked_runs`) is not derived from `check`: `CheckedProgram.tables_ok` establishes the
-  program's items (the dispatch's layout, the slots, the read-only section, no branch of the
-  program inside), not that the linked code is those items, that the symbols resolve to their
-  layout addresses, or that the runtime table image is the assembled one. The plan's
-  discharge of these linked-table premises from the checker's layout facts waits on a bridge
-  from a checked program to its linked `Code`, which does not exist yet (`tables_ok`'s *not
-  guaranteed* list).
+  program's items (the dispatch's layout, the slots, the read-only section, no direct branch or
+  `adr` of the program inside), not that the linked code is those items, that the symbols
+  resolve to their layout addresses, or that the runtime table image is the assembled one. The
+  plan's discharge of these linked-table premises from the checker's layout facts waits on a
+  bridge from a checked program to its linked `Code`, which does not exist yet (`tables_ok`'s
+  *not guaranteed* list).
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
   gate is open (see "Waiting on").
 - **The tour page** (`site/Tour.lean`, a Verso document in its own Lake package `site/`, so
@@ -2843,6 +2815,32 @@ this library at `076f3f98` (the milestone-13 split):
   `v4.38.0-rc1` tag, and its `v4.37.0` tag does not build on rc1.
 
 ## Notes for consumers
+
+- **Architecture parity for the hardening (milestone 21, step 21.17).** Additive: no proved
+  statement changes.
+  - `tests/parity.txt` gains 64 rows (584 in all), its section "Hardening (milestone 21)": the
+    dynamic-area builders (`Frame.dynAlloc`, `alloca`, `mark`, `release`, `DynSize`), `FrameInvD`
+    and the block contracts, `leave_dyn_spec` and `function_correct_dyn`; AArch64's
+    `FunctionContractD`/`PD`, `functionP_correct_dyn`, the traps `dynAlloc_trap` and
+    `release_trap`, and the probe coverage (`enter_gaps`, `dynAlloc_touches`, `dynAlloc_attempts`,
+    `fn_callerGuard`, `fn_callerGuard_static`, `fnSP_failGuard`); the stack protector (`fnProgSP`,
+    `canaryStore_spec`, `canaryCheck_contract`, `function_correct_dyn_sp` and `_intact`, and
+    AArch64's `CanaryExit` and `function_correct_sp` and `_intact`); `Frame.PacRet` and
+    `pacEpilogue_integrity`; the BTI, PAC and stack-protector checks with their specifications,
+    soundness and completeness theorems (`Bti.btiIssues`, `BtiSpec`, `btiIssues_sound`,
+    `Frame.btiIssues_functionWith`, `functionWith_entry_compat`, `Jump.dispatch_lands_compatible`;
+    `Pac.pacIssues`, `PacSpec`, `pacIssues_sound`, `Pac.Gen.PacProgram`, `PacBody`,
+    `pacIssues_functionWith`; `Protector.protectorIssues` against x86-64's
+    `Hardening.protectorIssues`, `ProtectorSpec`, `protectorIssues_eq_nil_iff`,
+    `protectorIssues_function`; x86-64's `Hardening.shstkIssues`); the note's bits
+    (`ibt_bit_iff`/`bti_bit_iff`, `shstk_bit_iff`/`pac_bit_iff`, `bti_bit_spec`,
+    `pac_bit_spec`, `featureAnd_eq_none`, `markNotes_eq_nil`, `stackProtected`,
+    `protectorSpec`); and the property note (`VerifiedAsm.Property`, `Property.payload`,
+    `FeatureAndNote`, each printer's `propertyNote_bytes`). Each row says how AArch64 differs, or
+    why it has no x86-64 counterpart (x86-64's probe coverage and static protector composition
+    are recorded follow-ups; its checks have no specification).
+  - `scripts/check-parity.py`: a row that names an entry point by another name on one
+    architecture (`name@ARCH`) may have agreeing signatures (`Hardening.protectorIssues`).
 
 - **The stack protector of dynamic AArch64 frames (milestone 21, step 21.7, the dynamic form).**
   New module `AArch64Asm.Frame.Proof.ProtectorDyn` (`docs/ASM-aarch64.md`, "The stack
@@ -2860,16 +2858,18 @@ this library at `076f3f98` (the milestone-13 split):
     refusal of the stack protector. `dynamic_shape`, `canary_dyn`, `prologue_dyn`,
     `prologue_dyn_probe`, `dynAlloc_ok` and `checkMarkSlot_ok` take `cfg.valid = true` for
     `cfg.layoutValid = true`.
-  - New: `function_correct_dyn_sp`, a protected dynamic function (`fnProgSP`) from a body
-    premise that ends at an exit in `CanaryExit` (and, if `v = G`, in `FrameInvD` with `Q`; if
-    `v ≠ G`, in a caller's `Sk` the check keeps, such as `InReserve`, by `inReserve_check`) or
-    at a trap of the body: it returns (`v = G`, `AAPCS64.Ret`), reaches that exit's
-    `bl __stack_chk_fail` with `Sk` (`v ≠ G`) or stops at the trap (`DynTrapAtSP`, with `Tr`).
+  - New: `function_correct_dyn_sp`, a protected dynamic function (`fnProgSP`): under the
+    premises of `function_correct_dyn_sp`, either, for some `v` with `K v`, it returns (`v = G`,
+    `AAPCS64.Ret`, `Q`, the keys kept) or reaches that exit's `bl __stack_chk_fail` in
+    `CanaryExit` with `Sk` (`v ≠ G`), or it stops at a trap of an allocation, `alloca` or
+    release part (`DynTrapAtSP`) with `Tr`, and no canary value. `Sk` is a caller's predicate
+    the check keeps, such as `InReserve` (`inReserve_check`).
     `function_correct_dyn_sp_intact` is its case for a dynamic frame (`cfg.dynamic = true`)
     whose body keeps the canary and the frame; `functionWith_correct_dyn_sp` and `_intact`
-    (`Frame.Proof.BtiFunction`) lift both to the BTI-padded code. The no-wrap premise is the body
-    premise's `FrameInvD`. Shared with `function_correct_sp`: `protHead_run` (the signing, the
-    prologue and the store).
+    (`Frame.Proof.BtiFunction`) lift both to the BTI-padded code. The body premise is an
+    `Eventually` with an exit postcondition, and its `FrameInvD` bounds the live blocks at the
+    chosen intact exit only, not at every state of the body. Shared with
+    `function_correct_sp`: `protHead_run` (the signing, the prologue and the store).
   - Changed statements: `CanaryExit` (`SpAligned` and `CanaryBase`, the canary told from `sp`
     in a static frame and from `x29` in a dynamic one, for `sp` at the body's);
     `FrameInvS.canaryExit` (takes `cfg.valid = true`); `function_correct_sp` (its failure index
@@ -2977,17 +2977,20 @@ this library at `076f3f98` (the milestone-13 split):
     accepted before and is refused now. No other frame statement changes; their proofs are
     unchanged. The prologue's items (`proItem`) include the BTI entry pad `bti c`.
   - The specification is about item lists. It does not see a return encoded as bytes or data,
-    and it follows no path. The semantic claim, including that the check runs only after the
-    store, is 21.7's `function_correct_sp` with assumption A7. An unchanged `sp` between the
-    store and the check is not checked. The early-exit bracket restores the row the exit saved;
-    that it is the body's row at a later failure call is not checked (a generated body's code
-    parts carry no CFI). Tail calls and `br` are not returns. The returns'
+    and it follows no path. The semantic side is 21.7's `function_correct_sp` and
+    `function_correct_dyn_sp` with assumption A7, for the code `fnProgSP` emits, not for every
+    program meeting the specification: on the composed run, the head stores the canary before the
+    body, and the body's premise reaches a designated exit's check (or a trap); that is not a
+    trace-level guarantee that every visit to a check follows the store. An unchanged
+    `sp` between the store and the check is not checked. The early-exit bracket restores the row
+    the exit saved; that it is the body's row at a later failure call is not checked (a
+    generated body's code parts carry no CFI). Tail calls and `br` are not returns. The returns'
     scan is linear; the references' scan reads labels through Kraken's `usedLabels`, quadratic
     in a left-nested operand expression.
   - Follows the code 21.7 emits, `b.eq ok; bl __stack_chk_fail; ok:` before each epilogue, not
     the plan's `b.ne fail` to a shared failure block.
-  - Not here: the check in `check`, `CheckedProgram` and `--stack-protector` (21.12). The check
-    is not part of the parity table, as x86-64's `Hardening.protectorIssues` is not.
+  - Not here: the check in `check`, `CheckedProgram` and `--stack-protector` (21.12). The
+    parity rows are 21.17's.
   - Tests: `tests/A64ProtectorTests.lean` (every protected configuration of the frame tests
     with every return form and four bodies, plus the call bodies under each code model, each
     with and without the BTI entry pad, accepted; one refusal each, with its reason: no check, a check of a slot the prologue did
@@ -3038,9 +3041,8 @@ this library at `076f3f98` (the milestone-13 split):
   - New: `FnStates.boundary`, `FnStates.staysOut` and `FnStates.within`, for a function's
     emission (`Frame.function c.cfg name parts = .ok items`) with `0 < N` and no stack
     protector (`function_boundaryRows`). They classify the rows and prove `NestedAt`'s register
-    equality; an unwinder's recovery of the continuation at a signed row needs FEAT_PAuth
-    present, `Pac.ValidRanges` in that state's PAuth configuration and a signable continuation
-    besides (`NestedAt.auth_signed`).
+    equality; an unwinder's recovery of the continuation at a signed row needs the premises of
+    `NestedAt.auth_signed` besides.
 - **Probe coverage of AArch64 frames (milestone 21, step 21.6).** No statement of 21.5b
   changes.
   - Changed: `Frame.function` checks every body's code, static or dynamic, against the shape
@@ -3076,10 +3078,12 @@ this library at `076f3f98` (the milestone-13 split):
     instruction that runs each prologue op; `enter_sim` and `enter_states_free`, the
     prologue's states from an aligned `sp` with room, with no premise on memory;
     `enter_touches`: every raw prefix of the prologue touches only `[B, E)` with
-    `Stride 4096 E`, and ends with `sp` less than 1 KiB below the lowest touch in a frame with
-    a record, at or below it in a dynamic or realigned frame, the lowest touch one of the
-    prologue's own (`proOps_push`, `proGhost_one`); `enter_end_sp`, the prologue ends at the
-    body's `sp` (`proGhost_end_value`); `enter_attempts`, its `ReachA` form; `enter_gaps`, over `ReachA`, from any incoming touch `lo₀ ≤ E + 1024`,
+    `Stride 4096 E`, and, once the prologue completes, ends with `sp` less than 1 KiB below the
+    lowest touch in a frame with a record, that touch one of the prologue's own (`proOps_push`,
+    `proGhost_one`), and at or above it in a dynamic or realigned frame; `enter_end_sp`, the
+    prologue ends at the body's `sp` (`proGhost_end_value`); `enter_attempts`, its range and
+    stride (not the endpoint relation) over `ReachA`; `enter_gaps`, over `ReachA`, from any
+    incoming touch `lo₀ ≤ E + 1024`,
     `Gaps (1024 + 4096) 4096 lo₀`; `CallerGuard`, `callerGuard_static`,
     `callerGuard_dynAlloc`; `guard_trace` and `InCallee`, an invariant of a body's own states
     carried along its trace (`ReachO`, the own touches only), over calls by the callee's
@@ -3093,14 +3097,18 @@ this library at `076f3f98` (the milestone-13 split):
     emits, static or dynamic, has `GuardCode` and `BodyRows`; `own_row`; the release check's addresses and steps, `path_cmp`, `path_bls`,
     `path_mov`, `path_trap`) and `Frame.Proof.DynGuard` (`OwnSt`, `RelJ`, `dynTargets`,
     `GuardOwn`; `guard_body`; `body_callerGuard` and `fn_callerGuard`: every state of a
-    dynamic body's run is the activation's own or a callee's (`CalleeRun`), and at every own
-    call state an address the activation itself touched (prologue or own states, `ReachO`) is
-    at most 1 KiB above `sp`, from the body's start or from the entry of every dynamic function
-    `Frame.function` emits, under any guarantee whose invariant has `FunctionContractPD`'s
-    `BodyInvPD`, for any order of parts; `own_callAt_record`, `OwnStS`, `guard_body_s` and
-    `fn_callerGuard_static`: the same for every static function, with or without a frame
-    pointer, under `FunctionContractP`'s `BodyInvP`, `sp = B` at every own state derived from
-    the run; `fnSP_failGuard`: at a protected function's failure call `bl __stack_chk_fail`,
+    dynamic body's run is the activation's own or a callee's (`CalleeRun`). At every own call
+    state, `fn_callerGuard` (from the entry of every dynamic function `Frame.function` emits)
+    gives an address the activation itself touched (prologue or own states, `ReachO`) at most
+    1 KiB above `sp`; `body_callerGuard` (from the body's start, given a `lo` within the guard
+    there) bounds `sp` by the lowest of `lo` and the own touches, without showing that the
+    activation touched `lo`. Both take `x29` the frame pointer at the body's start,
+    `fn_callerGuard` too despite the prologue run it is given, and hold for any order of parts
+    under their premises (`docs/ASM-aarch64.md`, "Probe coverage"); `own_callAt_record`,
+    `OwnStS`, `guard_body_s` and `fn_callerGuard_static`: the same for every static function,
+    with or without a frame pointer, under its premises, `sp = B` at every own state derived
+    from the run; `fnSP_failGuard`: at a protected static function's
+    failure call `bl __stack_chk_fail`,
     from `function_correct_sp`'s `CanaryExit`; `CheckOut.sp`). Not covered: a protected body's
     own calls, which no trace-level contract describes yet.
   - New in `AArch64Asm.Frame.Function`: `ownPosFrom`, `partPos`, `isLabelAt`, `relLabel`
@@ -3333,12 +3341,13 @@ this library at `076f3f98` (the milestone-13 split):
   - Changed statements: `FunctionContract`, `FunctionContractP` and `FunctionContractPK` gain
     the premise `c.cfg.stackProtector = false` (`fnProg` is the unprotected code). A protected
     function's contract is `function_correct_sp` (`AArch64Asm.Frame.Proof.Protector`, over
-    `fnProgSP`): from a body premise that runs to an exit in
-    `CanaryExit` (`sp` at the body's, the guard's cells and the canary's value `v`) and, if
-    `v = G`, in the frame invariant with `Q`, the function returns (`v = G`, `AAPCS64.Ret`)
-    or reaches that exit's `bl __stack_chk_fail` (`v ≠ G`), whatever else of the frame the body
-    overwrote; `function_correct_sp_intact` is its case for a body that keeps the canary and
-    the frame. The block specs are `canaryStore_spec`, `canaryCheck_spec` and
+    `fnProgSP`): under the premises of `function_correct_sp`, for some `v` with `K v`, the
+    function returns with `Q` and the keys kept (`v = G`, `AAPCS64.Ret`) or reaches that exit's
+    `bl __stack_chk_fail` in `CanaryExit` (`v ≠ G`), whatever else of the frame the body
+    overwrote (the theorem has no premise that the frame is static);
+    `function_correct_sp_intact` is its case for
+    a body that keeps the canary, the frame and the keys. The block specs are
+    `canaryStore_spec`, `canaryCheck_spec` and
     `canaryCheck_contract`.
   - Not here: trace-level contracts for protected frames, and the Driver's `--stack-protector`
     (21.12). The CFI rows of the protected code are tested, not proved.

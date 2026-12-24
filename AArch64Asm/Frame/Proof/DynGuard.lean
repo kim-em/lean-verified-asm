@@ -453,10 +453,17 @@ theorem head_reachT [PACFunction] (c : CheckedFrameConfig) (Rs : SymbolResolver)
 
 /-- **The caller's guard at every call of a dynamic function, from its entry** (milestone 21,
 step 21.6; plan F5): for every function `Frame.function` emits with a dynamic area (the code
-shape is checked at emission, `function_guard`), every state its body's run reaches is the
-activation's own (`OwnSt`) or a callee's before its return, and at every own call state there
-is an address the activation itself touched (in the prologue, or at an own state of the body:
-`ReachO`, the callees' touches excluded) at most 1 KiB above `sp`. -/
+shape is checked at emission, `function_guard`) whose linked code is the unprotected `fnProg`
+(`hlink`; a protected function's code is `fnProgSP`, which this does not cover), at `fl` in a
+well-formed unit `before ++ (fl ++ after)` (`WellFormedLayout`), entered with `sp` 16-byte
+aligned (`hal`) and `N + realignMax ≤ sp` (`hroom`: the frame's size and the realignment
+allowance), after the completed prologue's trace (`hpro`), with `x29` the frame pointer at the
+body's start (`hx29`)
+and a body guarantee whose invariant implies `BodyInvPD` and whose exits stop (`hG`, `hinv`,
+`hexit`): every state its body's run reaches is the activation's own (`OwnSt`) or a callee's
+before its return, and at every own call state there is an address the activation itself
+touched (in the prologue, or at an own state of the body: `ReachO`, the callees' touches
+excluded) at most 1 KiB above `sp`. -/
 theorem fn_callerGuard [PACFunction] {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))] {items : List Item}
     (hf : Frame.function c.cfg name parts = .ok items) (hd : c.cfg.dynamic = true)
@@ -759,12 +766,16 @@ theorem fn_callerGuard_static [PACFunction] {c : CheckedFrameConfig} {name : Str
   omega
 
 /-- **The guard at a protected function's failure call** (milestone 21, step 21.6; plan F5): in a
-static frame with a stack protector (`fnProgSP`: the signing, the prologue, then the canary
-store), at the canary check's failure call `bl __stack_chk_fail`, whose state
+static frame with a stack protector (`hp`, `hd`) whose linked code is `fnProgSP` (`hlink`: the
+signing, the prologue, then the canary store) at `fl` in a well-formed unit
+`before ++ (fl ++ after)` (`WellFormedLayout`), entered with `sp` 16-byte aligned (`hal`) and
+`N + realignMax ≤ sp` (`hroom`), after the completed prologue's trace `logP` (`hpro`, a
+`ReachT` to the body's start, which supplies the touch), at the canary check's failure call
+`bl __stack_chk_fail`, whose state
 `function_correct_sp`'s overwritten outcome gives with `CanaryExit` (`sp` the body's `B`), there
 is an address the prologue of this activation touched at most 1 KiB above `sp`. A dynamic
-frame's `CanaryExit` is at `x29`, with `sp` wherever the live blocks put it, so its failure call's
-guard is not this one. -/
+frame's `CanaryExit` is at `x29`, with `sp` only aligned and no relation to the live blocks
+beyond the caller's `Sk`, so its failure call's guard is not this one. -/
 theorem fnSP_failGuard [PACFunction] {c : CheckedFrameConfig} {name : String} {parts : List FnPart}
     {before fl after : Code} [WellFormedLayout (before ++ (fl ++ after))]
     (hp : c.cfg.stackProtector = true) (hd : c.cfg.dynamic = false)

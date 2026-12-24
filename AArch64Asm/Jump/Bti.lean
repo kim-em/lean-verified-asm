@@ -61,12 +61,15 @@ theorem tableCheckedPart_ok {bti : Bti} {jt dflt : Kraken.Label} {cases : List K
     subst h
     exact ⟨_, rfl, rfl, rfl, rfl⟩
 
-/-- **The bounds-checked dispatch lands on a compatible pad.** From the first instruction of
-the dispatch (`checkCode` then `code`, at `W`'s index `k`), with the index `i` in bounds and the
-precondition of `checked_runs`, the run reaches the instruction just after the first definition
-of `cases[i]` (index `kc`). When that instruction is `bti j` it is compatible with the `BTYPE`
-of the dispatch's `br` (`Bti.btypeOf (brInstr r.tmp)`), so the `br` lands without a Branch
-Target exception. -/
+/-- **The bounds-checked dispatch lands on a compatible pad.** Given the well-formed code `W`
+holding the exact dispatch (`checkCode` then `code`) from index `k` (`hget`), fewer than `2^32`
+cases (`hn`), the labels resolved (`Resolves`), the precondition of `checked_runs`
+(`CheckedPre`), the index `i` the value of `r.idx` (`hidx`) and in bounds (`hi`), and `bti j`
+right after the first definition of `cases[i]` (index `kc`; `hfirst`, `hpad`): the Kraken run
+from the dispatch's first instruction reaches that `bti j` with memory unchanged, and,
+separately, `bti j` is compatible with the `BTYPE` of the dispatch's `br`
+(`Bti.btypeOf (brInstr r.tmp)`, `Bti.compat`). Kraken checks no landing pad; that the `br` then
+lands without a Branch Target exception is this compatibility's hardware reading. -/
 theorem dispatch_lands_compatible (R : SymbolResolver) (jt dflt : Kraken.Label)
     (cases : List Kraken.Label) (r : Regs) (hn : cases.length < 2 ^ 32) (W : Code)
     [WellFormedLayout W] (k : Nat)

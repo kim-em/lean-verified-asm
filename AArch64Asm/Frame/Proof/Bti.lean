@@ -920,7 +920,8 @@ theorem btiSpec_functionWith (t : Target) (p : Program)
     exact (hB s hs hc).noData
 
 /-- **Generated programs pass the BTI check** (`Bti.btiIssues`), under `btiSpec_functionWith`'s
-premises. -/
+premises: code sections of `Generated` functions (BTI-padded, with `PartsOk` bodies), `hesc`,
+`hdef` and `hres`. -/
 theorem btiIssues_functionWith (t : Target) (p : Program)
     (hcode : ∀ s ∈ p.sections, s.name.isCode = true →
       ∃ fns : List (List Item), s.items = fns.flatten ∧ ∀ f ∈ fns, Generated t f)

@@ -77,8 +77,9 @@
 #      (earlysp-d: exactly its G copies of 1..G bytes fail, each by the OR of its per-byte sp
 #      differences alone, the sample before the copy and sp_copied's sp both the block); each
 #      run must exit 1 with exactly those failures, the other
-#      functions passing. Every copy, in every function, must run with sp where the probe saw it
-#      (the block in sp_copy_d, the buffer in the static frames).
+#      functions passing. Every copy that does not overflow (len 0..G), in every function, must
+#      run with sp where the probe saw it (the block in sp_copy_d, the buffer in the static
+#      frames); the overflowing ones are checked for the handler's signal or exit and stderr.
 #   6. Unwinding through signed frames (libgcc, as's CFI): the dynamic-stack harness's
 #      functions, signed (a64-dynstack-gen SEED MODEL DIR adjacent|combined), linked with its
 #      driver and trampoline per code model; the linked dyn_unwind must return in the form asked

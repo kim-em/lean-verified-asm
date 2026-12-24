@@ -12,10 +12,12 @@ public import AArch64Asm.Frame.Code
 # The PAC check: `PacSpec` and `pacIssues`
 
 Milestone 21, step 21.10a. Under `--pac-ret` the object's `GNU_PROPERTY_AARCH64_FEATURE_1_AND`
-note may declare PAC only when every function in every executable section signs its return
-address (a path that first ends at a trap or at a call that does not return, such as
-`__stack_chk_fail`'s, need not) and every exit uses it only after authenticating it with the
-signing key and the same modifier (PLAN.md, *ELF hygiene*). `pacIssues` checks this, conservatively,
+note may declare PAC only when, over the program's items, every callable entry the check
+finds (`entryLabels`) in every executable section signs its return address (a path that first
+ends at a trap, or at a `bl` to the plain label `__stack_chk_fail` when no item of the program
+defines that label, need not) and every exit the check models (the returns and tail transfers, not
+unwinding or other nonlocal exits) uses it only after authenticating it with the signing key and
+the same modifier (PLAN.md, *ELF hygiene*). `pacIssues` checks this, conservatively,
 by a syntactic trace of the incoming return address over each code section entry's directives, in
 the style of x86-64's `shstkIssues`, which produces a **certificate**: an abstract state at every
 point (`St`). `PacSpec` is the declarative rule system the certificate satisfies, and
@@ -93,7 +95,7 @@ second placed cell makes that cell the save cell (intended: the reload carries t
   `brTarget` resolves for the `br` that follows); no label, call, conditional branch, branch
   inside the function, or alignment, whose padding runs as no-ops (`EntryRules.pads_ok`,
   `codePads`);
-* **terminal**: `brk`, `udf`, and `bl __stack_chk_fail` when the program does not define it (A7);
+* **terminal**: `brk`, `udf`, and `bl __stack_chk_fail` when no item defines that label (A7);
 * **no data in code** (`execData`), the PACM hint (`hint #39`, F2) getting its own reason: Kraken
   has no instruction for it and `AArch64Asm.Decode` decodes `0xd50324ff` as nothing
   (`tests/A64PacCheckTests.lean`), so a program can only hold it as data;

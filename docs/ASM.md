@@ -962,7 +962,17 @@ namespace:
   contracts `Atomic.loadV`, `storeV`, `exchangeV`, `fetchOpV`, `casV`, `fenceV`, `load16V` and
   `store16V`; and the libatomic calls, `Atomic.libCall` over `LibSpec`, `LibOp`, `LibCall`,
   `Arg` and `setupV`, with the call-boundary theorems `Link.libCall_through`, `load_through`,
-  `store_through`, `exchange_through` and `cas_through` and their callee contracts.
+  `store_through`, `exchange_through` and `cas_through` and their callee contracts;
+* hardening (milestone 21): the dynamic-area builders `Frame.dynAlloc`, `alloca`, `mark` and
+  `release` over `Frame.DynSize`, the dynamic frame invariant `Frame.FrameInvD`, the block
+  contracts (`dynAllocProg_spec`, `dynResult_spec`, `mark_dynAlloc_release` …) and
+  `function_correct_dyn`; the stack protector's `Frame.fnProgSP`, `canaryStore_spec`,
+  `canaryCheck_contract` and `function_correct_dyn_sp`; the stack-protector check
+  (`Hardening.protectorIssues`, AArch64's `Protector.protectorIssues`) and
+  `CheckedProgram.stackProtected`; the property note (the core's `VerifiedAsm.Property` and
+  `FeatureAndNote`, and each printer's `propertyNote_bytes`) and its bits
+  (`CheckedProgram.featureAnd_eq_none`, `markNotes_eq_nil`, and x86-64's `ibt_bit_iff` and
+  `shstk_bit_iff`, AArch64's `bti_bit_iff` and `pac_bit_iff`).
 
 The checked-in **parity table** `tests/parity.txt` lists them. Each row names an entry point
 relative to the architecture namespace (`Frame.function` is `X86Asm.Frame.function` and
@@ -1001,6 +1011,22 @@ rows are `core` rows marked `only aarch64`. The others are the blocks' write cla
 `libCallLinked_step`), `tlsDesc_frame`, `VeneerW` and `LibBack.eq_frame`. x86-64 has no
 raw-effect write analysis: its atomic contracts are `Verified` values whose posts give the final
 memory by separation, and its calls push the return address.
+Among milestone 21's, AArch64's alone: the dynamic function contracts `Frame.FunctionContractD`
+and `FunctionContractPD` (x86-64's `function_correct_dyn` is a theorem over a body program, for
+non-realigned frames, with no contract of this form), the traps `dynAlloc_trap` and
+`release_trap`, the probe coverage `enter_gaps`, `fn_callerGuard`, `fn_callerGuard_static` and
+`fnSP_failGuard` (x86-64's is a recorded follow-up), the protected static frame's
+`function_correct_sp` with `CanaryExit` (x86-64's static protector composition is deferred),
+return-address signing (`Frame.PacRet`, `pacEpilogue_integrity`), and the BTI, PAC and
+stack-protector checks' specifications with their soundness and, under each theorem's premises,
+completeness for generated code (`Bti.BtiSpec`, `btiIssues_sound`,
+`Frame.btiIssues_functionWith`, `Pac.PacSpec`, `pacIssues_sound`,
+`Pac.Gen.pacIssues_functionWith`, `Protector.ProtectorSpec`, `protectorIssues_eq_nil_iff`,
+`protectorIssues_function`), where x86-64's checks have no such specification,
+soundness or completeness theorem (their theorems say only that a checked program passed them:
+`CheckedProgram.landingPads`, `CheckedProgram.stackProtected`). x86-64's
+shadow-stack check `Hardening.shstkIssues` is x86-64's alone; AArch64's return-address bit is
+PAC's.
 A row
 whose two signatures differ says why (`differs: REASON`) and gives each: `Frame.CalleeSaved`'s
 constructors are each ABI's registers, `Frame.enterVerified` and `Frame.leaveVerified` are
@@ -1034,7 +1060,10 @@ is neither undefined weak nor preemptible, x86-64 chooses local-dynamic and AArc
 emits no local-dynamic sequence, the descriptor (`Tls.model_pic`, an AArch64 row). An
 entry point declared in another namespace on one architecture is named there by a `name@ARCH NAME`
 line of a `differs:` row: x86-64's `Builtin.Terminal` and `Builtin.Result` are AArch64's top-level
-`Terminal` and `Result`.
+`Terminal` and `Result`. So is an entry point with another name, whose signatures may then agree:
+x86-64's `Hardening.protectorIssues` is AArch64's `Protector.protectorIssues`, its
+`X86.propertyNote_bytes` AArch64's `AArch64.propertyNote_bytes`, and its `ibt_bit_iff` and
+`shstk_bit_iff` (bits 0 and 1) AArch64's `bti_bit_iff` and `pac_bit_iff`.
 
 `scripts/check-parity.py` (CI step "Architecture parity", in both jobs) prints every name with
 `scripts/Parity.lean` (`lake env lean --run`, from the built libraries), on one line (the
@@ -1053,14 +1082,19 @@ export a name its row does not mark specific to the other (a core name must be e
 both, unless its row marks it specific to one), if the name is declared in another module
 than the row's, if a mark is stale (the other umbrella exports the name), if a printed signature
 differs from the table's,
-or if the two differ without a `differs:` reason (or agree despite one). `--self-test` also
+or if the two differ without a `differs:` reason (or agree despite one, unless the row names
+the entry point differently on one architecture, `name@ARCH`). `--self-test` also
 injects such faults into the table and checks that each is caught, and that `Parity.lean`
 refuses names with line breaks. A change to an entry point's shape therefore changes the table,
 in the same commit. Later milestones add their rows. Milestone 20's cover every public name of
 the atomic and thread-local modules of either umbrella, and of step 20.22's raw-effect write
 modules (`VerifiedAsm.Writes`, `Link.Effects`), but for the categories the table's header
 excludes (proof steps, code builders, equations, symbol and label facts, bit-vector lemmas,
-structure fields, refusal corollaries, samples).
+structure fields, refusal corollaries, samples). Milestone 21's cover the hardening entry
+points: the dynamic-area blocks and their contracts, the stack protector's, the probe coverage,
+return-address signing, the BTI, PAC and stack-protector checks with their soundness and
+completeness theorems, the property note's bits and the note itself, each row saying how
+AArch64 differs from x86-64 or why it has no counterpart there.
 
 Two tests complement it. The examples of `tests/ModuleUse.lean` use each entry point from a
 downstream `module` on both architectures, by `decide`, `rfl` or applying a contract, so they
