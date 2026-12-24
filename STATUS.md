@@ -328,8 +328,9 @@
   accepted or refused. The direct object writer no longer refuses these moves
   (`Elf.asLengthDiffers`). The inverse theorem covers the form (`Decode.mov_moffs`, now for
   both address sizes, the decoder having read `67 A0`–`A3` already). Tests: the encoding
-  oracle's `moffs32` cases (every width, both directions, symbols with addends, boundary
-  constants, `%fs:`/`%gs:`), compared byte for byte with `as` (`exactRequired`), unit tests of
+  oracle's `moffs32` fixtures (every width, both directions, symbols with addends, `sym - .`
+  with its `R_X86_64_PC32` addend, boundary constants, `%fs:`/`%gs:`), marked `exact` so that
+  they are compared byte for byte with `as` whatever form the encoder selects, unit tests of
   bytes and relocation offsets, `ElfTests`, and the displacement sweep, whose accepted object is
   byte-identical to `as`'s with identical relocations.
 - **Relative CFI directives and comment items** (branch `cfi-comment`, issue #33; on top of

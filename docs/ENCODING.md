@@ -251,9 +251,10 @@ compare bytes exactly. Alternatives (which the decoder also accepts):
   always takes `moffs32` (`67 A0`–`A3`, `Encode.moffs32`), byte for byte as GNU `as` writes it
   (issue #57): `addr32 movl sym, %eax` is `67 A1 disp32` with `R_X86_64_32` at offset 2, where
   the ModRM form `67 8B 04 25 disp32` would put it at 4. Its field is the one the ModRM form
-  would get (a signed 32-bit constant, `R_X86_64_32` for a symbol, PC-relative kinds for an
-  anchored one, modifiers refused as there), and the inverse theorem covers it
-  (`Decode.mov_moffs`);
+  would get (a signed 32-bit constant, `R_X86_64_32` for a symbol, `R_X86_64_PC32` for
+  `sym - .`, with the field's offset as addend, modifiers refused as there), and the inverse
+  theorem covers it (`Decode.mov_moffs`). `Program.check` refuses a `sym - .` absolute memory
+  operand (`operandShape`), so only the encoder (`encode`, `checkInstr`) produces that one;
 * immediates: the sign-extended `imm8` form (`83`, `6B`, `6A`) when a constant fits, else the
   accumulator short form (`04`/`05`+op, `A8`/`A9`) for `al/ax/eax/rax`, else the full form;
   symbols always get the full-width field. `mov $imm, %r32` uses `B8`+r; a 64-bit `mov` uses
