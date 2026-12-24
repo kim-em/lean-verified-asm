@@ -1175,7 +1175,9 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
   hidden and default-visible imports a regular object defines); to a name a shared library
   defines it fails, `relocation truncated to fit`. A default-visible import may be either, so
   the checker refuses it (conservative: with a regular object defining it, it links).
-  x86-64's `ld` rewrites only symbols of local binding there, so the exemption is per
+  x86-64's `ld`, for a non-allocated reference alone, rewrites only symbols of local binding
+  there (a global, hidden ones included, is rewritten only when an allocated reference to it
+  records the access type, which the x86 checker does not rely on), so the exemption is per
   architecture (the link oracle's `A64TlsLinkSample.nonAllocCases`);
 * initial-exec not to a name whose offset from the thread pointer the unit already shows to be
   at least `2^32` (`Interface.ieOverflowIssue`, from the note's lower bound `tprelBound`): in an

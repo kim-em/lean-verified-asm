@@ -2712,10 +2712,14 @@ this library at `076f3f98` (the milestone-13 split):
   not preemptible there, a definition of the unit with any binding or a hidden import
   (`Interface.ieExeExempt`; `ld` 2.42, 2.45.1 and 2.46 rewrite it to local-exec for every name
   that resolves within the executable, so a default-visible import a regular object defines,
-  which the checker refuses, links too), where x86-64's `ld` rewrites only local-binding
-  symbols. The refusal is deliberately conservative: an allocated reference of the same kind to
-  the same symbol lets the non-allocated one link, unless a linker script discards it, which the
-  checker cannot see. `X86Asm.Check.refError?` is now the code model's rules (`modelError?`, the former body) followed by the entry rule
+  which the checker refuses, links too), where x86-64's `ld`, for a non-allocated reference
+  alone, rewrites only local-binding symbols. The x86-64 refusal is deliberately conservative:
+  an allocated reference to the same symbol can enable the non-allocated one, by preserving a
+  slot or, for `@gottpoff` and `@tlsgd` in an executable, by enabling the local-exec rewrite
+  without one. It need not: a linker script that discards it (which the checker cannot see)
+  restores the failure, and an allocated `movq f@GOTPCREL(%rip)` can relax away and leave no
+  slot (two such loads to a hidden symbol, one in each section, fail under `-pie`).
+  `X86Asm.Check.refError?` is now the code model's rules (`modelError?`, the former body) followed by the entry rule
   (`entryError? cm sec si r`). Proved: `Check.makesEntries_of_refError?`,
   `Program.makesEntries_of_checkLink` and `CheckedProgram.entriesAllocated` (every reference of
   a checked program that needs an entry under its code model, given its symbol's binding
