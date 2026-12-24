@@ -268,6 +268,45 @@ while IFS=$'\t' read -r name mode diag; do
   fi
 done < addend-far.txt
 [ "$nfar" -eq 10 ] || note "expected 10 addend far cases, found $nfar"
+# The pie/pic PC-relative range at the psABI's limit itself (addend-edge.txt, `addendEdge`): link
+# once as generated, measure the distance from the anchor (ANCHOR+OFF: the leaq's end, or the
+# .long's field) to lx_ab_far, resize the .bss padding (the only .zero of that size) so that the
+# distance is exactly 0x7effffff, and link again: ld links A = 2^24 (the distance is checked
+# again) and refuses A = 2^24 + 1 with the diagnostic listed. The padding is edited in the .s, so
+# these are always assembled with `as` (as .asm, so that the LXA_EMIT=obj comparison does not
+# pair the resized source). Linked, never run.
+edge_link() { # MODE OUT OBJ
+  if [ "$1" = pie ]; then gcc -pie -o "$2" cc-main.c "$3" 2> "${3%.o}.ld"
+  else gcc -shared -o "$2" "$3" 2> "${3%.o}.ld"; fi
+}
+edge_dist() { # OUT ANCHOR OFF
+  local a x
+  a=$(nm "$1" | awk -v s="$2" '$3 == s { print $1 }'); x=$(nm "$1" | awk '$3 == "lx_ab_far" { print $1 }')
+  echo $(( 16#${x:-0} - 16#${a:-0} - $3 ))
+}
+nedge=0; pad=$((0x7ed00000))
+while IFS=$'\t' read -r name mode anchor off diag; do
+  nedge=$((nedge + 1)); b=ae-$name
+  LC_ALL=C as --64 --fatal-warnings "$b.s" -o "$b.o" 2> "$b.err" || { note "as rejects $b.s"; head -3 "$b.err"; continue; }
+  edge_link "$mode" "$b.out" "$b.o" || { note "addend edge case $name: ld refuses it as generated: $(grep -v collect2 "$b.ld" | head -2 | tr '\n' ' ')"; continue; }
+  d=$(edge_dist "$b.out" "$anchor" "$off")
+  newpad=$(( pad + 0x7effffff - d ))
+  sed "s/^\t\.zero $pad\$/\t.zero $newpad/" "$b.s" > "$b.edge.asm"
+  [ "$(grep -c "^	\.zero $newpad\$" "$b.edge.asm")" -eq 1 ] || { note "addend edge case $name: the padding was not resized"; continue; }
+  LC_ALL=C as --64 --fatal-warnings "$b.edge.asm" -o "$b.edge.o" 2> "$b.err" || { note "as rejects $b.edge.asm"; continue; }
+  if edge_link "$mode" "$b.edge.out" "$b.edge.o"; then
+    if [ -n "$diag" ]; then note "addend edge case $name: ld links it, expected \"$diag\""
+    else
+      d=$(edge_dist "$b.edge.out" "$anchor" "$off")
+      [ "$d" -eq $((0x7effffff)) ] || note "addend edge case $name: the object is $(printf '%#x' "$d") bytes past the anchor"
+    fi
+  elif [ -z "$diag" ]; then
+    note "addend edge case $name: ld refuses it: $(grep -v collect2 "$b.edge.ld" | head -2 | tr '\n' ' ')"
+  else
+    grep -qF -- "$diag" "$b.edge.ld" || note "addend edge case $name: ld did not report \"$diag\": $(grep -v collect2 "$b.edge.ld" | head -2 | tr '\n' ' ')"
+  fi
+done < addend-edge.txt
+[ "$nedge" -eq 8 ] || note "expected 8 addend edge cases, found $nedge"
 # A jmp to a global of its own section, past the PC-relative range, which the checker accepts:
 # as relaxes and resolves it, so its object has no relocation. The object writer refuses the
 # fixture (`.lxa.refused`), so it is always assembled with `as`, in either emit mode.
@@ -422,6 +461,6 @@ done
 
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases ($nfail failing, $nmay of the may-link ones refused); nonpic addend sample at every bound, $nab cases past them, $nfar cases at the extreme layouts the premises allow, a relaxed same-section jmp without relocation; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases ($nfail failing, $nmay of the may-link ones refused); nonpic addend sample at every bound, $nab cases past them, $nfar cases at the extreme layouts the premises allow, $nedge at the pie/pic limit itself, a relaxed same-section jmp without relocation; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
 fi
 exit $fail

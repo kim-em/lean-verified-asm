@@ -303,8 +303,10 @@
   (`RelocKind.addendRange_exact`) for its layout bounds `Check.layout`, one premise per image and
   one for TLS: under `nonPic` the image `[2^22, 2^31 - 2^24)` (the psABI's small model above
   `ld`'s base; it was `[2^22, 2^31 - 2^22)`); under `pie`/`pic` every symbol within
-  `2^31 - 2^24 - 1` of each referring instruction's end (the psABI's small PIC model; it was a
-  window of `2^31 - 2^23` bytes); a TLS block of at most `2^31 - 2^22` bytes (a link contract;
+  `2^31 - 2^24 - 1` of each referring instruction's end (the psABI's small PIC model) and of
+  each PC-relative data word's field (this project's extension); it was a common window of
+  `2^31 - 2^23` bytes, so the premises are not ordered: no common window, but a distance bound
+  8 MiB tighter; a TLS block of at most `2^31 - 2^22` bytes (a link contract;
   `ld` makes static TLS offsets at most 0 and module offsets at least 0). `R_X86_64_32`
   (`movl $s+A`, `.long s+A`) `[-2^22, 2^31 + 2^24]`, `R_X86_64_32S` (`movq $s+A`)
   `[-2^31 - 2^22, 2^24]`, the 32-bit PC-relative kinds `[-(2^24 + 2^22) - 1, 2^24 + 2^22]` on the
@@ -325,10 +327,12 @@
   which `ld` checks. Tests: `LinkTests` guards at both sides of every end; link oracle:
   `addendSample` at every end (absolute, PC-relative, `TPOFF32` and `DTPOFF32`), linked and run
   with every value checked, 15 `addendOver` cases one past them (refused; `ld` links all but
-  `movq $local+2^31` and a module offset below `-2^31`), 10 `addendFar` cases at the extreme
-  layouts the premises allow (a TLS block of `2^31 - 2^22` bytes, an object about `0x7ed02000`
-  bytes from a `pie`/`pic` instruction: `ld` links each bound and refuses one past it, as the
-  checker does), a relaxed same-section `jmp` past the range that `as` leaves without a
+  `movq $local+2^31` and a module offset below `-2^31`), 6 `addendFar` TLS cases with a TLS block
+  of `2^31 - 2^22` bytes (`ld` links each bound and refuses one past it, as the checker does), 4
+  `pie`/`pic` regression probes for Codex's round-2 counterexample (an object about
+  `0x7ed02000` bytes away: `ld` links `2^24` and refuses `2^24+2^22+4`), 8 `addendEdge` cases
+  with the object exactly `0x7effffff` bytes from the anchor (a `leaq`'s end, a `.long`'s
+  field; `pie` and `pic`: `ld` links `2^24` and refuses `2^24+1`, as the checker does), a relaxed same-section `jmp` past the range that `as` leaves without a
   relocation, and the `pltCases`/`pltSample` bounds moved to the new ranges (46 cases).
 - **Function addresses in non-PIC executables: canonical PLT entries** (branch `i56-cplt`,
   issue kim-em/lean-verified-asm#56, part 3; `docs/ASM-x86_64.md`, "Canonical PLT entries").

@@ -166,7 +166,8 @@ namespace Check
   `-no-pie`). It is a premise about the allocated sections at the default layout: a
   non-allocated section (`ld` places it at address 0) or another linker script needs its own;
 * `pie`, `pic`: every symbol is within `2 ^ 31 - 2 ^ 24 - 1` of the end of every instruction
-  referring to it (the psABI's small PIC model), and of every PC-relative data word's field;
+  referring to it (the psABI's small PIC model), and of every PC-relative data word's field
+  (this project's extension: the psABI speaks only of instructions);
 * TLS: the TLS block holds at most `2 ^ 31 - 2 ^ 22` bytes. Neither the psABI nor `ld` bounds
   it, so this is a link contract; `ld` places a static TLS offset in `[-size, 0]` and a module
   offset in `[0, size]`.

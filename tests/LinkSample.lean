@@ -908,7 +908,7 @@ def addendSample : X86Asm.Program :=
 
 /-- The harness of `addendSample`: every value is the object's address plus the addend, exactly
 (`o + A`, less the word's own address for a PC-relative word; `&t + A` for the local-exec
-address; for a module offset, the offset of `t` plus `A`). Exits 0 when all agree. -/
+address; for a module offset, the offset of `t`, 0, plus `A`). Exits 0 when all agree. -/
 def addendHarness : String :=
   let check (c : String) : String := s!"  if (!({c})) \{ printf(\"FAIL: %s\\n\", \"{c}\"); bad = 1; }\n"
   let decls := String.join <| addendFns.map fun (n, _, _) => s!"extern long {n}(void);\n"
@@ -921,8 +921,10 @@ def addendHarness : String :=
   check "(long)lx_ab_w[0] == o + 2164260864L" ++ check "(long)lx_ab_w[1] == o - 4194304L" ++
   check "(long)&lx_ab_w[2] + (int)lx_ab_w[2] == o + 20971520L" ++
   check "(long)&lx_ab_w[3] + (int)lx_ab_w[3] == o - 20971521L" ++
-  check "(long)lx_ab_d[1] - lx_ab_d[0] == 4194303L" ++
-  check "(long)lx_ab_d[2] - lx_ab_d[0] == -2147483648L" ++
+  -- `lx_ab_t` is the only thread-local object, at the start of the module's TLS block: its
+  -- module offset is 0, so the words are the addends themselves.
+  check "lx_ab_d[0] == 0" ++ check "lx_ab_d[1] == 4194303" ++
+  check "(long)lx_ab_d[2] == -2147483648L" ++
   check "lx_ab_q == o + 0x10000000000L" ++
   "  return bad;\n}\n"
 
@@ -971,9 +973,10 @@ def addendOver : List (String × X86Asm.Program × String × String) :=
 `Check.layout` allows, `2 ^ 31 - 2 ^ 22`. -/
 def farTls : Nat := 2 ^ 31 - 2 ^ 22
 
-/-- The size of the `.bss` padding of the `addendFar` PC-relative cases: it puts the object
-about `0x7ed02000` bytes past the referring instruction's end, within the psABI's `pie`/`pic`
-limit `2 ^ 31 - 2 ^ 24 - 1` (the script checks the linked distance). -/
+/-- The size of the `.bss` padding of the `addendFar` PC-relative probes and of `addendEdge` as
+generated: it puts the object about `0x7ed02000` bytes past the referring instruction's end,
+within the psABI's `pie`/`pic` limit `2 ^ 31 - 2 ^ 24 - 1` (the script checks the linked
+distance; for `addendEdge` it then resizes the padding to reach the limit exactly). -/
 def farPad : Nat := 0x7ed00000
 
 /-- The extreme layouts the range theorem's premises allow, which `ld` links, with references
@@ -986,9 +989,11 @@ links). Never run.
   `TPOFF32 = -0x7f800000` and `DTPOFF32 = 0x7f800000`, lie within). `ld` links
   `leaq lx_ab_big@tpoff-2^22(%rax)` and `.long lx_ab_end@dtpoff+2^22-1`, and refuses one past
   them, as the checker does.
-* PC-relative (`pie`, `pic`): `leaq lx_ab_far+A(%rip)` with `lx_ab_far` after `farPad` bytes of
-  `.bss`. `ld` links `A = 2^24`, and refuses `A = 2^24+2^22+4` (Codex's example, which the
-  `nonPic` range would allow), as the checker does. -/
+* PC-relative (`pie`, `pic`), regression probes for Codex's round-2 counterexample, not at the
+  limit (`addendEdge` is): `leaq lx_ab_far+A(%rip)` with `lx_ab_far` after `farPad` bytes of
+  `.bss`, about `0x7ed02000` bytes from the instruction's end. `ld` links `A = 2^24`, and refuses
+  `A = 2^24+2^22+4` (Codex's example, which the `nonPic` range would allow), as the checker
+  does. -/
 def addendFar : List (String × X86Asm.Program × CodeModel × String × String) :=
   let tls (text : List Item) (rodata : List Item) : X86Asm.Program :=
     { sections := [⟨.text, fn "lx_ab_f" (text ++ [ret])⟩,
@@ -1019,10 +1024,40 @@ def addendFar : List (String × X86Asm.Program × CodeModel × String × String)
    ("dtp-end", tls [] [dtp 0], .nonPic, "", ""),
    ("dtp-end-max", tls [] [dtp 4194303], .nonPic, "", ""),
    ("dtp-end-over", tls [] [dtp 4194304], .nonPic, "lx_ab_end", trunc "R_X86_64_DTPOFF32"),
-   ("pc-far-pie-max", far 16777216, .pie, "", ""),
-   ("pc-far-pie-over", far 20971524, .pie, "lx_ab_far", trunc "R_X86_64_PC32"),
-   ("pc-far-pic-max", far 16777216, .pic, "", ""),
-   ("pc-far-pic-over", far 20971524, .pic, "lx_ab_far", trunc "R_X86_64_PC32")]
+   ("pc-probe-pie-max", far 16777216, .pie, "", ""),
+   ("pc-probe-pie-over", far 20971524, .pie, "lx_ab_far", trunc "R_X86_64_PC32"),
+   ("pc-probe-pic-max", far 16777216, .pic, "", ""),
+   ("pc-probe-pic-over", far 20971524, .pic, "lx_ab_far", trunc "R_X86_64_PC32")]
+
+/-- The `pie`/`pic` PC-relative range at the psABI's limit itself: the object `lx_ab_far`
+(unaligned, after `farPad` bytes of `.bss`, which the script resizes) exactly
+`2 ^ 31 - 2 ^ 24 - 1 = 0x7effffff` bytes past the anchor, the end of `lx_ab_f`'s
+`leaq lx_ab_far+A(%rip), %rax` (7 bytes) or the field of `lx_ab_w`'s `.long lx_ab_far+A - .`.
+There `ld` links `A = 2^24` and refuses `A = 2^24 + 1`, the first addend past the range, as the
+checker does. Name, program, code model, the anchor's symbol and its offset, the symbol the
+checker names if it must refuse the case, and `ld`'s diagnostic if it must. Never run. -/
+def addendEdge : List (String × X86Asm.Program × CodeModel × String × Nat × String × String) :=
+  let prog (text : List Item) (rodata : List Item) : X86Asm.Program :=
+    { sections := [⟨.text, fn "lx_ab_f" (text ++ [ret])⟩, ⟨.rodata, rodata⟩,
+        ⟨.bss, [Item.zero farPad, Item.label "lx_ab_far", Item.zero 8]⟩],
+      symbols := [
+        { name := "lx_ab_far", binding := .«local», type := .object,
+          definition := some (.atLabel (.bytes 8)) },
+        { name := "lx_ab_w", binding := .«local», type := .object,
+          definition := some (.atLabel (.bytes 4)) },
+        fnSym "lx_ab_f"] }
+  let lea (k : Int64) : X86Asm.Program :=
+    prog [ins (.lea (.low .rax .W64) (Emit.ripRel (.add (.label "lx_ab_far") (.int64 k))))]
+      [Item.label "lx_ab_w", Item.zero 4]
+  let word (k : Int64) : X86Asm.Program :=
+    prog [] [Item.label "lx_ab_w", Item.symPcRel32 "lx_ab_far" k]
+  let trunc := "relocation truncated to fit: R_X86_64_PC32"
+  [CodeModel.pie, .pic].flatMap fun cm =>
+    let m := if cm == .pie then "pie" else "pic"
+    [(s!"lea-{m}-max", lea 16777216, cm, "lx_ab_f", 7, "", ""),
+     (s!"lea-{m}-over", lea 16777217, cm, "lx_ab_f", 7, "lx_ab_far", trunc),
+     (s!"word-{m}-max", word 16777216, cm, "lx_ab_w", 0, "", ""),
+     (s!"word-{m}-over", word 16777217, cm, "lx_ab_w", 0, "lx_ab_far", trunc)]
 
 /-- The negative samples are well formed (`Program.check` finds nothing), except `gottpoff-lea`,
 which GNU `as` 2.46 refuses to assemble ("@GOTTPOFF operator cannot be used with `lea'"; 2.41

@@ -65,10 +65,12 @@ every linked value. The
 `addendOver` cases, one past each end, are refused (`addendRange`), and the script links each,
 checking what `ld` does: it links all but the issue's `movq $local+2147483648` and a module
 offset below `-2^31`. The thread-local references (`R_X86_64_TPOFF32`, `R_X86_64_DTPOFF32`)
-are among both. The `addendFar` cases sit at the extreme layouts the premises allow (a TLS block
-of `2^31 - 2^22` bytes; under `pie` and `pic` an object about `0x7ed02000` bytes from the
-instruction): the checker accepts those at the bounds and refuses one past them, and the script
-checks that `ld` links the former and refuses the latter.
+are among both. The `addendFar` TLS cases sit at the extreme layout the TLS premise allows (a
+block of `2^31 - 2^22` bytes), and the `addendEdge` cases at the `pie`/`pic` limit (the object
+exactly `0x7effffff` bytes from the anchor, the script resizing the padding): the checker
+accepts those at the bounds and refuses one past them, and the script checks that `ld` links
+the former and refuses the latter. `addendFar` also has `pie`/`pic` regression probes for
+Codex's round-2 counterexample, about `0x7ed02000` bytes away.
 
 Usage: `link-oracle DIR`.
 -/
@@ -250,6 +252,17 @@ def main (args : List String) : IO UInt32 := do
     let mode := match cm with | .nonPic => "nonpic" | .pie => "pie" | .pic => "pic"
     fmanifest := fmanifest ++ s!"{name}\t{mode}\t{diag}\n"
   IO.FS.writeFile s!"{dir}/addend-far.txt" fmanifest
+  -- At the `pie`/`pic` limit itself (`addendEdge`; the script resizes the padding).
+  let mut emanifest := ""
+  for (name, q, cm, anchor, off, sym, diag) in addendEdge do
+    let want : List ErrorKind := if sym.isEmpty then [] else [.addendRange sym]
+    unless q.check.isEmpty && (q.checkLink cm).map (·.kind) == want do
+      IO.eprintln s!"FAIL addend-edge {name}: the checker does not {if sym.isEmpty then "accept it" else "refuse it with exactly addendRange"}: {(q.check ++ q.checkLink cm).take 3}"
+      bad := true
+    ElfOut.writeProgram s!"{dir}/ae-{name}" q
+    let mode := if cm == .pie then "pie" else "pic"
+    emanifest := emanifest ++ s!"{name}\t{mode}\t{anchor}\t{off}\t{diag}\n"
+  IO.FS.writeFile s!"{dir}/addend-edge.txt" emanifest
   unless addendJmp.check.isEmpty && (addendJmp.checkLink .nonPic).isEmpty do
     IO.eprintln s!"FAIL addend-jmp: the checker rejects the relaxed jmp: {(addendJmp.check ++ addendJmp.checkLink .nonPic).take 3}"
     bad := true

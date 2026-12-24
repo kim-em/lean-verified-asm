@@ -41,7 +41,8 @@ muts=[
  ('addend-reach', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 25, 2 ^ 22⟩'),
  ('addend-tls', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 23⟩'),
  ('relax-global', W+'/X86Asm/Link/Relocs.lean', '!(it.isInstr && si.global && !it.relaxesTo f.symbol)', '!(it.isInstr && si.global)'),
- ('word-addend', CM, 'field := .abs n false, inCode := false, addend := a }', 'field := .abs n false, inCode := false }'),
+ # The checker reads a data word's addend from its fixup (`X86.wordFixup`), not from its `Ref`.
+ ('word-addend', W+'/X86Asm/Link/Relocs.lean', 'kind := RelocKind.ofField n false false, symbol := l,\n                              addend := a }', 'kind := RelocKind.ofField n false false, symbol := l,\n                              addend := 0 }'),
  ('copy-forced', CM, 'copyForced := assumeCopy && i.copy && forced.contains l && !viaPlt.contains l,', 'copyForced := assumeCopy && i.copy && !viaPlt.contains l,'),
  ('copy-plt', CM, 'copyForced := assumeCopy && i.copy && forced.contains l && !viaPlt.contains l,', 'copyForced := assumeCopy && i.copy && forced.contains l,'),
  ('copy-forces-write', CM, 'r.mod.isNone && !r.branch && sec.flags.alloc && !sec.flags.write && !sec.isTls', 'r.mod.isNone && !r.branch && sec.flags.alloc && !sec.isTls'),
