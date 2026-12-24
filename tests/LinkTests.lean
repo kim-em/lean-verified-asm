@@ -666,8 +666,9 @@ def leaRef (l : String) : Ref := { sym := l, mod := none, field := .pcrel 4, inC
 -- Addends (issue #79): every relocation in a field of at most 32 bits has its addend (the
 -- fixup's) in its kind's range for the range theorem's layout bounds (`Check.layout`: the
 -- `nonPic` image `[l, 2 ^ 31 - h)`, `l = 2 ^ 22`, `h = 2 ^ 24`; the `pie`/`pic` distance limit
--- `2 ^ 31 - 2 ^ 24 - 1`; the static TLS size (`p_memsz` rounded up to `p_align`) and the
--- TLS segment's `p_memsz` at most `2 ^ 31 - 2 ^ 22` bytes;
+-- `2 ^ 31 - 2 ^ 24 - 1`; the static TLS size `ld` subtracts
+-- (`align_up(p_vaddr + p_memsz, p_align) - p_vaddr`) and the TLS segment's `p_memsz` at most
+-- `2 ^ 31 - 2 ^ 22` bytes;
 -- `RelocKind.addendRange`, checked by `Program.relocErrors`, so by `checkLink`: `addendRange`),
 -- whatever its symbol: `[-l, 2 ^ 31 + h]` for `R_X86_64_32` (`movl $s+A`, `.long s+A`),
 -- `[-2 ^ 31 - l, h]` for `R_X86_64_32S` (`movq $s+A`), for the PC-relative kinds

@@ -35,8 +35,8 @@ property of the relocations actually emitted, so this file connects the two:
   every fixup of every item of the program that `as` does not resolve resolves without overflow
   to `S + A - P` (or `S + A`; modulo `2 ^ 64` in a 64-bit field, `RelocKind.linked`), for the
   layout bounds `Check.layout`, at a site the model allows (`LinkModel.SiteOk`: under `nonPic`
-  the field in the image, otherwise every reached address near the instruction's end, or the
-  data word's field): the checker's addend rule discharges the range
+  the field in the image, otherwise the fixup's target near its instruction's end, or the data
+  word's field): the checker's addend rule discharges the range
   theorem's addend premise, so the theorem has none, and
   `Program.instr_relocs_ok` restates it for an instruction's encoded fragment.
 
@@ -179,10 +179,11 @@ namespace Check
     block lies just below the thread pointer, the TCB, which is aligned to `p_align`. The
     contract: that size is at most `2 ^ 31 - 2 ^ 22`, so a static offset is in
     `[-(2 ^ 31 - 2 ^ 22), 0]`. It is `align_up(p_memsz, p_align)` when the segment starts
-    aligned, as in `ld`'s default scripts, and more when another script places it misaligned.
-    Neither the size nor the alignment alone bounds it: `p_memsz = 0x7fc00000` with
-    `p_align = 0x800000` gives `2 ^ 31`, and with `p_align = 0x400000` at
-    `p_vaddr = 0x800008` gives `0x7ffffff8`.
+    aligned, as in `ld`'s default scripts. When another layout places the start misaligned it
+    can be larger or smaller than that, though never below `p_memsz`: `p_memsz = 0x48`,
+    `p_align = 0x40` at `p_vaddr = 0x800008` gives `0x78`, not `0x80`. Neither the size nor the
+    alignment alone bounds it: `p_memsz = 0x7fc00000` with `p_align = 0x800000` gives `2 ^ 31`,
+    and with `p_align = 0x400000` at `p_vaddr = 0x800008` gives `0x7ffffff8`.
   * Module offsets (`tlsBlock`): `x@dtpoff` is `x`'s offset in the segment, which the alignment
     does not change. The contract: `p_memsz` is at most `2 ^ 31 - 2 ^ 22`, so a module offset
     is in `[0, 2 ^ 31 - 2 ^ 22]`.
@@ -335,8 +336,8 @@ theorem Program.relocs_ok {p : Program} {cm : CodeModel} {iePic assumeCopy assum
     (hplt : assumePlt = true → f.kind.direct = true →
       CodeModel.canonicalPltName cm p.symbols f.symbol = true → M.inUnit f.symbol = true)
     (hsm : LinkModel.SmallModel M cm Check.layout) (pc : Int)
-    (hP : f.kind.pcrel = true → LinkModel.SiteOk M cm Check.layout (pc + f.offset) (itemGap it f))
-    {S : Int} (hS : f.target M.symValue M.modValue = some S) :
+    {S : Int} (hS : f.target M.symValue M.modValue = some S)
+    (hP : f.kind.pcrel = true → LinkModel.SiteOk cm Check.layout (pc + f.offset) (itemGap it f) S) :
     f.value M.symValue pc M.modValue =
       .ok (f.kind.linked (S + f.addend - (if f.kind.pcrel then pc + f.offset else 0))) := by
   obtain ⟨hal, hA⟩ :=
@@ -365,7 +366,7 @@ theorem Program.relocs_ok {p : Program} {cm : CodeModel} {iePic assumeCopy assum
       have hm := hunit hc.1 hd hc.2
       simp only [Link.LinkCore.remote, hm, Bool.not_true, Bool.and_false]
       simpa [hc] using hal
-  exact Fixup.value_ok hsm f hk pc _ hP hA hS
+  exact Fixup.value_ok hsm f hk pc _ hA hS hP
 
 /-- The same, for an instruction of the program and a fixup of its encoded fragment. -/
 theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {iePic assumeCopy assumePlt : Bool}
@@ -379,12 +380,12 @@ theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {iePic assumeCopy
     (hplt : assumePlt = true → f.kind.direct = true →
       CodeModel.canonicalPltName cm p.symbols f.symbol = true → M.inUnit f.symbol = true)
     (hsm : LinkModel.SmallModel M cm Check.layout) (pc : Int)
+    {S : Int} (hS : f.target M.symValue M.modValue = some S)
     (hP : f.kind.pcrel = true →
-      LinkModel.SiteOk M cm Check.layout (pc + f.offset) (frag.size - f.offset))
-    {S : Int} (hS : f.target M.symValue M.modValue = some S) :
+      LinkModel.SiteOk cm Check.layout (pc + f.offset) (frag.size - f.offset) S) :
     f.value M.symValue pc M.modValue =
       .ok (f.kind.linked (S + f.addend - (if f.kind.pcrel then pc + f.offset else 0))) :=
-  Program.relocs_ok h hs hit (by simp [itemFixups, he, hf]) hres hag hunit hplt hsm pc
-    (by simpa [itemGap, he] using hP) hS
+  Program.relocs_ok h hs hit (by simp [itemFixups, he, hf]) hres hag hunit hplt hsm pc hS
+    (by simpa [itemGap, he] using hP)
 
 end X86Asm

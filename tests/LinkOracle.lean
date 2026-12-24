@@ -69,7 +69,8 @@ are among both. The `addendFar` TLS cases sit at the extreme layout the TLS prem
 block of `2^31 - 2^22` bytes), and the `addendEdge` cases at the `pie`/`pic` limit (the object
 exactly `0x7effffff` bytes from the anchor, the script resizing the padding): the checker
 accepts those at the bounds and refuses one past them, and the script checks that `ld` links
-the former and refuses the latter. `addendFar` also has `pie`/`pic` regression probes for
+the former and refuses the latter (for each refused `addendEdge` case, with a control at the same
+distance that links). `addendFar` also has `pie`/`pic` regression probes for
 Codex's round-2 counterexample, about `0x7ed02000` bytes away. `tpAlignSample` is outside the
 static TLS contract: the checker accepts it, and the script shows `ld` refusing it when a
 companion object's alignment (or, with a misaligned TLS start, the placement) makes the static
@@ -257,14 +258,14 @@ def main (args : List String) : IO UInt32 := do
   IO.FS.writeFile s!"{dir}/addend-far.txt" fmanifest
   -- At the `pie`/`pic` limit itself (`addendEdge`; the script resizes the padding).
   let mut emanifest := ""
-  for (name, q, cm, anchor, off, sym, diag) in addendEdge do
+  for (name, q, cm, anchor, off, sym, diag, k, ctl) in addendEdge do
     let want : List ErrorKind := if sym.isEmpty then [] else [.addendRange sym]
     unless q.check.isEmpty && (q.checkLink cm).map (·.kind) == want do
       IO.eprintln s!"FAIL addend-edge {name}: the checker does not {if sym.isEmpty then "accept it" else "refuse it with exactly addendRange"}: {(q.check ++ q.checkLink cm).take 3}"
       bad := true
     ElfOut.writeProgram s!"{dir}/ae-{name}" q
     let mode := if cm == .pie then "pie" else "pic"
-    emanifest := emanifest ++ s!"{name}\t{mode}\t{anchor}\t{off}\t{diag}\n"
+    emanifest := emanifest ++ s!"{name}\t{mode}\t{anchor}\t{off}\t{k}\t{ctl}\t{diag}\n"
   IO.FS.writeFile s!"{dir}/addend-edge.txt" emanifest
   -- Outside the TLS contract (`tpAlignSample`): the checker accepts both, and the script shows
   -- `ld` refusing the one at the end of the range when the segment's alignment breaks it.

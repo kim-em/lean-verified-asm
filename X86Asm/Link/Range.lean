@@ -25,9 +25,9 @@ its modifier's value, and an overflow error when the result does not fit the fie
   the ABI or of `ld` it models. The addresses the code reaches directly (`LinkModel.Reached`: the
   bindings of names that are not remote, PLT entries, GOT slots) are, under `nonPic`, in the
   image `[floor, 2 ^ 31 - top)`, and so is each patched PC-relative field; under `pie` and
-  `pic` the image may be anywhere, and each is within `2 ^ 31 - reach - 1` of each PC-relative
-  reference's anchor (the end of its instruction, `g` bytes past the field; a data word's
-  field). A static TLS offset is in `[-(2 ^ 31 - tlsStatic), 0]` and a module offset in
+  `pic` the image may be anywhere, and each PC-relative fixup's own target is within
+  `2 ^ 31 - reach - 1` of its anchor (the end of its instruction, `g` bytes past the field; a
+  data word's field). A static TLS offset is in `[-(2 ^ 31 - tlsStatic), 0]` and a module offset in
   `[0, 2 ^ 31 - tlsBlock]`. A remote name's binding (another module, or 0) may be anywhere. An
   `inUnit` name's binding (a static definition, or a copy) is in the unit, so reached. In
   particular a small-model executable may call a function of a DSO mapped far away: only its PLT
@@ -116,8 +116,8 @@ ABI or of `ld` it models (see the module documentation and `Check.layout`):
 * `floor`, `top`: under `nonPic` every address the code reaches, and every patched field, lies
   in `[floor, 2 ^ 31 - top)` (the image, from `ld`'s base up, below the psABI's small-model
   limit);
-* `reach`: under `pie` and `pic` the image may be anywhere, and every address the code reaches
-  is within `2 ^ 31 - reach - 1` of each PC-relative reference's anchor (the end of its
+* `reach`: under `pie` and `pic` the image may be anywhere, and each PC-relative fixup's target
+  is within `2 ^ 31 - reach - 1` of its anchor (the end of its
   instruction; the field, for a data word): the psABI's distance limit;
 * `tlsStatic`: a static TLS offset (`@tpoff`) is in `[-(2 ^ 31 - tlsStatic), 0]`. GNU `ld`
   computes it as the symbol's module offset less the static TLS size it subtracts,
@@ -150,13 +150,14 @@ def LinkModel.Reached (M : Link.LinkModel) (x : Int) : Prop :=
   (∃ l, M.remote l = false ∧ M.symValue l = some x) ∨
     ∃ md l, md.pcRelative = true ∧ M.modValue md l = some x
 
-/-- The premise on the site of a PC-relative fixup whose field is at `P` and whose anchor is
-`g` bytes past it (`P + g`: the end of its instruction; `g = 0` for a data word, anchored at its
-field): under `nonPic` the field is in the image (`InImage`); under `pie` and `pic` every
-address the code reaches is near the anchor (`Near`). -/
-def LinkModel.SiteOk (M : Link.LinkModel) (cm : CodeModel) (L : Layout) (P : Int) (g : Nat) :
-    Prop :=
-  if cm = .nonPic then InImage L P else ∀ x, LinkModel.Reached M x → Near L (x - (P + g))
+/-- The premise on the site of a PC-relative fixup with target `S` whose field is at `P` and
+whose anchor is `g` bytes past it (`P + g`: the end of its instruction; `g = 0` for a data word,
+anchored at its field): under `nonPic` the field is in the image (`InImage`; the target is,
+by `SmallModel.image`); under `pie` and `pic` the fixup's own target is near the anchor
+(`Near`). Only the distance the value uses is bounded: the psABI's limit, every symbol within
+`2 ^ 31 - 2 ^ 24 - 1` of every instruction's end, implies it for each pair. -/
+def LinkModel.SiteOk (cm : CodeModel) (L : Layout) (P : Int) (g : Nat) (S : Int) : Prop :=
+  if cm = .nonPic then InImage L P else Near L (S - (P + g))
 
 /-- The small-model assumption for `M` under `cm`, for the layout bounds `L` (see the module
 documentation); the premise on each PC-relative fixup's site is `LinkModel.SiteOk`. -/
@@ -311,7 +312,7 @@ theorem modValue_tls {M : Link.LinkModel} {cm : CodeModel} {L : Layout}
 the small model says (`LinkModel.SiteOk`), and its addend is in `pcRange`. -/
 theorem pc_fits {M : Link.LinkModel} {cm : CodeModel} {L : Layout}
     (hsm : LinkModel.SmallModel M cm L) {S P A : Int} {g : Nat} (hS : LinkModel.Reached M S)
-    (hP : LinkModel.SiteOk M cm L P g)
+    (hP : LinkModel.SiteOk cm L P g S)
     (hA : (pcRange L cm g).1 ≤ A ∧ A ≤ (pcRange L cm g).2) :
     -2 ^ 31 ≤ S + A - P ∧ S + A - P ≤ 2 ^ 31 - 1 := by
   unfold LinkModel.SiteOk at hP; unfold pcRange at hA
@@ -319,7 +320,7 @@ theorem pc_fits {M : Link.LinkModel} {cm : CodeModel} {L : Layout}
   · simp only [hc, ↓reduceIte] at hP hA
     have := hsm.image hc S hS; unfold InImage at this hP; omega
   · simp only [hc, ↓reduceIte] at hP hA
-    have := hP S hS; unfold Near at this; omega
+    unfold Near at hP; omega
 
 theorem signed_signed (x : Int) : signed 64 (signed 64 x) = signed 64 x := Int.bmod_bmod
 
@@ -332,9 +333,9 @@ field), whose addend is in its kind's range (`RelocKind.addendOk`), resolves wit
 theorem Fixup.value_ok {M : Link.LinkModel} {cm : CodeModel} {L : Layout}
     (hsm : LinkModel.SmallModel M cm L) (f : Fixup)
     (hk : CodeModel.kindOk cm (M.remote f.symbol) f.kind = true)
-    (pc : Int) (g : Nat) (hP : f.kind.pcrel = true → LinkModel.SiteOk M cm L (pc + f.offset) g)
-    (hA : f.kind.addendOk L cm g f.addend = true) {S : Int}
-    (hS : f.target M.symValue M.modValue = some S) :
+    (pc : Int) (g : Nat) (hA : f.kind.addendOk L cm g f.addend = true) {S : Int}
+    (hS : f.target M.symValue M.modValue = some S)
+    (hP : f.kind.pcrel = true → LinkModel.SiteOk cm L (pc + f.offset) g S) :
     f.value M.symValue pc M.modValue =
       .ok (f.kind.linked (S + f.addend - (if f.kind.pcrel then pc + f.offset else 0))) := by
   rw [Fixup.value_eq hS]

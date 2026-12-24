@@ -272,7 +272,8 @@ done < addend-far.txt
 # once as generated, measure the distance from the anchor (ANCHOR+OFF: the leaq's end, or the
 # .long's field) to lx_ab_far, resize the .bss padding (the only .zero of that size) so that the
 # distance is exactly 0x7effffff, and link again: ld links A = 2^24 (the distance is checked
-# again) and refuses A = 2^24 + 1 with the diagnostic listed. The padding is edited in the .s, so
+# again) and refuses A = 2^24 + 1 with the diagnostic listed, and a control, the same resized
+# source with A = 2^24, links with the distance checked. The padding is edited in the .s, so
 # these are always assembled with `as` (as .asm, so that the LXA_EMIT=obj comparison does not
 # pair the resized source). Linked, never run.
 edge_link() { # MODE OUT OBJ
@@ -284,8 +285,8 @@ edge_dist() { # OUT ANCHOR OFF
   a=$(nm "$1" | awk -v s="$2" '$3 == s { print $1 }'); x=$(nm "$1" | awk '$3 == "lx_ab_far" { print $1 }')
   echo $(( 16#${x:-0} - 16#${a:-0} - $3 ))
 }
-nedge=0; pad=$((0x7ed00000))
-while IFS=$'\t' read -r name mode anchor off diag; do
+nedge=0; nctl=0; pad=$((0x7ed00000))
+while IFS=$'\t' read -r name mode anchor off k ctl diag; do
   nedge=$((nedge + 1)); b=ae-$name
   LC_ALL=C as --64 --fatal-warnings "$b.s" -o "$b.o" 2> "$b.err" || { note "as rejects $b.s"; head -3 "$b.err"; continue; }
   edge_link "$mode" "$b.out" "$b.o" || { note "addend edge case $name: ld refuses it as generated: $(grep -v collect2 "$b.ld" | head -2 | tr '\n' ' ')"; continue; }
@@ -304,8 +305,20 @@ while IFS=$'\t' read -r name mode anchor off diag; do
     note "addend edge case $name: ld refuses it: $(grep -v collect2 "$b.edge.ld" | head -2 | tr '\n' ' ')"
   else
     grep -qF -- "$diag" "$b.edge.ld" || note "addend edge case $name: ld did not report \"$diag\": $(grep -v collect2 "$b.edge.ld" | head -2 | tr '\n' ' ')"
+    # The control: the same resized source with the addend CTL, which must link with the object
+    # exactly 0x7effffff bytes past the anchor, so the refusal is at that distance.
+    sed "s/lx_ab_far+$k\([^0-9]\)/lx_ab_far+$ctl\1/" "$b.edge.asm" > "$b.ctl.asm"
+    if [ "$(grep -c "lx_ab_far+$ctl[^0-9]" "$b.ctl.asm")" -ne 1 ] || cmp -s "$b.edge.asm" "$b.ctl.asm"; then
+      note "addend edge case $name: the control's addend was not substituted"
+    elif LC_ALL=C as --64 --fatal-warnings "$b.ctl.asm" -o "$b.ctl.o" 2> "$b.err" &&
+         edge_link "$mode" "$b.ctl.out" "$b.ctl.o"; then
+      d=$(edge_dist "$b.ctl.out" "$anchor" "$off")
+      [ "$d" -eq $((0x7effffff)) ] || note "addend edge case $name: in the control the object is $(printf '%#x' "$d") bytes past the anchor"
+      nctl=$((nctl + 1))
+    else note "addend edge case $name: the control does not assemble or link: $(grep -v collect2 "$b.ctl.ld" 2>/dev/null | head -2 | tr '\n' ' ')"; fi
   fi
 done < addend-edge.txt
+[ "$nctl" -eq 4 ] || note "expected 4 addend edge controls, found $nctl"
 [ "$nedge" -eq 8 ] || note "expected 8 addend edge cases, found $nedge"
 # Outside the TLS contract (`tpAlignSample`; docs/ASM-x86_64.md, "Addend bounds"), in two
 # layouts, each with PT_TLS p_memsz = 0x7fc00000: a companion .tbss aligned to 0x800000 at ld's
@@ -493,6 +506,6 @@ done
 
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases ($nfail failing, $nmay of the may-link ones refused); nonpic addend sample at every bound, $nab cases past them, $nfar cases at the extreme layouts the premises allow, $nedge at the pie/pic limit itself, $ntpa static TLS layouts outside the contract refused by ld, a relaxed same-section jmp without relocation; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases ($nfail failing, $nmay of the may-link ones refused); nonpic addend sample at every bound, $nab cases past them, $nfar cases at the extreme layouts the premises allow, $nedge at the pie/pic limit itself ($nctl refused ones with a linked control at the same distance), $ntpa static TLS layouts outside the contract refused by ld, a relaxed same-section jmp without relocation; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
 fi
 exit $fail

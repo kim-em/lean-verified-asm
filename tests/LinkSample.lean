@@ -1035,8 +1035,11 @@ def addendFar : List (String × X86Asm.Program × CodeModel × String × String)
 `leaq lx_ab_far+A(%rip), %rax` (7 bytes) or the field of `lx_ab_w`'s `.long lx_ab_far+A - .`.
 There `ld` links `A = 2^24` and refuses `A = 2^24 + 1`, the first addend past the range, as the
 checker does. Name, program, code model, the anchor's symbol and its offset, the symbol the
-checker names if it must refuse the case, and `ld`'s diagnostic if it must. Never run. -/
-def addendEdge : List (String × X86Asm.Program × CodeModel × String × Nat × String × String) :=
+checker names if it must refuse the case, `ld`'s diagnostic if it must, the addend and a control
+addend: for a refused case `2^24`, which the script substitutes into the resized source to link
+an otherwise identical control and check its distance. Never run. -/
+def addendEdge :
+    List (String × X86Asm.Program × CodeModel × String × Nat × String × String × Int64 × Int64) :=
   let prog (text : List Item) (rodata : List Item) : X86Asm.Program :=
     { sections := [⟨.text, fn "lx_ab_f" (text ++ [ret])⟩, ⟨.rodata, rodata⟩,
         ⟨.bss, [Item.zero farPad, Item.label "lx_ab_far", Item.zero 8]⟩],
@@ -1054,10 +1057,11 @@ def addendEdge : List (String × X86Asm.Program × CodeModel × String × Nat ×
   let trunc := "relocation truncated to fit: R_X86_64_PC32"
   [CodeModel.pie, .pic].flatMap fun cm =>
     let m := if cm == .pie then "pie" else "pic"
-    [(s!"lea-{m}-max", lea 16777216, cm, "lx_ab_f", 7, "", ""),
-     (s!"lea-{m}-over", lea 16777217, cm, "lx_ab_f", 7, "lx_ab_far", trunc),
-     (s!"word-{m}-max", word 16777216, cm, "lx_ab_w", 0, "", ""),
-     (s!"word-{m}-over", word 16777217, cm, "lx_ab_w", 0, "lx_ab_far", trunc)]
+    [(s!"lea-{m}-max", lea 16777216, cm, "lx_ab_f", 7, "", "", 16777216, 16777216),
+     (s!"lea-{m}-over", lea 16777217, cm, "lx_ab_f", 7, "lx_ab_far", trunc, 16777217, 16777216),
+     (s!"word-{m}-max", word 16777216, cm, "lx_ab_w", 0, "", "", 16777216, 16777216),
+     (s!"word-{m}-over", word 16777217, cm, "lx_ab_w", 0, "lx_ab_far", trunc, 16777217,
+       16777216)]
 
 /-- Outside the TLS contract of `Check.layout` (`tlsStatic`): `lx_ab_ta`, a hidden `.tbss`
 object at module offset 0, read with `leaq lx_ab_ta@tpoff+A(%rax)` under `pie`, `A = 0`

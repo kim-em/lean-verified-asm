@@ -320,7 +320,8 @@
   no bound (`Item.relaxesTo`). So `movl $s+2^31` and large negative `movq` addends, refused before
   for copies and canonical PLT entries, are accepted now. Theorems: `Fixup.value_ok` takes the
   kind's range instead of `|A| ≤ a` and concludes the value modulo `2^64` in a 64-bit field
-  (`RelocKind.linked`), and takes the site premise `LinkModel.SiteOk` at the instruction's gap;
+  (`RelocKind.linked`), and takes the site premise `LinkModel.SiteOk` of its target at the
+  instruction's gap (under `pie`/`pic`, only the fixup's own target need be near its anchor);
   `Program.relocs_ok`/`instr_relocs_ok` take the small model at `Check.layout` and have no addend
   premise; `LinkModel.SmallModel` takes the bounds (`Layout`) and loses `addend`, `canonical` and
   `bindAny`. The per-reference rule of PR #74 (`Check.addendOk`) and x86-64's
@@ -335,7 +336,8 @@
   `pie`/`pic` regression probes for Codex's round-2 counterexample (an object about
   `0x7ed02000` bytes away: `ld` links `2^24` and refuses `2^24+2^22+4`), 8 `addendEdge` cases
   with the object exactly `0x7effffff` bytes from the anchor (a `leaq`'s end, a `.long`'s
-  field; `pie` and `pic`: `ld` links `2^24` and refuses `2^24+1`, as the checker does), two layouts
+  field; `pie` and `pic`: `ld` links `2^24` and refuses `2^24+1`, as the checker does; each refused
+  one has a control, its resized source with `2^24`, linked with the distance checked), two layouts
   outside the static TLS contract (`tpAlignSample`: `p_memsz = 0x7fc00000` with `p_align =
   0x800000`, and with `p_align = 0x400000` at `p_vaddr = 0x800008`; the checker accepts
   `x@tpoff-2^22`, which `ld` refuses, and the controls' linked `lea` displacements are
