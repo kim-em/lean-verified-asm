@@ -16,8 +16,8 @@ public import AArch64Asm.Encode.Atomic
 word of a Kraken AArch64 instruction, with at most one fixup (a symbol's field), or says why it
 has none. Every integer form of Kraken's `Operation` encodes, by the Arm ARM's A64 encoding
 index, except the literal loads (`LDR`/`LDRSW` of a label or a literal pool entry, decision D6),
-which are `unsupported`. `BLR_tlsdesc` (a `blr` marked `.tlsdesccall s`, milestone 20) is the
-`blr` word with a `TLSDESC_CALL` marker against `s`, which leaves it unchanged. Milestone 20's
+which are `unsupported`. (The `.tlsdesccall s` before a descriptor call's `blr` is an item, not
+an instruction: the object writer adds its `TLSDESC_CALL` relocation.) Milestone 20's
 forms (`dmb`, `clrex`, the load-acquires, store-releases and exclusives, and FEAT_LSE's atomic
 memory operations and compare and swaps) are in `Atomic`, with the unpredictable operand
 combinations they refuse. Which of them need a feature (`lse`, `rcpc`) is the checker's
@@ -163,7 +163,6 @@ def encodeOp {w : RegWidth} (op : Operation w) : Except EncodeError (Fragment Re
   | _, .B_cond c t => branchRel "b.cond" (0x54000000 ||| condNum c) .condbr19 5 19 t
   | _, .BL t => branchRel "bl" 0x94000000 .call26 0 26 t
   | _, .BLR r => .ok (word (0xD63F0000 ||| zrNum r <<< 5))
-  | _, .BLR_tlsdesc s r => .ok (wordFix (0xD63F0000 ||| zrNum r <<< 5) .tlsdescCall s 0)
   | _, .BR r => .ok (word (0xD61F0000 ||| zrNum r <<< 5))
   | _, .RET r => .ok (word (0xD65F0000 ||| zrNum r <<< 5))
   | _, .RETA .A => .ok (word 0xD65F0BFF)
@@ -176,16 +175,17 @@ def encodeOp {w : RegWidth} (op : Operation w) : Except EncodeError (Fragment Re
   | _, .NOP => .ok (word 0xD503201F)
   | _, .PRFM p a => single { mn := "prfm", size := 3, opc := 2, rt := prfopNum p, reg := none } a
       (writeback := false)
-  | _, .BTI .C => .ok (word 0xD503245F)
-  | _, .BTI .J => .ok (word 0xD503249F)
-  | _, .BTI .JC => .ok (word 0xD50324DF)
+  | _, .BTI none => .ok (word 0xD503241F)
+  | _, .BTI (some .C) => .ok (word 0xD503245F)
+  | _, .BTI (some .J) => .ok (word 0xD503249F)
+  | _, .BTI (some .JC) => .ok (word 0xD50324DF)
   | _, .PACISP .A => .ok (word 0xD503233F)
   | _, .PACISP .B => .ok (word 0xD503237F)
   | _, .AUTISP .A => .ok (word 0xD50323BF)
   | _, .AUTISP .B => .ok (word 0xD50323FF)
   | _, .MRS d .TPIDR_EL0 => .ok (word (0xD53BD040 ||| zrNum d))
-  | _, .BRK imm => do return word (0xD4200000 ||| (← imm16 "brk" imm) <<< 5)
-  | _, .UDF imm => do return word (← imm16 "udf" imm)
+  | _, .BRK imm => .ok (word (0xD4200000 ||| imm.toNat <<< 5))
+  | _, .UDF imm => .ok (word imm.toNat)
   -- Barriers and the exclusive monitor (milestone 20; `Atomic`).
   | _, .DMB o => .ok (word (0xD50330BF ||| barrierNum o <<< 8))
   | _, .CLREX => .ok (word 0xD5033F5F)
@@ -228,5 +228,12 @@ def encodeOp {w : RegWidth} (op : Operation w) : Except EncodeError (Fragment Re
 
 /-- Encode one instruction (see the module docstring). -/
 def encode (i : Instr) : Except EncodeError (Fragment RelocKind) := encodeOp i.operation
+
+/-- The relocation of the TLS-descriptor call marker of `sym` (`.tlsdesccall sym`,
+`VerifiedAsm.Item.tlsdescCall`): `TLSDESC_CALL` against `sym`, with addend 0, at the marker's
+offset. The marker occupies no bytes, so that is the offset of the next instruction, the
+descriptor call's `blr`, whose word the relocation leaves unchanged. -/
+def tlsdescCallFixup (sym : Kraken.Label) : VerifiedAsm.Encode.Fixup RelocKind :=
+  { offset := 0, kind := .tlsdescCall, symbol := sym, addend := 0 }
 
 end AArch64Asm.Encode

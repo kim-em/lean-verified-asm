@@ -173,6 +173,7 @@ def encItem : Item A → Json
   | .cfi c => obj [("cfi", encCfi c)]
   | .comment t => obj [("comment", .str t)]
   | .comm l => obj [("comm", .str l)]
+  | .tlsdescCall l => obj [("tlsdesccall", .str l)]
 
 def encSection (s : Section A) : Json :=
   obj [("name", encSectionName s.name), ("items", arr (s.items.map encItem))]
@@ -247,7 +248,7 @@ def decSized {α} (dec : Json → Except String α) (j : Json) : Except String (
 /-- The item kinds, in the order `decItem` tries them. -/
 def itemKinds : List String :=
   ["instr", "label", "bytes", "word", "zero", "align", "alignAssemblerFill", "loc", "cfi", "comment",
-   "comm", "int", "float32", "float64", "string", "cstring"]
+   "comm", "tlsdesccall", "int", "float32", "float64", "string", "cstring"]
 
 /-- The one field of an item object, naming its kind. -/
 def itemKind (j : Json) : Except String (String × Json) :=
@@ -279,6 +280,9 @@ def decItem (j : Json) : Except String (Item A) := do
   -- Any string: whether it is one printable line is the checker's (`badComment`).
   | "comment" => return .comment (← getStr v)
   | "comm" => return .comm (← getStr v)
+  -- On any target: whether the architecture has the marker is the checker's
+  -- (`tlsdescCallUnsupported`).
+  | "tlsdesccall" => return .tlsdescCall (← getStr v)
   | "int" => do
     let (n, x) ← decSized getInt v
     match Item.int? n x with

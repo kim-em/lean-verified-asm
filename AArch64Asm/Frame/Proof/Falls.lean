@@ -166,9 +166,9 @@ def fallsB : Directive → Bool
   | _ => false
 
 /-- **A directive that falls through continues only through `next`.** -/
-theorem Nexts.interp_of_fallsB [Kraken.Labels] [SymbolResolver] {P : MachineState → Prop}
-    {d : Directive} (hd : fallsB d = true) {s : MachineData} {q : Std.Rco Int64}
-    {next : MachineData → Effects} {jmp : Int64 → MachineData → Effects}
+theorem Nexts.interp_of_fallsB [PACFunction] [Kraken.Labels] [SymbolResolver]
+    {P : MachineState → Prop} {d : Directive} (hd : fallsB d = true) {s : MachineData}
+    {q : Std.Rco Int64} {next : MachineData → Effects} {jmp : Int64 → MachineData → Effects}
     (h : ∀ s', Nexts P (next s')) : Nexts P (Directive.interp d s q next jmp) := by
   cases d with
   | instr i =>
@@ -310,12 +310,12 @@ theorem size_pos_of_fallsB {W : Code} [l : WellFormedLayout W] {i : Nat} {d : Di
 `p` that falls through (`fallsB`) at index `i` of `W`, linked against any resolver, every raw
 prefix from `p`'s first address, for a stop that holds at `p`'s end, has at most `|p|`
 transitions, and its last state is at the address that many directives on. -/
-theorem Reach.falls {W : Code} [WellFormedLayout W] (R : SymbolResolver) {p : Code}
+theorem Reach.falls [PACFunction] {W : Code} [WellFormedLayout W] (R : SymbolResolver) {p : Code}
     (hp : p.all fallsB = true) {i : Nat} (hW : ∀ k < p.length, W[i + k]? = p[k]?)
     {stop : MachineState → Prop}
     (hstop : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + p.length) → stop st)
     {x : MachineState} (hx : x.pc = W.toExecutable.addrOf i) {tr u}
-    (h : Reach machine (Executable.withResolver W.toExecutable R) stop x tr u) :
+    (h : Reach machine R W.toExecutable stop x tr u) :
     tr.length ≤ p.length ∧ u.pc = W.toExecutable.addrOf (i + tr.length) := by
   induction h with
   | refl => exact ⟨Nat.zero_le _, hx⟩
@@ -333,11 +333,11 @@ theorem Reach.falls {W : Code} [WellFormedLayout W] (R : SymbolResolver) {p : Co
     have hst : st = ⟨st.data, W.toExecutable.addrOf (i + tr.length)⟩ := by
       rw [← hpc]
     rw [hst] at hres
-    have he := effOf_at_withResolver R hWd (size_pos_of_fallsB hWd hf) st.data
-    change ResolvesTo (effOf _ _) ls _ at hres
+    have he := effOf_at R hWd (size_pos_of_fallsB hWd hf) st.data
+    change ResolvesTo (effOf _ _ _) ls _ at hres
     rw [he] at hres
     refine ⟨by simp only [List.length_append, List.length_singleton]; omega, ?_⟩
-    have := @Nexts.interp_of_fallsB W.toExecutable.labels R
+    have := @Nexts.interp_of_fallsB _ W.toExecutable.labels R
       (fun st => st.pc = W.toExecutable.addrOf (i + tr.length + 1)) d hf st.data _
       (fun s' => .done ⟨s', W.toExecutable.addrOf (i + tr.length + 1)⟩) _
       (fun _ => Nexts.done rfl) ls st' hres

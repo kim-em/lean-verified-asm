@@ -604,7 +604,7 @@ def deep_nesting(v):
     for name, e, wrap in [
             ("aarch64 lo12", chain(2000, lambda e: ["lo12", e]), a64),
             ("aarch64 add", chain(2000, lambda e: ["add", e, 1]), a64),
-            ("aarch64 mixed", chain(1000, lambda e: ["sub", 4, ["hi12", e]]), a64),
+            ("aarch64 mixed", chain(1000, lambda e: ["sub", 4, ["pg_hi21", e]]), a64),
             ("x86_64 add", chain(2000, lambda e: ["add", e, 1]), x86)]:
         doc = wrap(e)
         ok, ref_ok, t, r = True, True, None, None

@@ -398,8 +398,8 @@ def adrpG : List AArch64Asm.Item :=
 -- The GOT forms reach any global or weak symbol, under every code model (the code-model rules:
 -- `tests/A64LinkTests.lean`).
 def gotG (s : String) : List AArch64Asm.Item :=
-  [ins (.ADRP .X0 (.pg_hi21 (.sym .got s))),
-    ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (.sym .got s)))))]
+  [ins (.ADRP .X0 (.got_entry .got s)),
+    ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.got_entry_lo12 .got s))))]
 #guard [CodeModel.nonPic, .pie, .pic].all fun cm => ["g", "ext"].all fun s =>
   errs (withRefs (gotG s)) (t := { codeModel := cm }) == []
 -- A GOT form's symbol is a symbol-table entry, not thread-local (the core's modifier rules), of
@@ -727,11 +727,10 @@ def errText (p : AArch64Asm.Program) (t : Target := {}) : List String :=
 -- refuses for the encoder's reason has no second line from the encoder.
 #guard errText (text [ins (.LDR (w := .W64) .X0 (.lit (.addr { label := ".Lc" }))),
     Item.label ".Lc"]) ==
-  ["sections[0].items[0]: a literal load (`ldr Rt, label` or `=value`), not supported"]
-#guard (errText (text [ins (.ADRP .X0 (.sym .gottprel "t"))])).head? ==
-  some "sections[0].items[0]: a TLS relocation modifier outside the operators `:gottprel:`, \
-    `:gottprel_lo12:`, `:tlsdesc:`, `:tlsdesc_lo12:`, `:tprel_hi12:` and `:tprel_lo12_nc:` of a \
-    symbol"
+  ["sections[0].items[0]: a literal load (`ldr Rt, label`, `=value` or `:got:s`), not supported"]
+#guard (errText (text [ins (.ADRP .X0 (.got_entry_lo12 .gottprel "t"))])).head? ==
+  some "sections[0].items[0]: :gottprel_lo12: outside the unsigned offset of a 64-bit \
+    `ldr Xt, [Xn, :gottprel_lo12:s]`"
 #guard errText (withRefs [ins (.ADRP .X0 (L "ext"))]) ==
   ["sections[0].items[0]: adrp x0, ext: a direct reference to \"ext\", which is not defined in \
     this program (it may be in a shared library): reach it through its GOT slot (adrp Xd, \
@@ -753,23 +752,23 @@ def badWord : AArch64Asm.Program :=
   "sections[0].items[0]: the name \"$d\" is reserved for AAELF64 mapping symbols ($x, $d, \
     $x.…, $d.…)"]
 
--- A literal load whose pool value has a relocation modifier: both restrictions are reported.
-#guard (errText (text [ins (.LDR (w := .W64) .X0 (.lit (.pool { expr := .lo12 (.sym .got "g") })))]
-    )).take 2 ==
-  ["sections[0].items[0]: a literal load (`ldr Rt, label` or `=value`), not supported",
-   "sections[0].items[0]: the GOT modifier outside `adrp Xd, :got:s` and the unsigned offset of a 64-bit `ldr Xt, [Xn, :got_lo12:s]`"]
+-- A literal load whose pool value is a relocation operator: both restrictions are reported.
+#guard (errText (text [ins (.LDR (w := .W64) .X0
+    (.lit (.pool { expr := .got_entry_lo12 .got "g" })))])).take 2 ==
+  ["sections[0].items[0]: a literal load (`ldr Rt, label`, `=value` or `:got:s`), not supported",
+   "sections[0].items[0]: :got_lo12: outside the unsigned offset of a 64-bit `ldr Xt, [Xn, :got_lo12:s]`"]
 -- The encoder's error is left out only when a form issue gives its reason. A relocation
 -- modifier does not hide the other issue of its operand (`:lo12:` with `lsl #12`); a missing
 -- addressing mode is reported once; an independent encoder error stays.
-#guard (errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (.sym .got "g"), .S12⟩))])
+#guard (errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (.got_entry .got "g"), .S12⟩))])
     ).take 2 ==
-  ["sections[0].items[0]: the GOT modifier outside `adrp Xd, :got:s` and the unsigned offset of a 64-bit `ldr Xt, [Xn, :got_lo12:s]`",
+  ["sections[0].items[0]: a relocation operator (`:got:`, `:tprel_hi12:`, …) inside an expression; it must be the whole operand",
    "sections[0].items[0]: :lo12: outside `add #imm` and single load, store or `prfm` offsets"]
--- A modifier whose place is otherwise fine: the modifier alone, and no encoder line.
-#guard (errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (.sym .got "g"), .S0⟩))])
+-- A relocation operator out of place: the operator alone, and no encoder line.
+#guard (errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.got_entry_lo12 .got "g", .S0⟩))])
     ).take 1 ==
-  ["sections[0].items[0]: the GOT modifier outside `adrp Xd, :got:s` and the unsigned offset of a 64-bit `ldr Xt, [Xn, :got_lo12:s]`"]
-#guard !(errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.lo12 (.sym .got "g"), .S0⟩))])
+  ["sections[0].items[0]: :got_lo12: outside the unsigned offset of a 64-bit `ldr Xt, [Xn, :got_lo12:s]`"]
+#guard !(errText (text [ins (.ADD_e (w := .W64) .X0 .X1 (.imm ⟨.got_entry_lo12 .got "g", .S0⟩))])
     ).any (·.startsWith "sections[0].items[0]: unsupported")
 -- Beside the current instruction's address only the outer operator's place is judged: the
 -- `:lo12:` with `lsl #12` covers the encoder's error (it refuses the shift first); without the

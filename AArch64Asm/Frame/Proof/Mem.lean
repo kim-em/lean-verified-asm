@@ -304,17 +304,17 @@ end
 
 /-! ## The stores and the reloads -/
 
-section
-
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
-  {post : MachineState → Prop}
-
 /-- The address of `[sp, #(depth − k)]` from `sp = E − depth`: `E − k`. -/
 theorem spOff_addr {s : MachineData} {E : BitVec 64} {depth k : Nat}
     (hsp : s.regs.SP.toBitVec = below E depth) (h : k ≤ depth) :
     immAddr s.regs .SP (Int64.ofInt ((depth - k : Nat) : Int)) none = below E k := by
   show s.regs.SP.toBitVec + _ = _
   rw [hsp, toBitVec_ofInt_nat, below_add E h]
+
+section
+
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {post : MachineState → Prop}
 
 /-- **The stores of `storesProg depth l`** from `sp = E − depth`, over owned cells at `E − k`
 for a run of `k`s at most `depth`: the cells then hold the registers' values `v`. Only memory
@@ -365,6 +365,8 @@ theorem storesProg_run {depth : Nat} {E : BitVec 64} {v : XReg → UInt64} :
       k + 1 + (storesProg depth rest).prog.length by omega] at this
     exact this
 
+end
+
 /-- The registers after reloading `l`'s registers from cells holding `v`: `v r` for a register
 `r` of `l`, else `r`'s value in `rs`. -/
 def reloaded : List (XReg × Nat × List CfiDirective) → (XReg → UInt64) → Reg64s → XReg → UInt64
@@ -390,6 +392,11 @@ theorem reloaded_of_not_mem {l : List (XReg × Nat × List CfiDirective)} {v : X
     split
     · simp_all
     · exact ih (by simp_all)
+
+section
+
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
+  {post : MachineState → Prop}
 
 /-- **The reloads of `reloadsProg depth l`** from `sp = E − depth`, of cells at `E − k` holding
 `v` for a run of `k`s at most `depth`: the registers of `l` get their cells' values and nothing
@@ -675,7 +682,7 @@ outgoing area, and the locals' part holding `L` (`LocalArea`). The arguments and
 outgoing area have a fixed footprint, the first `out` bytes, so `L` holds of exactly the bytes
 above them. The return side, `bodyArea_of_parts`, is weaker: it rebuilds the body area as
 `Owned out base ⋆ L` from the callee's returned memory, the outgoing arguments' contents
-forgotten (`RetArgs` returns ownership of them, not their bytes). -/
+forgotten (the callee's `AAPCS64.Ret` returns ownership of them, not their bytes). -/
 theorem Geometry.bodyArea_split (g : Geometry) {E : BitVec 64} {args : List UInt8}
     {L : Mem 64 → Prop} {m : Mem 64} (hlen : args.length ≤ g.out) (hout : g.out ≤ g.A_b)
     (hA : g.A_b ≤ 2 ^ 64)

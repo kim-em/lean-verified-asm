@@ -303,17 +303,17 @@ def RecK (F : Mem 64 → Prop) (t : MachineData) (u : MachineState) : Prop := Re
 
 section Contract
 
-variable (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
+variable [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
 
-/-- The unit's executable under the model's resolver. -/
-abbrev recX : Executable := Executable.withResolver (recUnit recOff).toExecutable M.resolver
+/-- The unit's executable, run linked against the model's resolver (`M.resolver`). -/
+abbrev recX : Executable := (recUnit recOff).toExecutable
 
 /-- The object's address, `tp + o` (`LinkModel.tlsAddr_of_tprel`). -/
 abbrev recA : BitVec 64 := (th.tp + o).toBitVec
 
 /-- The function's body invariant (`FunctionContractPK`'s `I`) for this unit. -/
 abbrev recI (ra : Int64) (t : MachineData) : MachineState → Prop :=
-  BodyInvP recCfg.cfg ra t (recX M) (bodyCode recCfg recParts recW 0)
+  BodyInvP recCfg.cfg ra t M.resolver recX (bodyCode recCfg recParts recW 0)
     (OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0))
     (· = addr 0)
     (fun brPc pc => ∃ b ∈ dispatchBrs recCfg recParts,
@@ -334,13 +334,13 @@ def RecContract (n : Nat) : Prop :=
     AAPCS64.Call (stackNeed recCfg.cfg e t) R ra t →
     t.tpidrEL0 = th.tp.toUInt64 → Known t (recA th o) 8 →
     ra ≠ addr 0 → ra ≠ addr 15 →
-    Guarantee machine (recX M) (Returned ra E)
+    Guarantee machine M.resolver recX (Returned ra E)
         (fun u => FnSegInv recCfg recParts recW 0 e R R ra (RecQ (recA th o)) t
             (recI M ra t) (RecJb F t) u ∧ ActInv F ra t u)
         (fun st => Returned ra E st ∧ SpAligned st.data ∧
           AAPCS64.Ret (stackNeed recCfg.cfg e t) R ra t st.data ∧ RecQ (recA th o) t st.data)
         ⟨t, addr 0⟩ ∧
-      FnStates recCfg recParts recW 0 (recX M) e R R ra (RecQ (recA th o)) t
+      FnStates recCfg recParts recW 0 M.resolver recX e R R ra (RecQ (recA th o)) t
         (recI M ra t) (RecJb F t)
 
 /-- The body's exit: the final epilogue's entry at the body's `sp`. -/
@@ -363,7 +363,7 @@ def BodyOK (n : Nat) : Prop :=
     t.tpidrEL0 = th.tp.toUInt64 → Known t (recA th o) 8 →
     ra ≠ addr 0 → ra ≠ addr 15 →
     ∀ s, FrameInv recCfg.cfg e R ra t s → SameArgs t s → EnterKeeps t s →
-      Guarantee machine (recX M) (recStop ra t)
+      Guarantee machine M.resolver recX (recStop ra t)
         (fun u => SpAligned u.data ∧ recI M ra t u ∧ RecJb F t s u)
         (fun st => recAtExit t st ∧ FrameInv recCfg.cfg e R ra t st.data ∧
           RecQ (recA th o) t st.data)
@@ -398,11 +398,11 @@ theorem below16_ne (E : BitVec 64) : below E 16 ≠ E := by
 /-- **The activation returns once**, with `ra` off only the entry and the final `ret`: after
 the prologue's push `sp` is `E − 16`, so no state at its second instruction is the return; the
 epilogue's `ldp` is at the body's `sp`. -/
-theorem rec_returnsOnce (M : LinkModel) {e : Nat} {R : Mem 64 → Prop} {ra : Int64}
+theorem rec_returnsOnce [PACFunction] (M : LinkModel) {e : Nat} {R : Mem 64 → Prop} {ra : Int64}
     {t : MachineData} (hroom : 16 + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed recCfg.cfg e t) R ra t)
     (h0 : ra ≠ addr 0) (h15 : ra ≠ addr 15) :
-    ReturnsOnce recCfg recParts recW 0 (Executable.withResolver recW.toExecutable M.resolver) e R
+    ReturnsOnce recCfg recParts recW 0 M.resolver recW.toExecutable e R
       ra t := by
   have hroom' : (geometry recCfg.cfg).N + recCfg.cfg.realignMax + e ≤
       t.regs.SP.toBitVec.toNat := by
@@ -422,7 +422,7 @@ theorem rec_returnsOnce (M : LinkModel) {e : Nat} {R : Mem 64 → Prop} {ra : In
     subst hj
     have hW : ∀ k < (leave recCfg).prog.length, recW[14 + k]? = (leave recCfg).prog[k]? := by
       decide +kernel
-    have hr' : Reach machine (Executable.withResolver recW.toExecutable M.resolver)
+    have hr' : Reach machine M.resolver recW.toExecutable
         (fun st => st.pc = recW.toExecutable.addrOf (14 + (leave recCfg).prog.length))
         ⟨s, recW.toExecutable.addrOf 14⟩ tr u := hr
     obtain ⟨hlen, hpc⟩ := Reach.falls (p := (leave recCfg).prog) (i := 14) M.resolver
@@ -452,13 +452,13 @@ theorem keepsF_of {X Y F : Mem 64 → Prop} {u : MachineState} (h : u.data.dmem 
 state's description (`FnStates`) and the body's own invariant: `sp` at most `E`, and `E` only
 at the entry (in `ProAt 0`), at the final `ret` and at the return (`EpiAt.atRet`), with `x30 = ra`
 and the callee-saved registers of `t` there; `F` kept throughout. -/
-theorem rec_actInv (M : LinkModel) {e : Nat} {F : Mem 64 → Prop} {A : BitVec 64} {ra : Int64}
-    {t : MachineData} {I : MachineState → Prop}
+theorem rec_actInv [PACFunction] (M : LinkModel) {e : Nat} {F : Mem 64 → Prop} {A : BitVec 64}
+    {ra : Int64} {t : MachineData} {I : MachineState → Prop}
     (hroom : 16 + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed recCfg.cfg e t) (ObjAny A ⋆ F) ra t)
-    (h : FnStates recCfg recParts recW 0 (recX M) e (ObjAny A ⋆ F) (ObjAny A ⋆ F) ra (RecQ A) t I
-      (RecJb F t)) :
-    ∀ tr u, Reach machine (recX M) (Returned ra t.regs.SP.toBitVec) ⟨t, addr 0⟩ tr u →
+    (h : FnStates recCfg recParts recW 0 M.resolver recX e (ObjAny A ⋆ F) (ObjAny A ⋆ F) ra
+      (RecQ A) t I (RecJb F t)) :
+    ∀ tr u, Reach machine M.resolver recX (Returned ra t.regs.SP.toBitVec) ⟨t, addr 0⟩ tr u →
       ActInv F ra t u := by
   intro tr u hr
   have hN : recCfg.cfg.N ≤ t.regs.SP.toBitVec.toNat := by
@@ -479,7 +479,7 @@ theorem rec_actInv (M : LinkModel) {e : Nat} {F : Mem 64 → Prop} {A : BitVec 6
     obtain ⟨⟨hsp, hsr, h30, hm⟩, -⟩ := hat.atRet hs
     exact ⟨by rw [hsp]; exact Nat.le_refl _, fun _ => ⟨hpc, toInt64_of_toBitVec h30, hsr⟩,
       keepsF_of hm⟩
-  rcases (h : FnSegmentsBy _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) tr u (by rw [recW_exe]; exact hr) with
+  rcases (h : FnSegmentsBy _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) tr u (by rw [recW_exe]; exact hr) with
     ⟨-, -, ⟨-, k, hk, hpc, hat⟩, -⟩ | ⟨tr₁, m, tr₂, rfl, -, -, -, -, -, -, hrest⟩
   · -- The prologue.
     rw [rec_enterLen] at hk
@@ -529,8 +529,8 @@ theorem rec_actInv (M : LinkModel) {e : Nat} {F : Mem 64 → Prop} {A : BitVec 6
 
 /-! ## The function's contract from its body's -/
 
-theorem rec_of_body (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64) (n : Nat)
-    (hbody : BodyOK M th o n) : RecContract M th o n := by
+theorem rec_of_body [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
+    (n : Nat) (hbody : BodyOK M th o n) : RecContract M th o n := by
   intro e he F ra t E R hx0 hroom hcall htp hk h0 h15
   have hroom' : (geometry recCfg.cfg).N + recCfg.cfg.realignMax + e ≤ E.toNat := by
     rw [rec_N, rec_realignMax]; omega
@@ -567,7 +567,7 @@ theorem tprel_inRange_of {o : Int64} (h : 0 ≤ o.toInt ∧ o.toInt < 2 ^ 24) (P
   exact h
 
 /-- Each of the TLS block's three steps writes only `x9`. -/
-theorem tls_step (Rs : SymbolResolver) (k : Nat) (hk : k < 3) (s : MachineData) :
+theorem tls_step [PACFunction] (Rs : SymbolResolver) (k : Nat) (hk : k < 3) (s : MachineData) :
     ∃ v, StepTo Rs (recUnit recOff) (6 + k) s { s with regs := s.regs.setXReg .X9 v } := by
   match k, hk with
   | 0, _ =>
@@ -578,14 +578,14 @@ theorem tls_step (Rs : SymbolResolver) (k : Nat) (hk : k < 3) (s : MachineData) 
         rfl⟩
   | 1, _ =>
     exact ⟨_, step_at (show (recUnit recOff)[6 + 1]? =
-        some (Emit.addImmHi .X9 .X9 (.hi12 (Emit.tprelOf recSym 0))) from rfl)
+        some (Emit.addImmHi .X9 .X9 (.tprel_hi12 recSym 0)) from rfl)
       fun _ _ _ => by
         simp only [Directive.interp, Instr.interp, Operation.interp,
           ExtOrImmReg.interp, MachineData.setRegOrSp, setRegOrSp_low_reg]
         rfl⟩
   | 2, _ =>
     exact ⟨_, step_at (show (recUnit recOff)[6 + 2]? =
-        some (Emit.addImm .X9 .X9 (.lo12 (Emit.tprelOf recSym 0))) from rfl)
+        some (Emit.addImm .X9 .X9 (.tprel_lo12_nc recSym 0)) from rfl)
       fun _ _ _ => by
         simp only [Directive.interp, Instr.interp, Operation.interp,
           ExtOrImmReg.interp, MachineData.setRegOrSp, setRegOrSp_low_reg]
@@ -598,11 +598,11 @@ theorem rec_tlsSub : ∃ lv : WellFormedLayout tlsCode, @Sub _ _ tlsCode lv.toLa
 /-- **The TLS block**: from `addr 6`, to its end `addr 9`, every state before it at one of its
 instructions and agreeing with the start but for `x9`, memory unchanged; at the end, `x9` holds
 the object's address. -/
-theorem rec_tls (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
+theorem rec_tls [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
     (hwf : th.Wf M.toLinkCore) (ho : M.tprel recSym = some o)
     (hrange : 0 ≤ o.toInt ∧ o.toInt < 2 ^ 24) (m : MachineData)
     (htp : m.tpidrEL0 = th.tp.toUInt64) :
-    Guarantee machine (recX M) (fun st => st.pc = addr 9)
+    Guarantee machine M.resolver recX (fun st => st.pc = addr 9)
       (fun u => ∃ k ≤ 3, u.pc = addr (6 + k) ∧
         ({ xregs := [.X9] } : Clobbers).Agree m u.data ∧ memory u.data = memory m)
       (fun st => st.data.regs.X9 = (th.tp + o).toUInt64 ∧
@@ -612,7 +612,8 @@ theorem rec_tls (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
   have hG := Linked.toProgressing (localExec M recSym .X9 0)
     (fun lv _ _ st => st.pc = addrIn (localExec M recSym .X9 0).prog lv 3)
     (fun _ _ _ _ _ h => h.1)
-    (Linked.firstStop_of_closed _ (show machine.Closed tlsCode by decide) rfl
+    (Linked.firstStop_of_closed _ (show machine.Closed tlsCode from
+      (by decide : tlsCode.flatMap Directive.usedLabels ⊆ Kraken.Program.labels tlsCode)) rfl
       (localExec_fallsThrough M recSym .X9 0))
     M.resolver (localExec_req (by simp [ho]) _ _) (recUnit recOff) 6 lv hsub (fun _ => 0) th
     (fun _ h => by cases h) m ⟨hwf, htp, o, ho, tprel_inRange_of hrange _⟩
@@ -626,7 +627,7 @@ theorem rec_tls (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
     rintro k hk d ⟨hag, hmem⟩
     obtain ⟨v, hst⟩ := tls_step M.resolver k hk d
     exact ⟨_, hst, hag.setXReg (by simp) v, hmem⟩
-  have hreach : ∀ tr u, Reach machine (recX M) (fun st => st.pc = addr 9) ⟨m, addr 6⟩ tr u →
+  have hreach : ∀ tr u, Reach machine M.resolver recX (fun st => st.pc = addr 9) ⟨m, addr 6⟩ tr u →
       ∃ k ≤ 3, u.pc = addr (6 + k) ∧ P k u.data := fun tr u hr =>
     ⟨_, hsteps.reach (S := fun st => st.pc = addr 9) ⟨Clobbers.Agree.refl _ m, rfl⟩
       (fun _ h => h) hr⟩
@@ -641,18 +642,16 @@ theorem rec_tls (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
 /-! ## Code facts: the unit's one call, and no `br` -/
 
 /-- The unit's only call is the `bl` at index 4. -/
-theorem rec_callAt (M : LinkModel) {st : MachineState} (h : CallAt (recX M) st) :
+theorem rec_callAt {st : MachineState} (h : CallAt recX st) :
     st.pc = addr 4 := by
   obtain ⟨c, hc, hcall⟩ := h
-  rw [Executable.directivesAtAddress_withResolver] at hc
   obtain ⟨k, rfl, hk⟩ := Kraken.Program.mem_directivesAtAddress _ hc
   have h4 : ∀ k : Fin 16, isCall (recUnit recOff)[k.val] = true → k.val = 4 := by decide
   rw [← hk, h4 k hcall]
 
 /-- The unit has no `br`. -/
-theorem rec_noBr (M : LinkModel) (st : MachineState) : ¬BrAt (recX M) st := by
+theorem rec_noBr (st : MachineState) : ¬BrAt recX st := by
   rintro ⟨c, hc, hbr⟩
-  rw [Executable.directivesAtAddress_withResolver] at hc
   obtain ⟨k, rfl, -⟩ := Kraken.Program.mem_directivesAtAddress _ hc
   have h : ∀ k : Fin 16, isBrDir (recUnit recOff)[k.val] = false := by decide
   have := h ⟨k.1, k.2⟩
@@ -661,11 +660,10 @@ theorem rec_noBr (M : LinkModel) (st : MachineState) : ¬BrAt (recX M) st := by
   cases hbr
 
 /-- No call at an address of a part with none. -/
-theorem noCall_of_sub (M : LinkModel) {p : Code} [Layout p] {i : Nat}
+theorem noCall_of_sub [PACFunction] {p : Code} [Layout p] {i : Nat}
     (hsub : Sub p (recUnit recOff) i) (hp : ∀ d ∈ p, isCall d = false) {st : MachineState}
-    (hpc : Kraken.Program.ContainsAddr p st.pc) : ¬CallAt (recX M) st := by
+    (hpc : Kraken.Program.ContainsAddr p st.pc) : ¬CallAt recX st := by
   rintro ⟨c, hc, hcall⟩
-  rw [Executable.directivesAtAddress_withResolver] at hc
   obtain ⟨pre, he, hz⟩ := hsub.dirs _ hpc
   have hc' := hc
   rw [he] at hc'
@@ -681,12 +679,12 @@ theorem noCall_of_sub (M : LinkModel) {p : Code} [Layout p] {i : Nat}
 
 /-- **The body invariant at a state of the continuation**: the unwind cells and the frame
 pointer, and no call there. -/
-theorem rec_bodyInv_of (M : LinkModel) {ra : Int64} {t : MachineData} {u : MachineState}
-    (hc : UnwindCells recCfg.cfg ra t u.data)
+theorem rec_bodyInv_of [PACFunction] (M : LinkModel) {ra : Int64} {t : MachineData}
+    {u : MachineState} (hc : UnwindCells recCfg.cfg ra t u.data)
     (hfp : ∀ f, recG.fpToCfa = some f → u.data.regs.X29.toBitVec = below t.regs.SP.toBitVec f)
-    (hnc : ¬CallAt (recX M) u) : recI M ra t u :=
+    (hnc : ¬CallAt recX u) : recI M ra t u :=
   fun _ _ => ⟨⟨hc, fun h => absurd h (by decide), hfp⟩, fun h => absurd h hnc,
-    fun h => absurd h (rec_noBr M u)⟩
+    fun h => absurd h (rec_noBr u)⟩
 
 /-! ## Memory: the object out of the frame, and back -/
 
@@ -716,31 +714,30 @@ theorem rec_cells {X Y : Mem 64 → Prop} {ra : Int64} {t d : MachineData}
 /-! ## The continuation: the retry block -/
 
 /-- The retry block's contract (`fetchOpP`). -/
-abbrev recRetryP : Progressing machine (Atomic.CellG .W64) :=
+abbrev recRetryP [PACFunction] : Progressing machine (Atomic.CellG .W64) :=
   Atomic.fetchOpP recPath .b8 .add (.inl rfl) .seqCst .X9 .X0 .X10 .X11 .X12 ".Lrec_retry" rec_valid
 
-theorem recRetryP_prog : recRetryP.prog = retryCode := rfl
+theorem recRetryP_prog [PACFunction] : recRetryP.prog = retryCode := rfl
 
-theorem rec_retrySub : ∃ lv : WellFormedLayout recRetryP.prog,
+theorem rec_retrySub [PACFunction] : ∃ lv : WellFormedLayout recRetryP.prog,
     @Sub _ _ recRetryP.prog lv.toLayout (recUnit recOff) _ 9 :=
   sub_of_eq (A := (recUnit recOff).take 9) (C := (recUnit recOff).drop 14) rfl
 
-theorem retry_noCall : ∀ d ∈ recRetryP.prog, isCall d = false := by
-  rw [recRetryP_prog]; decide
+theorem retry_noCall : ∀ d ∈ retryCode, isCall d = false := by decide
 
 theorem retry_xregs : (recSpec.clobbers recPath).xregs = [.X10, .X11, .X12] := rfl
 
-theorem retry_len : recRetryP.prog.length = 5 := by rw [recRetryP_prog]; rfl
+theorem retry_len [PACFunction] : recRetryP.prog.length = 5 := by rw [recRetryP_prog]; rfl
 
 /-- **The retry block**: from `addr 9` with `x9` the object's address, to its end `addr 14`;
 every state keeps the object beside `G` and agrees with the start outside the clobbers, and
 before the end is at none of the unit's calls. -/
-theorem rec_retry (M : LinkModel) {A : BitVec 64} (htag : tagged A = false) (hal : Aligned A 8)
-    (m : MachineData) (hx9 : Atomic.xval m .X9 = A) (hk : Known m A 8) {v : BitVec 64}
-    {G : Mem 64 → Prop} (hm : m.dmem =⋆ Atomic.Cell .W64 A v ⋆ G) :
-    Guarantee machine (recX M) (fun st => st.pc = addr 14)
+theorem rec_retry [PACFunction] (M : LinkModel) {A : BitVec 64} (htag : tagged A = false)
+    (hal : Aligned A 8) (m : MachineData) (hx9 : Atomic.xval m .X9 = A) (hk : Known m A 8)
+    {v : BitVec 64} {G : Mem 64 → Prop} (hm : m.dmem =⋆ Atomic.Cell .W64 A v ⋆ G) :
+    Guarantee machine M.resolver recX (fun st => st.pc = addr 14)
       (fun u => (∃ v, u.data.dmem =⋆ Atomic.Cell .W64 A v ⋆ G) ∧
-        (recSpec.clobbers recPath).Agree m u.data ∧ (u.pc ≠ addr 14 → ¬CallAt (recX M) u))
+        (recSpec.clobbers recPath).Agree m u.data ∧ (u.pc ≠ addr 14 → ¬CallAt recX u))
       (fun st => (∃ v, st.data.dmem =⋆ Atomic.Cell .W64 A v ⋆ G) ∧
         (recSpec.clobbers recPath).Agree m st.data)
       ⟨m, addr 9⟩ := by
@@ -755,16 +752,16 @@ theorem rec_retry (M : LinkModel) {A : BitVec 64} (htag : tagged A = false) (hal
   refine (hG.congrStop (S' := fun st => st.pc = addr 14) fun st => hend st).weaken ?_ ?_
   · rintro u ⟨⟨⟨v', hv'⟩, hag⟩, hin⟩
     refine ⟨⟨v', by rw [← hx9]; exact hv'⟩, hag, fun hne => ?_⟩
-    exact noCall_of_sub M hsub retry_noCall (hin fun h => hne ((hend u).mp h))
+    exact noCall_of_sub hsub retry_noCall (hin fun h => hne ((hend u).mp h))
   · rintro u - ⟨⟨hpost, -⟩, hag⟩
     exact ⟨⟨_, by rw [← hx9]; exact hpost⟩, hag⟩
 
 /-! ## The continuation -/
 
 /-- **The body's invariant at a state in `FrameInv`** with no call there. -/
-theorem rec_contInv (M : LinkModel) {e : Nat} {A : BitVec 64} {F : Mem 64 → Prop} {ra : Int64}
-    {t : MachineData} (Jx : MachineData) {u : MachineState}
-    (hu : FrameInv recCfg.cfg e (ObjAny A ⋆ F) ra t u.data) (hnc : ¬CallAt (recX M) u) :
+theorem rec_contInv [PACFunction] (M : LinkModel) {e : Nat} {A : BitVec 64} {F : Mem 64 → Prop}
+    {ra : Int64} {t : MachineData} (Jx : MachineData) {u : MachineState}
+    (hu : FrameInv recCfg.cfg e (ObjAny A ⋆ F) ra t u.data) (hnc : ¬CallAt recX u) :
     SpAligned u.data ∧ recI M ra t u ∧ RecJb F t Jx u :=
   ⟨hu.sp_aligned, rec_bodyInv_of M hu.unwindCells hu.2.2.2.1 hnc,
     by rw [hu.2.2.1]; exact Nat.le_refl _, keepsF_of hu.2.2.2.2.2.2⟩
@@ -808,7 +805,7 @@ theorem rec_notStop {ra : Int64} {t : MachineData} {u : MachineState}
 /-- **The continuation** from the `bl`'s return (or the guard's branch) at `addr 6`: the TLS
 block, then the retry block, to the final epilogue's entry, with the body's invariant at every
 state and `FrameInv` and `RecQ` at the end. -/
-theorem rec_cont (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
+theorem rec_cont [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
     (hwf : th.Wf M.toLinkCore) (ho : M.tprel recSym = some o)
     (hrange : 0 ≤ o.toInt ∧ o.toInt < 2 ^ 24)
     (htag : tagged (recA th o) = false) (hal : Aligned (recA th o) 8)
@@ -816,7 +813,7 @@ theorem rec_cont (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
     (htt : t.tpidrEL0 = th.tp.toUInt64) (Jx : MachineData) (m : MachineData)
     (hm : FrameInv recCfg.cfg e (ObjAny (recA th o) ⋆ F) ra t m)
     (htp : m.tpidrEL0 = t.tpidrEL0) (hk : Known m (recA th o) 8) :
-    Guarantee machine (recX M) (recStop ra t)
+    Guarantee machine M.resolver recX (recStop ra t)
       (fun u => SpAligned u.data ∧ recI M ra t u ∧ RecJb F t Jx u)
       (fun st => recAtExit t st ∧ FrameInv recCfg.cfg e (ObjAny (recA th o) ⋆ F) ra t st.data ∧
         RecQ (recA th o) t st.data)
@@ -831,7 +828,7 @@ theorem rec_cont (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
   have hseq := htls.seq (S₂ := recStop ra t)
     (J := fun (m' u : MachineState) => (∃ v, u.data.dmem =⋆ Atomic.Cell .W64 (recA th o) v ⋆
         (FrameParts recCfg.cfg ra t ⋆ (Reserve e (recG.bodySp t.regs.SP.toBitVec) ⋆ F))) ∧
-        (recSpec.clobbers recPath).Agree m'.data u.data ∧ (u.pc ≠ addr 14 → ¬CallAt (recX M) u) ∨
+        (recSpec.clobbers recPath).Agree m'.data u.data ∧ (u.pc ≠ addr 14 → ¬CallAt recX u) ∨
       ∃ m'', m''.pc = addr 14 ∧ ((∃ v, m''.data.dmem =⋆ Atomic.Cell .W64 (recA th o) v ⋆
         (FrameParts recCfg.cfg ra t ⋆ (Reserve e (recG.bodySp t.regs.SP.toBitVec) ⋆ F))) ∧
         (recSpec.clobbers recPath).Agree m'.data m''.data) ∧ u = m'')
@@ -881,17 +878,17 @@ theorem rec_cont (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
   · rintro u (⟨k, hk3, hpc, hag, hmem⟩ | ⟨m', -, ⟨-, hag, -⟩, hJ⟩)
     · refine rec_contInv M Jx (hfi u.data u.data hag (Clobbers.Agree.refl _ _)
         (by rw [(memory_eq_iff.mp hmem).1]; exact rec_frameInv_obj hm)) fun h => ?_
-      have h' := rec_callAt M h
+      have h' := rec_callAt h
       rw [hpc] at h'
       have h6 : ∀ k ≤ 3, addr (6 + k) ≠ addr 4 := by decide +kernel
       exact h6 k hk3 h'
     · rcases hJ with ⟨hmem, hag', hnc⟩ | ⟨m'', hpc, ⟨hmem, hag'⟩, rfl⟩
       · refine rec_contInv M Jx (hfi m'.data u.data hag hag' hmem) fun h => ?_
         by_cases hpc : u.pc = addr 14
-        · exact h14 (hpc.symm.trans (rec_callAt M h))
+        · exact h14 (hpc.symm.trans (rec_callAt h))
         · exact hnc hpc h
       · exact rec_contInv M Jx (hfi m'.data u.data hag hag' hmem)
-          fun h => h14 (hpc.symm.trans (rec_callAt M h))
+          fun h => h14 (hpc.symm.trans (rec_callAt h))
   · rintro u - ⟨m', -, ⟨-, hag, hmem'⟩, m'', hpc, ⟨hmem, hag'⟩, rfl⟩
     refine ⟨⟨⟨12, by rw [rec_exits]; simp, hpc⟩, ?_⟩, hfi m'.data u.data hag hag' hmem, ?_, ?_⟩
     · rw [hag'.2.1 rfl, hag.2.1 rfl]
@@ -929,15 +926,15 @@ theorem keepsF_right {X F : Mem 64 → Prop} {u : MachineState} (h : KeepsF (X �
 reaches (`Called`, which keeps every register but `x16`, `x17` and `x30`, and memory), the run
 to the return to `ret` at the body's `sp` keeps the caller's cells and `RecK`, stays out of the
 caller's own states and is not the caller's stop before it returns. -/
-theorem rec_calleeAt (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64) {n : Nat}
-    (hIH : RecContract M th o n) {e : Nat} (he : 16 * (n + 1) ≤ e) {F : Mem 64 → Prop}
+theorem rec_calleeAt [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
+    {n : Nat} (hIH : RecContract M th o n) {e : Nat} (he : 16 * (n + 1) ≤ e) {F : Mem 64 → Prop}
     {ra : Int64} {t s : MachineData} (hs : FrameInv recCfg.cfg e (ObjAny (recA th o) ⋆ F) ra t s)
     (hx0 : s.regs.X0 = n.toUInt64) (htp : s.tpidrEL0 = th.tp.toUInt64)
     (hk : Known s (recA th o) 8) {ret : Int64} (hret : ret = addr 6) {Rc : Mem 64 → Prop}
     (hRc : Rc = ObjAny (recA th o) ⋆ (FrameParts recCfg.cfg ra t ⋆ F))
     {InFn InCie : Int64 → Prop} (hcie : InCie (addr 0) ∧ InCie (addr 15))
     {en : MachineState} (hc : Called (addr 0) ret s en) :
-    CalleeAt (recX M) ret (recG.bodySp t.regs.SP.toBitVec) e [] Rc Rc (recStop ra t)
+    CalleeAt M.resolver recX ret (recG.bodySp t.regs.SP.toBitVec) e [] Rc Rc (recStop ra t)
       (fun u => UnwindCells recCfg.cfg ra t u.data ∧ RecK F t u) (OwnState InFn InCie s ret)
       (fun en u => Known u (recA th o) 8 ∧ u.tpidrEL0 = en.tpidrEL0) en := by
   intro hargs
@@ -957,7 +954,6 @@ theorem rec_calleeAt (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int6
       (ObjAny (recA th o) ⋆ (FrameParts recCfg.cfg ra t ⋆ F)) (addr 6) md := by
     rw [rec_stackNeed, show 16 + (e - 16) = e by omega]
     have h := hargs
-    simp only [AAPCS64.CallArgs] at h
     rw [show (Eq (([] : List UInt8).At md.regs.SP.toBitVec) : Mem 64 → Prop) = emp from
       args_nil _, emp_sep] at h
     exact h
@@ -994,7 +990,7 @@ theorem rec_calleeAt (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int6
   · rintro u - ⟨hret, hsa, hRet, hQ⟩
     refine ⟨by rw [← hB]; exact hret, hsa, ?_, hQ⟩
     rw [rec_stackNeed, show 16 + (e - 16) = e by omega] at hRet
-    simp only [AAPCS64.RetArgs, List.length_nil, owned_zero, emp_sep]
+    simp only [List.length_nil, owned_zero, emp_sep]
     exact hRet
 
 /-! ## The guard -/
@@ -1003,8 +999,8 @@ theorem rec_get2 : (recUnit recOff)[2]? = some (.instr ⟨.W64, .CBZ (.low (.reg
     (.label ".Lrec_base")⟩) := rfl
 
 /-- `cbz x0` taken: to the base case's label, `addr 6`. -/
-theorem rec_cbz_taken (Rs : SymbolResolver) (s : MachineData) (h : s.regs.X0 = 0) :
-    step1 (Executable.withResolver (recUnit recOff).toExecutable Rs) ⟨s, addr 2⟩
+theorem rec_cbz_taken [PACFunction] (Rs : SymbolResolver) (s : MachineData) (h : s.regs.X0 = 0) :
+    @step1 _ Rs (recUnit recOff).toExecutable ⟨s, addr 2⟩
       (· = ⟨s, addr 6⟩) := by
   rw [Step.step1_at Rs rec_get2, Interp.cbz]
   have h0 : s.regs.getRegOrZr (.low (.reg .X0) .W64) = 0 := by
@@ -1019,7 +1015,7 @@ theorem rec_cbz_taken (Rs : SymbolResolver) (s : MachineData) (h : s.regs.X0 = 0
   decide +kernel
 
 /-- `cbz x0` not taken. -/
-theorem rec_cbz_not (Rs : SymbolResolver) (s : MachineData) (h : s.regs.X0 ≠ 0) :
+theorem rec_cbz_not [PACFunction] (Rs : SymbolResolver) (s : MachineData) (h : s.regs.X0 ≠ 0) :
     StepTo Rs (recUnit recOff) 2 s s := by
   show step1 _ _ _
   rw [Step.step1_at Rs rec_get2, Interp.cbz]
@@ -1030,7 +1026,7 @@ theorem rec_cbz_not (Rs : SymbolResolver) (s : MachineData) (h : s.regs.X0 ≠ 0
   simp only [h0, ite_false, Kraken.Effects.All]
 
 /-- `sub x0, x0, #1`. -/
-theorem rec_sub (Rs : SymbolResolver) (s : MachineData) {n : Nat}
+theorem rec_sub [PACFunction] (Rs : SymbolResolver) (s : MachineData) {n : Nat}
     (h : s.regs.X0 = (n + 1).toUInt64) :
     StepTo Rs (recUnit recOff) 3 s { s with regs := s.regs.setXReg .X0 n.toUInt64.toBitVec } := by
   have := subImm_step (R := Rs) (p := recUnit recOff) (k := 3) (s := s) (d := xs .X0)
@@ -1049,7 +1045,7 @@ theorem rec_sub (Rs : SymbolResolver) (s : MachineData) {n : Nat}
 /-! ## The body at depth 0 -/
 
 /-- **The body at depth 0**: `cbz` is taken, to the continuation. -/
-theorem rec_body0 (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
+theorem rec_body0 [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
     (hwf : th.Wf M.toLinkCore) (ho : M.tprel recSym = some o)
     (hrange : 0 ≤ o.toInt ∧ o.toInt < 2 ^ 24)
     (htag : tagged (recA th o) = false) (hal : Aligned (recA th o) 8) : BodyOK M th o 0 := by
@@ -1059,7 +1055,8 @@ theorem rec_body0 (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
   have hE : 16 ≤ t.regs.SP.toBitVec.toNat := by
     have h' : 16 + e ≤ t.regs.SP.toBitVec.toNat := hroom
     omega
-  have hch := Guarantee.chain_then (M := machine) (e := recX M) (stop := recStop ra t) (n := 1)
+  have hch := Guarantee.chain_then (M := machine) (R := M.resolver) (e := recX)
+    (stop := recStop ra t) (n := 1)
     (c := fun i : Nat => if i = 0 then (⟨s, addr 2⟩ : MachineState) else ⟨s, addr 6⟩)
     (fun i hi => by
       obtain rfl : i = 0 := by omega
@@ -1068,7 +1065,8 @@ theorem rec_body0 (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
   refine hch.weaken ?_ (fun _ _ h => h)
   rintro u (⟨i, hi, rfl⟩ | h)
   · obtain rfl : i = 0 := by omega
-    exact rec_contInv M s hs fun h => absurd (rec_callAt M h) (show addr 2 ≠ addr 4 by decide +kernel)
+    exact rec_contInv M s hs fun h =>
+      absurd (rec_callAt h) (show addr 2 ≠ addr 4 by decide +kernel)
   · exact h
 
 /-! ## The body at depth `n + 1`: the recursive call -/
@@ -1114,7 +1112,7 @@ theorem rec_callFrame {e : Nat} {R : Mem 64 → Prop} {ra : Int64} {t s : Machin
 /-- **The body at depth `n + 1`**, from the contract at depth `n`: `cbz` falls through, `sub`
 makes `x0 = n`, then the call rule at the `bl`, whose callee is the function at depth `n`
 (`rec_calleeAt`) and whose continuation is `rec_cont`. -/
-theorem rec_bodyStep (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
+theorem rec_bodyStep [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
     (hval : M.addrValue recNull recName = some (addr 0))
     (hwf : th.Wf M.toLinkCore) (ho : M.tprel recSym = some o)
     (hrange : 0 ≤ o.toInt ∧ o.toInt < 2 ^ 24)
@@ -1173,7 +1171,7 @@ theorem rec_bodyStep (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int6
   · intro _
     refine ⟨rec_site M, ?_⟩
     rw [show P + recOff = addr 0 by decide +kernel]
-    exact AlignedVeneerAvoiding.refl _ _ _ _
+    exact AlignedVeneerAvoiding.refl _ _ _ _ _
   · rintro - _ rfl en ⟨_, _, _, _, _, _, _, hE'⟩
     exact rec_calleeAt M th o hIH he hs₁ hx0₁ htp₁ hk₁ hret (rec_Rc ra t _ F) rec_cie
       (hE'.2 hnsk).1
@@ -1185,7 +1183,7 @@ theorem rec_bodyStep (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int6
     exact rec_cont M th o hwf ho hrange htag hal htp s md hfi.toFrameInv
       (htp'.trans (hc.2.2.2.1.2.2.2.2.2.2.trans hek.1)) hk'
   -- The `bl` enters a valid callee: the function at depth `n`.
-  have hEV : EntersValidCalleeP (recX M) (recG.bodySp t.regs.SP.toBitVec) (· = addr 0)
+  have hEV : EntersValidCalleeP M.resolver recX (recG.bodySp t.regs.SP.toBitVec) (· = addr 0)
       (UnwindCells recCfg.cfg ra t)
       (OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0) s₁) ⟨s₁, P⟩ := by
     refine EntersValidCalleeP.of_bl M.resolver (W := recUnit recOff) (k := 4) (off := recOff) rfl
@@ -1196,23 +1194,23 @@ theorem rec_bodyStep (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int6
       (a := addr 0) (Pv := fun _ => True) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) ?_ trivial ?_ (fun _ h => h.1) (fun _ h => h)
     · rw [show (recUnit recOff).toExecutable.addrOf 4 + recOff = addr 0 by decide +kernel]
-      exact AlignedVeneerAvoiding.refl _ _ _ _
+      exact AlignedVeneerAvoiding.refl _ _ _ _ _
     · rintro t' ⟨_, -, -, hc⟩
       refine (rec_calleeAt M th o hIH he hs₁ hx0₁ htp₁ hk₁ (by decide +kernel)
         (rec_Rc ra t _ F) rec_cie hc
         (FrameInvS.callArgs (Nat.zero_le _) (rec_callFrame hs₁) hc.2.2.2 hc.2.2.1)).weaken
         (fun _ h => h) (fun _ _ h => ⟨h.1, h.2.2.1.2.1⟩)
-  have hbl : BodyInvP recCfg.cfg ra t (recX M) (bodyCode recCfg recParts recW 0)
+  have hbl : BodyInvP recCfg.cfg ra t M.resolver recX (bodyCode recCfg recParts recW 0)
       (OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0)) (· = addr 0)
       (fun brPc pc => ∃ b ∈ dispatchBrs recCfg recParts,
         brPc = (recUnit recOff).toExecutable.addrOf (0 + (enter recCfg).prog.length + b.1) ∧
           ∃ l ∈ b.2, (recUnit recOff).toExecutable.labels.label? l = some pc) ⟨s₁, P⟩ :=
     fun _ _ => ⟨⟨hs₁.unwindCells, fun h => absurd h (by decide), hs₁.2.2.2.1⟩, fun _ => hEV,
-      fun h => absurd h (rec_noBr M _)⟩
+      fun h => absurd h (rec_noBr _)⟩
   have hIn : ∀ u : MachineState, bodyCode recCfg recParts recW 0 u.pc →
       OwnState (fnCode recCfg recParts recW 0) (cieCode recCfg recParts recW 0) s₁ ret u :=
     fun _ h => ownState_of_bodyCode h
-  have hcall : Guarantee machine (recX M) (recStop ra t)
+  have hcall : Guarantee machine M.resolver recX (recStop ra t)
       (fun u => SpAligned u.data ∧ recI M ra t u ∧ RecJb F t s u)
       (fun st => recAtExit t st ∧ FrameInv recCfg.cfg e (ObjAny (recA th o) ⋆ F) ra t st.data ∧
         RecQ (recA th o) t st.data) ⟨s₁, addr 4⟩ := by
@@ -1231,7 +1229,8 @@ theorem rec_bodyStep (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int6
       · exact hJ
     · rintro u - ⟨_, _, -, -, hQ⟩
       exact hQ
-  have hch := Guarantee.chain_then (M := machine) (e := recX M) (stop := recStop ra t) (n := 2)
+  have hch := Guarantee.chain_then (M := machine) (R := M.resolver) (e := recX)
+    (stop := recStop ra t) (n := 2)
     (c := fun i : Nat => if i = 0 then (⟨s, addr 2⟩ : MachineState) else if i = 1 then ⟨s, addr 3⟩
       else ⟨s₁, addr 4⟩)
     (fun i hi => by
@@ -1243,8 +1242,10 @@ theorem rec_bodyStep (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int6
   refine hch.weaken ?_ (fun _ _ h => h)
   rintro u (⟨i, hi, rfl⟩ | h)
   · rcases (by omega : i = 0 ∨ i = 1) with rfl | rfl
-    · exact rec_contInv M s hs fun h => absurd (rec_callAt M h) (show addr 2 ≠ addr 4 by decide +kernel)
-    · exact rec_contInv M s hs fun h => absurd (rec_callAt M h) (show addr 3 ≠ addr 4 by decide +kernel)
+    · exact rec_contInv M s hs fun h =>
+        absurd (rec_callAt h) (show addr 2 ≠ addr 4 by decide +kernel)
+    · exact rec_contInv M s hs fun h =>
+        absurd (rec_callAt h) (show addr 3 ≠ addr 4 by decide +kernel)
   · exact h
 
 /-! ## The function, at every depth -/
@@ -1254,7 +1255,7 @@ model's binding of `rec_fn` to its entry, a well-formed thread whose `rec_tls` i
 local-exec offset `o` in range, and an untagged, 8-aligned object, `RecContract` holds: the
 function's raw-run guarantee to its first return, with `AAPCS64.Ret` there and `RecQ`,
 `FnSegInv` and `ActInv` at every state, and its trace decomposition (`FnStates`). -/
-theorem rec_correct (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
+theorem rec_correct [PACFunction] (M : LinkModel) (th : VerifiedAsm.Link.ThreadTls) (o : Int64)
     (hval : M.addrValue recNull recName = some (addr 0))
     (hwf : th.Wf M.toLinkCore) (ho : M.tprel recSym = some o)
     (hrange : 0 ≤ o.toInt ∧ o.toInt < 2 ^ 24)

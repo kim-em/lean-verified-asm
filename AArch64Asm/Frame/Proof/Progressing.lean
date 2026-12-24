@@ -17,9 +17,9 @@ sequenced with are stated there too. Their `Verified` contracts (`enterVerified`
 `leaveVerified`) are over the aligned machine, whose step asks for `sp` aligned; over the raw
 machine, the alignment is the invariant instead:
 
-* `ofAligned`: a resolver-free `Verified alignedMachine` fragment whose postcondition gives
-  `SpAligned` is a `Progressing machine` fragment with `inv := SpAligned` (by `aligned_run_all`,
-  resolver independence and the end cut `Always.guardEnd`);
+* `ofAligned`: a resolver-free `Verified (alignedMachine SymbolResolver.empty)` fragment whose
+  postcondition gives `SpAligned` is a `Progressing machine` fragment with `inv := SpAligned`
+  (by `aligned_run_all`, resolver independence and the end cut `Always.guardEnd`);
 * `enterProgressing`, `leaveProgressing`: the prologue and the epilogue (without `ret`);
 * `leaveRet`: the epilogue and its `ret`, in a unit, from `FrameInv` to `pc = ra` with
   `AfterLeave`, for every outer stop that holds there and not before. It is the epilogue lifted
@@ -35,12 +35,13 @@ open VerifiedAsm
 
 namespace AArch64Asm.Frame
 
-variable {G : Type}
+variable [PACFunction] {G : Type}
 
-/-- **An aligned fragment over the raw machine**: a resolver-free `Verified alignedMachine`
-fragment, whose postcondition gives `sp` aligned, with `inv := SpAligned`, the default stop
-and no resolver requirement. The postcondition adds the end's pc. -/
-def ofAligned (v : VerifiedAsm.Verified alignedMachine G) (hrf : ResolverFree machine v.prog)
+/-- **An aligned fragment over the raw machine**: a resolver-free unlinked `Verified` fragment
+over the aligned machine, whose postcondition gives `sp` aligned, with `inv := SpAligned`, the
+default stop and no resolver requirement. The postcondition adds the end's pc. -/
+def ofAligned (v : VerifiedAsm.Verified (alignedMachine SymbolResolver.empty) G)
+    (hrf : ResolverFree machine v.prog)
     (hpost : ∀ l g s s', v.post l g s s' → SpAligned s') : Progressing machine G where
   toFragment := v.toFragment
   pre := v.pre
@@ -50,7 +51,7 @@ def ofAligned (v : VerifiedAsm.Verified alignedMachine G) (hrf : ResolverFree ma
     letI := l
     refine ProgressingAt.ofAlways fun s₀ hs => ?_
     have h := aligned_run_all (v.spec l g s₀ hs) fun _ ⟨_, hp, _⟩ => hpost l g s₀ _ hp
-    rw [← step1_withResolver_of_free R hrf] at h
+    rw [← step1_of_free R hrf] at h
     have h0 : (⟨s₀, l.start⟩ : MachineState) = ⟨s₀, v.prog.toExecutable.addrOf 0⟩ := by
       rw [Kraken.Executable.addrOf_zero]; rfl
     rw [h0] at h
@@ -71,11 +72,12 @@ def leaveProgressing (c : CheckedFrameConfig) : Progressing machine FrameGhost :
 /-- The `ret`'s step, over the raw machine. -/
 theorem ret_step1 (R : SymbolResolver) {W : Code} [WellFormedLayout W] {k : Nat}
     (hk : W[k]? = some retInstr) (s : MachineData) :
-    step1 (Executable.withResolver W.toExecutable R) ⟨s, W.toExecutable.addrOf k⟩
+    @step1 _ R W.toExecutable ⟨s, W.toExecutable.addrOf k⟩
       (· = ⟨s, Int64.ofBitVec (s.regs.getRegOrZr (xz .X30))⟩) := by
   rw [Step.step1_at R hk]
   exact (interp_ret (P := (· = _))).symm ▸ rfl
 
+omit [PACFunction] in
 /-- `AfterLeave`'s `x30 = ra` is the `ret`'s target. -/
 theorem ret_target {cfg : FrameConfig} {e : Nat} {R : Mem 64 → Prop} {ra : Int64}
     {t s : MachineData} (h : AfterLeave cfg e R ra t s) :
@@ -105,7 +107,8 @@ theorem leaveRet (c : CheckedFrameConfig) (R : SymbolResolver) {W : Code} [WellF
       (fun s st => st.pc = g.ra ∧ AfterLeave c.cfg g.e g.R g.ra g.entry st.data ∧
         SpAligned st.data ∧ memory st.data = memory s ∧
         (leave c).clobbers.Agree s st.data) := by
-  have h₁ := (leaveProgressing c).atConfined (by exact leave_closed c) (R := R) trivial hsub g
+  have h₁ := (leaveProgressing c).atConfined (by exact leave_closed (R := R) c) (R := R) trivial
+    hsub g
   have hend : ∀ st, (leaveProgressing c).stop lv g st →
       st.pc = W.toExecutable.addrOf (i + (leave c).prog.length) := fun st h => by
     letI := lv.toLayout

@@ -26,7 +26,8 @@ what the reference binds to under the link model (`LinkCore.bind`), whichever ac
 are the rest of the unit, arbitrary, and define the symbols the direct accesses reach, before the
 code or after it (Kraken resolves labels only within the program, here the whole unit). `RunsAt R
 before code rest P Q` says that from every state satisfying `P`, the unit, linked against the
-resolver `R` (`Kraken.AArch64.Executable.withResolver`), runs from the start of `code` (`addrOf
+resolver `R` (`@step1 _ R`, Kraken's step with `R` as its `SymbolResolver`), runs from the start
+of `code` (`addrOf
 before.length`) to its end in a state satisfying `Q`, at Kraken's `addrOf (before.length +
 code.length)`. (`Runs`, the same at the start of a unit, is what the GOT sequence lemmas state;
 `RunsAt.of_fragment` lifts them, their labels being their own.) That end is the linked code's
@@ -78,7 +79,7 @@ check that the page displacement is in range: that is the range theorem's.
 The theorems hold for every destination register. Kraken's `kstep` does not compute with a symbolic
 register (`docs/KRAKEN.md`, gap A1), so each GOT sequence lemma does `cases r` and runs the same
 script for each of the 31 registers. The direct sequences (`pageAddr_at`, `pageLoad_at`,
-`pageAddrLoad_at`) are stepped by hand instead (`step_at_withResolver`), at any index of any
+`pageAddrLoad_at`) are stepped by hand instead (Kraken's `step_at`), at any index of any
 program, with a symbolic register (`setRegOrZr_reg` and its kin), because `kstep` could not run them
 in the middle of a unit with an unknown `before`. The whole file takes well under a minute, with no
 raised `maxHeartbeats`. `kstep` cannot step the nullable call's `cbz x16, skip` either: it resolves
@@ -124,7 +125,7 @@ addrOf before.length` (`Eventually.lift_mid`), and `Veneer` is over that whole e
 entry or a veneer may be modelled before the call (`.plt` usually precedes `.text`) or after it.
 Executed stub code must be representable there, as Kraken AArch64 instructions: `Veneer` is not an
 opaque summary of a transfer but a run of that executable, guarded so that it stops at the first
-visit to the binding (`Eventually (stepUntil E a)`: a stub that reaches `a` with an argument
+visit to the binding (`Eventually (stepUntil R E a)`: a stub that reaches `a` with an argument
 register clobbered and comes back later with it restored does not satisfy it), so a stub Kraken
 cannot express (an authenticating `-z pac-plt` entry, with `autia1716`) cannot be traversed in the
 model at all.
@@ -197,9 +198,9 @@ open _root_.AArch64Asm.Link.LinkModel
 /-- `code`, at the start of the link unit `code ++ rest` linked against `R`, runs from every state
 `s` satisfying `P` to its end, in a state `s'` with `Q s s'`: the form of the GOT sequence
 lemmas; the theorems state `RunsAt`, anywhere in the unit (see the module documentation). -/
-def Runs (R : SymbolResolver) (code rest : Code) [WellFormedLayout (code ++ rest)]
+def Runs [PACFunction] (R : SymbolResolver) (code rest : Code) [WellFormedLayout (code ++ rest)]
     (P : MachineData → Prop) (Q : MachineData → MachineData → Prop) : Prop :=
-  ∀ s, P s → Eventually (step1 (Executable.withResolver (code ++ rest).toExecutable R))
+  ∀ s, P s → Eventually (@step1 _ R (code ++ rest).toExecutable)
     (fun st => st.pc = (code ++ rest).toExecutable.addrOf code.length ∧ Q s st.data)
     ⟨s, (code ++ rest).toExecutable.startAddr⟩
 
@@ -218,10 +219,10 @@ def pageAddr (sym : Kraken.Label) (r : XReg) : Code :=
 
 /-- `adrp Xd, :got:sym; ldr Xd, [Xd, :got_lo12:sym]` (`Emit.gotLoad`). -/
 def gotAddr (sym : Kraken.Label) (r : XReg) : Code :=
-  [.instr ⟨.W64, .ADRP (.low (.reg r) .W64) (.pg_hi21 (.sym .got sym))⟩,
+  [.instr ⟨.W64, .ADRP (.low (.reg r) .W64) (.got_entry .got sym)⟩,
    .instr ⟨.W64, .LDR (.low (.reg r) .W64)
     (.addr { base := .low (.reg r) .W64,
-             off := .imm { imm := .lo12 (.sym .got sym), index := none } })⟩]
+             off := .imm { imm := .got_entry_lo12 .got sym, index := none } })⟩]
 
 /-- `adrp Xd, sym; ldr Xd, [Xd, :lo12:sym]`. -/
 def pageLoad (sym : Kraken.Label) (r : XReg) : Code :=
@@ -240,10 +241,10 @@ def pageAddrLoad (sym : Kraken.Label) (r : XReg) : Code :=
 
 /-- `adrp Xd, :got:sym; ldr Xd, [Xd, :got_lo12:sym]; ldr Xd, [Xd]`. -/
 def gotLoad (sym : Kraken.Label) (r : XReg) : Code :=
-  [.instr ⟨.W64, .ADRP (.low (.reg r) .W64) (.pg_hi21 (.sym .got sym))⟩,
+  [.instr ⟨.W64, .ADRP (.low (.reg r) .W64) (.got_entry .got sym)⟩,
    .instr ⟨.W64, .LDR (.low (.reg r) .W64)
     (.addr { base := .low (.reg r) .W64,
-             off := .imm { imm := .lo12 (.sym .got sym), index := none } })⟩,
+             off := .imm { imm := .got_entry_lo12 .got sym, index := none } })⟩,
    .instr ⟨.W64, .LDR (.low (.reg r) .W64)
     (.addr { base := .low (.reg r) .W64, off := .imm { imm := .int64 0, index := none } })⟩]
 
@@ -258,10 +259,10 @@ def blRel (off : Int64) : Code :=
 
 /-- `adrp x16, :got:sym; ldr x16, [x16, :got_lo12:sym]; cbz x16, skip; blr x16; skip:`. -/
 def gotCall (sym skip : Kraken.Label) : Code :=
-  [.instr ⟨.W64, .ADRP (.low (.reg .X16) .W64) (.pg_hi21 (.sym .got sym))⟩,
+  [.instr ⟨.W64, .ADRP (.low (.reg .X16) .W64) (.got_entry .got sym)⟩,
    .instr ⟨.W64, .LDR (.low (.reg .X16) .W64)
     (.addr { base := .low (.reg .X16) .W64,
-             off := .imm { imm := .lo12 (.sym .got sym), index := none } })⟩,
+             off := .imm { imm := .got_entry_lo12 .got sym, index := none } })⟩,
    .instr ⟨.W64, .CBZ (.low (.reg .X16) .W64) (.label skip)⟩,
    .instr ⟨.W64, .BLR (.low (.reg .X16) .W64)⟩,
    .label skip]
@@ -454,18 +455,18 @@ theorem LinkModel.Call26At.target_aligned {M : LinkModel} {null : Kraken.Label �
 /-- The run of `code`, alone, is a run of `before ++ (code ++ rest)`: the instructions at `code`'s
 addresses are the same, whatever comes before and after it. `hbound`: every label `code` uses is
 its own. -/
-theorem Eventually.lift_mid (R : SymbolResolver) (before code rest : Code)
+theorem Eventually.lift_mid [PACFunction] (R : SymbolResolver) (before code rest : Code)
     [l : WellFormedLayout (before ++ (code ++ rest))]
     (hbound : Program.usedLabels code ⊆ Kraken.Program.labels code) {post : MachineState → Prop}
     {init : MachineState}
     (h : letI : WellFormedLayout code :=
         @WellFormedLayout.take _ _ code rest (WellFormedLayout.drop before)
-      Eventually (step1 (Executable.withResolver code.toExecutable R)) post init) :
-    Eventually (step1 (Executable.withResolver (before ++ (code ++ rest)).toExecutable R)) post
+      Eventually (@step1 _ R code.toExecutable) post init) :
+    Eventually (@step1 _ R (before ++ (code ++ rest)).toExecutable) post
       init := by
   letI l₂ : WellFormedLayout (code ++ rest) := WellFormedLayout.drop before
   letI l₁ : WellFormedLayout code := WellFormedLayout.take code (p₂ := rest)
-  refine Eventually.mono_of_zeroSizePrefix R (fun lbl a ha => ?_) hbound (fun pc hpc => ?_) h
+  refine Eventually.mono_of_zeroSizePrefix (fun lbl a ha => ?_) hbound (fun pc hpc => ?_) h
   · exact Kraken.labels_append_right_subset before (code ++ rest) lbl a
       (Kraken.labels_append_left_subset code rest lbl a ha)
   · have h1 := Kraken.Program.directivesAtAddress_append_left code rest pc hpc
@@ -485,11 +486,11 @@ direct sequences, stepped by hand with a symbolic register, are after this secti
 
 section Sequences
 
-variable (R : SymbolResolver) (sym : Kraken.Label) (rest : Code)
+variable [PACFunction] (R : SymbolResolver) (sym : Kraken.Label) (rest : Code)
 
 /-- `adrp :got:` and `ldr :got_lo12:` leave the contents of `sym`'s GOT slot in `r`. -/
 theorem gotAddr_runs (r : XReg) [l : WellFormedLayout (Seq.gotAddr sym r ++ rest)] (slot a : Int64)
-    (hslot : R.symbol? .got sym = some slot) (Rest : DataMem → Prop) :
+    (hslot : @symbol? R (.gotEntry .got) sym = some slot) (Rest : DataMem → Prop) :
     Runs R (Seq.gotAddr sym r) rest (fun s => s.dmem =⋆ GotFilled slot a ⋆ Rest)
       (fun s s' => s' = { s with regs := s.regs.setXReg r a.toBitVec }) := by
   cases r
@@ -502,7 +503,7 @@ theorem gotAddr_runs (r : XReg) [l : WellFormedLayout (Seq.gotAddr sym r ++ rest
     case h_mem =>
       tactic =>
         simp (config := { zetaDelta := true }) only [BitVec.extractLsb'_eq_self,
-          SymbolResolver.symbol!_of_symbol? hslot, page_add_lo12']
+          SymbolResolver.symbol!_of_symbol? hslot, page_add_lo12]
         exact h_mem
     case h_len => exact UInt64.toBytes_length _
     kstep
@@ -515,7 +516,7 @@ theorem gotAddr_runs (r : XReg) [l : WellFormedLayout (Seq.gotAddr sym r ++ rest
 `r`. The slot and the 8 bytes at `a` are disjoint (`⋆`): an `a` overlapping the slot is not
 covered. -/
 theorem gotLoad_runs (r : XReg) [l : WellFormedLayout (Seq.gotLoad sym r ++ rest)] (slot a : Int64)
-    (hslot : R.symbol? .got sym = some slot) (v : UInt64) (Rest : DataMem → Prop) :
+    (hslot : @symbol? R (.gotEntry .got) sym = some slot) (v : UInt64) (Rest : DataMem → Prop) :
     Runs R (Seq.gotLoad sym r) rest
       (fun s => s.dmem =⋆ GotFilled slot a ⋆ Eq (v.At a.toBitVec) ⋆ Rest)
       (fun s s' => s' = { s with regs := s.regs.setXReg r v.toBitVec }) := by
@@ -529,7 +530,7 @@ theorem gotLoad_runs (r : XReg) [l : WellFormedLayout (Seq.gotLoad sym r ++ rest
     case h_mem =>
       tactic =>
         simp (config := { zetaDelta := true }) only [BitVec.extractLsb'_eq_self,
-          SymbolResolver.symbol!_of_symbol? hslot, page_add_lo12']
+          SymbolResolver.symbol!_of_symbol? hslot, page_add_lo12]
         ecancel
     case h_len => exact UInt64.toBytes_length _
     kstep
@@ -549,7 +550,7 @@ the next instruction's, in `x30`. -/
 theorem blRel_runs (off : Int64) [l : WellFormedLayout (Seq.blRel off ++ rest)]
     (s : MachineData) :
     let ret := (Seq.blRel off ++ rest).toExecutable.addrOf (Seq.blRel off).length
-    Eventually (step1 (Executable.withResolver (Seq.blRel off ++ rest).toExecutable R))
+    Eventually (@step1 _ R (Seq.blRel off ++ rest).toExecutable)
       (fun st => st.pc = (Seq.blRel off ++ rest).toExecutable.startAddr + off ∧
         st.data = { s with regs := s.regs.setXReg .X30 ret.toBitVec })
       ⟨s, (Seq.blRel off ++ rest).toExecutable.startAddr⟩ := by
@@ -566,10 +567,10 @@ theorem blRel_runs (off : Int64) [l : WellFormedLayout (Seq.blRel off ++ rest)]
 skipped when `a` is 0 (control at its end), and otherwise `blr x16` branches to `a`, with the
 return address, the end of the sequence, in `x30`. -/
 theorem gotCall_runs (skip : Kraken.Label) [l : WellFormedLayout (Seq.gotCall sym skip ++ rest)]
-    (slot a : Int64) (hslot : R.symbol? .got sym = some slot) (Rest : DataMem → Prop)
+    (slot a : Int64) (hslot : @symbol? R (.gotEntry .got) sym = some slot) (Rest : DataMem → Prop)
     (s : MachineData) (h_mem : s.dmem =⋆ GotFilled slot a ⋆ Rest) :
     let ret := (Seq.gotCall sym skip ++ rest).toExecutable.addrOf (Seq.gotCall sym skip).length
-    Eventually (step1 (Executable.withResolver (Seq.gotCall sym skip ++ rest).toExecutable R))
+    Eventually (@step1 _ R (Seq.gotCall sym skip ++ rest).toExecutable)
       (fun st => if a = 0 then
           st.pc = ret ∧ st.data = { s with regs := s.regs.setXReg .X16 a.toBitVec }
         else st.pc = a ∧
@@ -590,7 +591,7 @@ theorem gotCall_runs (skip : Kraken.Label) [l : WellFormedLayout (Seq.gotCall sy
   rintro ⟨s1, pc⟩ ⟨hpc, hs1⟩
   dsimp only at hpc hs1
   subst hpc hs1
-  refine step_at_withResolver R (p := Seq.gotCall sym skip ++ rest) (k := 2) rfl ?_
+  refine step_at (p := Seq.gotCall sym skip ++ rest) (k := 2) rfl ?_
   simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All,
     Reg64s.getRegOrZr, Reg64s.getRegOrZr64, RegOrZr.base, getXReg_setXReg_self,
     ConstExpr.evalBranchTarget, ConstExpr.interp!, Labels.label!_of_label? hskip]
@@ -643,23 +644,23 @@ theorem ofInt_signed_add (x : BitVec 64) (n : Int) :
   rw [BitVec.ofInt_add]; simp [BitVec.signed]
 
 /-- `adrp` and `add :lo12:` at index `k` of any program `p` leave the address of the label `sym`
-(of `p`, wherever it is) in `r`. Stepped by hand (`step_at_withResolver`), so the sequence may be
+(of `p`, wherever it is) in `r`. Stepped by hand (Kraken's `step_at`), so the sequence may be
 anywhere in its unit and `sym` defined before it or after it. -/
-theorem pageAddr_at (R : SymbolResolver) (sym : Kraken.Label) (r : XReg) (p : Code)
+theorem pageAddr_at [PACFunction] (R : SymbolResolver) (sym : Kraken.Label) (r : XReg) (p : Code)
     [l : WellFormedLayout p] (k : Nat)
     (hk : p[k]? = some (.instr ⟨.W64, .ADRP (.low (.reg r) .W64) (.label sym)⟩))
     (hk1 : p[k+1]? = some (.instr ⟨.W64, .ADD_e (.low (.reg r) .W64) (.low (.reg r) .W64)
     (.imm { imm := .lo12 (.label sym), shift := .S0 })⟩))
     (a : Int64) (hl : p.toExecutable.labels.label? sym = some a) (s : MachineData) :
-    Eventually (step1 (Executable.withResolver p.toExecutable R))
+    Eventually (@step1 _ R p.toExecutable)
       (fun st => st.pc = p.toExecutable.addrOf (k + 2) ∧
         st.data = { s with regs := s.regs.setXReg r a.toBitVec })
       ⟨s, p.toExecutable.addrOf k⟩ := by
   have hl' := Labels.label!_of_label? hl
-  refine step_at_withResolver R hk ?_
+  refine step_at hk ?_
   simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All,
     ConstExpr.interp!, hl']
-  refine step_at_withResolver R hk1 ?_
+  refine step_at hk1 ?_
   simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All]
   refine .done _ ⟨rfl, ?_⟩
   simp only [setRegOrZr_reg, setRegOrSp_reg, getRegOrSp_reg, getXReg_setXReg_self, setXReg_setXReg,
@@ -668,7 +669,7 @@ theorem pageAddr_at (R : SymbolResolver) (sym : Kraken.Label) (r : XReg) (p : Co
 
 /-- `adrp` and `ldr :lo12:` at index `k` of any program `p` load the 64 bits at the label `sym`
 into `r`. -/
-theorem pageLoad_at (R : SymbolResolver) (sym : Kraken.Label) (r : XReg) (p : Code)
+theorem pageLoad_at [PACFunction] (R : SymbolResolver) (sym : Kraken.Label) (r : XReg) (p : Code)
     [l : WellFormedLayout p] (k : Nat)
     (hk : p[k]? = some (.instr ⟨.W64, .ADRP (.low (.reg r) .W64) (.label sym)⟩))
     (hk1 : p[k+1]? = some (.instr ⟨.W64, .LDR (.low (.reg r) .W64)
@@ -676,15 +677,15 @@ theorem pageLoad_at (R : SymbolResolver) (sym : Kraken.Label) (r : XReg) (p : Co
              off := .imm { imm := .lo12 (.label sym), index := none } })⟩))
     (a : Int64) (hl : p.toExecutable.labels.label? sym = some a) (v : UInt64)
     (Rest : DataMem → Prop) (s : MachineData) (h_mem : s.dmem =⋆ Eq (v.At a.toBitVec) ⋆ Rest) :
-    Eventually (step1 (Executable.withResolver p.toExecutable R))
+    Eventually (@step1 _ R p.toExecutable)
       (fun st => st.pc = p.toExecutable.addrOf (k + 2) ∧
         st.data = { s with regs := s.regs.setXReg r v.toBitVec })
       ⟨s, p.toExecutable.addrOf k⟩ := by
   have hl' := Labels.label!_of_label? hl
-  refine step_at_withResolver R hk ?_
+  refine step_at hk ?_
   simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All,
     ConstExpr.interp!, hl']
-  refine step_at_withResolver R hk1 ?_
+  refine step_at hk1 ?_
   simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All]
   simp only [AddrOrLit.interpLoad, AddrExpr.interpLoad, AddrExpr.checkSPAlignment, AddrExpr.eval,
     setRegOrZr_reg, getRegOrSp_reg, getXReg_setXReg_self, ConstExpr.interp!, hl', ofInt_int64_toInt]
@@ -698,8 +699,8 @@ theorem pageLoad_at (R : SymbolResolver) (sym : Kraken.Label) (r : XReg) (p : Co
 
 /-- The address of the label `sym`, then `ldr [r]`, at index `k` of any program `p`: the 64 bits
 at `sym`, in `r`. -/
-theorem pageAddrLoad_at (R : SymbolResolver) (sym : Kraken.Label) (r : XReg) (p : Code)
-    [l : WellFormedLayout p] (k : Nat)
+theorem pageAddrLoad_at [PACFunction] (R : SymbolResolver) (sym : Kraken.Label) (r : XReg)
+    (p : Code) [l : WellFormedLayout p] (k : Nat)
     (hk : p[k]? = some (.instr ⟨.W64, .ADRP (.low (.reg r) .W64) (.label sym)⟩))
     (hk1 : p[k+1]? = some (.instr ⟨.W64, .ADD_e (.low (.reg r) .W64) (.low (.reg r) .W64)
     (.imm { imm := .lo12 (.label sym), shift := .S0 })⟩))
@@ -707,7 +708,7 @@ theorem pageAddrLoad_at (R : SymbolResolver) (sym : Kraken.Label) (r : XReg) (p 
     (.addr { base := .low (.reg r) .W64, off := .imm { imm := .int64 0, index := none } })⟩))
     (a : Int64) (hl : p.toExecutable.labels.label? sym = some a) (v : UInt64)
     (Rest : DataMem → Prop) (s : MachineData) (h_mem : s.dmem =⋆ Eq (v.At a.toBitVec) ⋆ Rest) :
-    Eventually (step1 (Executable.withResolver p.toExecutable R))
+    Eventually (@step1 _ R p.toExecutable)
       (fun st => st.pc = p.toExecutable.addrOf (k + 3) ∧
         st.data = { s with regs := s.regs.setXReg r v.toBitVec })
       ⟨s, p.toExecutable.addrOf k⟩ := by
@@ -715,7 +716,7 @@ theorem pageAddrLoad_at (R : SymbolResolver) (sym : Kraken.Label) (r : XReg) (p 
   rintro ⟨s1, pc⟩ ⟨hpc, hs1⟩
   dsimp only at hpc hs1
   subst hpc hs1
-  refine step_at_withResolver R hk2 ?_
+  refine step_at hk2 ?_
   simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All,
     AddrOrLit.interpLoad, AddrExpr.interpLoad, AddrExpr.checkSPAlignment, AddrExpr.eval,
     getRegOrSp_reg, getXReg_setXReg_self, ConstExpr.interp!]
@@ -732,10 +733,10 @@ theorem pageAddrLoad_at (R : SymbolResolver) (sym : Kraken.Label) (r : XReg) (p 
 every state `s` satisfying `P` at its start (`addrOf before.length`) to its end, in a state `s'`
 with `Q s s'`. Labels resolve in the whole unit, so a name `code` refers to may be defined before
 it or after it. -/
-def RunsAt (R : SymbolResolver) (before code rest : Code)
+def RunsAt [PACFunction] (R : SymbolResolver) (before code rest : Code)
     [WellFormedLayout (before ++ (code ++ rest))]
     (P : MachineData → Prop) (Q : MachineData → MachineData → Prop) : Prop :=
-  ∀ s, P s → Eventually (step1 (Executable.withResolver (before ++ (code ++ rest)).toExecutable R))
+  ∀ s, P s → Eventually (@step1 _ R (before ++ (code ++ rest)).toExecutable)
     (fun st => st.pc = (before ++
         (code ++ rest)).toExecutable.addrOf (before.length + code.length) ∧
       Q s st.data)
@@ -747,13 +748,13 @@ theorem getElem?_mid (before q : Code) (i : Nat) : (before ++ q)[before.length +
 
 /-- A run of `code` alone from its start to its end, for a `code` whose labels are its own
 (`hbound`: the GOT sequences, which name `sym` only through the resolver), is `RunsAt`. -/
-theorem RunsAt.of_fragment (R : SymbolResolver) (before code rest : Code)
+theorem RunsAt.of_fragment [PACFunction] (R : SymbolResolver) (before code rest : Code)
     [l : WellFormedLayout (before ++ (code ++ rest))]
     (hbound : Program.usedLabels code ⊆ Kraken.Program.labels code)
     {P : MachineData → Prop} {Q : MachineData → MachineData → Prop}
     (h : letI : WellFormedLayout code :=
         @WellFormedLayout.take _ _ code rest (WellFormedLayout.drop before)
-      ∀ s, P s → Eventually (step1 (Executable.withResolver code.toExecutable R))
+      ∀ s, P s → Eventually (@step1 _ R code.toExecutable)
         (fun st => st.pc = code.toExecutable.addrOf code.length ∧ Q s st.data)
         ⟨s, code.toExecutable.startAddr⟩) :
     RunsAt R before code rest P Q := by
@@ -813,50 +814,50 @@ theorem Keeps.setXReg (rs : List XReg) (s : MachineData) {r : XReg} (hr : r ∈ 
   ⟨⟨fun _ hr' => getXReg_setXReg_ne _ _ (fun h => hr' (h ▸ hr)), fun _ => SP_setXReg ..,
     fun h => by simp at h, fun _ => rfl, fun _ => rfl, rfl, rfl⟩, rfl⟩
 
-/-- A step of `E` from a state whose PC is not `a`: runs of it stop at the first visit to `a`, so
-`Eventually (stepUntil E a) (fun st => st.pc = a ∧ Q st)` says that `Q` holds at that first
-visit (a run that reaches `a` in a state failing `Q` cannot continue). -/
-def stepUntil (E : Kraken.AArch64.Executable) (a : Int64) (st : MachineState)
-    (next : MachineState → Prop) : Prop :=
-  st.pc ≠ a ∧ step1 E st next
+/-- A step of `E` linked against `R` from a state whose PC is not `a`: runs of it stop at the
+first visit to `a`, so `Eventually (stepUntil R E a) (fun st => st.pc = a ∧ Q st)` says that `Q`
+holds at that first visit (a run that reaches `a` in a state failing `Q` cannot continue). -/
+def stepUntil [PACFunction] (R : SymbolResolver) (E : Kraken.AArch64.Executable) (a : Int64)
+    (st : MachineState) (next : MachineState → Prop) : Prop :=
+  st.pc ≠ a ∧ @step1 _ R E st next
 
 /-- A run that stops at the first visit to `a` is a run. -/
-theorem Eventually.of_stepUntil {E : Kraken.AArch64.Executable} {a : Int64}
-    {post : MachineState → Prop} {st : MachineState}
-    (h : Eventually (stepUntil E a) post st) : Eventually (step1 E) post st := by
+theorem Eventually.of_stepUntil [PACFunction] {R : SymbolResolver}
+    {E : Kraken.AArch64.Executable} {a : Int64} {post : MachineState → Prop} {st : MachineState}
+    (h : Eventually (stepUntil R E a) post st) : Eventually (@step1 _ R E) post st := by
   induction h with
   | done s hp => exact .done s hp
   | step s mid hs _ ih => exact .step s mid hs.2 ih
 
 /-- **The call-resolution assumption**, the lowering side of the range theorem's branch targets
-(`LinkModel.relocSym`'s `T`): in the executable `E`, from every state whose memory satisfies `P`,
-control at `T`, the address a `bl sym` was resolved to, reaches `a` (in `call_correct`, the
-address `sym` binds to), changing only `x16`, `x17` and the flags (AAPCS64 lets a
-veneer or a PLT entry clobber `IP0`, `IP1` and the condition flags). `T` is `sym`'s definition
-itself (`Veneer.refl`), its PLT entry, or a veneer `ld` placed near the call. That the PLT entry
-and the veneer behave so is an assumption about the linker's code, which is not in the program;
-`P` is what they need of memory (for a PLT entry, its GOT slot filled), and the statement is over
-the whole executable (the call's link unit, before the call and after it), so that their code
-may be modelled in it. It is a run of that Kraken executable, not an opaque summary, so a stub
-Kraken cannot express (an authenticating `-z pac-plt` entry) cannot be traversed, and a run that
-Kraken allows may still fault on a BTI-guarded page (Kraken checks no landing pad). A PLT entry
-whose slot is not yet
-resolved (lazy binding) first runs the dynamic linker's resolver, which writes the resolved
-address into the `.got.plt` slot and leaves it there, so memory at the first arrival at `a`
-differs from memory at the call: the assumption describes an entry whose slot is already resolved
-(`-z now`, or once the resolver has written it; with glibc's `LD_BIND_NOT` it never does, and
-every call takes the resolver path).
+(`LinkModel.relocSym`'s `T`): in the executable `E` linked against `R`, from every state whose
+memory satisfies `P`, control at `T`, the address a `bl sym` was resolved to, reaches `a` (in
+`call_correct`, the address `sym` binds to), changing only `x16`, `x17` and the flags (AAPCS64
+lets a veneer or a PLT entry clobber `IP0`, `IP1` and the condition flags). `T` is `sym`'s
+definition itself (`Veneer.refl`), its PLT entry, or a veneer `ld` placed near the call. That the
+PLT entry and the veneer behave so is an assumption about the linker's code, which is not in the
+program; `P` is what they need of memory (for a PLT entry, its GOT slot filled), and the
+statement is over the whole executable (the call's link unit, before the call and after it), so
+that their code may be modelled in it. It is a run of that Kraken executable, not an opaque summary,
+so a stub Kraken cannot express (an authenticating `-z pac-plt` entry) cannot be traversed, and a
+run that Kraken allows may still fault on a BTI-guarded page (Kraken checks no landing pad). A PLT
+entry whose slot is not yet resolved (lazy binding) first runs the dynamic linker's resolver, which
+writes the resolved address into the `.got.plt` slot and leaves it there, so memory at the first
+arrival at `a` differs from memory at the call: the assumption describes an entry whose slot is
+already resolved (`-z now`, or once the resolver has written it; with glibc's `LD_BIND_NOT` it never
+does, and every call takes the resolver path).
 
 The postcondition holds at the **first** visit to `a` (`stepUntil`): a stub that reached `a` with
 a clobbered argument register, and only later came back to `a` with it restored, does not
 satisfy `Veneer`. -/
-def Veneer (E : Kraken.AArch64.Executable) (T a : Int64) (P : DataMem → Prop) : Prop :=
+def Veneer [PACFunction] (R : SymbolResolver) (E : Kraken.AArch64.Executable) (T a : Int64)
+    (P : DataMem → Prop) : Prop :=
   ∀ s, P s.dmem →
-    Eventually (stepUntil E a) (fun st => st.pc = a ∧ Keeps [.X16, .X17] s st.data) ⟨s, T⟩
+    Eventually (stepUntil R E a) (fun st => st.pc = a ∧ Keeps [.X16, .X17] s st.data) ⟨s, T⟩
 
 /-- A call to a definition reached directly: no veneer. -/
-theorem Veneer.refl (E : Kraken.AArch64.Executable) (a : Int64) (P : DataMem → Prop) :
-    Veneer E a a P :=
+theorem Veneer.refl [PACFunction] (R : SymbolResolver) (E : Kraken.AArch64.Executable)
+    (a : Int64) (P : DataMem → Prop) : Veneer R E a a P :=
   fun s _ => .done _ ⟨rfl, Keeps.refl _ s⟩
 
 /-- Control has reached the callee's callable address `a` (for a canonical PLT entry, the entry),
@@ -897,7 +898,11 @@ theorem LinkModel.pre_of_nullable {M : LinkModel} {cm : CodeModel} {syms : List 
     M.pre l = true := by
   rw [h]; simp [CodeModel.indirectName, hl]
 
-variable {M : LinkModel} (hwf : M.Wf) {sym : Kraken.Label} {pre : Bool}
+/-- The function-address sequences are the data-address ones. -/
+theorem funcAddr_eq (cm : CodeModel) (pre : Bool) (sym : Kraken.Label) (dst : XReg) :
+    CodeModel.funcAddr cm pre sym dst = CodeModel.dataAddr cm pre sym dst := rfl
+
+variable [PACFunction] {M : LinkModel} (hwf : M.Wf) {sym : Kraken.Label} {pre : Bool}
   (hpre : M.pre sym = pre) {rest : Code}
 
 include hwf hpre in
@@ -936,10 +941,6 @@ theorem dataAddr_correct (cm : CodeModel) (dst : XReg)
     exact gotAddr_runs M.resolver sym [] dst
       (l := @WellFormedLayout.take _ _ (CodeModel.dataAddr cm true sym dst) rest
         (WellFormedLayout.drop before)) slot a (hslot rfl) Rest
-
-/-- The function-address sequences are the data-address ones. -/
-theorem funcAddr_eq (cm : CodeModel) (pre : Bool) (sym : Kraken.Label) (dst : XReg) :
-    CodeModel.funcAddr cm pre sym dst = CodeModel.dataAddr cm pre sym dst := rfl
 
 include hwf hpre in
 /-- **Function address**, as for data: the address of an absent weak function is 0. -/
@@ -1069,8 +1070,7 @@ theorem call_correct (cm : CodeModel) (nullable : Bool) (skip : Kraken.Label) (o
     (slot : Int64) (hslot : CodeModel.callAccess cm nullable = .gotCall → M.got sym = some slot)
     (Rest : DataMem → Prop)
     (hV : CodeModel.callAccess cm nullable = .branch →
-      Veneer (Executable.withResolver (callUnit before cm nullable sym skip off rest).toExecutable
-          M.resolver)
+      Veneer M.resolver (callUnit before cm nullable sym skip off rest).toExecutable
         ((callUnit before cm nullable sym skip off rest).toExecutable.addrOf before.length + off) a
         Rest)
     (s : MachineData)
@@ -1079,8 +1079,7 @@ theorem call_correct (cm : CodeModel) (nullable : Bool) (skip : Kraken.Label) (o
       (callUnit before cm nullable sym skip off rest).toExecutable.addrOf before.length
     let ret := P + callBytes cm nullable
     Eventually
-      (step1 (Executable.withResolver (callUnit before cm nullable sym skip off rest).toExecutable
-        M.resolver))
+      (@step1 _ M.resolver (callUnit before cm nullable sym skip off rest).toExecutable)
       (fun st => if nullable ∧ a = 0 then
           st.pc = ret ∧ st.data = { s with regs := s.regs.setXReg .X16 0 }
         else Called a ret s st)
@@ -1110,8 +1109,7 @@ theorem call_correct (cm : CodeModel) (nullable : Bool) (skip : Kraken.Label) (o
       rw [← hP]
       exact linkedCall_end cm false sym skip off [] (l := l₁.toLayout) h4₁
     have hb := blRel_runs M.resolver [] off (l := l₁) s
-    change Eventually (step1 (Executable.withResolver
-        (linkedCall cm false sym skip off).toExecutable M.resolver))
+    change Eventually (@step1 _ M.resolver (linkedCall cm false sym skip off).toExecutable)
       (fun st => st.pc = (linkedCall cm false sym skip off).toExecutable.startAddr + off ∧
         st.data = { s with regs := (s.regs.setXReg .X30
           ((linkedCall cm false sym skip off).toExecutable.addrOf 1).toBitVec) })
@@ -1136,8 +1134,7 @@ theorem call_correct (cm : CodeModel) (nullable : Bool) (skip : Kraken.Label) (o
       rw [← hP]
       exact linkedCall_end cm true sym skip off [] (l := l₁.toLayout) h4₁
     have hb := gotCall_runs M.resolver sym [] skip (l := l₁) slot a (hslot rfl) Rest s h_mem
-    change Eventually (step1 (Executable.withResolver
-        (linkedCall cm true sym skip off).toExecutable M.resolver))
+    change Eventually (@step1 _ M.resolver (linkedCall cm true sym skip off).toExecutable)
       (fun st => if a = 0 then
           st.pc = (linkedCall cm true sym skip off).toExecutable.addrOf 5 ∧
             st.data = { s with regs := s.regs.setXReg .X16 a.toBitVec }
@@ -1194,8 +1191,7 @@ theorem call_direct_correct (cm : CodeModel) (skip : Kraken.Label) (hdirect : M.
     let P :=
       (callUnit before cm false sym skip off rest).toExecutable.addrOf before.length
     Eventually
-      (step1 (Executable.withResolver (callUnit before cm false sym skip off rest).toExecutable
-        M.resolver))
+      (@step1 _ M.resolver (callUnit before cm false sym skip off rest).toExecutable)
       (fun st => Called a (P + 4) s st) ⟨s, P⟩ := by
   intro P
   have hoff : P + off = a := by
@@ -1212,7 +1208,7 @@ theorem call_direct_correct (cm : CodeModel) (skip : Kraken.Label) (hdirect : M.
   have halign : a.toBitVec.toNat % 4 = 0 := hoff ▸ hsite.target_aligned hP
   have h := call_correct (M := M) cm false skip off before (l := l) h4 null hnull a hval
     (fun _ => halign) T (fun _ => hsite) 0 (fun h => nomatch h) (fun _ => True)
-    (fun _ => by rw [hoff]; exact Veneer.refl _ a _) s trivial
+    (fun _ => by rw [hoff]; exact Veneer.refl _ _ a _) s trivial
   exact eventually_weaken _ _ _ _
     (fun st hst => by simpa [callBytes, CodeModel.callAccess] using hst) h
 

@@ -60,7 +60,7 @@ def ua (b : RegOrSp .W64) (k : Int64) : UnscaledAddrExpr := { base := b, imm := 
 /-! ## Instructions: every accepted form, and its text -/
 
 /-- Representative encodable forms `instrIssues` accepts (one or more per constructor of Kraken's
-`Operation`, but the refused `BLR_tlsdesc` and literal loads, and `RETA`, in `pauthPairs`), with
+`Operation`, but the refused literal loads, and `RETA`, in `pauthPairs`), with
 the text Kraken's printer gives it. The values are encodable, and `as --fatal-warnings` accepts
 each (`tests/aarch64/printed.sh`). -/
 def formPairs : List (Instr × String) := [
@@ -210,9 +210,10 @@ def formPairs : List (Instr × String) := [
   (I (.PRFM .pldl1keep (off .X0 8)), "prfm pldl1keep, [x0, #8]"),
   (I (.PRFM .pstl3strm (roff .X0 RegOrZr.X1 .UXTX .E3)), "prfm pstl3strm, [x0, x1, lsl #3]"),
   (I (.PRFM .pldl1keep (offE .X0 (.lo12 (L "d")))), "prfm pldl1keep, [x0, :lo12:d]"),
-  (I (.BTI .C), "bti c"),
-  (I (.BTI .J), "bti j"),
-  (I (.BTI .JC), "bti jc"),
+  (I (.BTI none), "bti"),
+  (I (.BTI (some .C)), "bti c"),
+  (I (.BTI (some .J)), "bti j"),
+  (I (.BTI (some .JC)), "bti jc"),
   (I (.PACISP .A), "paciasp"),
   (I (.PACISP .B), "pacibsp"),
   (I (.AUTISP .A), "autiasp"),
@@ -230,59 +231,66 @@ def pauthPairs : List (Instr × String) :=
 `:got_lo12:s`. They print faithfully and encode, and `check` accepts them under every code model
 (step 16.4; `gotForms`, `tests/A64LayoutTests.lean`). -/
 def gotPairs : List (Instr × String) :=
-  [(I (.ADRP .X0 (.pg_hi21 (.sym .got "ext"))), "adrp x0, :got:ext"),
-   (I (.LDR (w := .W64) .X1 (.addr (offE .X0 (.lo12 (.sym .got "ext"))))), "ldr x1, [x0, :got_lo12:ext]"),
-   (I (.ADRP .X17 (.pg_hi21 (.sym .got "f"))), "adrp x17, :got:f"),
-   (I (.LDR (w := .W64) .X17 (.addr (offE .X17 (.lo12 (.sym .got "f"))))), "ldr x17, [x17, :got_lo12:f]")]
+  [(I (.ADRP .X0 (.got_entry .got "ext")), "adrp x0, :got:ext"),
+   (I (.LDR (w := .W64) .X1 (.addr (offE .X0 (.got_entry_lo12 .got "ext")))),
+     "ldr x1, [x0, :got_lo12:ext]"),
+   (I (.ADRP .X17 (.got_entry .got "f")), "adrp x17, :got:f"),
+   (I (.LDR (w := .W64) .X17 (.addr (offE .X17 (.got_entry_lo12 .got "f")))),
+     "ldr x17, [x17, :got_lo12:f]")]
 
-/-- The TLS forms (milestone 20, step 20.9): Kraken's six operators around a bare symbol, each in
-its place, and `.tlsdesccall` before `blr`. They print faithfully and encode; which sequences of
-them a program may hold is the code-model checker's (`tests/A64LinkTests.lean`). A 32-bit `add`
-takes the `add` operators as GNU `as` does (black-box `as` 2.45.1: the same relocations); the
-sequences the checker accepts are 64-bit. -/
+/-- The TLS forms (milestone 20, step 20.9): Kraken's six operators, each in its place. They
+print faithfully and encode; which sequences of them a program may hold is the code-model
+checker's (`tests/A64LinkTests.lean`). A 32-bit `add` takes the `add` operators as GNU `as` does
+(black-box `as` 2.45.1: the same relocations); the sequences the checker accepts are 64-bit. The
+descriptor call is a plain `blr` after the `.tlsdesccall` marker item (`tlsdescCallItems`). -/
 def tlsPairs : List (Instr × String) :=
-  [(I (.ADRP .X0 (.pg_hi21 (.sym .gottprel "t"))), "adrp x0, :gottprel:t"),
-   (I (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (.sym .gottprel "t"))))),
+  [(I (.ADRP .X0 (.got_entry .gottprel "t")), "adrp x0, :gottprel:t"),
+   (I (.LDR (w := .W64) .X0 (.addr (offE .X0 (.got_entry_lo12 .gottprel "t")))),
      "ldr x0, [x0, :gottprel_lo12:t]"),
-   (I (.ADRP .X0 (.pg_hi21 (.sym .tlsdesc "t"))), "adrp x0, :tlsdesc:t"),
-   (I (.LDR (w := .W64) .X1 (.addr (offE .X0 (.lo12 (.sym .tlsdesc "t"))))),
+   (I (.ADRP .X0 (.got_entry .tlsdesc "t")), "adrp x0, :tlsdesc:t"),
+   (I (.LDR (w := .W64) .X1 (.addr (offE .X0 (.got_entry_lo12 .tlsdesc "t")))),
      "ldr x1, [x0, :tlsdesc_lo12:t]"),
-   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sym .tlsdesc "t")))), "add x0, x0, :tlsdesc_lo12:t"),
-   (I (.BLR_tlsdesc "t" .X1), ".tlsdesccall t\nblr x1"),
-   (I (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .hi12 (.sym .tprel "t"), shift := .S12 })),
+   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.got_entry_lo12 .tlsdesc "t"))),
+     "add x0, x0, :tlsdesc_lo12:t"),
+   (I (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .tprel_hi12 "t" 0, shift := .S12 })),
      "add x0, x1, :tprel_hi12:t, lsl #12"),
-   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sym .tprel "t")))), "add x0, x0, :tprel_lo12_nc:t"),
-   (I (.ADD_e (w := .W32) .W0 .W0 (immE (.lo12 (.sym .tprel "t")))), "add w0, w0, :tprel_lo12_nc:t")]
+   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.tprel_lo12_nc "t" 0))), "add x0, x0, :tprel_lo12_nc:t"),
+   (I (.ADD_e (w := .W32) .W0 .W0 (immE (.tprel_lo12_nc "t" 0))), "add w0, w0, :tprel_lo12_nc:t")]
+
+/-- A TLS-descriptor call: the `.tlsdesccall` marker (an item, no bytes), then a plain `blr`. -/
+def tlsdescCallItems : List AArch64Asm.Item := [.tlsdescCall "t", .instr (I (.BLR .X1))]
 
 #guard (formPairs ++ pauthPairs ++ gotPairs ++ tlsPairs).all fun (i, s) => aarch64.printInstr i == s
 #guard (formPairs ++ pauthPairs ++ gotPairs ++ tlsPairs).all fun (i, _) => aarch64.instrIssues i == []
--- The local-exec operators take an addend (`TPREL(S + A)`; step 20.3b's printer), `+ 0` and a
--- negative one included, which Kraken prints as GNU `as` reads it (`as` 2.46: `s+-8` and `s--8`
--- are `s-8` and `s+8`). The initial-exec, descriptor and GOT operators take none, `+ 0` included,
--- since their encoder takes only a bare symbol (`refused`, below).
+-- The local-exec operators take an addend (`TPREL(S + A)`), negative ones included, which
+-- Kraken prints as GNU `as` reads it; an addend of 0 prints as none. The initial-exec,
+-- descriptor and GOT operators take none (their constructors have no addend).
 def tlsAddendPairs : List (Instr × String) :=
-  [(I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .hi12 (.add (.sym .tprel "t") (.int64 4)), shift := .S12 })),
+  [(I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .tprel_hi12 "t" 4, shift := .S12 })),
      "add x0, x0, :tprel_hi12:t+4, lsl #12"),
-   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sub (.sym .tprel "t") (.int64 4))))),
+   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.tprel_lo12_nc "t" (-4)))),
      "add x0, x0, :tprel_lo12_nc:t-4"),
-   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.add (.sym .tprel "t") (.int64 (-8)))))),
-     "add x0, x0, :tprel_lo12_nc:t+-8"),
-   (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .hi12 (.add (.sym .tprel "t") (.int64 0)), shift := .S12 })),
-     "add x0, x0, :tprel_hi12:t+0, lsl #12"),
-   (I (.ADD_e (w := .W32) .W0 .W0 (immE (.lo12 (.sub (.sym .tprel "t") (.int64 0))))),
-     "add w0, w0, :tprel_lo12_nc:t-0")]
+   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.tprel_lo12_nc "t" (-8)))),
+     "add x0, x0, :tprel_lo12_nc:t-8"),
+   (I (.ADD_e (w := .W32) .W0 .W0 (immE (.tprel_lo12_nc "t" 16))),
+     "add w0, w0, :tprel_lo12_nc:t+16")]
 #guard tlsAddendPairs.all fun (i, s) => aarch64.printInstr i == s && aarch64.instrIssues i == []
 
 /-! ## Instructions: refused forms, and the reason each gives -/
 
-def tlsShape : FormIssue := .arch "a TLS relocation modifier outside the operators `:gottprel:`, `:gottprel_lo12:`, `:tlsdesc:`, `:tlsdesc_lo12:`, `:tprel_hi12:` and `:tprel_lo12_nc:` of a symbol"
-def tlsOut (op places : String) : FormIssue := .arch s!"{op} outside {places}"
+def opOut (op places : String) : FormIssue := .arch s!"{op} outside {places}"
 def ldrPlace (op : String) : String := s!"the unsigned offset of a 64-bit `ldr Xt, [Xn, {op}s]`"
-def tlsdescLo12Place : String := ldrPlace ":tlsdesc_lo12:" ++ " and `add Rd, Rn, :tlsdesc_lo12:s`"
-def tlsAddend (op : String) : FormIssue := .arch s!"an addend under {op} (AAELF64's G(GTPREL(S)) and G(GTLSDESC(S)) take none, though GNU as accepts one)"
-def hi12Arch : FormIssue := .arch ":hi12: other than `:tprel_hi12:`, not supported"
-def gotOut : FormIssue := .arch "the GOT modifier outside `adrp Xd, :got:s` and the unsigned offset of a 64-bit `ldr Xt, [Xn, :got_lo12:s]`"
-def gotAddend : FormIssue := .arch "a GOT reference to something other than a bare symbol (`:got:s` and `:got_lo12:s` take no addend: AAELF64's GDAT(S + A) is the slot of S + A)"
+def tlsdescLo12Place : String :=
+  ldrPlace ":tlsdesc_lo12:" ++ " and `add Rd, Rn, :tlsdesc_lo12:s` (without `lsl #12`)"
+def gotOut : FormIssue := opOut ":got:" "`adrp Xd, :got:s`"
+def gotLo12Out : FormIssue := opOut ":got_lo12:" (ldrPlace ":got_lo12:")
+def gottprelLo12Out : FormIssue := opOut ":gottprel_lo12:" (ldrPlace ":gottprel_lo12:")
+def hi12Out : FormIssue := opOut ":tprel_hi12:" "`add Rd, Rn, :tprel_hi12:s, lsl #12`"
+def tprelLo12Out : FormIssue :=
+  opOut ":tprel_lo12_nc:" "`add Rd, Rn, :tprel_lo12_nc:s` (without `lsl #12`)"
+def nested : FormIssue := .arch "a relocation operator (`:got:`, `:tprel_hi12:`, …) inside an \
+  expression; it must be the whole operand"
+def leMin : FormIssue := .arch "a local-exec addend of -2^63, not supported"
 def pgOut : FormIssue := .arch ":pg_hi21: outside `adrp`"
 def dotArch : FormIssue := .arch "the current instruction's address, not supported (Kraken prints it as `.`)"
 def labelImm : FormIssue := .arch "a label as an immediate (`as` reads `#l` as an immediate)"
@@ -291,10 +299,11 @@ def lo12Shape : FormIssue := .arch ":lo12: of something other than a label plus 
 def adrpShape : FormIssue := .arch "an `adrp` target other than a label plus addend"
 def pairReg : FormIssue := .arch "a register offset in a load or store pair (no such addressing mode)"
 def prfmIndex : FormIssue := .arch "a pre- or post-indexed `prfm` (no such addressing mode)"
-def literal : FormIssue := .arch "a literal load (`ldr Rt, label` or `=value`), not supported"
+def literal : FormIssue :=
+  .arch "a literal load (`ldr Rt, label`, `=value` or `:got:s`), not supported"
 
--- The GOT operators take no addend, even `+ 0`.
-#guard aarch64.instrIssues (I (.ADRP .X0 (.pg_hi21 (.add (.sym .got "g") (.int64 0))))) == [gotAddend]
+-- A GOT operator is a whole operand: `+ 0` around it is an expression.
+#guard aarch64.instrIssues (I (.ADRP .X0 (.add (.got_entry .got "g") (.int64 0)))) == [nested]
 
 def refused : List (Instr × List FormIssue) := [
   -- Branch targets: Kraken reads integer expressions other than a literal as absolute, and
@@ -312,49 +321,54 @@ def refused : List (Instr × List FormIssue) := [
   (I (.ADRP .X0 (.int64 4096)), [.arch "an integer `adrp` target (`as` rejects it)"]),
   (I (.ADRP .X0 (.pg_hi21 (.int64 0))), [adrpShape]),
   (I (.ADRP .X0 (.lo12 (L "d"))), [adrpShape]),
-  -- The GOT modifier outside its two forms (`adrp x0, g@got`, `:got_lo12:` in an `adrp`, a
-  -- store, a narrower or signed load, `prfm`, `add`, with writeback, `:got:` in a load), and
-  -- with an addend (`:pg_hi21:(g@got + 8)`).
-  (I (.ADRP .X0 (.sym .got "g")), [gotOut]),
-  (I (.ADRP .X0 (.lo12 (.sym .got "g"))), [gotOut, adrpShape]),
-  (I (.STR (w := .W64) .X0 (offE .X0 (.lo12 (.sym .got "g")))), [gotOut]),
-  (I (.LDR (w := .W32) .W0 (.addr (offE .X0 (.lo12 (.sym .got "g"))))), [gotOut]),
-  (I (.LDRSW .X0 (.addr (offE .X0 (.lo12 (.sym .got "g"))))), [gotOut]),
-  (I (.LDRB .W0 (offE .X0 (.lo12 (.sym .got "g")))), [gotOut]),
-  (I (.PRFM .pldl1keep (offE .X0 (.lo12 (.sym .got "g")))), [gotOut]),
-  (I (.LDP (w := .W64) .X0 .X1 (offE .X2 (.lo12 (.sym .got "g")))), [gotOut, lo12Out]),
-  (I (.LDR (w := .W64) .X0 (.addr { base := .X1, off := .imm { imm := .lo12 (.sym .got "g"), index := some .Pre } })),
-    [gotOut, lo12Out]),
-  (I (.LDR (w := .W64) .X0 (.addr (offE .X0 (.pg_hi21 (.sym .got "g"))))), [gotOut, pgOut]),
-  (I (.ADRP .X0 (.pg_hi21 (.add (.sym .got "g") (.int64 8)))), [gotAddend]),
-  (I (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (.add (.sym .got "g") (.int64 8)))))), [gotAddend]),
-  -- The TLS operators out of place (`tlsIssues`; each message names the operator's places),
-  -- outside the six operators, and with an addend.
-  (I (.ADRP .X0 (.sym .gottprel "t")), [tlsShape]),
-  (I (.ADRP .X0 (.pg_hi21 (.sym .tprel "t"))), [tlsShape]),
-  (I (.MOVZ (w := .W64) .X0 (.sym .tprel "t") .LSL0), [tlsShape, labelImm]),
-  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.add (.int64 4) (.sym .tprel "t"))))),
-    [tlsShape, lo12Shape]),
-  (I (.STR (w := .W64) .X0 (offE .X0 (.lo12 (.sym .gottprel "t")))),
-    [tlsOut ":gottprel_lo12:" (ldrPlace ":gottprel_lo12:")]),
-  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sym .gottprel "t")))),
-    [tlsOut ":gottprel_lo12:" (ldrPlace ":gottprel_lo12:")]),
-  (I (.LDR (w := .W32) .W0 (.addr (offE .X0 (.lo12 (.sym .tlsdesc "t"))))),
-    [tlsOut ":tlsdesc_lo12:" tlsdescLo12Place]),
-  (I (.LDR (w := .W64) .X0 (.addr { base := .X1, off := .imm { imm := .lo12 (.sym .gottprel "t"), index := some .Pre } })),
-    [tlsOut ":gottprel_lo12:" (ldrPlace ":gottprel_lo12:"), lo12Out]),
-  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.hi12 (.sym .tprel "t")))),
-    [tlsOut ":tprel_hi12:" "`add Rd, Rn, :tprel_hi12:s, lsl #12`"]),
-  (I (.ADDS_e (w := .W64) .X0 .X0 (immE (.lo12 (.sym .tprel "t")))),
-    [tlsOut ":tprel_lo12_nc:" "`add Rd, Rn, :tprel_lo12_nc:s` (without `lsl #12`)", lo12Out]),
-  (I (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (.add (.sym .tlsdesc "t") (.int64 8)))))),
-    [tlsAddend ":tlsdesc_lo12:"]),
-  (I (.ADRP .X0 (.pg_hi21 (.add (.sym .gottprel "t") (.int64 8)))), [tlsAddend ":gottprel:"]),
-  -- `+ 0` is an addend under the initial-exec and descriptor operators (the encoder takes only a
-  -- bare symbol there); the local-exec ones take it (`tlsAddendPairs`).
-  (I (.ADRP .X0 (.pg_hi21 (.add (.sym .gottprel "t") (.int64 0)))), [tlsAddend ":gottprel:"]),
-  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.add (.sym .tlsdesc "t") (.int64 0))))),
-    [tlsAddend ":tlsdesc_lo12:"]),
+  -- The GOT operators outside their two forms (`:got_lo12:` in an `adrp`, a store, a narrower or
+  -- signed load, `prfm`, a pair, with writeback, `add`; `:got:` in a load, a branch and a
+  -- `movz`), and inside an expression (`:pg_hi21:(:got:g + 8)`).
+  (I (.ADRP .X0 (.got_entry_lo12 .got "g")), [gotLo12Out]),
+  (I (.STR (w := .W64) .X0 (offE .X0 (.got_entry_lo12 .got "g"))), [gotLo12Out]),
+  (I (.LDR (w := .W32) .W0 (.addr (offE .X0 (.got_entry_lo12 .got "g")))), [gotLo12Out]),
+  (I (.LDRSW .X0 (.addr (offE .X0 (.got_entry_lo12 .got "g")))), [gotLo12Out]),
+  (I (.LDRB .W0 (offE .X0 (.got_entry_lo12 .got "g"))), [gotLo12Out]),
+  (I (.PRFM .pldl1keep (offE .X0 (.got_entry_lo12 .got "g"))), [gotLo12Out]),
+  (I (.LDP (w := .W64) .X0 .X1 (offE .X2 (.got_entry_lo12 .got "g"))), [gotLo12Out]),
+  (I (.LDR (w := .W64) .X0
+      (.addr { base := .X1, off := .imm { imm := .got_entry_lo12 .got "g", index := some .Pre } })),
+    [gotLo12Out]),
+  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.got_entry_lo12 .got "g"))), [gotLo12Out]),
+  (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .got_entry_lo12 .got "g", shift := .S12 })),
+    [gotLo12Out]),
+  (I (.LDR (w := .W64) .X0 (.addr (offE .X0 (.got_entry .got "g")))), [gotOut]),
+  (I (.B (.got_entry .got "g")), [gotOut]),
+  (I (.MOVZ (w := .W64) .X0 (.got_entry .got "g") .LSL0), [gotOut]),
+  (I (.ADRP .X0 (.pg_hi21 (.add (.got_entry .got "g") (.int64 8)))), [nested]),
+  (I (.LDR (w := .W64) .X0 (.addr (offE .X0 (.add (.got_entry_lo12 .got "g") (.int64 8))))),
+    [nested]),
+  -- The TLS operators out of place (each message names the operator's places), inside an
+  -- expression, and with a local-exec addend of `Int64.minValue`.
+  (I (.ADRP .X0 (.got_entry_lo12 .gottprel "t")), [gottprelLo12Out]),
+  (I (.ADRP .X0 (.tprel_hi12 "t" 0)), [hi12Out]),
+  (I (.MOVZ (w := .W64) .X0 (.tprel_lo12_nc "t" 0) .LSL0), [tprelLo12Out]),
+  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.add (.int64 4) (.tprel_lo12_nc "t" 0)))), [nested]),
+  (I (.STR (w := .W64) .X0 (offE .X0 (.got_entry_lo12 .gottprel "t"))), [gottprelLo12Out]),
+  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.got_entry_lo12 .gottprel "t"))), [gottprelLo12Out]),
+  (I (.LDR (w := .W32) .W0 (.addr (offE .X0 (.got_entry_lo12 .tlsdesc "t")))),
+    [opOut ":tlsdesc_lo12:" tlsdescLo12Place]),
+  (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .got_entry_lo12 .tlsdesc "t", shift := .S12 })),
+    [opOut ":tlsdesc_lo12:" tlsdescLo12Place]),
+  (I (.LDR (w := .W64) .X0
+      (.addr { base := .X1
+               off := .imm { imm := .got_entry_lo12 .gottprel "t", index := some .Pre } })),
+    [gottprelLo12Out]),
+  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.tprel_hi12 "t" 0))), [hi12Out]),
+  (I (.ADDS_e (w := .W64) .X0 .X0 (immE (.tprel_lo12_nc "t" 0))), [tprelLo12Out]),
+  (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .tprel_lo12_nc "t" 0, shift := .S12 })),
+    [tprelLo12Out]),
+  (I (.LDR (w := .W64) .X0 (.addr (offE .X0 (.add (.got_entry_lo12 .tlsdesc "t") (.int64 8))))),
+    [nested]),
+  (I (.ADRP .X0 (.pg_hi21 (.got_entry .gottprel "t"))), [nested]),
+  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.tprel_lo12_nc "t" Int64.minValue))), [leMin]),
+  (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .tprel_hi12 "t" Int64.minValue, shift := .S12 })),
+    [leMin]),
   -- `:lo12:` only in `add #imm` (no `lsl #12`) and single unsigned-offset loads and stores.
   (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .lo12 (L "d"), shift := .S12 })), [lo12Out]),
   (I (.SUB_e (w := .W64) .X0 .X0 (immE (.lo12 (L "d")))), [lo12Out]),
@@ -366,27 +380,25 @@ def refused : List (Instr × List FormIssue) := [
   (I (.LDUR (w := .W64) .X0 { base := .X1, imm := .lo12 (L "d") }), [lo12Out]),
   (I (.LDR (w := .W64) .X0 (.addr (offE .X1 (.lo12 (.lo12 (L "d")))))), [lo12Shape]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.int64 8)))), [lo12Shape]),
-  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sym .got "g")))), [gotOut]),
-  -- A modifier does not hide the place of its operand.
-  (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .lo12 (.sym .got "g"), shift := .S12 })),
-    [gotOut, lo12Out]),
-  (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .lo12 (.sym .tprel "t"), shift := .S12 })),
-    [tlsOut ":tprel_lo12_nc:" "`add Rd, Rn, :tprel_lo12_nc:s` (without `lsl #12`)", lo12Out]),
-  (I (.MOVZ (w := .W64) .X0 (.sym .got "g") .LSL0), [gotOut, labelImm]),
+  -- An operator inside `:lo12:` is inside an expression, and the place of `:lo12:` is still
+  -- judged.
+  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.got_entry .got "g")))), [nested]),
+  (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .lo12 (.got_entry .got "g"), shift := .S12 })),
+    [nested, lo12Out]),
   -- Every other constant is a plain integer.
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (L "d"))), [labelImm]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.add (.int64 1) (.int64 2)))), [.operandShape]),
   (I (.MOVZ (w := .W64) .X0 (L "d") .LSL0), [labelImm]),
-  (I (.AND_i (w := .W64) .X0 .X1 (.pg_hi21 (L "d"))), [.arch ":pg_hi21: outside `adrp`"]),
+  (I (.AND_i (w := .W64) .X0 .X1 (.pg_hi21 (L "d"))), [pgOut]),
   (I (.STR (w := .W64) .X0 (offE .SP .before_current_instruction)), [dotArch]),
   (I (.STUR (w := .W64) .X0 { base := .SP, imm := L "d" }), [labelImm]),
-  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.hi12 (L "d")))), [hi12Arch]),
-  (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .hi12 (L "d"), shift := .S12 })), [hi12Arch]),
-  -- Literal loads (decision D6), a TLS one too.
+  -- Literal loads (decision D6), a GOT one and a TLS one too.
   (I (.LDR (w := .W64) .X0 (.lit (.addr { label := ".Lc" }))), [literal]),
   (I (.LDR (w := .W32) .W0 (.lit (.pool { expr := .int64 5 }))), [literal]),
   (I (.LDRSW .X0 (.lit (.addr { label := ".Lc" }))), [literal]),
-  (I (.LDR (w := .W64) .X0 (.lit (.pool { expr := .sym .tprel "t" }))), [literal, tlsShape]),
+  (I (.LDR (w := .W64) .X0 (.lit (.got_entry .got "g"))), [literal]),
+  (I (.LDR (w := .W64) .X0 (.lit (.pool { expr := .tprel_lo12_nc "t" 0 }))),
+    [literal, tprelLo12Out]),
   -- Addressing modes the instruction does not have (`as` rejects every one, whatever the
   -- registers and values): register offsets in pairs, writeback on `prfm`.
   (I (.LDP (w := .W64) .X0 .X1 (roff .X2 RegOrZr.X3 .UXTX .E3)), [pairReg]),
@@ -403,17 +415,22 @@ def refused : List (Instr × List FormIssue) := [
 #guard aarch64.instrPlainRefs (I (.ADRP .X0 (.pg_hi21 (plus "d" 8)))) == ["d"]
 #guard aarch64.instrRefs (I (.LDR (w := .W64) .X1 (.addr (offE .X0 (.lo12 (L "d")))))) == ["d"]
 #guard aarch64.instrRefs (I (.B (L ".Lt"))) == [".Lt"]
-#guard aarch64.instrRefs (I (.ADRP .X0 (.pg_hi21 (.sym .got "g")))) == ["g"]
-#guard aarch64.instrPlainRefs (I (.ADRP .X0 (.pg_hi21 (.sym .got "g")))) == []
+#guard aarch64.instrRefs (I (.ADRP .X0 (.got_entry .got "g"))) == ["g"]
+#guard aarch64.instrPlainRefs (I (.ADRP .X0 (.got_entry .got "g"))) == []
 #guard aarch64.instrRefs (I (.LDR (w := .W64) .X0 (.lit (.addr { label := ".Lc" })))) == [".Lc"]
-#guard aarch64.instrRefs (I (.BLR_tlsdesc "t" .X1)) == ["t"]
-#guard aarch64.instrPlainRefs (I (.BLR_tlsdesc "t" .X1)) == []
+#guard aarch64.instrRefs (I (.LDR (w := .W64) .X0 (.lit (.got_entry .got "g")))) == ["g"]
+-- The descriptor call's `blr` names nothing; its marker item names the symbol (the core's
+-- `itemModRefs`, `tlsForms` below).
+#guard aarch64.instrRefs (I (.BLR .X1)) == [] && aarch64.instrModRefs (I (.BLR .X1)) == []
 #guard aarch64.instrRefs (I (.ADD_e (w := .W64) .X0 .X1 (imm 4))) == []
-#guard aarch64.instrModRefs (I (.ADRP .X0 (.pg_hi21 (.sym .got "g")))) == [("g", false)]
-#guard aarch64.instrModRefs (I (.LDR (w := .W64) .X1 (.addr (offE .X0 (.lo12 (.sym .got "g")))))) ==
-  [("g", false)]
-#guard aarch64.instrModRefs (I (.ADRP .X0 (.pg_hi21 (.sym .tlsdesc "t")))) == [("t", true)]
-#guard aarch64.instrModRefs (I (.BLR_tlsdesc "t" .X1)) == [("t", true)]
+#guard aarch64.instrModRefs (I (.ADRP .X0 (.got_entry .got "g"))) == [("g", false)]
+#guard aarch64.instrModRefs
+    (I (.LDR (w := .W64) .X1 (.addr (offE .X0 (.got_entry_lo12 .got "g"))))) == [("g", false)]
+#guard aarch64.instrModRefs (I (.ADRP .X0 (.got_entry .tlsdesc "t"))) == [("t", true)]
+#guard aarch64.instrModRefs (I (.ADD_e (w := .W64) .X0 .X0 (immE (.tprel_lo12_nc "t" 4)))) ==
+  [("t", true)]
+#guard aarch64.instrModRefs (I (.LDR (w := .W64) .X0 (.lit (.got_entry .gottprel "t")))) ==
+  [("t", true)]
 #guard aarch64.instrModRefs (I (.ADRP .X0 (.pg_hi21 (plus "d" 8)))) == [] &&
   aarch64.instrPltRefs (I (.BL (L "f"))) == [] && aarch64.instrDiffs (I (.B (L "f"))) == []
 
@@ -459,7 +476,7 @@ def word (n : Nat) (e : ConstExpr) : Option WordShape × String :=
 -- Unsupported: absolute and PC-relative words of 1 or 2 bytes, other widths, modifiers,
 -- operators, the word's own address alone, addends of `Int64.minValue`.
 #guard [word 2 (L "f"), word 1 (.sub (L "f") .before_current_instruction), word 3 (.int64 0),
-  word 8 (.sym .got "g"), word 8 (.lo12 (L "d")), word 8 .before_current_instruction,
+  word 8 (.got_entry .got "g"), word 8 (.lo12 (L "d")), word 8 .before_current_instruction,
   word 8 (plus "f" Int64.minValue), word 8 (.add (L "f") (L "g"))].all (·.1 == none)
 #guard (word 2 (L "f")).2 == ".2byte f"
 
@@ -541,13 +558,15 @@ def gotForms : AArch64Asm.Program where
     formsData ]
   symbols := formsSymbols
 
-/-- The TLS forms (`tlsPairs`), in a function, with the TLS object `t` they name in `.tbss`: they
+/-- The TLS forms (`tlsPairs`, then `tlsdescCallItems`), in a function, with the TLS object `t`
+they name in `.tbss`: they
 pass the structural checker, and are assembled by `tests/aarch64/printed.sh`. (No sequence of
 them is a TLS access: the code-model checker refuses them, `tests/A64LinkTests.lean`.) -/
 def tlsForms : AArch64Asm.Program where
   sections := [
     { name := .text, items :=
-        [Item.label "f", Item.label ".Lt"] ++ tlsPairs.map (Item.instr ·.1) ++ [Item.label ".Lf_end"] },
+        [Item.label "f", Item.label ".Lt"] ++ tlsPairs.map (Item.instr ·.1) ++ tlsdescCallItems ++
+          [Item.label ".Lf_end"] },
     formsData, { name := .tbss, items := [Item.align 3 .explicit, Item.label "t", .zero 8] } ]
   symbols := formsSymbols ++
     [{ name := "t", type := .tlsObject, definition := some (.atLabel (.bytes 8) 3) }]
@@ -558,7 +577,7 @@ def tlsForms : AArch64Asm.Program where
 #guard (Program.check { tlsForms with
     sections := tlsForms.sections.take 2
     symbols := formsSymbols ++ [{ name := "t", type := .object }] }).map (·.kind) ==
-  List.replicate tlsPairs.length (.modifierSymbolType "t" true)
+  List.replicate (tlsPairs.length + 1) (.modifierSymbolType "t" true)
 #guard (Program.check { gotForms with
     symbols := formsSymbols.map fun y => if y.name == "ext" then { y with type := .tlsObject } else y }).map (·.kind) ==
   [.modifierSymbolType "ext" false, .modifierSymbolType "ext" false]
@@ -784,7 +803,10 @@ def fn (items : List AArch64Asm.Item) (extra : List Symbol := []) : List ErrorKi
 /-! ## The AArch64 machine (`AArch64Asm.machine`)
 
 The core's verified fragments over the AArch64 instance: the empty program as a fragment that
-may clobber `x0`, `sp` and NZCV, and its sequence with itself. -/
+may clobber `x0`, `sp` and NZCV, and its sequence with itself, at any PAC algorithm. -/
+
+section
+variable [PACFunction]
 
 /-- The empty program, with clobbers it does not use. -/
 def emptyV : Verified machine Unit where
@@ -805,5 +827,7 @@ example : (emptyV.seq emptyV fun _ _ _ _ _ _ _ => trivial).prog = [] := rfl
 example (s s' : MachineData) (h : machine.Agree { xregs := [.X0] } s s') : s'.regs.SP = s.regs.SP :=
   machine.frame (d := { sp := true }) (F := fun t => t.regs.SP = s.regs.SP) rfl
     (fun _ _ ⟨_, hsp, _⟩ hF => (hsp rfl).trans hF) h rfl
+
+end
 
 end A64ProgramTests

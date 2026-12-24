@@ -8,8 +8,8 @@
     {"name": ".text", "items": [
       {"label": "main"},
       {"comment": "initial-exec: the offset of tv from its GOT slot, plus the thread pointer"},
-      {"instr": {"op": "ADRP", "dst": "x2", "target": ["pg_hi21", {"sym": "tv", "modifier": "gottprel"}]}},
-      {"instr": {"op": "LDR", "size": 64, "dst": "x2", "src": {"base": "x2", "imm": ["lo12", {"sym": "tv", "modifier": "gottprel"}]}}},
+      {"instr": {"op": "ADRP", "dst": "x2", "target": {"got_entry": "tv", "entry": "gottprel"}}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x2", "src": {"base": "x2", "imm": {"got_entry_lo12": "tv", "entry": "gottprel"}}}},
       {"instr": {"op": "MRS", "dst": "x3", "sysreg": "tpidr_el0"}},
       {"instr": {"op": "ADD_s", "size": 64, "dst": "x0", "src1": "x2", "src2": "x3"}},
       {"instr": {"op": "LDR", "size": 32, "dst": "w0", "src": {"base": "x0", "imm": 0}}},

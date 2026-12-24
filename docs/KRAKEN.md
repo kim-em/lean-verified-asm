@@ -7,14 +7,27 @@ Agents never act on `AeneasVerif/kraken`.
 
 - **Base:** `bump/v4.37.0-rc2` (`75260379d`): upstream `main` `7f5cad1` plus the toolchain
   bumps to `v4.37.0-rc2`, prepared by the maintainer.
-- **Integration branch:** `integration` (`35c1bf141`): `bump/v4.37.0-rc2` with every topic
-  branch below merged, each as its row says (a merge commit, or a fast-forward), then the
-  toolchain bumped to `v4.37.0` (`f458ac488`, on top of `f88280b3f`; `lean-toolchain` only, the
-  same change as upstream's [#369](https://github.com/AeneasVerif/kraken/pull/369)), then the
-  float library required at its `v4.37.0` tag (`775e797c4`), then the toolchain bumped to
-  `v4.38.0-rc1` (`70202c2b7` moves the `ToExpr` deriving import; `6819b3fa6` bumps
-  `lean-toolchain`) and the float library required at its `v4.38.0-rc1` tag (`35c1bf141`).
-- **Pinned branch:** `prep/v4.38.0-rc2` (`385120a3e`): `m20-integration` `ac6419f05` plus one commit, the toolchain bumped to `v4.38.0-rc2` and the float library required at `780e83b78` (lean-hardware-float main, its toolchain-only rc2 bump, #100). This repository pins it, by its GitHub URL; `m20-integration` and `integration` are unchanged.
+- **Integration branch:** `integration` (`5e3ca8735`), fast-forwarded to the pinned branch:
+  `bump/v4.37.0-rc2` with every topic branch below merged, each as its row says (a merge
+  commit, or a fast-forward), then the toolchain bumped to `v4.37.0` (`f458ac488`, on top of
+  `f88280b3f`; `lean-toolchain` only, the same change as upstream's
+  [#369](https://github.com/AeneasVerif/kraken/pull/369)), then the float library required at
+  its `v4.37.0` tag (`775e797c4`), then the toolchain bumped to `v4.38.0-rc1` (`70202c2b7`
+  moves the `ToExpr` deriving import; `6819b3fa6` bumps `lean-toolchain`) and the float
+  library required at its `v4.38.0-rc1` tag (`35c1bf141`), then the history of the pinned
+  branch below.
+- **Pinned branch:** `prep/a64-reviewed` (`5e3ca8735`): `prep/v4.38.0-rc2` `385120a3e` plus
+  `491390fde`, which replaces the `a64-groundwork` and `a64-relocmods` content with the
+  reviewed versions opened upstream as
+  [#415](https://github.com/AeneasVerif/kraken/pull/415) and
+  [#416](https://github.com/AeneasVerif/kraken/pull/416) (their rows below), then
+  `a64-mem-untagged` merged (`5e3ca8735`). `491390fde` is the delta from the first port of the
+  old content onto upstream `main` (`903307d64`) to `a64-relocmods-upstream` `25cbeb945`, applied
+  as a three-way merge, so every other topic branch's change is kept; its message lists the
+  interactions with them. This repository pins it, by its GitHub URL.
+- **Previously pinned:** `prep/v4.38.0-rc2` (`385120a3e`): `m20-integration` `ac6419f05` plus
+  one commit, the toolchain bumped to `v4.38.0-rc2` and the float library required at
+  `780e83b78` (lean-hardware-float main, its toolchain-only rc2 bump, #100).
 - **Previously pinned:** `m20-integration` (`ac6419f05`): `prep/hwfloat-value-types` `ced3a53db`
   with milestone 20's AArch64 topic branches merged, in this order, each by a merge commit:
   `a64-ordered` (`cd651414a`), `a64-fuzz-readback` (`1301366e0`), `a64-exclusive`
@@ -59,18 +72,19 @@ Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the hum
 | legacy scalar SSE/SSE2: `add`/`sub`/`mul`/`div`/`sqrt`/`min`/`max` `ss`/`sd`, `ucomiss`/`ucomisd`/`comiss`/`comisd`, `cvtsi2ss`/`cvtsi2sd`, `cvttss2si`/`cvttsd2si`, `cvtss2sd`/`cvtsd2ss` | `x64-sse-scalar` | on the fork; a variant opened upstream | `c47a25407`, stacked on `x64-sse-moves`, merged into `integration` at `3770723e5`. The upstream variant is branch `x64-sse-scalar-upstream` (`3f3f9b5db`), [AeneasVerif/kraken#363](https://github.com/AeneasVerif/kraken/pull/363), which is not in the pin; semantics are lean-hardware-float's default-environment functions (round to nearest even, no FTZ/DAZ, exceptions masked; MXCSR not modelled, an assumption Kraken states on `SysV.Call`: see "Floating-point environment" below), bits above the scalar kept (legacy SSE); the comparisons set ZF/PF/CF and clear OF/SF/AF; 8/16-bit integer forms exist in the AST (no encoding); requires lean-hardware-float. Fixes encoder gap 12 and milestone-6 gap B3 |
 | the AArch64 syntax and semantics in namespace `Kraken.AArch64`; `Kraken/X64/BitVec.lean` moved to `Kraken/BitVec.lean`, shared by both architectures; `kstep` steps any architecture's `step1` (through the `step_at` of its namespace) | `aarch64-namespace` | on the fork; a larger variant opened upstream | the pinned version is `f54305fc3`, `e6d4b42dc`, merged into `integration` at `00992c82d`; x86-neutral (this repository builds unchanged). The upstream variant, [AeneasVerif/kraken#367](https://github.com/AeneasVerif/kraken/pull/367) (opened by the human on 2026-12-14), is the same branch later merged with upstream `main` and extended by `5c519e4a8`, which moves the x86-64 model into namespace `Kraken.X64`; that commit is not in the pin, where the x86-64 model is still in the root namespace; needed so that one Lean process can import both architectures (`AArch64Asm/Feasibility/`, milestone 14) |
 | FMA3 scalar fused multiply-adds `vfmadd`/`vfmsub`/`vfnmadd`/`vfnmsub` in the `132`/`213`/`231` orders, `ss` and `sd`, with an xmm or `m32`/`m64` third source (24 forms) | `x64-fma` | on the fork | `9f1410a54`, based on `integration` `00992c82d` and fast-forwarded into it (it needs the scalar SSE helpers and lean-hardware-float); semantics lean-hardware-float's `F32`/`F64.fma` in the default environment (one rounding; a NaN operand is returned quieted with its own sign, not negated), bits 32/64–127 of `dst` kept and bits 128 and up cleared (VEX); no alignment requirement. This repository encodes, decodes and checks them (feature `fma`) |
-| AArch64 groundwork: QEMU tests of the register-offset and general-base writeback addressing modes (already in the AST, parser, printer and semantics), `brk`/`udf`, `TPIDR_EL0` and `mrs`, the BTI and PAC hints, `retaa`/`retab`, stack arguments in the AAPCS64 contract | `a64-groundwork` | offered (on hold) | `a6190360d` (addressing-mode tests), `45b187238` (`brk`/`udf`), `be54949d1` (`mrs`), `01d1b3a2e` (BTI/PAC), `f7b6a5ab6` (`retaa`/`retab`), `604047588` (stack arguments), based on `integration` `00992c82d` (it needs the AArch64 namespace), merged into `integration` at `99589b13f`; AArch64-only (the x86 side builds unchanged) |
-| AArch64 GOT and TLS relocation operators | `a64-relocmods` | offered (on hold) | `efc0a13e7`, stacked on `a64-groundwork`, merged into `integration` at `46dc5a28c`; AArch64-only |
+| AArch64 groundwork: QEMU tests of the register-offset and general-base writeback addressing modes (already in the AST, parser, printer and semantics), `brk`/`udf` (`BitVec 16` immediates), `TPIDR_EL0` and `mrs`, the BTI and PAC hints (`BTI (Option BTITargets)`: `none` is bare `bti`), `retaa`/`retab` with `MachineData.pauth : Option PAuth` and the PAC algorithm a `PACFunction` instance argument (no global instance; `PACFunction.unimplemented` panics), stack arguments in the AAPCS64 contract (in the memory frame of `Call`/`Ret`; `CallArgs`/`RetArgs` removed) | `a64-groundwork` | opened upstream | the reviewed version is `a64-groundwork-upstream` (`23cf812ef`), [#415](https://github.com/AeneasVerif/kraken/pull/415) (draft), in the pin at `491390fde`; the first version (`a6190360d` … `604047588`, merged into `integration` at `99589b13f`) is replaced. QEMU runs on `cortex-a76` (FEAT_LRCPC and FEAT_LSE, no FEAT_PAuth) instead of `cortex-a57`; AArch64-only |
+| AArch64 GOT and TLS relocation operators: `ConstExpr.got_entry e l` / `got_entry_lo12 e l` (`GotEntry`: `got`, `gottprel`, `tlsdesc`), `tprel_hi12 l a` / `tprel_lo12_nc l a` with an addend, `Literal.got_entry`; an AArch64 `SymbolResolver` class (`symbol? : SymModifier → Label → Option Int64`, `SymbolResolver.empty`) that `step1`, `Executable.step` and the lemmas over them take as an instance argument; `ConstExpr.sym`, `hi12` and `BLR_tlsdesc` removed (`.tlsdesccall` is a directive that `stripDirectives` drops); `Program.usedSymbols`; the runner reads `# Resolved:` lines | `a64-relocmods` | opened upstream | the reviewed version is `a64-relocmods-upstream` (`25cbeb945`), stacked on `a64-groundwork-upstream`, [#416](https://github.com/AeneasVerif/kraken/pull/416) (draft), in the pin at `491390fde`; the first version (`efc0a13e7`, merged into `integration` at `46dc5a28c`) is replaced, and so are `a64-linked`'s AArch64 API and `a64-tls-addend`'s representation (their rows); AArch64-only |
 | legacy SSE packed `addps`/`subps` compute lane-wise with lean-hardware-float's `X86Float.F32.add`/`sub` (as `addss`/`subss` do), replacing Lean's native `Float32`; `sseBinOp`, `BitVec.toFloat32` and `Float32.toBitVec` removed (Kraken's only native float use) | `x64-packed-hwfloat` | on the fork | `f122d7893`, based on `integration` `46dc5a28c` and fast-forwarded into it (tip `9d064c654`); bit-exact against hardware in the default environment (new `.S` tests: NaN propagation, signed zeros, rounding, subnormals in every lane, register and memory sources). This repository encodes, decodes and checks `addps`/`subps` but has no fixture or proof that depends on their values, so nothing here changed |
 | `SysV.Call` docstring states the floating-point environment assumption (see "Floating-point environment" below), replacing the MXCSR/x87 part of the `SysV.lean` TODO | `x64-packed-hwfloat` | on the fork | `9d064c654`, on top of `f122d7893`, the `integration` tip (fast-forwarded); documentation only |
 | the float library's rename: Kraken requires `hardwarefloat` from `kim-em/lean-hardware-float` at `c4fd9b38c` (was `x86float` from `kim-em/lean-x86-float` at `6e4f0bc52`) | `hwfloat-rename` | on the fork | `e250fa0bb`, based on `integration` `9d064c654` and fast-forwarded into it; `lakefile.toml` and `lake-manifest.json` only: the `X86Float.F32`/`F64` functions Kraken uses keep their names and values (asm tests 172/172 native and SDE, fuzzer 1000 sequences clean) |
-| AArch64 linked executables: `Kraken.AArch64.Executable.withResolver` (a separate constant from x64's `Kraken.Executable.withResolver`) and its simp lemmas, `LinkedFragmentSpec`, `step_at_withResolver`, `Eventually.append_left_withResolver`/`append_right_withResolver`; `kprologue` and `kstep` recognise the AArch64 form | `a64-linked` | on the fork | `f88280b3f`, based on `integration` `e250fa0bb` and fast-forwarded into it; AArch64-only apart from two lines in `Kraken/Tactics.lean` (the x64 code is unchanged); `resolver_toExecutable` is replaced by `step1_withResolver_resolver`; test `gotProgram` in `Kraken/AArch64/LabelSetTests.lean`. Needed by the milestone-16 lowering proofs; see gap L1 below |
+| AArch64 linked executables: `Kraken.AArch64.Executable.withResolver` (a separate constant from x64's `Kraken.Executable.withResolver`) and its simp lemmas, `LinkedFragmentSpec`, `step_at_withResolver`, `Eventually.append_left_withResolver`/`append_right_withResolver`; `kprologue` and `kstep` recognise the AArch64 form | `a64-linked` | on the fork | `f88280b3f`, based on `integration` `e250fa0bb` and fast-forwarded into it; AArch64-only apart from two lines in `Kraken/Tactics.lean` (the x64 code is unchanged); `resolver_toExecutable` is replaced by `step1_withResolver_resolver`; test `gotProgram` in `Kraken/AArch64/LabelSetTests.lean`. Needed by the milestone-16 lowering proofs; see gap L1 below. Removed in the pin (`491390fde`): the reviewed design has no AArch64 `Executable.withResolver`; a linked run is `step1` under a `SymbolResolver` instance (x64's `Executable.withResolver` and the shared `Executable.resolve?` field are kept) |
 | AArch64 `dmb` (twelve barrier options), `ldar`/`ldapr` (FEAT_LRCPC) and `stlr` with byte and halfword forms, at a base register (`BaseAddrExpr`); a shared `checkAlignment` and `Effects.alignment_fault`: a misaligned ordered access faults (no FEAT_LSE2) | `a64-ordered` | on the fork | `cfc68692a`, four commits on `a64-groundwork` `604047588`, merged into `m20-integration` at `cd651414a`; sequential model: barriers are `next s`, orderings plain accesses. The encoder, decoder and checker take the forms since milestone 20, step 20.5 (`ldapr` under the feature `rcpc`) |
 | AArch64 fuzzer and asm tests compare memory: `StateSummary.mem`, the 800 bytes of the stack mapping, read back on hardware (QEMU) and in Kraken | `a64-fuzz-readback` | on the fork | `36236c2d9`, seven commits on `a64-groundwork`, merged into `m20-integration` at `1301366e0`; test harness only |
 | the local exclusive monitor `MachineData.excl : Monitor` (`openAccess`, `exclusiveAccess r`, `unknown r`) and `MachineData.unknownMem`; `ldxr`/`ldaxr`/`ldxp`/`ldaxp`, `stxr`/`stlxr`/`stxp`/`stlxp` and `clrex`; the labelled choice `Effects.exclusive_pass` (the store-exclusive's outcome, both branches under `Effects.All`), `Effects.data_abort`, `NondetSupportingType.enumerated`, `Effects.runWith` | `a64-exclusive` | on the fork | `ae0aed6bb`, sixty-six commits on `a613b7182` (the merge of `a64-ordered` and `a64-fuzz-readback`), merged into `m20-integration` at `ced8efe74`; a plain store never clears the monitor (IMPLEMENTATION DEFINED, B2.12.1), so a store-exclusive after one may still fail, which every case allows. `MachineData` gains two fields, so this repository's `MachineData` literals and the `Agree` of its contracts name `excl` (`Clobbers.excl`) |
 | FEAT_LSE: `ldadd`/`ldclr`/`ldeor`/`ldset`/`swp` (`ATOMIC`, `AtomicOp`, `AtomicOrder`), `cas`, `casp` (`RegWidth.pair`, `MemWidth.W128`), with byte and halfword forms | `a64-lse` | on the fork | `cbf1b0e50`, ten commits on `a613b7182`, merged into `m20-integration` at `23f49ea29`; orderings have no effect in the sequential model; the atomics leave the exclusive monitor unchanged (a restriction to Arm's IMPLEMENTATION DEFINED choice, as for plain stores) |
-| AArch64 addends on the local-exec TLS operators, `:tprel_hi12:sym+A` and `:tprel_lo12_nc:sym-A` (`ConstExpr.add`/`sub` inside the operator); the printer quotes symbol names that are not identifiers (`3b236d7ca`) | `a64-tls-addend` | on the fork | `dee2e0c71`, ten commits on `a64-relocmods` `efc0a13e7`, merged into `m20-integration` at `da3c7fd31`; no semantics change (`TPREL(S+A)`) |
+| AArch64 addends on the local-exec TLS operators, `:tprel_hi12:sym+A` and `:tprel_lo12_nc:sym-A` (`ConstExpr.add`/`sub` inside the operator); the printer quotes symbol names that are not identifiers (`3b236d7ca`) | `a64-tls-addend` | on the fork | `dee2e0c71`, ten commits on `a64-relocmods` `efc0a13e7`, merged into `m20-integration` at `da3c7fd31`; no semantics change (`TPREL(S+A)`). In the pin (`491390fde`) the addend is #416's (`tprel_hi12 l a`, an `Int64`), with #416's parser restrictions; the printer's quoting and the boundary QEMU test (`test_tls_local_exec_addend_boundary.S`) are kept |
 | the float library's value-type API: Kraken requires `hardwarefloat` at `cc7213acf`, whose x86 API takes and returns `IEEEFloat.F32`/`F64` (and core `Int32`/`Int64`/`UInt64` for integers) instead of `BitVec` | `prep/hwfloat-value-types` | on the fork | `ced3a53db`, based on `integration` `35c1bf141` (not merged into it); `Kraken/X64/Semantics.lean` converts at the register boundary: lanes go in with `F32`/`F64.ofBits` and come out with `toBits`, integers with `Int32`/`Int64.ofBitVec` and `toBitVec`; the values are unchanged. x64 only; the AArch64 model is unchanged |
+| `MachineData.Within`/`MemUntagged`: no AArch64 step maps an address, so memory within a set of addresses (below `2^56`, untagged) stays so through a run (`step1_within`, `Eventually.within`, `Eventually.memUntagged`); example `Examples/MemUntagged.lean` | `a64-mem-untagged` | on the fork | `9a347b8bc`, two commits on `prep/v4.38.0-rc2` `385120a3e`, merged into the pin at `5e3ca8735`, whose merge adds the `[PACFunction]` and `[SymbolResolver]` binders the reviewed `step1` takes; AArch64-only |
 
 Commits made directly on `integration` (interactions between topic branches, carried by the
 second of the two branches when that one is offered upstream):
@@ -88,7 +102,8 @@ All branches are based on `bump/v4.37.0-rc2`, except `x64-fma` and `a64-groundwo
 `e250fa0bb`), and run Kraken's CI on the fork. The AArch64 branches of milestone 14
 (`aarch64-namespace`, `a64-groundwork`, `a64-relocmods`) are complete, merged into `integration`
 and pass Kraken's CI on the fork. They were offered to the maintainer on 2026-12-14 (the
-coordinating session's decisions ledger); `a64-groundwork` and `a64-relocmods` are on hold.
+coordinating session's decisions ledger); `a64-groundwork` and `a64-relocmods` were reworked in
+review and opened upstream as #415 and #416, whose versions the pin carries.
 `a64-linked` (milestone 16) needs `x64-resolver-step` and `a64-relocmods`, so it would be offered
 after both.
 
@@ -103,6 +118,8 @@ bumps [#359](https://github.com/AeneasVerif/kraken/pull/359) and
 | [#362](https://github.com/AeneasVerif/kraken/pull/362) | `parser-strict-directives` (`b3b94d32e`) | `stripDirectivesStrict`, which rejects unknown directives | not in the pin |
 | [#363](https://github.com/AeneasVerif/kraken/pull/363) | `x64-sse-scalar-upstream` (`3f3f9b5db`) | legacy SSE/SSE2 scalar floating point | `x64-sse-scalar` (row above) |
 | [#367](https://github.com/AeneasVerif/kraken/pull/367) | `aarch64-namespace` (`5c519e4a8`) | the x86-64 and AArch64 models in namespaces `Kraken.X64` and `Kraken.AArch64` | `aarch64-namespace` up to `e6d4b42dc` (row above), without the `Kraken.X64` move |
+| [#415](https://github.com/AeneasVerif/kraken/pull/415) (draft) | `a64-groundwork-upstream` (`23cf812ef`) | AArch64 groundwork: `brk`/`udf`, `mrs`, BTI and PAC hints, `retaa`/`retab` with `PACFunction`, AAPCS64 stack arguments | `491390fde` (`a64-groundwork` row) |
+| [#416](https://github.com/AeneasVerif/kraken/pull/416) (draft) | `a64-relocmods-upstream` (`25cbeb945`) | AArch64 GOT and TLS relocation operators and the AArch64 `SymbolResolver` | `491390fde` (`a64-relocmods` row) |
 
 No other branch has been offered upstream.
 
@@ -150,7 +167,7 @@ A1. **`kstep` with a symbolic register.** On an instruction whose register is a 
     postconditions). `ConstPool.lean` and, in `AArch64Asm.Link.Lowering`, `gotAddr_runs` and
     `gotLoad_runs` split on the register and step each of the 31 cases. The direct sequences
     there (`pageAddr_at`, `pageLoad_at`, `pageAddrLoad_at`) instead step by hand with a symbolic
-    register (`step_at_withResolver`, with `setRegOrZr_reg`, `setRegOrSp_reg`, `getRegOrSp_reg`,
+    register (`step_at`, with `setRegOrZr_reg`, `setRegOrSp_reg`, `getRegOrSp_reg`,
     `setXReg_setXReg`), the pattern for a sequence at an unknown index of a program.
     `AArch64Asm.Step` (milestone 19) states that pattern once per instruction form the blocks
     use, with symbolic registers and offsets: an equation for the directive's semantics
@@ -185,10 +202,11 @@ writes as text GNU `as` rejects or reads differently. None needs a fork change f
 through `checkInstr`), since the form has no encoding. Each is a candidate topic branch, not
 started.
 
-P1. **Modifiers outside their operators.** `ConstExpr.sym m l` alone prints as `l@got` (and so
-    on), and `hi12 e` other than `:tprel_hi12:` prints as `:hi12:`; `as` rejects both
-    ("unexpected characters following instruction", "unknown relocation modifier"). Only the
-    operator forms (`:got:`, `:got_lo12:`, …) are valid source.
+P1. **Operators inside expressions.** A relocation operator under `+` or `-` prints inside
+    parentheses (`(:got:l + 4)`), which `as` rejects. Only a whole-operand operator (`:got:`,
+    `:got_lo12:`, …) is valid source. Before the pin `5e3ca8735`, `ConstExpr.sym m l` alone
+    printed as `l@got` (and so on) and `hi12 e` other than `:tprel_hi12:` as `:hi12:`; the
+    reviewed operators have neither form.
 P2. **A W index register with `uxtx`/`sxtx`** prints as `[x1, w2, uxtx #3]`, which `as` rejects
     ("invalid shift for the register offset addressing mode"). The form is unencodable, so this
     only affects diagnostics.
@@ -218,7 +236,7 @@ L2. **`kstep` cannot branch to a label whose name is a variable.** Stepping `cbz
     accepts it, but the kernel cannot evaluate `skip == skip` on a `String` variable, so the
     proof fails at the end ("(kernel) application type mismatch"). Found by the lowering
     theorems (`AArch64Asm.Link.Lowering`, the nullable call's `skip`), which prove the index
-    with `simp` and step the `cbz` by hand (`step_at_withResolver`).
+    with `simp` and step the `cbz` by hand (`step_at`).
 
 The lowering theorems (milestone 16, step 16.7) also rest on what Kraken's AArch64 model leaves
 out, at the pin `775e797c4`. None needs a fork change for milestone 16. Each is a documented
@@ -258,10 +276,12 @@ met by the milestone 19 proofs" says how each was met.
 **What Kraken provides.** `Kraken/AArch64/AAPCS64.lean` (which cites AAPCS64 release 2026Q3) has
 `SavedRegs` (`x19`–`x29`), `Call d R ra t` (the entry `sp` 16-aligned, `x30 = ra`, and exact
 ownership of `d` reserved bytes below `sp`, `Reserve d sp ⋆ R`), `Ret` (`sp` restored,
-`SavedRegs`, and the same memory shape), `CallArgs`/`RetArgs` (stack arguments at the entry
-`sp`, returned as `Owned`) and `ArgU64`/`RetU64` for `x0`. Kraken's linked semantics
-(`Kraken/AArch64/OmniSemantics.lean`) has `LinkedFragmentSpec`, `step_at_withResolver` and
-`Eventually.append_left`/`append_right` with their `withResolver` forms.
+`SavedRegs`, and the same memory shape) and `ArgU64`/`RetU64` for `x0`. Stack arguments at
+the entry `sp` are stated inline, as `Call d (Eq (args.At sp) ⋆ R) ra t` on entry and
+`Ret d (Owned args.length sp ⋆ R) ra t s` on return. A linked run is Kraken's `step1` under a
+`SymbolResolver` instance (`Kraken/AArch64/Semantics.lean`), and `step_at` and
+`Eventually.append_left`/`append_right` (`Kraken/AArch64/OmniSemantics.lean`) take that
+instance, so they serve linked and unlinked runs alike.
 
 **What this repository adds, so no fork change is needed for it:**
 - `AAPCS64.Ret` says nothing about `pc`: the frame contracts state `pc = ra` explicitly.
@@ -270,14 +290,14 @@ ownership of `d` reserved bytes below `sp`, `Reserve d sp ⋆ R`), `Ret` (`sp` r
   an aligned `sp` in every state, a restriction of the contracts rather than an ABI rule, so
   they run over `alignedStep` (`alignedMachine`), Kraken's `step1` restricted to aligned
   states.
-- Kraken's `step1_withResolver_resolver` only reinstalls an executable's own resolver, which is
-  not resolver independence. `AArch64Asm.Linked` proves it (`step1_withResolver_of_free`),
-  through Kraken's `withResolver` simp lemmas.
+- Resolver independence, that a program which refers to no symbol steps the same under every
+  `SymbolResolver`, is not in Kraken. `AArch64Asm.Linked` proves it (`step1_of_free`).
 - Lifting a run into a concatenation is a law of the core's `Machine`, proved for both
   architectures from Kraken's `Eventually.append_left`/`append_right`; Kraken's own
   `FragmentSpec` is generic over the step relation.
 - Guarded runs (calls checked at every executed call) are the core's `VerifiedAsm.Guarded`,
-  with an AArch64 instance (`AArch64Asm.Guarded`: `bl`, `blr` and the TLS descriptor call).
+  with an AArch64 instance (`AArch64Asm.Guarded`: `bl` and `blr`, the TLS descriptor call's
+  plain `blr` included).
 
 **Missing, for milestone 19:**
 
@@ -511,8 +531,8 @@ The three sections below are by area. The distinct gaps, as candidates for fork 
   outside the program** (J4): `Linked` works around them by stepping each instruction.
 - **Resolver independence** (J6): no lemma that code without `.sym` modifiers runs the same
   under every symbol resolver; the core states it semantically (`VerifiedAsm.ResolverFree`,
-  the law `ResolverMachine.step_withResolver_of_free`), and both architectures prove it
-  (`X86Asm.step1_withResolver_of_free`, `AArch64Asm.step1_withResolver_of_free`; AArch64 also
+  the law `ResolverMachine.stepWith_of_free`), and both architectures prove it
+  (`X86Asm.step1_withResolver_of_free`, `AArch64Asm.step1_of_free`; AArch64 also
   has the syntactic check `resolverFreeB`).
 - **`rep` string instructions** (C2, C3): no lemma about `repeatString`; an unreduced width
   test after `simp`.
@@ -611,9 +631,9 @@ J6. **No resolver-independence lemma.** Kraken has `step1_withResolver_resolver`
     unit linked against a resolver (`Link.Runs`). The core states the property semantically
     (`VerifiedAsm.ResolverFree M`: each directive's `interp` is the same under any two
     resolvers, which `rfl` proves for a concrete instruction shape), as a law of the machine
-    (`ResolverMachine.step_withResolver_of_free`), and each instance proves the step-level
-    consequence (`X86Asm.step1_withResolver_of_free`, `AArch64Asm.step1_withResolver_of_free`,
-    by induction over the sized directives and Kraken's `withResolver` simp lemmas). On AArch64
+    (`ResolverMachine.stepWith_of_free`), and each instance proves the step-level
+    consequence (`X86Asm.step1_withResolver_of_free`, `AArch64Asm.step1_of_free`, by induction
+    over the sized directives, through Kraken's `withResolver` simp lemmas on x86-64). On AArch64
     the syntactic criterion is proved too (`AArch64Asm.resolverFree_of_resolverFreeB`, a case
     analysis of `Operation.interp` following Kraken's `Operation.interp_mono`); on x86-64 it
     would need one of every `Operation.interp`/`AvxOperation.interp` case.

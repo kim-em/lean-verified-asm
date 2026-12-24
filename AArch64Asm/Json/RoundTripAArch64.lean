@@ -65,8 +65,8 @@ theorem decWidth_enc (w : RegWidth) : decWidth (encWidth w) = .ok w := by
 theorem cond_enc (c : CondCode) :
     getEnum condTable "condition code" (.str (condName c)) = .ok c := by cases c <;> rfl
 
-theorem mod_enc (m : SymModifier) :
-    getEnum modTable "relocation modifier" (.str (modName m)) = .ok m := by cases m <;> rfl
+theorem entry_enc (e : GotEntry) :
+    getEnum entryTable "GOT entry" (.str (entryName e)) = .ok e := by cases e <;> rfl
 
 theorem shift_enc (s : ShiftType) : getEnum shiftTable "shift" (.str (shiftName s)) = .ok s := by
   cases s <;> rfl
@@ -134,9 +134,20 @@ theorem decConst_enc (c : ConstExpr) : decConst (encConst c) = .ok c := by
   | label l =>
     rw [encConst, obj, decConst]; rw [← obj]
     simp [decConstObj, lookup_obj, checkKeys_obj, getStr]
-  | sym m l =>
+  | got_entry e l =>
     rw [encConst, obj, decConst]; rw [← obj]
-    simp [decConstObj, lookup_obj, checkKeys_obj, fieldAs, getStr, mod_enc]
+    simp [decConstObj, decEntry, lookup_obj, checkKeys_obj, fieldAs, getStr, entry_enc]
+  | got_entry_lo12 e l =>
+    rw [encConst, obj, decConst]; rw [← obj]
+    simp [decConstObj, decEntry, lookup_obj, checkKeys_obj, fieldAs, getStr, entry_enc]
+  | tprel_hi12 l a =>
+    rw [encConst, obj, decConst]; rw [← obj]
+    simp [decConstObj, decTprel, lookup_obj, checkKeys_obj, fieldAs, fieldD, getStr,
+      decInt64_enc]
+  | tprel_lo12_nc l a =>
+    rw [encConst, obj, decConst]; rw [← obj]
+    simp [decConstObj, decTprel, lookup_obj, checkKeys_obj, fieldAs, fieldD, getStr,
+      decInt64_enc]
   | int64 i =>
     have h := decInt64_enc i
     simp only [int] at h
@@ -147,11 +158,10 @@ theorem decConst_enc (c : ConstExpr) : decConst (encConst c) = .ok c := by
   | sub a b iha ihb => simp [encConst, decConst, iha, ihb]
   | pg_hi21 a ih => simp [encConst, decConst, ih]
   | lo12 a ih => simp [encConst, decConst, ih]
-  | hi12 a ih => simp [encConst, decConst, ih]
 
 attribute [local simp] fieldOpt fieldD lookup_obj checkKeys_obj getStr getNat_nat decSp_enc decZr_enc
-  decZrW_enc decWidth_enc cond_enc mod_enc shift_enc extend_enc memExtend_enc index_enc prefetch_enc
-  bti_enc key_enc sysReg_enc barrier_enc atomicOp_enc atomicOrder_enc extendAmount_enc
+  decZrW_enc decWidth_enc cond_enc entry_enc shift_enc extend_enc memExtend_enc index_enc
+  prefetch_enc bti_enc key_enc sysReg_enc barrier_enc atomicOp_enc atomicOrder_enc extendAmount_enc
   memExtendAmount_enc immShift_enc decMovShift_enc
   decInt64_enc decConst_enc
 
@@ -183,17 +193,23 @@ theorem decUnscaled_enc (a : UnscaledAddrExpr) : decUnscaled (encUnscaled a) = .
   simp [decUnscaled, encUnscaled]
 
 theorem decAddrOrLit_enc (a : AddrOrLit) : decAddrOrLit (encAddrOrLit a) = .ok a := by
-  rcases a with ⟨b, ⟨i, (_ | x)⟩ | ⟨r, ⟨t, n⟩⟩⟩ | (⟨l⟩ | ⟨e⟩) <;>
-    simp [decAddrOrLit, encAddrOrLit, encAddr, decAddr, opt]
+  rcases a with ⟨b, ⟨i, (_ | x)⟩ | ⟨r, ⟨t, n⟩⟩⟩ | (⟨l⟩ | ⟨e⟩ | ⟨e, l⟩) <;>
+    simp [decAddrOrLit, encAddrOrLit, encAddr, decAddr, decEntry, opt]
 
 attribute [local simp] decShiftReg_enc decExtOrImm_enc decAddr_enc decBase_enc decUnscaled_enc
   decAddrOrLit_enc
 
 /-! ## Instructions -/
 
+/-- The immediate of `brk` and `udf`. -/
+theorem decImm16_enc (i : BitVec 16) : decImm16 (nat i.toNat) = .ok i := by
+  simp [decImm16, getNat_nat, i.isLt]
+
 /-- **Round trip** of the instruction encoding. -/
 theorem decInstr_encInstr (i : Instr) : decInstr (encInstr i) = .ok i := by
   obtain ⟨w, op⟩ := i
-  cases op <;> simp [encInstr, encOperation, decInstr, decOperation]
+  cases op
+  case BTI t => cases t <;> simp [encInstr, encOperation, decInstr, decOperation, opt]
+  all_goals simp [encInstr, encOperation, decInstr, decOperation, decImm16_enc]
 
 end AArch64Asm.JsonFmt.A64

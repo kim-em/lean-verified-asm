@@ -197,10 +197,11 @@ variable {X : Ctx} {L' : Mapping.Labels} [lay : WellFormedLayout (render X.sh X.
 exit `x`, a run from a state `b` abstracts, with its writes so far allowed, that reaches the end
 (`hend`) ends at `x`. It assumes the run reaches the end: `EndsAt`'s end witness is abstract, and
 says nothing of whether a concrete run from `b` terminates. -/
-theorem tail_exit (H : X.Hyp) {b : AState} {x : AExit} (hb : EndsAt X.cfg X.sh b x = true)
-    {log₀ : List Span} {x₁ : MachineState} (hal : ∀ sp ∈ log₀, X.Allowed sp)
+theorem tail_exit [PACFunction] (H : X.Hyp) {b : AState} {x : AExit}
+    (hb : EndsAt X.cfg X.sh b x = true) {log₀ : List Span} {x₁ : MachineState}
+    (hal : ∀ sp ∈ log₀, X.Allowed sp)
     (hγ : X.Gamma (X.addr L') b log₀ x₁) {log : List Span} {st : MachineState}
-    (hr : ReachW machine (X.exe L' R) (X.atEnd L') x₁ log st) (hend : X.atEnd L' st) :
+    (hr : ReachW machine R (X.exe L') (X.atEnd L') x₁ log st) (hend : X.atEnd L' st) :
     x.Holds X (log₀ ++ log) st := by
   obtain ⟨S, -, hS, hbS, -, hex⟩ := endsAt_spec hb
   obtain ⟨e, he, hpc, hγe⟩ := Inv.exit hS (analyze_from H hS ⟨hal, b, hbS, .inl hγ⟩ hr) hend
@@ -233,7 +234,7 @@ def CasOutcome (X : Ctx) (ns : List Node) (log' full : List Span) (st : MachineS
 
 section LseCas
 
-variable {X : Ctx} {L' : Mapping.Labels} [lay : WellFormedLayout (render X.sh X.ρ L')]
+variable [PACFunction] {X : Ctx} {L' : Mapping.Labels} [lay : WellFormedLayout (render X.sh X.ρ L')]
   {R : SymbolResolver}
 
 /-- **A compare-exchange head's outcome decides the rest**: from the head's abstract outcome
@@ -245,7 +246,7 @@ theorem head_outcome (H : X.Hyp) {a : AState} {m : Macro} (hm : m = .casHead ∨
     (hal : ∀ sp ∈ log₀, X.Allowed sp) (hγ : X.Gamma (X.addr L') b log₀ x₁)
     (hns : log₀ = performed ns) (hch : Node.choice ∈ ns ↔ b.z ≠ some true)
     {log : List Span} {st : MachineState}
-    (hr : ReachW machine (X.exe L' R) (X.atEnd L') x₁ log st) (hend : X.atEnd L' st) :
+    (hr : ReachW machine R (X.exe L') (X.atEnd L') x₁ log st) (hend : X.atEnd L' st) :
     CasOutcome X ns log (log₀ ++ log) st := by
   have hx := tail_exit H (hposts b hb) hal hγ hr hend
   have hl := cancel_log hγ.log hx.1
@@ -268,10 +269,10 @@ theorem head_outcome (H : X.Hyp) {a : AState} {m : Macro} (hm : m = .casHead ∨
 
 /-- **A run's first step** from a state short of the end. -/
 theorem peel {x st : MachineState} {log : List Span}
-    (hr : ReachW machine (X.exe L' R) (X.atEnd L') x log st) (hend : X.atEnd L' st)
+    (hr : ReachW machine R (X.exe L') (X.atEnd L') x log st) (hend : X.atEnd L' st)
     (hx : ¬ X.atEnd L' x) :
-    ∃ ns x₁ log', Writes.Path (EffectMachine.eff (M := machine) (X.exe L' R) x) ns (.next x₁) ∧
-      ReachW machine (X.exe L' R) (X.atEnd L') x₁ log' st ∧ log = performed ns ++ log' := by
+    ∃ ns x₁ log', Writes.Path (EffectMachine.eff (M := machine) R (X.exe L') x) ns (.next x₁) ∧
+      ReachW machine R (X.exe L') (X.atEnd L') x₁ log' st ∧ log = performed ns ++ log' := by
   rcases hr.first with ⟨-, rfl⟩ | ⟨ns, x₁, log', -, hp, hr₁, rfl⟩
   · exact absurd hend hx
   · exact ⟨ns, x₁, log', hp, hr₁, rfl⟩
@@ -281,11 +282,11 @@ its compare-and-swap has written nothing, and for a run that goes on to reach th
 step's path `ns` decides the rest of the run (`CasOutcome`). -/
 theorem lseCas_ctx (H : X.Hyp) (hok : lseCasOk X.cfg X.sh = true) (hc : X.Cells X.s₀.dmem)
     {log : List Span} {st : MachineState}
-    (hr : ReachW machine (X.exe L' R) (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
+    (hr : ReachW machine R (X.exe L') (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
     (hpc : st.pc = X.addr L' (X.sh.findIdx Line.isCas)) {ns : List Node} {st₁ : MachineState}
-    (hp : Writes.Path (EffectMachine.eff (M := machine) (X.exe L' R) st) ns (.next st₁))
+    (hp : Writes.Path (EffectMachine.eff (M := machine) R (X.exe L') st) ns (.next st₁))
     {log' : List Span} {st₂ : MachineState}
-    (hr' : ReachW machine (X.exe L' R) (X.atEnd L') st₁ log' st₂) (hend : X.atEnd L' st₂) :
+    (hr' : ReachW machine R (X.exe L') (X.atEnd L') st₁ log' st₂) (hend : X.atEnd L' st₂) :
     log = [] ∧ CasOutcome X ns log' (log ++ performed ns ++ log') st₂ := by
   obtain ⟨⟨l, hl, hcas⟩, -, S, hcert, hS⟩ := lseCasOk_spec hok
   have hcl := certificate_closed hcert
@@ -383,7 +384,7 @@ theorem lseCas_ctx (H : X.Hyp) (hok : lseCasOk X.cfg X.sh = true) (hc : X.Cells 
 run from the block's entry that ends at its compare-and-swap has an empty log. -/
 theorem lseCas_prefix_ctx (H : X.Hyp) (hok : lseCasOk X.cfg X.sh = true)
     (hc : X.Cells X.s₀.dmem) {log : List Span} {st : MachineState}
-    (hr : ReachW machine (X.exe L' R) (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
+    (hr : ReachW machine R (X.exe L') (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
     (hpc : st.pc = X.addr L' (X.sh.findIdx Line.isCas)) : log = [] := by
   obtain ⟨⟨l, hl, hcas⟩, -, S, hcert, hS⟩ := lseCasOk_spec hok
   have hcl := certificate_closed hcert
@@ -412,13 +413,13 @@ end LseCas
 
 /-- **A prefix claim, rendered**: a claim about every logged prefix ending at line `i` of the
 context's rendering transfers to a code equal to it. -/
-theorem prefix_render_nil {X : Ctx} {L' : Mapping.Labels} {q : Code} [WellFormedLayout q]
-    {R : SymbolResolver} (hq : q = render X.sh X.ρ L') {i : Nat}
+theorem prefix_render_nil [PACFunction] {X : Ctx} {L' : Mapping.Labels} {q : Code}
+    [WellFormedLayout q] {R : SymbolResolver} (hq : q = render X.sh X.ρ L') {i : Nat}
     (h : ∀ [WellFormedLayout (render X.sh X.ρ L')] {log : List Span} {st : MachineState},
-      ReachW machine (X.exe L' R) (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st →
+      ReachW machine R (X.exe L') (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st →
         st.pc = X.addr L' i → log = [])
     {log : List Span} {st : MachineState}
-    (hr : ReachW machine (Executable.withResolver q.toExecutable R)
+    (hr : ReachW machine R q.toExecutable
       (fun st => st.pc = q.toExecutable.addrOf q.length) ⟨X.s₀, q.toExecutable.addrOf 0⟩ log st)
     (hpc : st.pc = q.toExecutable.addrOf i) : log = [] := by
   subst hq
@@ -427,18 +428,18 @@ theorem prefix_render_nil {X : Ctx} {L' : Mapping.Labels} {q : Code} [WellFormed
   exact h hr hpc
 
 /-- A rendered `lseCas_ctx`, for a code equal to the context's rendering. -/
-theorem lseCas_render {X : Ctx} {L' : Mapping.Labels} {q : Code} [WellFormedLayout q]
+theorem lseCas_render [PACFunction] {X : Ctx} {L' : Mapping.Labels} {q : Code} [WellFormedLayout q]
     {R : SymbolResolver} (hq : q = render X.sh X.ρ L') (H : X.Hyp)
     (hok : lseCasOk X.cfg X.sh = true)
     (hc : X.Cells X.s₀.dmem) {log : List Span} {st : MachineState}
-    (hr : ReachW machine (Executable.withResolver q.toExecutable R)
+    (hr : ReachW machine R q.toExecutable
       (fun st => st.pc = q.toExecutable.addrOf q.length) ⟨X.s₀, q.toExecutable.addrOf 0⟩ log st)
     (hpc : st.pc = q.toExecutable.addrOf (X.sh.findIdx Line.isCas)) {ns : List Node}
     {st₁ : MachineState}
-    (hp : Writes.Path (EffectMachine.eff (M := machine) (Executable.withResolver q.toExecutable R)
+    (hp : Writes.Path (EffectMachine.eff (M := machine) R q.toExecutable
       st) ns (.next st₁))
     {log' : List Span} {st₂ : MachineState}
-    (hr' : ReachW machine (Executable.withResolver q.toExecutable R)
+    (hr' : ReachW machine R q.toExecutable
       (fun st => st.pc = q.toExecutable.addrOf q.length) st₁ log' st₂)
     (hend : st₂.pc = q.toExecutable.addrOf q.length) :
     log = [] ∧ CasOutcome X ns log' (log ++ performed ns ++ log') st₂ := by
@@ -451,7 +452,7 @@ theorem lseCas_render {X : Ctx} {L' : Mapping.Labels} {q : Code} [WellFormedLayo
 
 section Weak
 
-variable {X : Ctx} {L' : Mapping.Labels} [lay : WellFormedLayout (render X.sh X.ρ L')]
+variable [PACFunction] {X : Ctx} {L' : Mapping.Labels} [lay : WellFormedLayout (render X.sh X.ρ L')]
   {R : SymbolResolver}
 
 /-- **A failed store-exclusive, for any context**: a run from the block's entry that reaches
@@ -462,11 +463,11 @@ spurious exit: the monitor open (in Kraken's model), `Res` clear and Z set. A ch
 tail may loop concretely; this says nothing of such a run. -/
 theorem weakCas_ctx (H : X.Hyp) (hok : weakSpuriousOk X.cfg X.sh = true)
     (hc : X.Cells X.s₀.dmem) {log : List Span} {st : MachineState}
-    (hr : ReachW machine (X.exe L' R) (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
+    (hr : ReachW machine R (X.exe L') (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
     (hpc : st.pc = X.addr L' (X.sh.findIdx Line.isStx)) {ns : List Node} {st₁ : MachineState}
-    (hp : Writes.Path (EffectMachine.eff (M := machine) (X.exe L' R) st) ns (.next st₁))
+    (hp : Writes.Path (EffectMachine.eff (M := machine) R (X.exe L') st) ns (.next st₁))
     (hf : Node.pass false ∈ ns) {log' : List Span} {st₂ : MachineState}
-    (hr' : ReachW machine (X.exe L' R) (X.atEnd L') st₁ log' st₂) (hend : X.atEnd L' st₂) :
+    (hr' : ReachW machine R (X.exe L') (X.atEnd L') st₁ log' st₂) (hend : X.atEnd L' st₂) :
     log = [] ∧ performed ns = [] ∧ log' = [X.span .slot] ∧
       spuriousExit.Holds X (log ++ performed ns ++ log') st₂ := by
   obtain ⟨⟨l, hl, hstx⟩, -, S, hcert, hS⟩ := weakSpuriousOk_spec hok
@@ -499,7 +500,7 @@ theorem weakCas_ctx (H : X.Hyp) (hok : weakSpuriousOk X.cfg X.sh = true)
 /-- **Before the store-exclusive, nothing is written**, for any context. -/
 theorem weakCas_prefix_ctx (H : X.Hyp) (hok : weakSpuriousOk X.cfg X.sh = true)
     (hc : X.Cells X.s₀.dmem) {log : List Span} {st : MachineState}
-    (hr : ReachW machine (X.exe L' R) (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
+    (hr : ReachW machine R (X.exe L') (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
     (hpc : st.pc = X.addr L' (X.sh.findIdx Line.isStx)) : log = [] := by
   obtain ⟨⟨l, hl, hstx⟩, -, S, hcert, hS⟩ := weakSpuriousOk_spec hok
   have hcl := certificate_closed hcert
@@ -516,7 +517,7 @@ end Weak
 
 section Load16
 
-variable {X : Ctx} {L' : Mapping.Labels} [lay : WellFormedLayout (render X.sh X.ρ L')]
+variable [PACFunction] {X : Ctx} {L' : Mapping.Labels} [lay : WellFormedLayout (render X.sh X.ρ L')]
   {R : SymbolResolver}
 
 /-- **The single-`casp` load, for any context**: a run from the entry to the end is the `casp`'s
@@ -525,9 +526,9 @@ the mismatch with the write-back skipped. -/
 theorem load16_ctx (H : X.Hyp) {ac rl : Bool} (hsh : X.sh = [.casp ac rl .Res .Res (.x .A)])
     (hz : X.cfg.sz = .wide) (hobj : X.cfg.obj = true) (hc : X.Cells X.s₀.dmem)
     {log : List Span} {st : MachineState}
-    (hr : ReachW machine (X.exe L' R) (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
+    (hr : ReachW machine R (X.exe L') (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
     (hend : X.atEnd L' st) :
-    ∃ ns, Writes.Path (EffectMachine.eff (M := machine) (X.exe L' R) ⟨X.s₀, X.addr L' 0⟩) ns
+    ∃ ns, Writes.Path (EffectMachine.eff (M := machine) R (X.exe L') ⟨X.s₀, X.addr L' 0⟩) ns
         (.next st) ∧ log = performed ns ∧
       (log = [] ↔ ns = [.exec, .read (X.span .obj), .write (X.span .obj), .read (X.span .obj),
         .choice]) ∧ (log = [] ∨ log = [X.span .obj]) := by
@@ -598,12 +599,14 @@ theorem lseCas_unique (hv : s.Valid p) (hk : keyLseCas p s = true) {j : Nat} {l 
     j = (shapeOf p s).findIdx Line.isCas :=
   (lseCasOk_spec (lseCasOk_of hv hk)).2.1 j l hj hcas
 
+variable [PACFunction]
+
 /-- **An `lse` compare-exchange writes nothing before its compare-and-swap** (20.22, D-5): every
 logged prefix of a valid request's run from its entry, under its precondition, that ends at the
 compare-and-swap has an empty log. It needs no step from there, nor a run to the end. -/
 theorem lseCas_prefix (hv : s.Valid p) [WellFormedLayout (s.prog p)]
     (hpre : RowPre p s F s₀) (hk : keyLseCas p s = true)
-    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
       ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
     (hpc : st.pc = (s.prog p).toExecutable.addrOf ((shapeOf p s).findIdx Line.isCas)) :
@@ -626,15 +629,15 @@ mismatching `cas` or `casp` read to clear a reservation held at entry, even when
 write-back, and the hardware claim is #178's over-approximation relation only. -/
 theorem lseCas_outcome (hv : s.Valid p) [WellFormedLayout (s.prog p)] (hpre : RowPre p s F s₀)
     (hk : keyLseCas p s = true)
-    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
       ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
     (hpc : st.pc = (s.prog p).toExecutable.addrOf ((shapeOf p s).findIdx Line.isCas))
     {ns : List Node} {st₁ : MachineState}
     (hp : Writes.Path (EffectMachine.eff (M := machine)
-      (Executable.withResolver (s.prog p).toExecutable R) st) ns (.next st₁))
+      R (s.prog p).toExecutable st) ns (.next st₁))
     {log' : List Span} {st₂ : MachineState}
-    (hr' : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr' : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) st₁ log' st₂)
     (hend : st₂.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) :
     log = [] ∧ CasOutcome (ctxOf p s F s₀) ns log' (log ++ performed ns ++ log') st₂ := by
@@ -650,15 +653,15 @@ exactly the slot (16-byte: its two halves), and the exit is the matrix's mismatc
 clear and, in Kraken's model only (see `lseCas_outcome`), the monitor the entry's. -/
 theorem lseCas_mismatch (hv : s.Valid p) [WellFormedLayout (s.prog p)] (hpre : RowPre p s F s₀)
     (hk : keyLseCas p s = true)
-    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
       ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
     (hpc : st.pc = (s.prog p).toExecutable.addrOf ((shapeOf p s).findIdx Line.isCas))
     {ns : List Node} {st₁ : MachineState}
     (hp : Writes.Path (EffectMachine.eff (M := machine)
-      (Executable.withResolver (s.prog p).toExecutable R) st) ns (.next st₁))
+      R (s.prog p).toExecutable st) ns (.next st₁))
     (hch : Node.choice ∈ ns) {log' : List Span} {st₂ : MachineState}
-    (hr' : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr' : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) st₁ log' st₂)
     (hend : st₂.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) :
     log = [] ∧ log' = (slotWrs (cfgOfSpec p s)).map (ctxOf p s F s₀).span ∧
@@ -676,6 +679,7 @@ theorem lseCas_mismatch (hv : s.Valid p) [WellFormedLayout (s.prog p)] (hpre : R
   · exact ⟨rfl, h2, .inl ⟨h1, by simpa using h3⟩⟩
   · exact ⟨rfl, h2, .inr ⟨h1, by simpa using h3⟩⟩
 
+omit [PACFunction] in
 /-- An instruction line's address, in a code equal to the context's rendering, is not the end. -/
 theorem render_addr_ne_end {X : Ctx} {L' : Mapping.Labels} {q : Code} [WellFormedLayout q]
     (hq : q = render X.sh X.ρ L') {i : Nat} {l : Line} (hl : X.sh[i]? = some l)
@@ -689,14 +693,14 @@ theorem render_addr_ne_end {X : Ctx} {L' : Mapping.Labels} {q : Code} [WellForme
 theorem weakCas_render {X : Ctx} {L' : Mapping.Labels} {q : Code} [WellFormedLayout q]
     (hq : q = render X.sh X.ρ L') (H : X.Hyp) (hok : weakSpuriousOk X.cfg X.sh = true)
     (hc : X.Cells X.s₀.dmem) {log : List Span} {st : MachineState}
-    (hr : ReachW machine (Executable.withResolver q.toExecutable R)
+    (hr : ReachW machine R q.toExecutable
       (fun st => st.pc = q.toExecutable.addrOf q.length) ⟨X.s₀, q.toExecutable.addrOf 0⟩ log st)
     (hpc : st.pc = q.toExecutable.addrOf (X.sh.findIdx Line.isStx)) {ns : List Node}
     {st₁ : MachineState}
-    (hp : Writes.Path (EffectMachine.eff (M := machine) (Executable.withResolver q.toExecutable R)
+    (hp : Writes.Path (EffectMachine.eff (M := machine) R q.toExecutable
       st) ns (.next st₁))
     (hf : Node.pass false ∈ ns) {log' : List Span} {st₂ : MachineState}
-    (hr' : ReachW machine (Executable.withResolver q.toExecutable R)
+    (hr' : ReachW machine R q.toExecutable
       (fun st => st.pc = q.toExecutable.addrOf q.length) st₁ log' st₂)
     (hend : st₂.pc = q.toExecutable.addrOf q.length) :
     log = [] ∧ performed ns = [] ∧ log' = [X.span .slot] ∧
@@ -706,6 +710,7 @@ theorem weakCas_render {X : Ctx} {L' : Mapping.Labels} {q : Code} [WellFormedLay
   rw [hlen] at hr hr' hend
   exact weakCas_ctx H hok hc hr hpc hp hf hr' hend
 
+omit [PACFunction] in
 theorem weakSpuriousOk_of {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res : XReg}
     {retry fail done : Kraken.Label}
     (hs : s = .compareExchange w true sOrd fOrd a e des exp obs sr res retry fail done)
@@ -716,6 +721,7 @@ theorem weakSpuriousOk_of {w : Width} {sOrd fOrd : Order} {a e des exp obs sr re
   have := List.all_eq_true.mp rosterWeakOk_eq _ hk
   simpa [keyOf, rosterPath, InlineSpec.narrow, hl, cfgOfSpec, shapeOf] using this
 
+omit [PACFunction] in
 /-- **The narrow weak baseline compare-exchange's store-exclusive is its shape's only one**, so
 `weakCas_spurious`'s premise at the first one covers every run through a store-exclusive. -/
 theorem weakCas_unique {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res : XReg}
@@ -734,7 +740,7 @@ theorem weakCas_prefix {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res :
     (hs : s = .compareExchange w true sOrd fOrd a e des exp obs sr res retry fail done)
     (hl : p.lse = false) (hv : s.Valid p) [WellFormedLayout (s.prog p)]
     (hpre : RowPre p s F s₀)
-    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
       ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
     (hpc : st.pc = (s.prog p).toExecutable.addrOf ((shapeOf p s).findIdx Line.isStx)) :
@@ -760,15 +766,15 @@ theorem weakCas_spurious {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res
     (hs : s = .compareExchange w true sOrd fOrd a e des exp obs sr res retry fail done)
     (hl : p.lse = false) (hv : s.Valid p) [lw : WellFormedLayout (s.prog p)] {g : CasG w.mem}
     (hg : g.Holds (xval s₀ a) (xval s₀ e) s₀)
-    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
       ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
     (hpc : st.pc = (s.prog p).toExecutable.addrOf ((shapeOf p s).findIdx Line.isStx))
     {ns : List Node} {st₁ : MachineState}
     (hp : Writes.Path (EffectMachine.eff (M := machine)
-      (Executable.withResolver (s.prog p).toExecutable R) st) ns (.next st₁))
+      R (s.prog p).toExecutable st) ns (.next st₁))
     (hf : Node.pass false ∈ ns) {log' : List Span} {st₂ : MachineState}
-    (hr' : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr' : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) st₁ log' st₂)
     (hend : st₂.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) :
     log = [] ∧ performed ns = [] ∧ log' = [(ctxOf p s g.F s₀).span .slot] ∧
@@ -821,6 +827,7 @@ theorem weakCas_spurious {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res
     · exact h.2
   · exact h
 
+omit [PACFunction] in
 theorem load16LseShape_spec {sh : Shape} (h : load16LseShape sh = true) :
     ∃ ac rl, sh = [.casp ac rl .Res .Res (.x .A)] := by
   unfold load16LseShape at h
@@ -833,10 +840,10 @@ theorem load16_render {X : Ctx} {L' : Mapping.Labels} {q : Code} [WellFormedLayo
     (hq : q = render X.sh X.ρ L') (H : X.Hyp) {ac rl : Bool}
     (hsh : X.sh = [.casp ac rl .Res .Res (.x .A)]) (hz : X.cfg.sz = .wide)
     (hobj : X.cfg.obj = true) (hc : X.Cells X.s₀.dmem) {log : List Span} {st : MachineState}
-    (hr : ReachW machine (Executable.withResolver q.toExecutable R)
+    (hr : ReachW machine R q.toExecutable
       (fun st => st.pc = q.toExecutable.addrOf q.length) ⟨X.s₀, q.toExecutable.addrOf 0⟩ log st)
     (hend : st.pc = q.toExecutable.addrOf q.length) :
-    ∃ ns, Writes.Path (EffectMachine.eff (M := machine) (Executable.withResolver q.toExecutable R)
+    ∃ ns, Writes.Path (EffectMachine.eff (M := machine) R q.toExecutable
         ⟨X.s₀, q.toExecutable.addrOf 0⟩) ns (.next st) ∧ log = performed ns ∧
       (log = [] ↔ ns = [.exec, .read (X.span .obj), .write (X.span .obj), .read (X.span .obj),
         .choice]) ∧ (log = [] ∨ log = [X.span .obj]) := by
@@ -853,12 +860,12 @@ mismatch with write-back) it writes the object exactly once, `[obj]`. -/
 theorem load16Lse_nil_iff (hv : s.Valid p) [WellFormedLayout (s.prog p)]
     (hpre : RowPre p s F s₀) (hn : s.narrow = false) (hop : (key16Of p s).op = .load)
     (hlse : (key16Of p s).path.lse = true)
-    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+    (hr : ReachW machine R (s.prog p).toExecutable
       (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
       ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
     (hend : st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) :
     ∃ ns, Writes.Path (EffectMachine.eff (M := machine)
-        (Executable.withResolver (s.prog p).toExecutable R)
+        R (s.prog p).toExecutable
         ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩) ns (.next st) ∧ log = performed ns ∧
       (log = [] ↔ ns = [.exec, .read ((ctxOf p s F s₀).span .obj),
         .write ((ctxOf p s F s₀).span .obj), .read ((ctxOf p s F s₀).span .obj), .choice]) ∧

@@ -47,10 +47,10 @@ namespace VerifiedAsm
 
 variable {A : Arch}
 
-/-- The item occupies no bytes: a label, CFI, `.loc`, a comment, a `.comm` item, empty data or
-zero fill, `.p2align 0`. -/
+/-- The item occupies no bytes: a label, CFI, `.loc`, a comment, a `.comm` item, a
+TLS-descriptor call marker, empty data or zero fill, `.p2align 0`. -/
 def Item.zeroSize : Item A → Bool
-  | .kraken (.label _) | .cfi _ | .loc .. | .comment _ | .comm _ => true
+  | .kraken (.label _) | .cfi _ | .loc .. | .comment _ | .comm _ | .tlsdescCall _ => true
   | .kraken (.byteArray b) => b.size == 0
   | .kraken (.word n _) => n == 0
   | .kraken (.instr _) => false

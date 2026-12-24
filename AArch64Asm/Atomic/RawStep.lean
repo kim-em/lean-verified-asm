@@ -306,14 +306,14 @@ end Base
 
 section Nodes
 
-variable {L : Kraken.Labels} {R : SymbolResolver} {q : Std.Rco Int64} {s : MachineData}
-  {pc' : Int64} {w : Width} {v : BitVec w.mem.bits} {F : DataMem → Prop}
+variable [PACFunction] {L : Kraken.Labels} {R : SymbolResolver} {q : Std.Rco Int64}
+  {s : MachineData} {pc' : Int64} {w : Width} {v : BitVec w.mem.bits} {F : DataMem → Prop}
   {ns : List Node} {st' : MachineState}
 
 /-- One step of the directive `d` from `s`, with the continuations of a step (L3). -/
 abbrev T (L : Kraken.Labels) (R : SymbolResolver) (d : Directive) (s : MachineData)
     (q : Std.Rco Int64) (pc' : Int64) : Effects :=
-  @Directive.interp L R d s q (fun s' => .done ⟨s', pc'⟩) (fun a s' => .done ⟨s', a⟩)
+  @Directive.interp L _ R d s q (fun s' => .done ⟨s', pc'⟩) (fun a s' => .done ⟨s', a⟩)
 
 theorem nodes_ldarW {d a : XReg} (hal : Aligned (xval s a) w.mem.bytes)
     (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F) (hnw : (xval s a).toNat + w.mem.bytes < 2 ^ 64)

@@ -64,8 +64,8 @@ namespace AArch64Asm.Atomic
 
 section Seg
 
-variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [l : WellFormedLayout p] {k : Nat}
-  {I : MachineState → Prop} {Φ : MachineState × Nat → Prop} {s : MachineData} {n : Nat}
+variable [PACFunction] {R : SymbolResolver} {p : Kraken.AArch64.Program} [l : WellFormedLayout p]
+  {k : Nat} {I : MachineState → Prop} {Φ : MachineState × Nat → Prop} {s : MachineData} {n : Nat}
 
 /-- An instruction is not at the program's end. -/
 theorem not_atEnd {d : Directive} (hk : p[k]? = some d) (hi : ∃ i, d = .instr i)
@@ -78,7 +78,7 @@ theorem segNext {d : Directive} (hk : p[k]? = some d) (hi : ∃ i, d = .instr i)
     (hΦ : DownClosed Φ) {s' : MachineData}
     (hd : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
       (P : MachineState → Prop),
-      (@Directive.interp p.toExecutable.labels R d s (Step.range p k) next jmp).All P =
+      (@Directive.interp p.toExecutable.labels _ R d s (Step.range p k) next jmp).All P =
         (next s').All P)
     (hI : I ⟨s, p.toExecutable.addrOf k⟩)
     (h : Seg R p (atEnd (M := machine) p l) I Φ (⟨s', p.toExecutable.addrOf (k + 1)⟩, n)) :
@@ -90,7 +90,7 @@ theorem segJump {d : Directive} (hk : p[k]? = some d) (hi : ∃ i, d = .instr i)
     (hΦ : DownClosed Φ) {s' : MachineData} {a : Int64}
     (hd : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
       (P : MachineState → Prop),
-      (@Directive.interp p.toExecutable.labels R d s (Step.range p k) next jmp).All P =
+      (@Directive.interp p.toExecutable.labels _ R d s (Step.range p k) next jmp).All P =
         (jmp a s').All P)
     (hI : I ⟨s, p.toExecutable.addrOf k⟩)
     (h : Seg R p (atEnd (M := machine) p l) I Φ (⟨s', a⟩, n)) :
@@ -102,7 +102,7 @@ theorem segCond {d : Directive} (hk : p[k]? = some d) (hi : ∃ i, d = .instr i)
     (hΦ : DownClosed Φ) {c : Prop} [Decidable c] {t : Int64}
     (hd : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
       (P : MachineState → Prop),
-      (@Directive.interp p.toExecutable.labels R d s (Step.range p k) next jmp).All P =
+      (@Directive.interp p.toExecutable.labels _ R d s (Step.range p k) next jmp).All P =
         if c then (jmp t s).All P else (next s).All P)
     (hI : I ⟨s, p.toExecutable.addrOf k⟩)
     (htaken : c → Seg R p (atEnd (M := machine) p l) I Φ (⟨s, t⟩, n))
@@ -181,6 +181,8 @@ def CellHead (w : MemWidth) (c : Clobbers) (a : XReg) (s₀ : MachineData) (g : 
     (s : MachineData) : Prop :=
   xval s a = xval s₀ a ∧ Known s (xval s₀ a) w.bytes ∧
     (s.dmem =⋆ Cell w (xval s₀ a) g.v ⋆ g.F) ∧ c.Agree s₀ s
+
+variable [PACFunction]
 
 /-- The final predicate of one loop iteration, from a head with budget `n`: the end with the
 success predicate `Q` and the clobber guarantee, or a state satisfying `Head` (which names the
@@ -324,6 +326,7 @@ theorem swapLoop_spec (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : Wel
     (fun n x hx => swap_body R hp hr hc htag hal n x hx) n ⟨s₀, p.toExecutable.addrOf 0⟩
     ⟨rfl, rfl, hkn, hm, Clobbers.Agree.refl _ _⟩
 
+omit [PACFunction] in
 theorem SwapRegs.of_nodup (h : [a, src, res, st].Nodup) : SwapRegs a src res st := by
   simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or] at h
   obtain ⟨⟨h1, h2, h3⟩, ⟨h4, h5⟩, h6, -⟩ := h
@@ -339,8 +342,9 @@ aligned object at `A = a` holding `v`, its bytes not UNKNOWN), every run keeps t
 invariant, and every run in which the invocation's store-exclusives fail finitely often ends
 with `ExchangePost` (the object holding `src`'s low bits and `res` holding `v`,
 zero-extended). -/
-def exchangeP (p : Path) (hp : p.lse = false) (w : Width) (o : Order) (a src res st : XReg)
-    (retry : Kraken.Label) (h : (InlineSpec.exchange w o a src res st retry).Valid p) :
+def exchangeP [PACFunction] (p : Path) (hp : p.lse = false) (w : Width) (o : Order)
+    (a src res st : XReg) (retry : Kraken.Label)
+    (h : (InlineSpec.exchange w o a src res st retry).Valid p) :
     Progressing machine (CellG w.mem) :=
   Progressing.ofBudget
     { prog := (InlineSpec.exchange w o a src res st retry).prog p
@@ -394,6 +398,8 @@ structure RmwClob (c : Clobbers) (src res tmp st : XReg) : Prop where
   st : st ∈ c.xregs
   src : src ∉ c.xregs
   excl : c.excl = true
+
+variable [PACFunction]
 
 /-- **One iteration of the read-modify-write loop**: `ld{a}xr res, [a]`, `opIns` (nand's two
 instructions with the invariant at its middle state), then the store and the back edge. -/
@@ -540,6 +546,8 @@ def CasHead (w : Width) (c : Clobbers) (a e exp : XReg) (s₀ : MachineData) (g 
     Known s (xval s₀ a) w.mem.bytes ∧
     (s.dmem =⋆ Cell w.mem (xval s₀ a) g.cur ⋆ Cell w.mem (xval s₀ e) g.exp ⋆ g.F) ∧
     c.Agree s₀ s
+
+variable [PACFunction]
 
 /-- **One iteration of the strong compare-exchange loop**, from the head (`retry`, directive 1):
 the compare-mismatch exit, the success exit, or the head again with less budget. -/
@@ -716,8 +724,8 @@ object at `A = a` holding `cur`, its bytes not UNKNOWN, and the expected slot at
 invariant, and every run in which the invocation's store-exclusives fail finitely often ends
 with `CasResult` (on success the object holds `des`'s low bits; otherwise the slot holds `cur`),
 the flag in `res` and `cur` in `obs`, zero-extended. -/
-def compareExchangeP (p : Path) (hp : p.lse = false) (w : Width) (sOrd fOrd : Order)
-    (a e des exp obs st res : XReg) (retry fail done : Kraken.Label)
+def compareExchangeP [PACFunction] (p : Path) (hp : p.lse = false) (w : Width)
+    (sOrd fOrd : Order) (a e des exp obs st res : XReg) (retry fail done : Kraken.Label)
     (h : (InlineSpec.compareExchange w false sOrd fOrd a e des exp obs st res retry fail
       done).Valid p) :
     Progressing machine (CasG w.mem) :=
@@ -763,8 +771,8 @@ naturally aligned object at `A = a` holding `v`, its bytes not UNKNOWN, every ru
 frame invariant, and every run in which the invocation's store-exclusives fail finitely often
 ends with the object holding `op v src` (`RmwOp.apply`, at the access width) and `res` holding
 `v`, zero-extended. -/
-def fetchOpP (p : Path) (w : Width) (op : RmwOp) (hp : p.lse = false ∨ op = .nand) (o : Order)
-    (a src res tmp st : XReg) (retry : Kraken.Label)
+def fetchOpP [PACFunction] (p : Path) (w : Width) (op : RmwOp)
+    (hp : p.lse = false ∨ op = .nand) (o : Order) (a src res tmp st : XReg) (retry : Kraken.Label)
     (h : (InlineSpec.fetchOp w op o a src res tmp st retry).Valid p) :
     Progressing machine (CellG w.mem) :=
   Progressing.ofBudget
@@ -789,6 +797,10 @@ def fetchOpP (p : Path) (w : Width) (op : RmwOp) (hp : p.lse = false ∨ op = .n
 
 What `inlineBlock` accepts is what the contracts are about: the block's code and clobbers are the
 contract's, and the block's validity is the contract's premise. -/
+
+section
+
+variable [PACFunction]
 
 theorem exchangeP_eq_ok {p : Path} {b : InlineBlock} (hp : p.lse = false) {w : Width}
     {o : Order} {a src res st : XReg} {retry : Kraken.Label}
@@ -816,5 +828,7 @@ theorem compareExchangeP_eq_ok {p : Path} {b : InlineBlock} (hp : p.lse = false)
   obtain ⟨rfl, hs⟩ := inlineBlock_eq_ok_iff.mp hb
   exact ⟨hs ▸ b.valid, by simp only [InlineBlock.toFragment, InlineBlock.prog,
     InlineBlock.clobbers, hs]; rfl⟩
+
+end
 
 end AArch64Asm.Atomic

@@ -56,7 +56,9 @@ code-model rules are separate checks (milestones 3 and 4).
   `.cfi_adjust_cfa_offset` when negative (`as` would round it). A comment's text is one line of printable
   characters (`commentOk`); comments may appear in any section. A `.comm` item (`Item.comm`)
   names a common symbol of `p` (`Definition.common`), at most one per symbol, and may appear in
-  any section.
+  any section. A TLS-descriptor call marker (`Item.tlsdescCall`) appears only on architectures
+  with one (`Arch.hasTlsdescCall`), and only in code sections (where it may be is the
+  architecture's code-model checker's).
 * **Instructions.** The architecture's printer renders them faithfully (`Arch.instrIssues` is
   empty); the names they refer to are plain (`Names.isPlain`), or, when the printer quotes
   names (`Arch.quotesInstrNames`, x86-64), do not end in `\` (`instrNameError`); both labels of
@@ -72,7 +74,8 @@ code-model rules are separate checks (milestones 3 and 4).
   section name. A label that is not a local label (`.L…`) is the label of a symbol
   defined at it.
 * **References.** Every name an instruction or data word refers to is defined in `p` or is a
-  symbol of `p`, and is not reserved; a name under a relocation modifier is a symbol of `p`
+  symbol of `p`, and is not reserved; a name under a relocation modifier, or named by a
+  TLS-descriptor call marker (as under a TLS modifier), is a symbol of `p`
   whose name `as` reads there (`modifierNameOk`), of type `tlsObject` exactly when the modifier is a TLS one (`@tpoff`, `@gottpoff`,
   `@tlsgd`, `@tlsld`, `@dtpoff`); a name under `@PLT` (`Arch.instrPltRefs`) is a global or weak
   symbol, and the target of a direct `jmp` under `@PLT` is not a global (non-weak) symbol of
@@ -146,6 +149,11 @@ inductive ErrorKind where
   /-- A CFI rule for the return-address signing state's column (`Arch.cfiRaStateReg`: AArch64's
   34), which only `.cfi_negate_ra_state` may change. -/
   | cfiRaStateRegister (reg : Nat)
+  /-- A TLS-descriptor call marker (`Item.tlsdescCall`) on an architecture without one
+  (`Arch.hasTlsdescCall` is `false`: x86-64). -/
+  | tlsdescCallUnsupported
+  /-- A TLS-descriptor call marker outside a code section. -/
+  | tlsdescCallOutsideCode
   /-- A comment whose text is not one line of printable characters (`commentOk`). -/
   | badComment (text : String)
   /-- A `.zero` count of `2 ^ 63` or more, which `as` reads as negative. -/
@@ -408,7 +416,7 @@ def sectionBounds (p : Program A) : Std.HashMap String Nat :=
       | .kraken (.label _) => 0
       | .zero n => n
       | .align k _ => if k ≤ maxLog2Align then 2 ^ k - 1 else 0  -- else `alignTooLarge`
-      | .loc .. | .cfi _ | .comment _ | .comm _ => 0
+      | .loc .. | .cfi _ | .comment _ | .comm _ | .tlsdescCall _ => 0
     m.insert s.name.name (m.getD s.name.name 0 + n)
 
 /-- Errors of individual items, other than words and references. -/
@@ -485,6 +493,9 @@ def itemErrors (p : Program A) : List CheckError := Id.run do
         | _, some _ => pure ()
         if open_.isSome then cfa := Cfi.step cfa c
       | .comment t => if !commentOk t then errs := errs.push ⟨pos, .badComment t⟩
+      | .tlsdescCall _ =>
+        if !A.hasTlsdescCall then errs := errs.push ⟨pos, .tlsdescCallUnsupported⟩
+        else if !code then errs := errs.push ⟨pos, .tlsdescCallOutsideCode⟩
       | _ => pure ()
     if let some ii := open_ then errs := errs.push ⟨.item si ii, .cfiUnbalanced⟩
   return errs.toList
@@ -754,6 +765,8 @@ def referenceErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List 
           -- The difference is bounded by the size of the labels' own section.
           let labelSec := (defs[a]?.map (·.sec.name)).getD sec.name
           if !s.isEmpty then s else fits pos n (bounds.getD labelSec 0)
+    -- The marker's symbol, as under a TLS modifier (`R_AARCH64_TLSDESC_CALL` is against it).
+    | .tlsdescCall l => modErrs pos [(l, true)]
     | _ => []
 
 /-- File-name errors. -/

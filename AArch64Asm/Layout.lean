@@ -17,10 +17,10 @@ section name, so offsets are per section *name*: an entry starts where the previ
 its name ended. An instruction is 4 bytes (8, or 4 for `b.al`/`b.nv`, once relaxed, below);
 bytes, data words and zero fill are their size; an alignment to `2 ^ k` pads from the section
 offset to its next multiple of `2 ^ k` (whatever the fill: both fills pad by the same amount);
-labels, `.loc`, CFI, comments and `.comm` (`Item.comm`) take no space where they are; a local
-common symbol is allocated at the end of `.bss`, as `as` does. Offsets are exact only
-for a program whose instructions are all at word offsets (GNU `as` pads before an instruction
-otherwise), which the checker requires (`AArch64Asm.Interface`).
+labels, `.loc`, CFI, comments, `.comm` (`Item.comm`) and TLS-descriptor call markers take no
+space where they are; a local common symbol is allocated at the end of `.bss`, as `as` does.
+Offsets are exact only for a program whose instructions are all at word offsets (GNU `as` pads
+before an instruction otherwise), which the checker requires (`AArch64Asm.Interface`).
 
 **Branch relaxation.** A conditional branch (`b.cond`, `cbz`, `cbnz`) reaches
 `[-2^20, 2^20 - 4]` bytes from itself, a test branch (`tbz`, `tbnz`) `[-2^15, 2^15 - 4]`, and GNU
@@ -101,7 +101,7 @@ def padding (a off : Nat) : Nat := (a - off % a) % a
 /-- The size of an item at section offset `off`; `relaxed` for a relaxed branch. -/
 def itemSize (relaxed : Bool) (off : Nat) : Item → Nat
   | .kraken (.instr i) => if relaxed then 4 * (relaxInstr i).length else 4
-  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ => 0
+  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ | .tlsdescCall _ => 0
   | .kraken (.byteArray b) => b.size
   | .kraken (.word n _) => n
   | .zero n => n

@@ -33,7 +33,8 @@ in order and its checks) with the call it emits, the halves of a 16-byte value, 
 thread-local access. The libatomic constructor, the call it should emit and the TLS address
 function are passed in: x86-64's `libCall` takes a `LibSpec` and AArch64's a `LibReq`, x86-64
 calls `sym@PLT` and AArch64 branches with `bl sym`, and AArch64's `Tls.address` takes a scratch
-register.
+register. AArch64's consumer is at Kraken's `PACFunction.unimplemented` (its verified code is
+stated at a PAC algorithm, which the shape does not depend on).
 -/
 
 /-- The call layout in a classifier's result: x86-64's `Call.classify` returns a `CallLayout`,
@@ -142,7 +143,10 @@ local macro "parity_consumer " ns:ident f₁:term:max f₂:term:max b₁:term:ma
     example : Tls.model .pie [] "x" = .localExec := by decide
     example : (match ($tls .pie [] "x" : Except String Tls.Access) with
         | .ok a => a.model == .localExec && !a.isCall && !a.items.isEmpty
-        | .error _ => false) = true := by decide
+        | .error _ => false) = true := by
+      -- AArch64's items interleave the markers through arrays (`Fragment.items`), which the
+      -- kernel reduces but `decide`'s default transparency does not.
+      decide +kernel
 
     end $here)
 
@@ -151,8 +155,13 @@ parity_consumer X86Asm { prog := [.instr (Instr.regular .W64 .W64 (.nop 1) false
   .z .w64 .rax .rcx (fun sp => X86Asm.Atomic.libCall sp)
   [X86Asm.Emit.callq (.sym .plt "__atomic_compare_exchange")]
   (fun cm syms sym => X86Asm.Tls.address cm syms sym .rax) .rel .endbr
+-- AArch64's verified code is stated at a PAC algorithm (a `PACFunction` instance), which the
+-- shape does not depend on: Kraken's `PACFunction.unimplemented`. x86-64 has none.
+section
+attribute [local instance] Kraken.AArch64.PACFunction.unimplemented
 parity_consumer AArch64Asm { prog := [AArch64Asm.Emit.ins (.NOP (w := .W64))] }
   { prog := [AArch64Asm.Emit.ins (.NOP (w := .W64))] } .SP .SP (.reg .X29) ⟨.X9, .X10⟩
   .EQ .W64 .X0 .X1 (fun sp => AArch64Asm.Atomic.libCall (.call sp))
   [AArch64Asm.Emit.bl (.label "__atomic_compare_exchange")]
   (fun cm syms sym => AArch64Asm.Tls.address cm syms sym .X0 .X1) .on
+end

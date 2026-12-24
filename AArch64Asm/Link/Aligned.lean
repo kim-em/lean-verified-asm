@@ -12,8 +12,8 @@ public import AArch64Asm.Step
 
 The link-model step of the AArch64 call contracts (milestone 19, step 19.14): the call sequence
 `CodeModel.call` emits, as linked (`linkedCall`, in its unit `callUnit`), run by the aligned
-guarded machine of the frame contracts (`alignedMachine`, `AArch64Asm.Frame.Spec`) rather than
-by Kraken's plain `step1`, as `call_correct` (`AArch64Asm.Link.Lowering`) runs it. Like
+guarded machine of the frame contracts (`alignedMachine M.resolver`, `AArch64Asm.Frame.Spec`)
+rather than by Kraken's plain `step1`, as `call_correct` (`AArch64Asm.Link.Lowering`) runs it. Like
 `call_correct`, it covers the direct `bl` (through the linker's veneer or PLT entry, a premise)
 and the GOT call (`adrp`, `ldr :got_lo12:`, `cbz`, `blr`), including the skipped null call. The
 exclusions are `call_correct`'s: a name bound to an `STT_GNU_IFUNC` definition is not covered
@@ -21,8 +21,9 @@ exclusions are `call_correct`'s: a name bound to an `STT_GNU_IFUNC` definition i
 veneer premise describes a resolved, non-authenticating PLT entry.
 
 * `AlwaysRun R p I Halt`: the runs `CallRule` describes, `Always I` (`I` a state invariant) over
-  `gstepUntil alignedMachine SpAligned`: every state the run leaves has `sp` aligned, satisfies
-  the call guard and is not a `Halt` state, and every state, the last included, satisfies `I`.
+  `gstepUntil (alignedMachine R) SpAligned`: every state the run leaves has `sp` aligned,
+  satisfies the call guard and is not a `Halt` state, and every state, the last included,
+  satisfies `I`.
   `Halt` is a step boundary, not an endpoint: no step is taken from a `Halt` state, but the
   final state (`post`) need not satisfy `Halt`. `AlwaysRun.step_at` takes one such step at an instruction, from Kraken's semantics of it
   (`Step.step1_at`).
@@ -63,9 +64,15 @@ namespace AArch64Asm
 
 open AArch64Asm.Link
 
+/-- The value `adrp :got:` computes for a slot at `slot` is its page. -/
+theorem adrp_got_page (slot : Int64) :
+    BitVec.setWidth 64 (BitVec.ofInt 64 slot.toInt &&& ~~~4095#64) = Frame.gotPage slot := by
+  rw [BitVec.setWidth_eq, ofInt_int64_toInt]
+  rfl
+
 section Steps
 
-variable (R : SymbolResolver) {p : Code} [WellFormedLayout p] {k : Nat}
+variable [PACFunction] (R : SymbolResolver) {p : Code} [WellFormedLayout p] {k : Nat}
   {I : MachineState → Prop} {Halt : MachineState → Prop} {post : MachineState → Prop}
   {s : MachineData}
 
@@ -75,14 +82,14 @@ end: the run's final state satisfies `post`, which need not imply `Halt`. -/
 abbrev AlwaysRun (R : SymbolResolver) (p : Code) [Layout p] (I : MachineState → Prop)
     (Halt : MachineState → Prop) (post : MachineState → Prop) : MachineState → Prop :=
   Always I
-    (gstepUntil alignedMachine SpAligned (Executable.withResolver p.toExecutable R) Halt) post
+    (gstepUntil (alignedMachine R) SpAligned p.toExecutable Halt) post
 
 /-- **One guarded aligned step** at an instruction: from a state in `I`, not in `Halt`, with
 `sp` aligned, a run from every state the instruction leads to is one from the instruction. -/
 theorem AlwaysRun.step_at {i : Instr} (hk : p[k]? = some (.instr i))
     (hI : I ⟨s, p.toExecutable.addrOf k⟩)
     (hH : ¬Halt ⟨s, p.toExecutable.addrOf k⟩) (ha : SpAligned s)
-    (h : (@Directive.interp p.toExecutable.labels R (.instr i) s (Step.range p k)
+    (h : (@Directive.interp p.toExecutable.labels _ R (.instr i) s (Step.range p k)
         (fun s' => .done ⟨s', p.toExecutable.addrOf (k + 1)⟩)
         (fun a s' => .done ⟨s', a⟩)).All (AlwaysRun R p I Halt post)) :
     AlwaysRun R p I Halt post ⟨s, p.toExecutable.addrOf k⟩ :=
@@ -130,22 +137,15 @@ theorem pageAddr_runs_aligned (sym : Kraken.Label) (r : XReg) {a : Int64}
   rw [page_add_lo12_bv]
   exact h
 
-/-- The value `adrp :got:` computes for a slot at `slot` is its page. -/
-theorem adrp_got_page (slot : Int64) :
-    BitVec.setWidth 64 (BitVec.ofInt 64 (Int64.ofNat (BitVec.ofInt 64 slot.toInt &&&
-      ~~~4095#64).toNat).toInt &&& ~~~4095#64) = Frame.gotPage slot := by
-  rw [BitVec.setWidth_eq, ofInt_ofNat_toNat, BitVec.and_assoc, BitVec.and_self, ofInt_int64_toInt]
-  rfl
-
 /-- **`adrp :got:` and `ldr :got_lo12:`** at index `k` leave the contents `a` of `sym`'s GOT slot
 in `r`: `Lowering.gotAddr_runs`, as an aligned guarded run at any index of a unit. `I` holds at the
 `adrp`'s state and at the `ldr`'s, with the slot's page (`Frame.gotPage`) in `r`. -/
 theorem gotAddr_runs_aligned (sym : Kraken.Label) (r : XReg) {slot a : Int64}
-    (hslot : R.symbol? .got sym = some slot) {Rest : DataMem → Prop}
-    (hk : p[k]? = some (.instr ⟨.W64, .ADRP (.low (.reg r) .W64) (.pg_hi21 (.sym .got sym))⟩))
+    (hslot : @symbol? R (.gotEntry .got) sym = some slot) {Rest : DataMem → Prop}
+    (hk : p[k]? = some (.instr ⟨.W64, .ADRP (.low (.reg r) .W64) (.got_entry .got sym)⟩))
     (hk1 : p[k + 1]? = some (.instr ⟨.W64, .LDR (.low (.reg r) .W64)
       (.addr { base := .low (.reg r) .W64,
-               off := .imm { imm := .lo12 (.sym .got sym), index := none } })⟩))
+               off := .imm { imm := .got_entry_lo12 .got sym, index := none } })⟩))
     (h_mem : s.dmem =⋆ LinkModel.GotFilled slot a ⋆ Rest)
     (hI0 : I ⟨s, p.toExecutable.addrOf k⟩)
     (hI1 : I ⟨{ s with regs := s.regs.setXReg r (Frame.gotPage slot) }, p.toExecutable.addrOf (k + 1)⟩)
@@ -165,7 +165,7 @@ theorem gotAddr_runs_aligned (sym : Kraken.Label) (r : XReg) {slot a : Int64}
     getRegOrSp_low_reg, getXReg_setXReg_self, ConstExpr.interp!,
     SymbolResolver.symbol!_of_symbol? hslot, RegWidth.bits, BitVec.setWidth_eq]
   rw [ofInt_signed_add, show (~~~4095#64 : BitVec 64) = 18446744073709547520#64 from by decide,
-    page_add_lo12']
+    page_add_lo12]
   simp only [LinkModel.GotFilled] at h_mem
   rw [load_sep { s with regs := s.regs.setXReg r _ } _ _ _ a.toUInt64.toBytes Rest h_mem
     (UInt64.toBytes_length _)]
@@ -180,11 +180,11 @@ with `x16 = a` and `x30 = ret`. `I` holds at each state the run passes through: 
 instructions' (`x16` the slot's page at the `ldr`, `a` at the `cbz` and the `blr`, which a zero `a`
 skips) and the end it reaches. -/
 theorem gotCall_runs_aligned (sym skip : Kraken.Label) {slot a : Int64}
-    (hslot : R.symbol? .got sym = some slot) {Rest : DataMem → Prop}
-    (hk : p[k]? = some (.instr ⟨.W64, .ADRP (.low (.reg .X16) .W64) (.pg_hi21 (.sym .got sym))⟩))
+    (hslot : @symbol? R (.gotEntry .got) sym = some slot) {Rest : DataMem → Prop}
+    (hk : p[k]? = some (.instr ⟨.W64, .ADRP (.low (.reg .X16) .W64) (.got_entry .got sym)⟩))
     (hk1 : p[k + 1]? = some (.instr ⟨.W64, .LDR (.low (.reg .X16) .W64)
       (.addr { base := .low (.reg .X16) .W64,
-               off := .imm { imm := .lo12 (.sym .got sym), index := none } })⟩))
+               off := .imm { imm := .got_entry_lo12 .got sym, index := none } })⟩))
     (hk2 : p[k + 2]? = some (.instr ⟨.W64, .CBZ (.low (.reg .X16) .W64) (.label skip)⟩))
     (hk3 : p[k + 3]? = some (.instr ⟨.W64, .BLR (.low (.reg .X16) .W64)⟩))
     (hskip : p.toExecutable.labels.label? skip = some (p.toExecutable.addrOf (k + 4)))
@@ -238,28 +238,31 @@ end Steps
 `Halt` state: the veneer avoids `Halt` and the states outside `I` at every state it steps from,
 and `I` holds of its arrival at `a` (`hI`, for the arrival `Keeps` from the start allows). Between
 the two the veneer may write memory and restore it; only `I` is kept at those states. -/
-theorem AlignedVeneerAvoiding.always {E : Executable} {T a : Int64} {I : MachineState → Prop}
+theorem AlignedVeneerAvoiding.always [PACFunction] {R : SymbolResolver} {E : Executable}
+    {T a : Int64} {I : MachineState → Prop}
     {Halt : MachineState → Prop} {Pv : MachineData → Prop}
-    (hV : AlignedVeneerAvoiding E T a (fun st => Halt st ∨ ¬I st) Pv) {s : MachineData}
+    (hV : AlignedVeneerAvoiding R E T a (fun st => Halt st ∨ ¬I st) Pv) {s : MachineData}
     (hP : Pv s) (ha : SpAligned s)
     (hI : ∀ st : MachineState, st.pc = a → Keeps [.X16, .X17] s st.data → SpAligned st.data →
       I st) :
-    Always I (gstepUntil alignedMachine SpAligned E Halt)
+    Always I (gstepUntil (alignedMachine R) SpAligned E Halt)
       (fun st => st.pc = a ∧ Keeps [.X16, .X17] s st.data ∧ SpAligned st.data) ⟨s, T⟩ :=
   eventually_weaken _ _ _ _ (fun st h => ⟨hI st h.1 h.2.1 h.2.2, h⟩)
     (Eventually.mono_trans (fun _ _ h => ⟨Classical.not_not.mp (not_or.mp h.1).2,
       (not_or.mp h.1).1, fun _ _ _ => h.2.2.1, h.2.2⟩) (hV s hP ha))
 
 /-- An avoiding veneer avoids less: `AlignedVeneerAvoiding` is antitone in `Avoid`. -/
-theorem AlignedVeneerAvoiding.mono {E : Executable} {T a : Int64} {Avoid Avoid' : MachineState → Prop}
-    {Pv : MachineData → Prop} (hA : ∀ st, Avoid' st → Avoid st)
-    (h : AlignedVeneerAvoiding E T a Avoid Pv) : AlignedVeneerAvoiding E T a Avoid' Pv :=
+theorem AlignedVeneerAvoiding.mono [PACFunction] {R : SymbolResolver} {E : Executable} {T a : Int64}
+    {Avoid Avoid' : MachineState → Prop} {Pv : MachineData → Prop}
+    (hA : ∀ st, Avoid' st → Avoid st)
+    (h : AlignedVeneerAvoiding R E T a Avoid Pv) : AlignedVeneerAvoiding R E T a Avoid' Pv :=
   fun s hP hs => Eventually.mono_trans (fun st _ h => ⟨fun h' => h.1 (hA st h'), h.2⟩) (h s hP hs)
 
 /-- A veneer is an avoiding one for an `Avoid` that never holds. -/
-theorem AlignedVeneer.toAvoiding {E : Executable} {T a : Int64} {P : DataMem → Prop}
-    (h : AlignedVeneer E T a P) {Avoid : MachineState → Prop} (hA : ∀ st, ¬Avoid st) :
-    AlignedVeneerAvoiding E T a Avoid fun s => P s.dmem := fun s hP hs =>
+theorem AlignedVeneer.toAvoiding [PACFunction] {R : SymbolResolver} {E : Executable}
+    {T a : Int64} {P : DataMem → Prop}
+    (h : AlignedVeneer R E T a P) {Avoid : MachineState → Prop} (hA : ∀ st, ¬Avoid st) :
+    AlignedVeneerAvoiding R E T a Avoid fun s => P s.dmem := fun s hP hs =>
   Eventually.mono_trans (fun st _ h => ⟨hA st, h⟩) (h s hP hs)
 
 /-- The continuation is not one of the call's own addresses. -/
@@ -298,13 +301,14 @@ changed, to 0 (the call skipped: a nullable `sym` bound to 0), or at the callee'
   (and restore it before reaching `a`); at its states `I` comes from the veneer premise;
 * on the direct path, a veneer from `P + off` to `a` that avoids `Halt` and the states outside
   `I`, from every state satisfying `Pv`, which the state the `bl` leaves (`x30 = ret`) does. -/
-theorem callSeq_always (M : LinkModel) (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label)
+theorem callSeq_always [PACFunction] (M : LinkModel) (cm : CodeModel) (nullable : Bool)
+    (sym skip : Kraken.Label)
     (off : Int64) (before rest : Code)
     [WellFormedLayout (callUnit before cm nullable sym skip off rest)]
     (a slot : Int64) (Rest : DataMem → Prop) (I : MachineState → Prop) (Halt : MachineState → Prop)
     (Pv : MachineData → Prop) (s : MachineData) :
     let U := callUnit before cm nullable sym skip off rest
-    let X := Executable.withResolver U.toExecutable M.resolver
+    let X := U.toExecutable
     let P := U.toExecutable.addrOf before.length
     let ret := P + callBytes cm nullable
     let acc := CodeModel.callAccess cm nullable
@@ -314,14 +318,15 @@ theorem callSeq_always (M : LinkModel) (cm : CodeModel) (nullable : Bool) (sym s
     (¬(nullable = true ∧ a = 0) → a.toBitVec.toNat % 4 = 0) →
     (acc = .gotCall → M.got sym = some slot) →
     (∀ st, Halt st → st.pc ∉ Frame.callAddrs cm nullable P) →
-    (acc = .branch → AlignedVeneerAvoiding X (P + off) a (fun st => Halt st ∨ ¬I st) Pv) →
+    (acc = .branch →
+      AlignedVeneerAvoiding M.resolver X (P + off) a (fun st => Halt st ∨ ¬I st) Pv) →
     (acc = .branch → Pv { s with regs := s.regs.setXReg .X30 ret.toUInt64 }) →
     (s.dmem =⋆ LinkModel.CallReady acc slot a Rest) →
     (∀ u, Frame.CallSeqState cm nullable P a slot s u → I u) →
     (nullable = true ∧ a = 0 → I ⟨{ s with regs := s.regs.setXReg .X16 0 }, ret⟩) →
     (¬(nullable = true ∧ a = 0) → ∀ st, Called a ret s st → Reach st.data → I st) →
     SpAligned s →
-    Always I (gstepUntil alignedMachine SpAligned X Halt)
+    Always I (gstepUntil (alignedMachine M.resolver) SpAligned X Halt)
       (fun st => SpAligned st.data ∧ if nullable = true ∧ a = 0 then
           st.pc = ret ∧ st.data = { s with regs := s.regs.setXReg .X16 0 }
         else Called a ret s st ∧ Reach st.data)
@@ -443,7 +448,7 @@ theorem callSeq_always (M : LinkModel) (cm : CodeModel) (nullable : Bool) (sym s
 
 /-- **`call_correct`, aligned** (`CallCorrectAligned`, stated in `AArch64Asm.Frame.Spec`):
 `callSeq_always` with no invariant, nothing to stop at and the veneer `AlignedVeneer`. -/
-theorem call_correct_aligned : CallCorrectAligned := by
+theorem call_correct_aligned [PACFunction] : CallCorrectAligned := by
   intro M cm nullable sym skip off before rest _ null a T slot Rest s U X P ret h4 _hnull _hval
     halign _hsite hslot hV h_mem ha
   have h := callSeq_always M cm nullable sym skip off before rest a slot Rest (fun _ => True)

@@ -47,19 +47,20 @@ def tlsSym (n : String) (b : Binding := .global) (size : Nat := 1) (log2Align : 
 
 def ret : AArch64Asm.Item := .kraken (.instr ⟨.W64, .RET .X30⟩)
 
-/-- `lx_f`: `code` (the address in `x0`), then `ret`. -/
-def fnItems (code : Code) : List AArch64Asm.Item :=
-  [Item.align 2 .explicit, Item.label "lx_f"] ++ Emit.items code ++ [ret, Item.label ".Lend_lx_f"]
+/-- `lx_f`: the access's items `body` (the address in `x0`), then `ret`. -/
+def fnItems (body : List AArch64Asm.Item) : List AArch64Asm.Item :=
+  [Item.align 2 .explicit, Item.label "lx_f"] ++ body ++ [ret, Item.label ".Lend_lx_f"]
 
 /-- The access to `sym` that `Tls.address` makes under `nonPic` with the symbols `syms`. -/
-def access (syms : List Symbol) (sym : String) : Code :=
+def access (syms : List Symbol) (sym : String) : List AArch64Asm.Item :=
   match Tls.address .nonPic syms sym .X0 .X1 with
-  | .ok a => a.code
+  | .ok a => a.items
   | .error _ => []
 
 /-- A program: `lx_f` with the access to `sym`, the sections `secs`, the symbols `syms`. -/
-def prog (secs : List AArch64Asm.Section) (syms : List Symbol) (code : Code) : AArch64Asm.Program :=
-  { sections := { name := .text, items := fnItems code } :: secs, symbols := fnSym :: syms }
+def prog (secs : List AArch64Asm.Section) (syms : List Symbol) (body : List AArch64Asm.Item) :
+    AArch64Asm.Program :=
+  { sections := { name := .text, items := fnItems body } :: secs, symbols := fnSym :: syms }
 
 def tbss (items : List AArch64Asm.Item) : AArch64Asm.Section := { name := .tbss, items }
 def tdata (items : List AArch64Asm.Item) : AArch64Asm.Section := { name := .tdata, items }
@@ -135,7 +136,7 @@ same offset: its `TPREL` is unchanged). -/
 def addendCases : List Case :=
   let mk (off : Nat) (size : Nat := 1) : AArch64Asm.Program :=
     let (s, y) := at_ off size
-    prog s y (Emit.localExecSeq "lx_v" .X0 1)
+    prog s y (Emit.items (Emit.localExecSeq "lx_v" .X0 1))
   [{ name := "le-edge-addend", prog := mk (2 ^ 24 - 2 - 16) 2, outcome := "run",
      tprel := 2 ^ 24 - 1, note := s!"bound:{2 ^ 24 - 1}", sym := "lx_v+1" },
    { name := "le-over-addend", prog := mk (2 ^ 24 - 1 - 16), outcome := "fail",
@@ -168,7 +169,7 @@ structure Neg where
 def notLocal (s : String) : String :=
   s!"a local-exec TLS reference to {repr s}, which is not defined in this program"
 
-def leSeq (s : String) : Code := Emit.localExecSeq s .X0
+def leSeq (s : String) : List AArch64Asm.Item := Emit.items (Emit.localExecSeq s .X0)
 
 def negatives : List Neg :=
   let dso := { name := "lx_d", type := .tlsObject : Symbol }

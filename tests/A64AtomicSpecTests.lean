@@ -918,6 +918,11 @@ theorem holds_seed2 : g2.Holds (xval seed2 .X20) (xval seed2 .X21) seed2 :=
 
 /-! ### One accepted request per shape, and its contract applied to the seed -/
 
+section
+
+variable [PACFunction]
+
+
 def loadB := loadV base .b4 .acquire .X20 .X0 (by decide +kernel)
 def storeB := storeV base .b4 .release .X20 .X2 (by decide +kernel)
 def fenceB := fenceV base .seqCst (by decide +kernel)
@@ -966,6 +971,8 @@ example {b : InlineBlock}
     ∃ h, (casWeakV base .b4 .seqCst .acquire .X20 .X21 .X2 .X12 .X10 .X5 .X0 lr lf ld
       h).toFragment = b.toFragment :=
   casWeakV_eq_ok hb
+
+end
 
 -- The checked constructor accepts the requests (so the ties apply).
 #guard (inlineBlock base (casR roles1 .b4 true .seqCst .acquire)).toBool

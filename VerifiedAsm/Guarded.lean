@@ -31,8 +31,8 @@ directives are calls, and two laws about one step of a laid-out program, which a
 of Kraken's `Eventually.mono_of_zeroSizePrefix` (`step_mono`: a step at an address of a
 label-closed `p` is a step of a program `q` whose directives there are `p`'s after zero-size ones;
 `step_inert`: a step at an address where every directive has size zero ends where it started).
-The instances are `X86Asm.guardedMachine` (`call`) and `AArch64Asm.guardedMachine` (`BL`, `BLR`
-and `BLR_tlsdesc`).
+The instances are `X86Asm.guardedMachine` (`call`) and `AArch64Asm.guardedMachine` (`BL` and
+`BLR`).
 
 * `GEventually.of_noCalls`: a plain run of a program without calls is guarded, for any `A` (the
   condition is vacuous).

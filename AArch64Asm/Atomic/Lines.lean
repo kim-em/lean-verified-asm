@@ -417,8 +417,9 @@ end Ctx
 
 section RegOnly
 
-variable {L : Kraken.Labels} {R : SymbolResolver} {q : Std.Rco Int64} {d : MachineData}
-  {pc' : Int64} {ns : List Node} {o : Outcome MachineData} {ρ : RoleRegs} {L' : Mapping.Labels}
+variable [PACFunction] {L : Kraken.Labels} {R : SymbolResolver} {q : Std.Rco Int64}
+  {d : MachineData} {pc' : Int64} {ns : List Node} {o : Outcome MachineData} {ρ : RoleRegs}
+  {L' : Mapping.Labels}
 
 /-- **A register-only line's step**: the execute check, then one next state, in the line's
 frame, with memory and the monitor kept. -/
@@ -560,6 +561,10 @@ variable {X : Ctx} {L : Kraken.Labels} {R : SymbolResolver} {L' : Mapping.Labels
   {addr : Nat → Int64} {q : Std.Rco Int64} {a : AState} {log : List Span} {d : MachineData}
   {ns : List Node} {o : Outcome MachineData} {succs : List AState} {w : Width}
 
+section
+
+variable [PACFunction]
+
 /-- The step of line `l` at the abstract state's line. -/
 abbrev Tl (X : Ctx) (L : Kraken.Labels) (R : SymbolResolver) (L' : Mapping.Labels)
     (addr : Nat → Int64) (l : Line) (d : MachineData) (q : Std.Rco Int64) (k : Nat) : Effects :=
@@ -664,6 +669,8 @@ theorem ok_str {t b : Reg} (H : X.Hyp) (hγ : X.Gamma addr a log ⟨d, addr a.pc
       (by rw [hB]) rfl
   · cases hs
 
+end
+
 theorem Width.mem_bytes_pos (w : Width) : 0 < w.mem.bytes := by cases w <;> decide
 
 /-- `Known` of the object, at every state: the UNKNOWN bytes are the entry's. -/
@@ -674,6 +681,10 @@ theorem Ctx.Gamma.known (H : X.Hyp) {addr : Nat → Int64} {log : List Span} {t 
   intro i hi
   rw [hu]
   exact H.known hobj hex i hi
+
+section
+
+variable [PACFunction]
 
 theorem ok_stlr {t b : Reg} (H : X.Hyp) (hγ : X.Gamma addr a log ⟨d, addr a.pc⟩)
     (hl : X.sh[a.pc]? = some (.stlr w t b)) (hs : lineStep X.cfg X.sh (.stlr w t b) a = some succs)
@@ -842,6 +853,8 @@ theorem ok_cas {ac rl : Bool} {c n b : Reg} (H : X.Hyp) (hγ : X.Gamma addr a lo
       rw [performed_nowb, List.append_nil, hγ.log]; rfl
   · cases hs
 
+end
+
 /-- A store-exclusive's status register after it: 0 on a pass, 1 on a failure. -/
 theorem xval_setW32 (d : MachineData) (r : XReg) (v : BitVec 32) :
     xval { d with regs := d.regs.setRegOrZr (reg .W32 r) v } r = v.setWidth 64 := by
@@ -854,6 +867,10 @@ theorem Frame.setW32 {ρ : RoleRegs} {l : Line} {t : Reg} (ht : t ∈ l.writes)
       { d with excl := m, dmem := mem, regs := d.regs.setRegOrZr (reg .W32 (ρ.get t)) v } :=
   (((Frame.setX ht d (v.setWidth 64)).withExcl hx m).withMem mem : _) |> fun h => by
     simpa [reg, setRegOrZr_low_reg] using h
+
+section
+
+variable [PACFunction]
 
 theorem ok_stx {rel : Bool} {t b : Reg} (H : X.Hyp) (hγ : X.Gamma addr a log ⟨d, addr a.pc⟩)
     (hl : X.sh[a.pc]? = some (.stx w rel (.x .St) t b))
@@ -919,11 +936,17 @@ theorem ok_stx {rel : Bool} {t b : Reg} (H : X.Hyp) (hγ : X.Gamma addr a log �
         exact ⟨hroles, by rw [get_x, xval_setW32]; rfl⟩
   · cases hs
 
+end
+
 theorem mem_zs {a : AState} {z : Bool} (h : ∀ x, a.z = some x → z = x) : z ∈ zs a := by
   unfold zs
   split
   · rename_i b hb; simp [h b hb]
   · cases z <;> simp
+
+section
+
+variable [PACFunction]
 
 /-- **A register-only line** that falls through: one execute check, then the next line. -/
 theorem ok_plain {l : Line} (H : X.Hyp) (hγ : X.Gamma addr a log ⟨d, addr a.pc⟩)
@@ -1024,6 +1047,8 @@ theorem ok_movFlag {dst : Reg} {one : Bool} (H : X.Hyp) (hγ : X.Gamma addr a lo
     cases one <;> rfl
   · exact H.flagOk hmem hf hγ.res
 
+end
+
 theorem labelAt_lt {sh : Shape} {t : Lbl} {i : Nat} (h : labelAt sh t = some i) :
     i < sh.length := by
   unfold labelAt at h
@@ -1051,6 +1076,10 @@ theorem lineStep_cbnz {cfg : Cfg} {sh : Shape} {r : Reg} {tg : Lbl} {a : AState}
 
 variable (hlab : ∀ t i, labelAt X.sh t = some i → @Kraken.Labels.label! L (L' t) = addr i)
 include hlab
+
+section
+
+variable [PACFunction]
 
 theorem ok_b {tg : Lbl} (hγ : X.Gamma addr a log ⟨d, addr a.pc⟩)
     (hs : lineStep X.cfg X.sh (.b tg) a = some succs)
@@ -1134,7 +1163,13 @@ theorem ok_cbnz {r : Reg} {tg : Lbl} (hγ : X.Gamma addr a log ⟨d, addr a.pc�
   · exact hγ.goto (Gamma.succ_le hl) (by simp) rfl rfl rfl rfl hγ.z
   · exact hγ.goto (Nat.le_of_lt (labelAt_lt hi)) (by simp) rfl rfl rfl rfl hγ.z
 
+end
+
 omit hlab
+
+section
+
+variable [PACFunction]
 
 theorem ok_ldxp {acq : Bool} {lo : Option Reg} {hi b : Reg} (H : X.Hyp)
     (hγ : X.Gamma addr a log ⟨d, addr a.pc⟩) (hl : X.sh[a.pc]? = some (.ldxp acq lo hi b))
@@ -1357,6 +1392,8 @@ theorem ok_stxp {rel : Bool} {p : Role} {b : Reg} (H : X.Hyp)
         exact ⟨hroles, by rw [get_x, xval_setW32]; rfl⟩
   · cases hs
 
+end
+
 /-- Two 8-byte stores to a 16-byte cell's halves leave the cell, with the pair. -/
 theorem cell_halves_store {m : DataMem} {E : BitVec 64} {u : BitVec 128} {G : DataMem → Prop}
     (hm : m =⋆ Cell .W128 E u ⋆ G) (x y : BitVec 64) :
@@ -1410,6 +1447,10 @@ theorem performed_halves {s₁ s₂ : Span} (h : s₁.overlaps s₂ = false) :
     performed [.exec, .write s₁, .write s₂] = [s₁, s₂] := by
   simp [performed, performedFrom, lastWrite, Node.isBranch, h]
 
+section
+
+variable [PACFunction]
+
 theorem ok_stp {p : Role} {b : Reg} (H : X.Hyp) (hγ : X.Gamma addr a log ⟨d, addr a.pc⟩)
     (hl : X.sh[a.pc]? = some (.stp p b)) (hs : lineStep X.cfg X.sh (.stp p b) a = some succs)
     (hp : Writes.Path (Tl X L R L' addr (.stp p b) d q a.pc) ns o) :
@@ -1456,6 +1497,8 @@ theorem ok_stp {p : Role} {b : Reg} (H : X.Hyp) (hγ : X.Gamma addr a log ⟨d, 
     · rw [hE]; exact framed_stp hγ.framed hz hsl _ _
   · cases hs
 
+end
+
 theorem lineStep_stx {cfg : Cfg} {sh : Shape} {w : Width} {rel : Bool} {st t b : Reg}
     {a : AState} {succs : List AState} (h : lineStep cfg sh (.stx w rel st t b) a = some succs) :
     st = .x .St := by
@@ -1473,6 +1516,10 @@ theorem lineStep_stxp {cfg : Cfg} {sh : Shape} {rel : Bool} {st : Reg} {p : Role
   rename_i heq
   cases heq
   rfl
+
+section
+
+variable [PACFunction]
 
 /-- **Every supported line's step is sound** (a label is not a step: it has no bytes). -/
 theorem ok_line {l : Line} (H : X.Hyp)
@@ -1509,6 +1556,8 @@ theorem ok_line {l : Line} (H : X.Hyp)
   | dmb | mov | mvn | neg | alu | cmp | ccmp =>
     simp only [lineStep, Option.some.injEq] at hs
     exact ok_plain H hγ hl rfl rfl hs.symm hp
+
+end
 
 end Lines
 

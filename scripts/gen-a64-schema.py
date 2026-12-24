@@ -27,18 +27,21 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCHEMA = os.path.join(ROOT, "schema", "program.schema.json")
 
 
-def const_schema(description, modifiers, self_ref, unary):
+def const_schema(description, forms, extra, self_ref, unary):
     """A constant-expression schema (`ConstExpr`), with the binary operators `add` and `sub`, the
-    unary operators `unary` and the relocation `modifiers`; `self_ref` names it.
+    unary operators `unary` and the object forms `forms`; `self_ref` names it.
+
+    Each form is `(key, required, optional)`: an object with the property `key` (a name), the
+    properties `required` and possibly `optional`, typed by `extra`; the first is `{"label": l}`.
 
     Validation time is linear in the nesting depth. There is no `oneOf` over the forms: each
     form is described by keywords that apply to one JSON type only and ignore the others
     (`minimum` for integers, `pattern` for strings, `properties` and `required` for objects,
-    `prefixItems` and `minItems` for arrays), and the operands' schema is chosen by `if`/`then` on
-    the operator. So validating an operator's array creates no failed alternative (Python's
-    `jsonschema` formats the whole failing instance into each error message, which made a
-    `oneOf` quadratic in the depth, and trying several recursive alternatives exponential), and
-    each operand is validated once."""
+    `prefixItems` and `minItems` for arrays), the object form is chosen by an `if`/`else` chain
+    on its key, and the operands' schema by `if`/`then` on the operator. So validating an
+    operator's array creates no failed alternative (Python's `jsonschema` formats the whole
+    failing instance into each error message, which made a `oneOf` quadratic in the depth, and
+    trying several recursive alternatives exponential), and each operand is validated once."""
     ref = lambda n: {"$ref": f"#/$defs/{n}"}
     ops = ["add", "sub"] + unary
     allof = [{"if": {"prefixItems": [{"enum": ["add", "sub"]}]},
@@ -46,17 +49,41 @@ def const_schema(description, modifiers, self_ref, unary):
     if unary:
         allof.append({"if": {"prefixItems": [{"enum": unary}]},
                       "then": {"prefixItems": [True, ref(self_ref)], "maxItems": 2}})
+    props = {k: ref("name") for k, _, _ in forms}
+    for k, req, opt in forms:
+        props.update({p: extra[p] for p in req + opt})
+    # The object form: `if` its key, `then` its other properties, `else` the next form. A form
+    # with no other properties is the key alone; the last needs no `if`, and no `propertyNames`
+    # when it takes every property the earlier keys' absence leaves.
+    def form(i):
+        k, req, opt = forms[i]
+        last = i == len(forms) - 1
+        then = {}
+        if last or req:
+            then["required"] = ([k] if last else []) + req
+        rest = set(props) - {f[0] for f in forms[:i + 1]} - set(req + opt)
+        if not req and not opt:
+            then["maxProperties"] = 1
+        elif rest:
+            then["propertyNames"] = {"enum": [k] + req + opt}
+        if last:
+            return then
+        return {"if": {"required": [k]}, "then": then, "else": form(i + 1)}
+    def show(k, req, opt):
+        fs = [f'\"{k}\": l'] + [f'\"{p}\": {p[0]}' for p in req]
+        fs += [f'optionally \"{p}\": {p[0]}' for p in opt]
+        return "{" + ", ".join(fs) + "}"
+    shown = [show(*f) for f in forms]
     return {
-        "description": description + " An integer, {\"label\": l}, {\"sym\": l, \"modifier\": m}, "
+        "description": description + " An integer, " + ", ".join(shown) + ", "
             "\"before_current_instruction\" or \"after_current_instruction\", or [operator, operands...].",
         "type": ["integer", "string", "object", "array"],
         "minimum": -2**63, "maximum": 2**63 - 1,
         # `(?![\\s\\S])`, not `$`: Python's `re` (jsonschema) lets `$` match before a final newline.
         "pattern": "^(before_current_instruction|after_current_instruction)(?![\\s\\S])",
-        "properties": {"label": ref("name"), "sym": ref("name"), "modifier": {"enum": modifiers}},
+        "properties": props,
         "additionalProperties": False,
-        "if": {"required": ["label"]}, "then": {"maxProperties": 1},
-        "else": {"required": ["sym", "modifier"]},
+        **form(0),
         "prefixItems": [{"enum": ops}], "minItems": 2, "maxItems": 3,
         "allOf": allof}
 
@@ -64,9 +91,11 @@ def const_schema(description, modifiers, self_ref, unary):
 def generate(s):
     """`s` (the parsed schema) with its AArch64 branch and x86-64's `const` rebuilt, in place."""
     d = s['$defs']
-    d['const'] = const_schema("A constant expression (Kraken's ConstExpr).",
-                              ["GOTPCREL", "PLT", "tpoff", "gottpoff", "tlsgd", "tlsld", "dtpoff"],
-                              "const", [])
+    d['const'] = const_schema(
+        "A constant expression (Kraken's ConstExpr).",
+        [("label", [], []), ("sym", ["modifier"], [])],
+        {"modifier": {"enum": ["GOTPCREL", "PLT", "tpoff", "gottpoff", "tlsgd", "tlsld", "dtpoff"]}},
+        "const", [])
     for k in [k for k in d if k.startswith('a64')]:
         del d[k]
     X = [f"x{i}" for i in range(31)]
@@ -81,9 +110,14 @@ def generate(s):
     A['a64Reg64Zr'] = {"description": "A 64-bit register or xzr.", "enum": X + ["xzr"]}
     A['a64Reg32Zr'] = {"description": "A 32-bit register or wzr.", "enum": W + ["wzr"]}
     A['a64Cond'] = {"description": "A condition (Kraken's CondCode).", "enum": ["eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv"]}
-    A['a64Const'] = const_schema("A constant expression (Kraken's AArch64 ConstExpr).",
-                                 ["got", "gottprel", "tlsdesc", "tprel"], "a64Const",
-                                 ["pg_hi21", "lo12", "hi12"])
+    entry = {"enum": ["got", "gottprel", "tlsdesc"]}
+    A['a64Const'] = const_schema(
+        "A constant expression (Kraken's AArch64 ConstExpr), with the relocation operators "
+        "got_entry (:got:, :gottprel:, :tlsdesc:), got_entry_lo12 (:got_lo12:, ...), tprel_hi12 "
+        "and tprel_lo12_nc (:tprel_hi12:, :tprel_lo12_nc:; addend 0 if absent).",
+        [("label", [], []), ("got_entry", ["entry"], []), ("got_entry_lo12", ["entry"], []),
+         ("tprel_hi12", [], ["addend"]), ("tprel_lo12_nc", [], ["addend"])],
+        {"entry": entry, "addend": I64}, "a64Const", ["pg_hi21", "lo12"])
     A['a64ShiftReg'] = {"description": "A shifted register (Kraken's ShiftRegExpr), or a register name alone for lsl #0.", "oneOf": [
         ref("a64RegZr"),
         {"type": "object", "properties": {"reg": ref("a64RegZr"), "shift": {"enum": ["lsl", "lsr", "asr", "ror"]}, "amount": I64},
@@ -101,10 +135,12 @@ def generate(s):
         "properties": {"base": ref("a64Reg64Sp"), "imm": ref("a64Const")}, "required": ["base"], "additionalProperties": False}
     A['a64Base'] = {"description": "A base-register address, [Xn|SP] (Kraken's BaseAddrExpr), of the atomic forms.", "type": "object",
         "properties": {"base": ref("a64Reg64Sp")}, "required": ["base"], "additionalProperties": False}
-    A['a64AddrOrLit'] = {"description": "An address, a PC-relative literal at a label, or a literal-pool value (Kraken's AddrOrLit).", "oneOf": [
+    A['a64AddrOrLit'] = {"description": "An address, a PC-relative literal at a label, a literal-pool value, or a GOT entry (ldr :got:s and the like; Kraken's AddrOrLit).", "oneOf": [
         ref("a64Addr"),
         {"type": "object", "properties": {"literal": ref("name")}, "required": ["literal"], "additionalProperties": False},
-        {"type": "object", "properties": {"pool": ref("a64Const")}, "required": ["pool"], "additionalProperties": False}]}
+        {"type": "object", "properties": {"pool": ref("a64Const")}, "required": ["pool"], "additionalProperties": False},
+        {"type": "object", "properties": {"got_entry": ref("name"), "entry": entry}, "required": ["got_entry", "entry"],
+         "additionalProperties": False}]}
 
     T = {
      'zr': ref("a64RegZr"), 'sp': ref("a64RegSp"), 'zr64': ref("a64Reg64Zr"), 'zr32': ref("a64Reg32Zr"),
@@ -112,7 +148,7 @@ def generate(s):
      'uaddr': ref("a64Unscaled"), 'addrOrLit': ref("a64AddrOrLit"), 'shiftReg': ref("a64ShiftReg"),
      'extOrImm': ref("a64ExtOrImm"), 'movShift': {"enum": [0, 16, 32, 48]}, 'key': {"enum": ["a", "b"]},
      'prfop': {"enum": [f"p{k}l{l}{p}" for k in ("ld", "li", "st") for l in (1, 2, 3) for p in ("keep", "strm")]},
-     'bti': {"enum": ["c", "j", "jc"]}, 'sysreg': {"enum": ["tpidr_el0"]}, 'name': ref("name"),
+     'bti': {"enum": [None, "c", "j", "jc"]}, 'imm16': {"type": "integer", "minimum": 0, "maximum": 2**16 - 1}, 'sysreg': {"enum": ["tpidr_el0"]}, 'name': ref("name"),
      'base': ref("a64Base"),
      'barrier': {"enum": ["oshld", "oshst", "osh", "nshld", "nshst", "nsh", "ishld", "ishst", "ish", "ld", "st", "sy"]},
      'atomicOp': {"enum": ["add", "clr", "eor", "set", "swp"]},
@@ -167,7 +203,6 @@ def generate(s):
     op("B_cond", False, ("cond", "cond"), ("target", "const"))
     op("BL", False, ("target", "const"))
     op("BLR", False, ("target", "zr64"))
-    op("BLR_tlsdesc", False, ("sym", "name"), ("target", "zr64"))
     op("BR", False, ("target", "zr64"))
     op("RET", False, ("target", "zr64"))
     op("RETA", False, ("key", "key"))
@@ -175,12 +210,12 @@ def generate(s):
     for n in ("TBZ", "TBNZ"): op(n, True, ("reg", "zr"), ("bit", "nat"), ("target", "const"))
     op("NOP", True)
     op("PRFM", False, ("prfop", "prfop"), ("addr", "addr"))
-    op("BTI", False, ("targets", "bti"))
+    op("BTI", False, opt=[("targets", "bti")])
     op("PACISP", False, ("key", "key"))
     op("AUTISP", False, ("key", "key"))
     op("MRS", False, ("dst", "zr64"), ("sysreg", "sysreg"))
-    op("BRK", False, ("imm", "nat"))
-    op("UDF", False, ("imm", "nat"))
+    op("BRK", False, ("imm", "imm16"))
+    op("UDF", False, ("imm", "imm16"))
     op("DMB", False, ("opt", "barrier"))
     op("CLREX", False)
     for n in ("LDAR", "LDAPR", "LDXR", "LDAXR"):
@@ -221,7 +256,10 @@ def generate(s):
     item = copy.deepcopy(d['item'])
     t = json.dumps(item).replace('"#/$defs/instr"', '"#/$defs/a64Instr"').replace('"#/$defs/const"', '"#/$defs/a64Const"')
     item = json.loads(t)
-    item["description"] = "A section item of an AArch64 program: as an x86-64 one (item), with AArch64 instructions and constants."
+    item["oneOf"].append({"type": "object", "properties": {"tlsdesccall": {
+        "description": "A TLS-descriptor call marker (.tlsdesccall), immediately before the blr of a descriptor sequence: it takes no space, and the assembler writes R_AARCH64_TLSDESC_CALL against the symbol at the next instruction.",
+        "$ref": "#/$defs/name"}}, "required": ["tlsdesccall"], "additionalProperties": False})
+    item["description"] = "A section item of an AArch64 program: as an x86-64 one (item), with AArch64 instructions and constants, and TLS-descriptor call markers."
     A['a64Item'] = item
     sec = json.loads(json.dumps(d['section']).replace('"#/$defs/item"', '"#/$defs/a64Item"'))
     A['a64Section'] = sec

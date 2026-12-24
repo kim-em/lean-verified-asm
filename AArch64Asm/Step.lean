@@ -19,7 +19,7 @@ lemmas here step one instruction at index `k` of any program, linked against any
 for any registers (general-purpose, `xzr` or `sp` where the form allows them), any width (W or X)
 and any immediate or offset, and describe the next state with Kraken's operand writes, which the
 `@[simp]` laws of `AArch64Asm.StepLemmas` turn into `setXReg` of a zero-extended value
-(`setRegOrZr_low_reg`). Each is proved once from Kraken's `step_at_withResolver`.
+(`setRegOrZr_low_reg`). Each is proved once from Kraken's `step_at`.
 
 **Two layers.** The semantics of each form is an `Interp.*` lemma: an equation for
 `Effects.All` of the directive's `Directive.interp`, at every `Labels`, resolver, address range and
@@ -69,9 +69,10 @@ the check passes (`Interp.checkSPAlignment_ok`).
 64-bit sum: `ofInt_signed_add`); a post-indexed one reads the base itself, and the writeback
 sets the base to the sum (`immAddr`, `immWb`).
 
-`Executable.withResolver p.toExecutable R` with `R` the executable's own resolver is Kraken's
-plain `step1 p.toExecutable` (`step1_withResolver_resolver`), so the lemmas serve closed
-fragments (`Verified`) and linked ones (`Linked`) alike.
+The lemmas hold for every `PACFunction` and every `SymbolResolver` `R`, Kraken's instance
+arguments: a run linked against `R` is `Eventually (@step1 _ R p.toExecutable)` (`Step.Run`). At
+`SymbolResolver.empty` it is the unlinked machine's run, so the lemmas serve closed fragments
+(`Verified`) and linked ones (`Linked`) alike.
 -/
 
 open Kraken (WellFormedLayout Labels label!)
@@ -412,112 +413,115 @@ theorem storeInt_sep₂ {m : DataMem} {a₁ a₂ : BitVec 64} {n : Nat} {bs₁ b
 /-! ### Data processing -/
 
 section
-variable {w : RegWidth}
+variable [PACFunction] {w : RegWidth}
 
 theorem add_imm (dst src : RegOrSp w) (c : Int64) (sh : ImmShift) :
-    (@Directive.interp L R (.instr ⟨w, .ADD_e dst src (.imm ⟨.int64 c, sh⟩)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .ADD_e dst src (.imm ⟨.int64 c, sh⟩)⟩) s q next
+        jmp).All P =
       (next { s with regs := (s.regs.setRegOrSp dst
         (s.regs.getRegOrSp src + immValue w c sh)) }).All P := by
   cases sh <;> rfl
 
 theorem sub_imm (dst src : RegOrSp w) (c : Int64) (sh : ImmShift) :
-    (@Directive.interp L R (.instr ⟨w, .SUB_e dst src (.imm ⟨.int64 c, sh⟩)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .SUB_e dst src (.imm ⟨.int64 c, sh⟩)⟩) s q next
+        jmp).All P =
       (next { s with regs := (s.regs.setRegOrSp dst
         (s.regs.getRegOrSp src - immValue w c sh)) }).All P := by
   cases sh <;> rfl
 
 /-- `add` with an extended register (`add x0, sp, x1, uxtx`). -/
 theorem add_ext (dst src : RegOrSp w) (e : ExtRegExpr) :
-    (@Directive.interp L R (.instr ⟨w, .ADD_e dst src (.ext e)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .ADD_e dst src (.ext e)⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrSp dst (s.regs.getRegOrSp src +
         BitVec.ofInt w.bits ((s.regs.getRegOrZr64 e.reg.reg.base).apply_extend e.ext))) }).All P :=
   rfl
 
 /-- `sub` with an extended register (`sub sp, sp, x16, uxtx`). -/
 theorem sub_ext (dst src : RegOrSp w) (e : ExtRegExpr) :
-    (@Directive.interp L R (.instr ⟨w, .SUB_e dst src (.ext e)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .SUB_e dst src (.ext e)⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrSp dst (s.regs.getRegOrSp src -
         BitVec.ofInt w.bits ((s.regs.getRegOrZr64 e.reg.reg.base).apply_extend e.ext))) }).All P :=
   rfl
 
 /-- `add` with a shifted register (`add x0, x1, x2`, `lsl #0` by the coercion). -/
 theorem add_reg (dst src : RegOrZr w) (e : ShiftRegExpr w) :
-    (@Directive.interp L R (.instr ⟨w, .ADD_s dst src e⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .ADD_s dst src e⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         (s.regs.getRegOrZr src + e.interp s.regs q)) }).All P := rfl
 
 theorem sub_reg (dst src : RegOrZr w) (e : ShiftRegExpr w) :
-    (@Directive.interp L R (.instr ⟨w, .SUB_s dst src e⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .SUB_s dst src e⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         (s.regs.getRegOrZr src - e.interp s.regs q)) }).All P := rfl
 
 theorem and_imm (dst : RegOrSp w) (src : RegOrZr w) (c : Int64) :
-    (@Directive.interp L R (.instr ⟨w, .AND_i dst src (.int64 c)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .AND_i dst src (.int64 c)⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrSp dst
         (s.regs.getRegOrZr src &&& BitVec.ofInt w.bits c.toInt)) }).All P := rfl
 
 theorem orr_imm (dst : RegOrSp w) (src : RegOrZr w) (c : Int64) :
-    (@Directive.interp L R (.instr ⟨w, .ORR_i dst src (.int64 c)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .ORR_i dst src (.int64 c)⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrSp dst
         (s.regs.getRegOrZr src ||| BitVec.ofInt w.bits c.toInt)) }).All P := rfl
 
 theorem and_reg (dst src : RegOrZr w) (e : ShiftRegExpr w) :
-    (@Directive.interp L R (.instr ⟨w, .AND_s dst src e⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .AND_s dst src e⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         (s.regs.getRegOrZr src &&& e.interp s.regs q)) }).All P := rfl
 
 theorem orr_reg (dst src : RegOrZr w) (e : ShiftRegExpr w) :
-    (@Directive.interp L R (.instr ⟨w, .ORR_s dst src e⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .ORR_s dst src e⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         (s.regs.getRegOrZr src ||| e.interp s.regs q)) }).All P := rfl
 
 theorem movz (dst : RegOrZr w) (c : Int64) (sh : MovShift w) :
-    (@Directive.interp L R (.instr ⟨w, .MOVZ dst (.int64 c) sh⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .MOVZ dst (.int64 c) sh⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         ((BitVec.ofInt w.bits c.toInt &&& 0xFFFF#w.bits) <<< sh.toNat)) }).All P := rfl
 
 theorem movk (dst : RegOrZr w) (c : Int64) (sh : MovShift w) :
-    (@Directive.interp L R (.instr ⟨w, .MOVK dst (.int64 c) sh⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .MOVK dst (.int64 c) sh⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         ((s.regs.getRegOrZr dst &&& ~~~(0xFFFF#w.bits <<< sh.toNat)) |||
           ((BitVec.ofInt w.bits c.toInt &&& 0xFFFF#w.bits) <<< sh.toNat))) }).All P := rfl
 
 theorem movn (dst : RegOrZr w) (c : Int64) (sh : MovShift w) :
-    (@Directive.interp L R (.instr ⟨w, .MOVN dst (.int64 c) sh⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .MOVN dst (.int64 c) sh⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         (~~~((BitVec.ofInt w.bits c.toInt &&& 0xFFFF#w.bits) <<< sh.toNat))) }).All P := rfl
 
 theorem clz (dst src : RegOrZr w) :
-    (@Directive.interp L R (.instr ⟨w, .CLZ dst src⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .CLZ dst src⟩) s q next jmp).All P =
       (next { s with regs := s.regs.setRegOrZr dst (s.regs.getRegOrZr src).clz }).All P := rfl
 
 theorem rbit (dst src : RegOrZr w) :
-    (@Directive.interp L R (.instr ⟨w, .RBIT dst src⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .RBIT dst src⟩) s q next jmp).All P =
       (next { s with regs := s.regs.setRegOrZr dst (s.regs.getRegOrZr src).reverse }).All P :=
   rfl
 
 theorem rev (dst src : RegOrZr w) :
-    (@Directive.interp L R (.instr ⟨w, .REV dst src⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .REV dst src⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         (revValue w (s.regs.getRegOrZr src))) }).All P := by
   cases w <;> rfl
 
 theorem rev16 (dst src : RegOrZr w) :
-    (@Directive.interp L R (.instr ⟨w, .REV16 dst src⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .REV16 dst src⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         (rev16Value w (s.regs.getRegOrZr src))) }).All P := rfl
 
 /-- `csel`: the first source if the condition holds, else the second. The flags are read, not
 written. -/
 theorem csel (dst src₁ src₂ : RegOrZr w) (cc : CondCode) :
-    (@Directive.interp L R (.instr ⟨w, .CSEL dst src₁ src₂ cc⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .CSEL dst src₁ src₂ cc⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst (if cc.interp s.status then
         s.regs.getRegOrZr src₁ else s.regs.getRegOrZr src₂)) }).All P := rfl
 
 /-- `subs` with an immediate: the difference, and the flags from it (`subs_c`, `subs_z`). With
 `dst` `xzr` it is `cmp` (`cmp_imm`). -/
 theorem subs_imm (dst : RegOrZr w) (src : RegOrSp w) (c : Int64) (sh : ImmShift) :
-    (@Directive.interp L R (.instr ⟨w, .SUBS_e dst src (.imm ⟨.int64 c, sh⟩)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .SUBS_e dst src (.imm ⟨.int64 c, sh⟩)⟩) s q next
+        jmp).All P =
       (next { s with
         regs := s.regs.setRegOrZr dst (s.regs.getRegOrSp src - immValue w c sh),
         status := (StatusFlags.subs (s.regs.getRegOrSp src - immValue w c sh)
@@ -526,7 +530,7 @@ theorem subs_imm (dst : RegOrZr w) (src : RegOrSp w) (c : Int64) (sh : ImmShift)
 
 /-- `subs` with a shifted register (`cmp_reg` with `dst` `xzr`). -/
 theorem subs_reg (dst src : RegOrZr w) (e : ShiftRegExpr w) :
-    (@Directive.interp L R (.instr ⟨w, .SUBS_s dst src e⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .SUBS_s dst src e⟩) s q next jmp).All P =
       (next { s with
         regs := s.regs.setRegOrZr dst (s.regs.getRegOrZr src - e.interp s.regs q),
         status := (StatusFlags.subs (s.regs.getRegOrZr src - e.interp s.regs q)
@@ -534,7 +538,7 @@ theorem subs_reg (dst src : RegOrZr w) (e : ShiftRegExpr w) :
 
 /-- **`cmp` with an immediate** (`subs` to `xzr`): only the flags change. -/
 theorem cmp_imm (src : RegOrSp w) (c : Int64) (sh : ImmShift) :
-    (@Directive.interp L R (.instr ⟨w, .SUBS_e (.low .XZR w) src (.imm ⟨.int64 c, sh⟩)⟩)
+    (@Directive.interp L _ R (.instr ⟨w, .SUBS_e (.low .XZR w) src (.imm ⟨.int64 c, sh⟩)⟩)
         s q next jmp).All P =
       (next { s with status := (StatusFlags.subs (s.regs.getRegOrSp src - immValue w c sh)
         (s.regs.getRegOrSp src) (immValue w c sh)) }).All P := by
@@ -542,20 +546,20 @@ theorem cmp_imm (src : RegOrSp w) (c : Int64) (sh : ImmShift) :
 
 /-- **`cmp` with a shifted register** (`subs` to `xzr`). -/
 theorem cmp_reg (src : RegOrZr w) (e : ShiftRegExpr w) :
-    (@Directive.interp L R (.instr ⟨w, .SUBS_s (.low .XZR w) src e⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .SUBS_s (.low .XZR w) src e⟩) s q next jmp).All P =
       (next { s with status := (StatusFlags.subs (s.regs.getRegOrZr src - e.interp s.regs q)
         (s.regs.getRegOrZr src) (e.interp s.regs q)) }).All P := by
   rw [subs_reg, setRegOrZr_low_xzr]
 
 /-- `ubfm` (Kraken's `evalUBFM`). -/
 theorem ubfm (dst src : RegOrZr w) (immr imms : Nat) :
-    (@Directive.interp L R (.instr ⟨w, .UBFM dst src immr imms⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .UBFM dst src immr imms⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         (evalUBFM (s.regs.getRegOrZr src) immr imms)) }).All P := rfl
 
 /-- **`lsl` by an immediate `n`** (the `ubfm` alias, `evalUBFM_lsl`). -/
 theorem lsl_imm (dst src : RegOrZr w) (n : Nat) (h : n < w.bits) :
-    (@Directive.interp L R (.instr ⟨w, .UBFM dst src ((w.bits - n) % w.bits) (w.bits - 1 - n)⟩)
+    (@Directive.interp L _ R (.instr ⟨w, .UBFM dst src ((w.bits - n) % w.bits) (w.bits - 1 - n)⟩)
         s q next jmp).All P =
       (next { s with regs := s.regs.setRegOrZr dst (s.regs.getRegOrZr src <<< n) }).All P := by
   rw [ubfm, evalUBFM_lsl w _ n h]
@@ -565,7 +569,8 @@ end
 /-! ### Loads and stores -/
 
 section
-variable {w : RegWidth} {b : XRegOrSp} {c : Int64} {bs : List UInt8} {Rest : DataMem → Prop}
+variable [PACFunction] {w : RegWidth} {b : XRegOrSp} {c : Int64} {bs : List UInt8}
+  {Rest : DataMem → Prop}
 
 /-- `ldr` (4 or 8 bytes, by the width) with an immediate offset, pre- or post-index: the bytes
 at `immAddr`, after the writeback (`immWb`). -/
@@ -573,7 +578,7 @@ theorem ldr (dst : RegOrZr w) (i : Option Index)
     (hsp : b = .SP → SpAligned s)
     (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = w.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .LDR dst (.addr ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩)⟩)
+    (@Directive.interp L _ R (.instr ⟨w, .LDR dst (.addr ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩)⟩)
         s q next jmp).All P =
       (next { s with regs := ((immWb s.regs b c i).setRegOrZr dst
         (BitVec.ofInt w.bits (Int.ofBytes bs))) }).All P :=
@@ -584,7 +589,7 @@ theorem ldrb (dst : RegOrZr .W32) (i : Option Index)
     (hsp : b = .SP → SpAligned s)
     (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDRB dst ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDRB dst ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
         s q next jmp).All P =
       (next { s with regs := ((immWb s.regs b c i).setRegOrZr dst
         ((BitVec.ofInt 8 (Int.ofBytes bs)).setWidth 32)) }).All P :=
@@ -595,7 +600,7 @@ theorem ldrh (dst : RegOrZr .W32) (i : Option Index)
     (hsp : b = .SP → SpAligned s)
     (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDRH dst ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDRH dst ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
         s q next jmp).All P =
       (next { s with regs := ((immWb s.regs b c i).setRegOrZr dst
         ((BitVec.ofInt 16 (Int.ofBytes bs)).setWidth 32)) }).All P :=
@@ -607,7 +612,7 @@ theorem str (src : RegOrZr w) (i : Option Index)
     (hsp : b = .SP → SpAligned s)
     (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = w.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .STR src ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
+    (@Directive.interp L _ R (.instr ⟨w, .STR src ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
         s q next jmp).All P =
       (next { s with regs := immWb s.regs b c i, dmem := (Mem.storeInt s.dmem
         (immAddr s.regs b c i) w.bytes
@@ -619,7 +624,7 @@ theorem strb (src : RegOrZr .W32) (i : Option Index)
     (hsp : b = .SP → SpAligned s)
     (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .STRB src ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
+    (@Directive.interp L _ R (.instr ⟨.W32, .STRB src ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
         s q next jmp).All P =
       (next { s with regs := immWb s.regs b c i, dmem := (Mem.storeInt s.dmem
         (immAddr s.regs b c i) 1
@@ -634,7 +639,7 @@ theorem strh (src : RegOrZr .W32) (i : Option Index)
     (hsp : b = .SP → SpAligned s)
     (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .STRH src ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
+    (@Directive.interp L _ R (.instr ⟨.W32, .STRH src ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
         s q next jmp).All P =
       (next { s with regs := immWb s.regs b c i, dmem := (Mem.storeInt s.dmem
         (immAddr s.regs b c i) 2
@@ -648,7 +653,7 @@ theorem strh (src : RegOrZr .W32) (i : Option Index)
 theorem ldur (dst : RegOrZr w) (hsp : b = .SP → SpAligned s)
     (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
     (hl : bs.length = w.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .LDUR dst ⟨.low b .W64, .int64 c⟩⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .LDUR dst ⟨.low b .W64, .int64 c⟩⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         (BitVec.ofInt w.bits (Int.ofBytes bs))) }).All P :=
   unscaledLoad (w := (w : MemWidth)) b c _ hsp bs Rest hm hl
@@ -656,7 +661,7 @@ theorem ldur (dst : RegOrZr w) (hsp : b = .SP → SpAligned s)
 theorem ldurb (dst : RegOrZr .W32) (hsp : b = .SP → SpAligned s)
     (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
     (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDURB dst ⟨.low b .W64, .int64 c⟩⟩)
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDURB dst ⟨.low b .W64, .int64 c⟩⟩)
         s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         ((BitVec.ofInt 8 (Int.ofBytes bs)).setWidth 32)) }).All P :=
@@ -665,7 +670,7 @@ theorem ldurb (dst : RegOrZr .W32) (hsp : b = .SP → SpAligned s)
 theorem ldurh (dst : RegOrZr .W32) (hsp : b = .SP → SpAligned s)
     (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
     (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDURH dst ⟨.low b .W64, .int64 c⟩⟩)
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDURH dst ⟨.low b .W64, .int64 c⟩⟩)
         s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         ((BitVec.ofInt 16 (Int.ofBytes bs)).setWidth 32)) }).All P :=
@@ -674,7 +679,7 @@ theorem ldurh (dst : RegOrZr .W32) (hsp : b = .SP → SpAligned s)
 theorem stur (src : RegOrZr w) (hsp : b = .SP → SpAligned s)
     (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
     (hl : bs.length = w.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .STUR src ⟨.low b .W64, .int64 c⟩⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .STUR src ⟨.low b .W64, .int64 c⟩⟩) s q next jmp).All P =
       (next { s with dmem := (Mem.storeInt s.dmem (s.regs.getRegOrSp64 b + c.toBitVec) w.bytes
         (s.regs.getRegOrZr src).toInt) }).All P :=
   unscaledStore (w := (w : MemWidth)) b c _ _ hsp bs Rest hm hl
@@ -682,7 +687,7 @@ theorem stur (src : RegOrZr w) (hsp : b = .SP → SpAligned s)
 theorem sturb (src : RegOrZr .W32) (hsp : b = .SP → SpAligned s)
     (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
     (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .STURB src ⟨.low b .W64, .int64 c⟩⟩)
+    (@Directive.interp L _ R (.instr ⟨.W32, .STURB src ⟨.low b .W64, .int64 c⟩⟩)
         s q next jmp).All P =
       (next { s with dmem := (Mem.storeInt s.dmem (s.regs.getRegOrSp64 b + c.toBitVec) 1
         ((s.regs.getRegOrZr src).setWidth 8).toInt) }).All P := by
@@ -694,7 +699,7 @@ theorem sturb (src : RegOrZr .W32) (hsp : b = .SP → SpAligned s)
 theorem sturh (src : RegOrZr .W32) (hsp : b = .SP → SpAligned s)
     (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
     (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .STURH src ⟨.low b .W64, .int64 c⟩⟩)
+    (@Directive.interp L _ R (.instr ⟨.W32, .STURH src ⟨.low b .W64, .int64 c⟩⟩)
         s q next jmp).All P =
       (next { s with dmem := (Mem.storeInt s.dmem (s.regs.getRegOrSp64 b + c.toBitVec) 2
         ((s.regs.getRegOrZr src).setWidth 16).toInt) }).All P := by
@@ -709,7 +714,7 @@ theorem ldrsw_reg (dst : RegOrZr .W64) (e : MemExtRegExpr) (hsp : b = .SP → Sp
     (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b +
       BitVec.ofInt 64 ((s.regs.getRegOrZr64 e.reg.reg.base).apply_mem_extend e.ext))) ⋆ Rest)
     (hl : bs.length = 4) :
-    (@Directive.interp L R (.instr ⟨.W64, .LDRSW dst (.addr ⟨.low b .W64, .reg e⟩)⟩)
+    (@Directive.interp L _ R (.instr ⟨.W64, .LDRSW dst (.addr ⟨.low b .W64, .reg e⟩)⟩)
         s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         ((BitVec.ofInt 32 (Int.ofBytes bs)).signExtend 64)) }).All P := by
@@ -730,7 +735,7 @@ theorem ldp (dst₁ dst₂ : RegOrZr w) (i : Option Index) {bs₂ : List UInt8}
     (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆
       Eq (bs₂.At (immAddr s.regs b c i + BitVec.ofNat 64 w.bytes)) ⋆ Rest)
     (hl : bs.length = w.bytes) (hl₂ : bs₂.length = w.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .LDP dst₁ dst₂ ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
+    (@Directive.interp L _ R (.instr ⟨w, .LDP dst₁ dst₂ ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
         s q next jmp).All P =
       (next { s with regs := (((immWb s.regs b c i).setRegOrZr dst₁
         (BitVec.ofInt w.bits (Int.ofBytes bs))).setRegOrZr dst₂
@@ -753,7 +758,7 @@ theorem stp (src₁ src₂ : RegOrZr w) (i : Option Index) {bs₂ : List UInt8}
     (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆
       Eq (bs₂.At (immAddr s.regs b c i + BitVec.ofNat 64 w.bytes)) ⋆ Rest)
     (hl : bs.length = w.bytes) (hl₂ : bs₂.length = w.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .STP src₁ src₂ ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
+    (@Directive.interp L _ R (.instr ⟨w, .STP src₁ src₂ ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
         s q next jmp).All P =
       (next { s with regs := immWb s.regs b c i, dmem := (Mem.storeInt
         (Mem.storeInt s.dmem (immAddr s.regs b c i) w.bytes (s.regs.getRegOrZr src₁).toInt)
@@ -773,26 +778,29 @@ end
 
 /-! ### Branches -/
 
+section
+variable [PACFunction]
+
 theorem b (target : ConstExpr) :
-    (@Directive.interp L R (.instr ⟨.W64, .B target⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W64, .B target⟩) s q next jmp).All P =
       (jmp (target.evalBranchTarget q) s).All P := rfl
 
 theorem b_cond (cc : CondCode) (target : ConstExpr) :
-    (@Directive.interp L R (.instr ⟨.W64, .B_cond cc target⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W64, .B_cond cc target⟩) s q next jmp).All P =
       if cc.interp s.status then (jmp (target.evalBranchTarget q) s).All P
       else (next s).All P := by
   simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All]
   split <;> rfl
 
 theorem cbz {w : RegWidth} (r : RegOrZr w) (target : ConstExpr) :
-    (@Directive.interp L R (.instr ⟨w, .CBZ r target⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .CBZ r target⟩) s q next jmp).All P =
       if s.regs.getRegOrZr r = 0 then (jmp (target.evalBranchTarget q) s).All P
       else (next s).All P := by
   simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All, beq_iff_eq]
   split <;> rfl
 
 theorem cbnz {w : RegWidth} (r : RegOrZr w) (target : ConstExpr) :
-    (@Directive.interp L R (.instr ⟨w, .CBNZ r target⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .CBNZ r target⟩) s q next jmp).All P =
       if s.regs.getRegOrZr r ≠ 0 then (jmp (target.evalBranchTarget q) s).All P
       else (next s).All P := by
   simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All, bne_iff_ne,
@@ -800,13 +808,15 @@ theorem cbnz {w : RegWidth} (r : RegOrZr w) (target : ConstExpr) :
   split <;> rfl
 
 theorem br (r : RegOrZr .W64) :
-    (@Directive.interp L R (.instr ⟨.W64, .BR r⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W64, .BR r⟩) s q next jmp).All P =
       (jmp (Int64.ofBitVec (s.regs.getRegOrZr r)) s).All P := by
   simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All, ofInt_signed]
 
 /-- `brk`: the breakpoint exception, which no state follows. -/
-theorem brk (imm : Nat) :
-    (@Directive.interp L R (.instr ⟨.W64, .BRK imm⟩) s q next jmp).All P = False := rfl
+theorem brk (imm : BitVec 16) :
+    (@Directive.interp L _ R (.instr ⟨.W64, .BRK imm⟩) s q next jmp).All P = False := rfl
+
+end
 
 
 /-! ### Atomic and exclusive accesses (milestone 20) -/
@@ -1083,13 +1093,15 @@ theorem interpStoreExclusiveOverlaps_open {st : RegOrZr .W32} {dataOverlap : Boo
 
 /-! ### Acquire loads, release stores, barriers -/
 
+variable [PACFunction]
+
 section
 variable {w : RegWidth}
 
 theorem ldar (dst : RegOrZr w) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (hal : Aligned A w.bytes)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = w.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .LDAR dst mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .LDAR dst mem⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         (BitVec.ofInt w.bits (Int.ofBytes bs))) }).All P :=
   interpLoad_base (w := (w : MemWidth)) hA hsp hal hm hl _
@@ -1097,7 +1109,7 @@ theorem ldar (dst : RegOrZr w) (hA : mem.eval s = A)
 theorem ldapr (dst : RegOrZr w) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (hal : Aligned A w.bytes)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = w.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .LDAPR dst mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .LDAPR dst mem⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         (BitVec.ofInt w.bits (Int.ofBytes bs))) }).All P :=
   interpLoad_base (w := (w : MemWidth)) hA hsp hal hm hl _
@@ -1105,7 +1117,7 @@ theorem ldapr (dst : RegOrZr w) (hA : mem.eval s = A)
 theorem stlr (src : RegOrZr w) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (hal : Aligned A w.bytes)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = w.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .STLR src mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .STLR src mem⟩) s q next jmp).All P =
       (next { s with dmem := Mem.storeInt s.dmem A w.bytes (s.regs.getRegOrZr src).toInt }).All P :=
   interpStore_base (w := (w : MemWidth)) hA hsp hal hm hl _ _
 
@@ -1114,7 +1126,7 @@ end
 theorem ldarb (dst : RegOrZr .W32) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (hal : Aligned A 1)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDARB dst mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDARB dst mem⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         ((BitVec.ofInt 8 (Int.ofBytes bs)).zeroExtend 32)) }).All P :=
   interpLoad_base (w := .W8) hA hsp hal hm hl _
@@ -1122,24 +1134,24 @@ theorem ldarb (dst : RegOrZr .W32) (hA : mem.eval s = A)
 theorem stlrb (src : RegOrZr .W32) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (hal : Aligned A 1)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .STLRB src mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .STLRB src mem⟩) s q next jmp).All P =
       (next { s with dmem := (Mem.storeInt s.dmem A 1
         ((s.regs.getRegOrZr src).take 8).toInt) }).All P :=
   interpStore_base (w := .W8) hA hsp hal hm hl _ _
 
 theorem clrex :
-    (@Directive.interp L R (.instr ⟨.W64, .CLREX⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W64, .CLREX⟩) s q next jmp).All P =
       (next { s with excl := .openAccess }).All P := rfl
 
 theorem dmb (opt : BarrierOp) :
-    (@Directive.interp L R (.instr ⟨.W64, .DMB opt⟩) s q next jmp).All P = (next s).All P := rfl
+    (@Directive.interp L _ R (.instr ⟨.W64, .DMB opt⟩) s q next jmp).All P = (next s).All P := rfl
 
 /-! ### LSE -/
 
 theorem atomic {w : RegWidth} (op : AtomicOp) (o : AtomicOrder) (src dst : RegOrZr w)
     (hA : mem.eval s = A) (hsp : mem.base = .low .SP .W64 → SpAligned s)
     (hal : Aligned A w.bytes) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = w.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .ATOMIC op o src dst mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .ATOMIC op o src dst mem⟩) s q next jmp).All P =
       (next { s with
         dmem := (Mem.storeInt s.dmem A w.bytes
           (op.apply (BitVec.ofInt w.bits (Int.ofBytes bs)) (s.regs.getRegOrZr src)).toInt)
@@ -1149,7 +1161,7 @@ theorem atomic {w : RegWidth} (op : AtomicOp) (o : AtomicOrder) (src dst : RegOr
 theorem atomicb (op : AtomicOp) (o : AtomicOrder) (src dst : RegOrZr .W32)
     (hA : mem.eval s = A) (hsp : mem.base = .low .SP .W64 → SpAligned s)
     (hal : Aligned A 1) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .ATOMICB op o src dst mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .ATOMICB op o src dst mem⟩) s q next jmp).All P =
       (next { s with
         dmem := (Mem.storeInt s.dmem A 1
           (op.apply (BitVec.ofInt 8 (Int.ofBytes bs)) ((s.regs.getRegOrZr src).take 8)).toInt)
@@ -1159,7 +1171,7 @@ theorem atomicb (op : AtomicOp) (o : AtomicOrder) (src dst : RegOrZr .W32)
 theorem cas {w : RegWidth} (o : AtomicOrder) (cmp new : RegOrZr w)
     (hA : mem.eval s = A) (hsp : mem.base = .low .SP .W64 → SpAligned s)
     (hal : Aligned A w.bytes) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = w.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .CAS o cmp new mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .CAS o cmp new mem⟩) s q next jmp).All P =
       if BitVec.ofInt w.bits (Int.ofBytes bs) = s.regs.getRegOrZr cmp then
         (next { s with
           dmem := Mem.storeInt s.dmem A w.bytes (s.regs.getRegOrZr new).toInt
@@ -1171,7 +1183,7 @@ theorem cas {w : RegWidth} (o : AtomicOrder) (cmp new : RegOrZr w)
 theorem casb (o : AtomicOrder) (cmp new : RegOrZr .W32)
     (hA : mem.eval s = A) (hsp : mem.base = .low .SP .W64 → SpAligned s)
     (hal : Aligned A 1) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .CASB o cmp new mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .CASB o cmp new mem⟩) s q next jmp).All P =
       if BitVec.ofInt 8 (Int.ofBytes bs) = (s.regs.getRegOrZr cmp).take 8 then
         (next { s with
           dmem := Mem.storeInt s.dmem A 1 ((s.regs.getRegOrZr new).take 8).toInt
@@ -1186,7 +1198,7 @@ theorem casb (o : AtomicOrder) (cmp new : RegOrZr .W32)
 theorem ldxr {w : RegWidth} (dst : RegOrZr w) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (htag : tagged A = false)
     (hal : Aligned A w.bytes) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = w.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .LDXR dst mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .LDXR dst mem⟩) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, w.bytes, false, mem.tagChecked⟩
         regs := s.regs.setRegOrZr dst (BitVec.ofInt w.bits (Int.ofBytes bs)) }).All P := by
@@ -1198,7 +1210,7 @@ theorem ldxr {w : RegWidth} (dst : RegOrZr w) (hA : mem.eval s = A)
 theorem ldxrb (dst : RegOrZr .W32) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (htag : tagged A = false)
     (hal : Aligned A 1) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDXRB dst mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDXRB dst mem⟩) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, 1, false, mem.tagChecked⟩
         regs := (s.regs.setRegOrZr dst
@@ -1213,7 +1225,7 @@ theorem stxr {w : RegWidth} (st : RegOrZr .W32) (src : RegOrZr w) (hA : mem.eval
     (hal : Aligned A w.bytes) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = w.bytes)
     (hkn : Known s A w.bytes) (hres : Reserved mem w.bytes false s) (hov : st.same src = false)
     (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨w, .STXR st src mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .STXR st src mem⟩) s q next jmp).All P =
       ((next (passSt s st A w.bytes (s.regs.getRegOrZr src))).All P ∧
         (next (failSt s st)).All P) :=
   interpStoreExclusiveOverlaps_reserved hA hsp htag hal hm hl hkn hres hov hbase next
@@ -1223,7 +1235,7 @@ theorem stxrb (st : RegOrZr .W32) (src : RegOrZr .W32) (hA : mem.eval s = A)
     (hal : Aligned A 1) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1)
     (hkn : Known s A 1) (hres : Reserved mem 1 false s) (hov : st.same src = false)
     (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨.W32, .STXRB st src mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .STXRB st src mem⟩) s q next jmp).All P =
       ((next (passSt s st A 1 ((s.regs.getRegOrZr src).take 8))).All P ∧
         (next (failSt s st)).All P) :=
   interpStoreExclusiveOverlaps_reserved hA hsp htag hal hm hl hkn hres hov hbase next
@@ -1233,7 +1245,7 @@ theorem stxr_open {w : RegWidth} (st : RegOrZr .W32) (src : RegOrZr w) (hA : mem
     (hal : Aligned A w.bytes) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = w.bytes)
     (hopen : s.excl = .openAccess) (hov : st.same src = false)
     (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨w, .STXR st src mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .STXR st src mem⟩) s q next jmp).All P =
       (next (failSt s st)).All P :=
   interpStoreExclusiveOverlaps_open hA hsp htag hal hm hl hopen hov hbase next
 
@@ -1243,7 +1255,7 @@ theorem stxp {w : RegWidth} (st : RegOrZr .W32) (src1 src2 : RegOrZr w) (hA : me
     (hl : bs.length = w.pair.bytes) (hkn : Known s A w.pair.bytes)
     (hres : Reserved mem w.pair.bytes true s) (hov : (st.same src1 || st.same src2) = false)
     (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨w, .STXP st src1 src2 mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .STXP st src1 src2 mem⟩) s q next jmp).All P =
       ((next (passSt s st A w.pair.bytes
         (s.regs.getRegOrZr src2 ++ s.regs.getRegOrZr src1))).All P ∧
         (next (failSt s st)).All P) :=
@@ -1254,7 +1266,7 @@ theorem ldxp {w : RegWidth} (dst1 dst2 : RegOrZr w) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (htag : tagged A = false)
     (hne : dst1.same dst2 = false) (hal : Aligned A w.pair.bytes)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = w.pair.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .LDXP dst1 dst2 mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .LDXP dst1 dst2 mem⟩) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, w.pair.bytes, true, mem.tagChecked⟩
         regs := ((s.regs.setRegOrZr dst1
@@ -1291,7 +1303,7 @@ theorem casp {w : RegWidth} (o : AtomicOrder) (cmp1 cmp2 new1 new2 : RegOrZr w)
     (hA : mem.eval s = A) (hsp : mem.base = .low .SP .W64 → SpAligned s)
     (hal : Aligned A w.pair.bytes) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest)
     (hl : bs.length = w.pair.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .CASP o cmp1 cmp2 new1 new2 mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .CASP o cmp1 cmp2 new1 new2 mem⟩) s q next jmp).All P =
       if (BitVec.ofInt w.pair.bits (Int.ofBytes bs)).extractLsb' 0 w.bits = s.regs.getRegOrZr cmp1 ∧
           (BitVec.ofInt w.pair.bits (Int.ofBytes bs)).extractLsb' w.bits w.bits =
             s.regs.getRegOrZr cmp2 then
@@ -1316,7 +1328,7 @@ theorem casp {w : RegWidth} (o : AtomicOrder) (cmp1 cmp2 new1 new2 : RegOrZr w)
 theorem ldarh (dst : RegOrZr .W32) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (hal : Aligned A 2)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDARH dst mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDARH dst mem⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         ((BitVec.ofInt 16 (Int.ofBytes bs)).zeroExtend 32)) }).All P :=
   interpLoad_base (w := .W16) hA hsp hal hm hl _
@@ -1324,7 +1336,7 @@ theorem ldarh (dst : RegOrZr .W32) (hA : mem.eval s = A)
 theorem ldaprb (dst : RegOrZr .W32) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (hal : Aligned A 1)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDAPRB dst mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDAPRB dst mem⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         ((BitVec.ofInt 8 (Int.ofBytes bs)).zeroExtend 32)) }).All P :=
   interpLoad_base (w := .W8) hA hsp hal hm hl _
@@ -1332,7 +1344,7 @@ theorem ldaprb (dst : RegOrZr .W32) (hA : mem.eval s = A)
 theorem ldaprh (dst : RegOrZr .W32) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (hal : Aligned A 2)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDAPRH dst mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDAPRH dst mem⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         ((BitVec.ofInt 16 (Int.ofBytes bs)).zeroExtend 32)) }).All P :=
   interpLoad_base (w := .W16) hA hsp hal hm hl _
@@ -1340,7 +1352,7 @@ theorem ldaprh (dst : RegOrZr .W32) (hA : mem.eval s = A)
 theorem stlrh (src : RegOrZr .W32) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (hal : Aligned A 2)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .STLRH src mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .STLRH src mem⟩) s q next jmp).All P =
       (next { s with dmem := (Mem.storeInt s.dmem A 2
         ((s.regs.getRegOrZr src).take 16).toInt) }).All P :=
   interpStore_base (w := .W16) hA hsp hal hm hl _ _
@@ -1348,7 +1360,7 @@ theorem stlrh (src : RegOrZr .W32) (hA : mem.eval s = A)
 theorem atomich (op : AtomicOp) (o : AtomicOrder) (src dst : RegOrZr .W32)
     (hA : mem.eval s = A) (hsp : mem.base = .low .SP .W64 → SpAligned s)
     (hal : Aligned A 2) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .ATOMICH op o src dst mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .ATOMICH op o src dst mem⟩) s q next jmp).All P =
       (next { s with
         dmem := (Mem.storeInt s.dmem A 2
           (op.apply (BitVec.ofInt 16 (Int.ofBytes bs)) ((s.regs.getRegOrZr src).take 16)).toInt)
@@ -1358,7 +1370,7 @@ theorem atomich (op : AtomicOp) (o : AtomicOrder) (src dst : RegOrZr .W32)
 theorem cash (o : AtomicOrder) (cmp new : RegOrZr .W32)
     (hA : mem.eval s = A) (hsp : mem.base = .low .SP .W64 → SpAligned s)
     (hal : Aligned A 2) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .CASH o cmp new mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .CASH o cmp new mem⟩) s q next jmp).All P =
       if BitVec.ofInt 16 (Int.ofBytes bs) = (s.regs.getRegOrZr cmp).take 16 then
         (next { s with
           dmem := Mem.storeInt s.dmem A 2 ((s.regs.getRegOrZr new).take 16).toInt
@@ -1371,7 +1383,7 @@ theorem cash (o : AtomicOrder) (cmp new : RegOrZr .W32)
 theorem ldaxr {w : RegWidth} (dst : RegOrZr w) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (htag : tagged A = false)
     (hal : Aligned A w.bytes) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = w.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .LDAXR dst mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .LDAXR dst mem⟩) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, w.bytes, false, mem.tagChecked⟩
         regs := s.regs.setRegOrZr dst (BitVec.ofInt w.bits (Int.ofBytes bs)) }).All P :=
@@ -1380,7 +1392,7 @@ theorem ldaxr {w : RegWidth} (dst : RegOrZr w) (hA : mem.eval s = A)
 theorem ldxrh (dst : RegOrZr .W32) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (htag : tagged A = false)
     (hal : Aligned A 2) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDXRH dst mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDXRH dst mem⟩) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, 2, false, mem.tagChecked⟩
         regs := (s.regs.setRegOrZr dst
@@ -1393,7 +1405,7 @@ theorem ldxrh (dst : RegOrZr .W32) (hA : mem.eval s = A)
 theorem ldaxrb (dst : RegOrZr .W32) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (htag : tagged A = false)
     (hal : Aligned A 1) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDAXRB dst mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDAXRB dst mem⟩) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, 1, false, mem.tagChecked⟩
         regs := (s.regs.setRegOrZr dst
@@ -1406,7 +1418,7 @@ theorem ldaxrb (dst : RegOrZr .W32) (hA : mem.eval s = A)
 theorem ldaxrh (dst : RegOrZr .W32) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (htag : tagged A = false)
     (hal : Aligned A 2) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDAXRH dst mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .LDAXRH dst mem⟩) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, 2, false, mem.tagChecked⟩
         regs := (s.regs.setRegOrZr dst
@@ -1421,7 +1433,7 @@ theorem stxrh (st : RegOrZr .W32) (src : RegOrZr .W32) (hA : mem.eval s = A)
     (hal : Aligned A 2) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2)
     (hkn : Known s A 2) (hres : Reserved mem 2 false s) (hov : st.same src = false)
     (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨.W32, .STXRH st src mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .STXRH st src mem⟩) s q next jmp).All P =
       ((next (passSt s st A 2 ((s.regs.getRegOrZr src).take 16))).All P ∧
         (next (failSt s st)).All P) :=
   interpStoreExclusiveOverlaps_reserved hA hsp htag hal hm hl hkn hres hov hbase next
@@ -1431,7 +1443,7 @@ theorem stlxrb (st : RegOrZr .W32) (src : RegOrZr .W32) (hA : mem.eval s = A)
     (hal : Aligned A 1) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1)
     (hkn : Known s A 1) (hres : Reserved mem 1 false s) (hov : st.same src = false)
     (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨.W32, .STLXRB st src mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .STLXRB st src mem⟩) s q next jmp).All P =
       ((next (passSt s st A 1 ((s.regs.getRegOrZr src).take 8))).All P ∧
         (next (failSt s st)).All P) :=
   interpStoreExclusiveOverlaps_reserved hA hsp htag hal hm hl hkn hres hov hbase next
@@ -1441,7 +1453,7 @@ theorem stlxrh (st : RegOrZr .W32) (src : RegOrZr .W32) (hA : mem.eval s = A)
     (hal : Aligned A 2) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2)
     (hkn : Known s A 2) (hres : Reserved mem 2 false s) (hov : st.same src = false)
     (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨.W32, .STLXRH st src mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .STLXRH st src mem⟩) s q next jmp).All P =
       ((next (passSt s st A 2 ((s.regs.getRegOrZr src).take 16))).All P ∧
         (next (failSt s st)).All P) :=
   interpStoreExclusiveOverlaps_reserved hA hsp htag hal hm hl hkn hres hov hbase next
@@ -1451,7 +1463,7 @@ theorem stxrb_open (st : RegOrZr .W32) (src : RegOrZr .W32) (hA : mem.eval s = A
     (hal : Aligned A 1) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1)
     (hopen : s.excl = .openAccess) (hov : st.same src = false)
     (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨.W32, .STXRB st src mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .STXRB st src mem⟩) s q next jmp).All P =
       (next (failSt s st)).All P :=
   interpStoreExclusiveOverlaps_open hA hsp htag hal hm hl hopen hov hbase next
 
@@ -1460,7 +1472,7 @@ theorem stxrh_open (st : RegOrZr .W32) (src : RegOrZr .W32) (hA : mem.eval s = A
     (hal : Aligned A 2) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2)
     (hopen : s.excl = .openAccess) (hov : st.same src = false)
     (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨.W32, .STXRH st src mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .STXRH st src mem⟩) s q next jmp).All P =
       (next (failSt s st)).All P :=
   interpStoreExclusiveOverlaps_open hA hsp htag hal hm hl hopen hov hbase next
 
@@ -1469,7 +1481,7 @@ theorem stlxrb_open (st : RegOrZr .W32) (src : RegOrZr .W32) (hA : mem.eval s = 
     (hal : Aligned A 1) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1)
     (hopen : s.excl = .openAccess) (hov : st.same src = false)
     (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨.W32, .STLXRB st src mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .STLXRB st src mem⟩) s q next jmp).All P =
       (next (failSt s st)).All P :=
   interpStoreExclusiveOverlaps_open hA hsp htag hal hm hl hopen hov hbase next
 
@@ -1478,7 +1490,7 @@ theorem stlxrh_open (st : RegOrZr .W32) (src : RegOrZr .W32) (hA : mem.eval s = 
     (hal : Aligned A 2) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2)
     (hopen : s.excl = .openAccess) (hov : st.same src = false)
     (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨.W32, .STLXRH st src mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨.W32, .STLXRH st src mem⟩) s q next jmp).All P =
       (next (failSt s st)).All P :=
   interpStoreExclusiveOverlaps_open hA hsp htag hal hm hl hopen hov hbase next
 
@@ -1487,7 +1499,7 @@ theorem stlxr {w : RegWidth} (st : RegOrZr .W32) (src : RegOrZr w) (hA : mem.eva
     (hal : Aligned A w.bytes) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = w.bytes)
     (hkn : Known s A w.bytes) (hres : Reserved mem w.bytes false s) (hov : st.same src = false)
     (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨w, .STLXR st src mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .STLXR st src mem⟩) s q next jmp).All P =
       ((next (passSt s st A w.bytes (s.regs.getRegOrZr src))).All P ∧
         (next (failSt s st)).All P) :=
   interpStoreExclusiveOverlaps_reserved hA hsp htag hal hm hl hkn hres hov hbase next
@@ -1497,7 +1509,7 @@ theorem stlxr_open {w : RegWidth} (st : RegOrZr .W32) (src : RegOrZr w) (hA : me
     (hal : Aligned A w.bytes) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = w.bytes)
     (hopen : s.excl = .openAccess) (hov : st.same src = false)
     (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨w, .STLXR st src mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .STLXR st src mem⟩) s q next jmp).All P =
       (next (failSt s st)).All P :=
   interpStoreExclusiveOverlaps_open hA hsp htag hal hm hl hopen hov hbase next
 
@@ -1507,7 +1519,7 @@ theorem stlxp {w : RegWidth} (st : RegOrZr .W32) (src1 src2 : RegOrZr w) (hA : m
     (hl : bs.length = w.pair.bytes) (hkn : Known s A w.pair.bytes)
     (hres : Reserved mem w.pair.bytes true s) (hov : (st.same src1 || st.same src2) = false)
     (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨w, .STLXP st src1 src2 mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .STLXP st src1 src2 mem⟩) s q next jmp).All P =
       ((next (passSt s st A w.pair.bytes
         (s.regs.getRegOrZr src2 ++ s.regs.getRegOrZr src1))).All P ∧
         (next (failSt s st)).All P) :=
@@ -1518,7 +1530,7 @@ theorem stxp_open {w : RegWidth} (st : RegOrZr .W32) (src1 src2 : RegOrZr w)
     (htag : tagged A = false) (hal : Aligned A w.pair.bytes) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest)
     (hl : bs.length = w.pair.bytes) (hopen : s.excl = .openAccess)
     (hov : (st.same src1 || st.same src2) = false) (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨w, .STXP st src1 src2 mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .STXP st src1 src2 mem⟩) s q next jmp).All P =
       (next (failSt s st)).All P :=
   interpStoreExclusiveOverlaps_open hA hsp htag hal hm hl hopen hov hbase next
 
@@ -1527,7 +1539,7 @@ theorem stlxp_open {w : RegWidth} (st : RegOrZr .W32) (src1 src2 : RegOrZr w)
     (htag : tagged A = false) (hal : Aligned A w.pair.bytes) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest)
     (hl : bs.length = w.pair.bytes) (hopen : s.excl = .openAccess)
     (hov : (st.same src1 || st.same src2) = false) (hbase : st.isBase mem.base = false) :
-    (@Directive.interp L R (.instr ⟨w, .STLXP st src1 src2 mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .STLXP st src1 src2 mem⟩) s q next jmp).All P =
       (next (failSt s st)).All P :=
   interpStoreExclusiveOverlaps_open hA hsp htag hal hm hl hopen hov hbase next
 
@@ -1535,7 +1547,7 @@ theorem ldaxp {w : RegWidth} (dst1 dst2 : RegOrZr w) (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (htag : tagged A = false)
     (hne : dst1.same dst2 = false) (hal : Aligned A w.pair.bytes)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = w.pair.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .LDAXP dst1 dst2 mem⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .LDAXP dst1 dst2 mem⟩) s q next jmp).All P =
       (next { s with
         excl := .exclusiveAccess ⟨A, w.pair.bytes, true, mem.tagChecked⟩
         regs := ((s.regs.setRegOrZr dst1
@@ -1548,11 +1560,11 @@ end Base
 /-! ### Data processing used by the atomic blocks -/
 
 section
-variable {w : RegWidth}
+variable [PACFunction] {w : RegWidth}
 
 /-- `subs` with an extended register (`cmp_ext` with `dst` `xzr`: `cmp w1, w2, uxtb`). -/
 theorem subs_ext (dst : RegOrZr w) (src : RegOrSp w) (e : ExtRegExpr) :
-    (@Directive.interp L R (.instr ⟨w, .SUBS_e dst src (.ext e)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .SUBS_e dst src (.ext e)⟩) s q next jmp).All P =
       (next { s with
         regs := s.regs.setRegOrZr dst (s.regs.getRegOrSp src -
           BitVec.ofInt w.bits ((s.regs.getRegOrZr64 e.reg.reg.base).apply_extend e.ext))
@@ -1565,7 +1577,7 @@ theorem subs_ext (dst : RegOrZr w) (src : RegOrSp w) (e : ExtRegExpr) :
 
 /-- **`cmp` with an extended register** (`subs` to `xzr`). -/
 theorem cmp_ext (src : RegOrSp w) (e : ExtRegExpr) :
-    (@Directive.interp L R (.instr ⟨w, .SUBS_e (.low .XZR w) src (.ext e)⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .SUBS_e (.low .XZR w) src (.ext e)⟩) s q next jmp).All P =
       (next { s with
         status := (StatusFlags.subs (s.regs.getRegOrSp src -
             BitVec.ofInt w.bits ((s.regs.getRegOrZr64 e.reg.reg.base).apply_extend e.ext))
@@ -1575,18 +1587,18 @@ theorem cmp_ext (src : RegOrSp w) (e : ExtRegExpr) :
   rw [subs_ext, setRegOrZr_low_xzr]
 
 theorem eor_reg (dst src : RegOrZr w) (e : ShiftRegExpr w) :
-    (@Directive.interp L R (.instr ⟨w, .EOR_s dst src e⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .EOR_s dst src e⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         (s.regs.getRegOrZr src ^^^ e.interp s.regs q)) }).All P := rfl
 
 /-- `orn` (`mvn` with `src` `xzr`). -/
 theorem orn_reg (dst src : RegOrZr w) (e : ShiftRegExpr w) :
-    (@Directive.interp L R (.instr ⟨w, .ORN_s dst src e⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .ORN_s dst src e⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst
         (s.regs.getRegOrZr src ||| ~~~(e.interp s.regs q))) }).All P := rfl
 
 theorem adds_reg (dst src : RegOrZr w) (e : ShiftRegExpr w) :
-    (@Directive.interp L R (.instr ⟨w, .ADDS_s dst src e⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .ADDS_s dst src e⟩) s q next jmp).All P =
       (next { s with
         regs := s.regs.setRegOrZr dst (s.regs.getRegOrZr src + e.interp s.regs q)
         status := (StatusFlags.adds (s.regs.getRegOrZr src + e.interp s.regs q)
@@ -1594,25 +1606,25 @@ theorem adds_reg (dst src : RegOrZr w) (e : ShiftRegExpr w) :
 
 /-- `adc`: the carry in is NZCV's C. -/
 theorem adc (dst src₁ src₂ : RegOrZr w) :
-    (@Directive.interp L R (.instr ⟨w, .ADC dst src₁ src₂⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .ADC dst src₁ src₂⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst (s.regs.getRegOrZr src₁ +
         s.regs.getRegOrZr src₂ + BitVec.ofNat w.bits s.status.c.toNat)) }).All P := rfl
 
 /-- `sbc`: the borrow is NZCV's C clear. -/
 theorem sbc (dst src₁ src₂ : RegOrZr w) :
-    (@Directive.interp L R (.instr ⟨w, .SBC dst src₁ src₂⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .SBC dst src₁ src₂⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst (s.regs.getRegOrZr src₁ -
         s.regs.getRegOrZr src₂ - BitVec.ofNat w.bits (!s.status.c).toNat)) }).All P := rfl
 
 /-- `csinc` (`cset` with both sources `xzr` and the inverted condition). -/
 theorem csinc (dst src₁ src₂ : RegOrZr w) (cc : CondCode) :
-    (@Directive.interp L R (.instr ⟨w, .CSINC dst src₁ src₂ cc⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .CSINC dst src₁ src₂ cc⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst (if cc.interp s.status then
         s.regs.getRegOrZr src₁ else s.regs.getRegOrZr src₂ + 1#w.bits)) }).All P := rfl
 
 /-- `ccmp` with a register: the flags of `src₁ - src₂` if `cc` holds, else `nzcv`. -/
 theorem ccmp_reg (src₁ src₂ : RegOrZr w) (nzcv : Nat) (cc : CondCode) :
-    (@Directive.interp L R (.instr ⟨w, .CCMP_reg src₁ src₂ nzcv cc⟩) s q next jmp).All P =
+    (@Directive.interp L _ R (.instr ⟨w, .CCMP_reg src₁ src₂ nzcv cc⟩) s q next jmp).All P =
       (next { s with status := (if cc.interp s.status then
         StatusFlags.subs (s.regs.getRegOrZr src₁ - s.regs.getRegOrZr src₂)
           (s.regs.getRegOrZr src₁) (s.regs.getRegOrZr src₂)
@@ -1628,9 +1640,11 @@ end Interp
 
 namespace Step
 
-/-- A run of `p` linked against `R` (Kraken's `step1` of `Executable.withResolver`). -/
+variable [PACFunction]
+
+/-- A run of `p` linked against `R` (Kraken's `step1` with `R` as its `SymbolResolver`). -/
 abbrev Run (R : SymbolResolver) (p : Kraken.AArch64.Program) [Kraken.Layout p] :=
-  Eventually (step1 (Executable.withResolver p.toExecutable R))
+  Eventually (@step1 _ R p.toExecutable)
 
 variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] {k : Nat}
   {post : MachineState → Prop} {s : MachineData}
@@ -1644,21 +1658,21 @@ a run from `s'` at the next directive is one from `s` at `k`. -/
 theorem next {d : Directive} (hk : p[k]? = some d) {s' : MachineData}
     (hd : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
       (P : MachineState → Prop),
-      (@Directive.interp p.toExecutable.labels R d s (range p k) next jmp).All P =
+      (@Directive.interp p.toExecutable.labels _ R d s (range p k) next jmp).All P =
         (next s').All P)
     (h : Run R p post ⟨s', p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by rw [hd]; exact h)
+  step_at hk (by rw [hd]; exact h)
 
 /-- **One step that jumps** to `a`. -/
 theorem jump {d : Directive} (hk : p[k]? = some d) {a : Int64} {s' : MachineData}
     (hd : ∀ (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
       (P : MachineState → Prop),
-      (@Directive.interp p.toExecutable.labels R d s (range p k) next jmp).All P =
+      (@Directive.interp p.toExecutable.labels _ R d s (range p k) next jmp).All P =
         (jmp a s').All P)
     (h : Run R p post ⟨s', a⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by rw [hd]; exact h)
+  step_at hk (by rw [hd]; exact h)
 
 /-- **A label** (where a branch to it lands): no effect. -/
 theorem label {l : Kraken.Label} (hk : p[k]? = some (.label l))
@@ -2033,7 +2047,7 @@ theorem b_cond {cc : CondCode} {t : ConstExpr} (hk : p[k]? = some (.instr ⟨.W6
     (htaken : cc.interp s.status = true → Run R p post ⟨s, target R p k t⟩)
     (hnot : cc.interp s.status = false → Run R p post ⟨s, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at_withResolver R hk ?_
+  refine step_at hk ?_
   rw [Interp.b_cond]
   cases hc : cc.interp s.status
   · exact hnot hc
@@ -2044,7 +2058,7 @@ theorem cbz {w : RegWidth} {r : RegOrZr w} {t : ConstExpr}
     (htaken : s.regs.getRegOrZr r = 0 → Run R p post ⟨s, target R p k t⟩)
     (hnot : s.regs.getRegOrZr r ≠ 0 → Run R p post ⟨s, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at_withResolver R hk ?_
+  refine step_at hk ?_
   rw [Interp.cbz]
   by_cases hc : s.regs.getRegOrZr r = 0
   · simp only [hc, ite_true]; exact htaken hc
@@ -2055,7 +2069,7 @@ theorem cbnz {w : RegWidth} {r : RegOrZr w} {t : ConstExpr}
     (htaken : s.regs.getRegOrZr r ≠ 0 → Run R p post ⟨s, target R p k t⟩)
     (hnot : s.regs.getRegOrZr r = 0 → Run R p post ⟨s, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at_withResolver R hk ?_
+  refine step_at hk ?_
   rw [Interp.cbnz]
   by_cases hc : s.regs.getRegOrZr r = 0
   · simp only [hc, ne_eq, not_true_eq_false, ite_false]; exact hnot hc
@@ -2165,7 +2179,7 @@ theorem cas {w : RegWidth} {o : AtomicOrder} {cmp new : RegOrZr w}
           regs := s.regs.setRegOrZr cmp (BitVec.ofInt w.bits (Int.ofBytes bs)) },
             p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at_withResolver R hk ?_
+  refine step_at hk ?_
   rw [Interp.cas o cmp new hA hsp hal hm hl]
   split
   · next hc => exact hok hc
@@ -2185,7 +2199,7 @@ theorem casb {o : AtomicOrder} {cmp new : RegOrZr .W32}
           regs := s.regs.setRegOrZr cmp ((BitVec.ofInt 8 (Int.ofBytes bs)).zeroExtend 32) },
             p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at_withResolver R hk ?_
+  refine step_at hk ?_
   rw [Interp.casb o cmp new hA hsp hal hm hl]
   split
   · next hc => exact hok hc
@@ -2224,7 +2238,7 @@ theorem stxr {w : RegWidth} {st : RegOrZr .W32} {src : RegOrZr w}
       p.toExecutable.addrOf (k + 1)⟩)
     (hfail : Run R p post ⟨failSt s st, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by
+  step_at hk (by
     rw [Interp.stxr st src hA hsp htag hal hm hl hkn hres hov hbase]
     exact ⟨hpass, hfail⟩)
 
@@ -2239,7 +2253,7 @@ theorem stxrb {st : RegOrZr .W32} {src : RegOrZr .W32}
       p.toExecutable.addrOf (k + 1)⟩)
     (hfail : Run R p post ⟨failSt s st, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by
+  step_at hk (by
     rw [Interp.stxrb st src hA hsp htag hal hm hl hkn hres hov hbase]
     exact ⟨hpass, hfail⟩)
 
@@ -2265,7 +2279,7 @@ theorem stxp {w : RegWidth} {st : RegOrZr .W32} {src1 src2 : RegOrZr w}
       p.toExecutable.addrOf (k + 1)⟩)
     (hfail : Run R p post ⟨failSt s st, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by
+  step_at hk (by
     rw [Interp.stxp st src1 src2 hA hsp htag hal hm hl hkn hres hov hbase]
     exact ⟨hpass, hfail⟩)
 
@@ -2309,7 +2323,7 @@ theorem casp {w : RegWidth} {o : AtomicOrder} {cmp1 cmp2 new1 new2 : RegOrZr w}
             ((BitVec.ofInt w.pair.bits (Int.ofBytes bs)).extractLsb' w.bits w.bits)) },
               p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at_withResolver R hk ?_
+  refine step_at hk ?_
   rw [Interp.casp o cmp1 cmp2 new1 new2 hA hsp hal hm hl]
   split
   · next hc => exact hok hc
@@ -2378,7 +2392,7 @@ theorem cash {o : AtomicOrder} {cmp new : RegOrZr .W32}
           regs := s.regs.setRegOrZr cmp ((BitVec.ofInt 16 (Int.ofBytes bs)).zeroExtend 32) },
             p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ := by
-  refine step_at_withResolver R hk ?_
+  refine step_at hk ?_
   rw [Interp.cash o cmp new hA hsp hal hm hl]
   split
   · next hc => exact hok hc
@@ -2439,7 +2453,7 @@ theorem stxrh {st : RegOrZr .W32} {src : RegOrZr .W32}
       p.toExecutable.addrOf (k + 1)⟩)
     (hfail : Run R p post ⟨failSt s st, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by
+  step_at hk (by
     rw [Interp.stxrh st src hA hsp htag hal hm hl hkn hres hov hbase]
     exact ⟨hpass, hfail⟩)
 
@@ -2454,7 +2468,7 @@ theorem stlxrb {st : RegOrZr .W32} {src : RegOrZr .W32}
       p.toExecutable.addrOf (k + 1)⟩)
     (hfail : Run R p post ⟨failSt s st, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by
+  step_at hk (by
     rw [Interp.stlxrb st src hA hsp htag hal hm hl hkn hres hov hbase]
     exact ⟨hpass, hfail⟩)
 
@@ -2469,7 +2483,7 @@ theorem stlxrh {st : RegOrZr .W32} {src : RegOrZr .W32}
       p.toExecutable.addrOf (k + 1)⟩)
     (hfail : Run R p post ⟨failSt s st, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by
+  step_at hk (by
     rw [Interp.stlxrh st src hA hsp htag hal hm hl hkn hres hov hbase]
     exact ⟨hpass, hfail⟩)
 
@@ -2520,7 +2534,7 @@ theorem stlxr {w : RegWidth} {st : RegOrZr .W32} {src : RegOrZr w}
       p.toExecutable.addrOf (k + 1)⟩)
     (hfail : Run R p post ⟨failSt s st, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by
+  step_at hk (by
     rw [Interp.stlxr st src hA hsp htag hal hm hl hkn hres hov hbase]
     exact ⟨hpass, hfail⟩)
 
@@ -2546,7 +2560,7 @@ theorem stlxp {w : RegWidth} {st : RegOrZr .W32} {src1 src2 : RegOrZr w}
       p.toExecutable.addrOf (k + 1)⟩)
     (hfail : Run R p post ⟨failSt s st, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  step_at_withResolver R hk (by
+  step_at hk (by
     rw [Interp.stlxp st src1 src2 hA hsp htag hal hm hl hkn hres hov hbase]
     exact ⟨hpass, hfail⟩)
 
@@ -2681,8 +2695,8 @@ the step at the next directive or the jump target. -/
 theorem step1_at (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : WellFormedLayout p]
     {k : Nat} {i : Instr} (hk : p[k]? = some (.instr i)) (s : MachineData)
     (mid : MachineState → Prop) :
-    step1 (Executable.withResolver p.toExecutable R) ⟨s, p.toExecutable.addrOf k⟩ mid =
-      (@Directive.interp p.toExecutable.labels R (.instr i) s (range p k)
+    @step1 _ R p.toExecutable ⟨s, p.toExecutable.addrOf k⟩ mid =
+      (@Directive.interp p.toExecutable.labels _ R (.instr i) s (range p k)
         (fun s' => .done ⟨s', p.toExecutable.addrOf (k + 1)⟩)
         (fun a s' => .done ⟨s', a⟩)).All mid := by
   have hz : 0 < l.size k := by
@@ -2693,25 +2707,23 @@ theorem step1_at (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : WellForm
   have hsucc := p.toExecutable.addrOf_succ hc
   unfold step1 Executable.step
   dsimp only
-  rw [Executable.labels_withResolver, Executable.directivesAtAddress_withResolver,
-    Executable.resolver_withResolver]
   rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix
     (Kraken.Program.directivesAtAddress_addrOf p hk hz)]
   simp only [Directives.interp, hsucc, range]
 
 /-- **`brk` stops execution**: at a `brk`, the step relates the state to no successors (its
 effect is `.breakpoint`, for which `Effects.All` is `False`). -/
-theorem brk_stuck (R : SymbolResolver) {imm : Nat}
+theorem brk_stuck (R : SymbolResolver) {imm : BitVec 16}
     (hk : p[k]? = some (.instr ⟨.W64, .BRK imm⟩)) (s : MachineData) (mid : MachineState → Prop) :
-    ¬ step1 (Executable.withResolver p.toExecutable R) ⟨s, p.toExecutable.addrOf k⟩ mid := by
+    ¬ @step1 _ R p.toExecutable ⟨s, p.toExecutable.addrOf k⟩ mid := by
   rw [step1_at R hk, Interp.brk]
   exact id
 
 /-- The effect of the step at a `brk`: the breakpoint exception with its immediate. -/
-theorem step_brk {imm : Nat} (hk : p[k]? = some (.instr ⟨.W64, .BRK imm⟩)) (s : MachineData)
+theorem step_brk {imm : BitVec 16} (hk : p[k]? = some (.instr ⟨.W64, .BRK imm⟩)) (s : MachineData)
     (ret : MachineState → Effects) :
     ∃ span, Executable.step p.toExecutable ⟨s, p.toExecutable.addrOf k⟩ ret =
-      .require_exec_access span (fun _ => .breakpoint (.ofNat 16 imm)) := by
+      .require_exec_access span (fun _ => .breakpoint imm) := by
   have hz : 0 < (inferInstance : WellFormedLayout p).size k := by
     simp only [Kraken.Layout.size, hk]
     exact (inferInstance : WellFormedLayout p).instrSize_pos k
@@ -2722,7 +2734,7 @@ theorem step_brk {imm : Nat} (hk : p[k]? = some (.instr ⟨.W64, .BRK imm⟩)) (
   exact ⟨_, rfl⟩
 
 /-- A run that is at a `brk` has already ended: what it eventually reaches holds there. -/
-theorem eventually_of_brk {imm : Nat} (hk : p[k]? = some (.instr ⟨.W64, .BRK imm⟩))
+theorem eventually_of_brk {imm : BitVec 16} (hk : p[k]? = some (.instr ⟨.W64, .BRK imm⟩))
     (h : Run R p post ⟨s, p.toExecutable.addrOf k⟩) : post ⟨s, p.toExecutable.addrOf k⟩ := by
   cases h with
   | done _ hp => exact hp

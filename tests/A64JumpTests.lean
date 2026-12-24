@@ -32,6 +32,11 @@ open Kraken.AArch64 VerifiedAsm AArch64Asm AArch64Asm.Jump A64JumpSample
 
 namespace A64JumpTests
 
+-- The runs below never authenticate a pointer; the code's specifications are stated at a PAC
+-- algorithm, here Kraken's `PACFunction.unimplemented`. The runs are unlinked: they resolve no
+-- symbol (`SymbolResolver.empty`).
+attribute [local instance] PACFunction.unimplemented SymbolResolver.empty
+
 def r : Regs := ⟨.X3, .X9, by decide⟩
 def jt := ".LJT"
 def cs := [".La", ".Lb", ".La"]
@@ -385,7 +390,8 @@ def alignedCase : AArch64Asm.Program :=
 def padAcross : AArch64Asm.Program :=
   { sections := [{ name := .text, items := [Item.label "f"] ++ ltCode ++ [Item.label ".Lc"] },
       { name := .rodata, items := [.align 2 .explicit, Item.label ".LT", Item.kraken (.word 4 (pcRelWord ".Lc" 0))] },
-      { name := .text, items := [Item.kraken (Emit.ins (.BTI .J)), nopI, Item.label ".Lend_f"] }],
+      { name := .text,
+        items := [Item.kraken (Emit.ins (.BTI (some .J))), nopI, Item.label ".Lend_f"] }],
     symbols := [fnSym "f"] }
 #guard errsT { jumpTables := [decl ".LT" [".Lc"] r] } padAcross == []
 #guard padAcross.checkLandingPads [".Lc"] == []
@@ -402,13 +408,14 @@ def padsOk (bti : Bti) (pads : Bool) : Option (List CheckError) :=
 #guard checks (switchProgram .on sws (pads := false))
 #guard (padsOk .on false).map (·.map (·.kind)) ==
   some ((dedupLabels (switchPads .on sws)).map .missingLandingPad)
--- `bti c` is not a landing pad for `br`; `bti jc` is.
+-- `bti c` and a bare `bti` are not landing pads for `br`; `bti jc` is.
 def padProg (d : Directive) : AArch64Asm.Program :=
   { sections := [{ name := .text, items := [Item.label ".La", Item.kraken d,
       Item.kraken (Emit.ins (.RET (.low (.reg .X30) .W64)))] }], symbols := [] }
-#guard (padProg (Emit.ins (.BTI .J))).checkLandingPads [".La"] == []
-#guard (padProg (Emit.ins (.BTI .JC))).checkLandingPads [".La"] == []
-#guard ((padProg (Emit.ins (.BTI .C))).checkLandingPads [".La"]).length == 1
+#guard (padProg (Emit.ins (.BTI (some .J)))).checkLandingPads [".La"] == []
+#guard (padProg (Emit.ins (.BTI (some .JC)))).checkLandingPads [".La"] == []
+#guard ((padProg (Emit.ins (.BTI (some .C)))).checkLandingPads [".La"]).length == 1
+#guard ((padProg (Emit.ins (.BTI none))).checkLandingPads [".La"]).length == 1
 #guard ((padProg (Emit.ins (w := .W64) .NOP)).checkLandingPads [".La"]).length == 1
 
 /-! ## `FnPart.ok` on dispatch parts -/

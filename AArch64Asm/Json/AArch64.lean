@@ -21,9 +21,10 @@ describes the format and the `aarch64` branch of `schema/program.schema.json` is
 `decInstr (encInstr i) = .ok i` for every instruction is proved in
 `AArch64Asm.Json.RoundTripAArch64`.
 
-The codec covers the whole AST, including the forms milestone 15's checker refuses (literal
-loads, `BLR_tlsdesc`, the GOT and TLS operators, and milestone 20's atomic forms): those are
-valid JSON that the checker refuses until the milestones that support them. A base-register
+The codec covers the whole AST, including the forms the checker refuses (literal loads, and the
+relocation operators out of their places): those are valid JSON that the checker refuses. (The
+TLS-descriptor call marker, `.tlsdesccall s`, is an item, `{"tlsdesccall": "s"}`, of the
+target-independent format, not an instruction.) A base-register
 address (`[Xn|SP]`) is `{"base": …}`. The one field not under Kraken's parameter name is the
 operation of `ATOMIC`/`ATOMICB`/`ATOMICH`, `"operation"` (Kraken's `op`, which the mnemonic's
 key `"op"` takes).
@@ -239,12 +240,12 @@ def condName : CondCode → String
   | .VS => "vs" | .VC => "vc" | .HI => "hi" | .LS => "ls" | .GE => "ge" | .LT => "lt"
   | .GT => "gt" | .LE => "le" | .AL => "al" | .NV => "nv"
 
-/-- Relocation modifiers (`SymModifier`), by their Kraken names. -/
-def modTable : List (String × SymModifier) :=
-  [("got", .got), ("gottprel", .gottprel), ("tlsdesc", .tlsdesc), ("tprel", .tprel)]
+/-- GOT entries (`GotEntry`), by their Kraken names. -/
+def entryTable : List (String × GotEntry) :=
+  [("got", .got), ("gottprel", .gottprel), ("tlsdesc", .tlsdesc)]
 
-def modName : SymModifier → String
-  | .got => "got" | .gottprel => "gottprel" | .tlsdesc => "tlsdesc" | .tprel => "tprel"
+def entryName : GotEntry → String
+  | .got => "got" | .gottprel => "gottprel" | .tlsdesc => "tlsdesc"
 
 def shiftTable : List (String × ShiftType) :=
   [("lsl", .LSL), ("lsr", .LSR), ("asr", .ASR), ("ror", .ROR)]
@@ -363,15 +364,19 @@ def encZrW (r : RegOrZrW) : Json := encZr r.reg
 /-- A constant expression:
 * an integer: a JSON number;
 * a label: `{"label": "l"}`;
-* the value of a relocation modifier for a symbol: `{"sym": "l", "modifier": "got" |
-  "gottprel" | "tlsdesc" | "tprel"}`;
+* the relocation operators: the address of a GOT entry, `{"got_entry": "l", "entry": "got" |
+  "gottprel" | "tlsdesc"}`, and its low 12 bits, `{"got_entry_lo12": "l", "entry": …}`; bits
+  [23:12] and [11:0] of a local-exec offset, `{"tprel_hi12": "l", "addend": n}` and
+  `{"tprel_lo12_nc": "l", "addend": n}` (`"addend"` optional, 0 by default);
 * `before_current_instruction` / `after_current_instruction`: those strings;
 * `a + b` / `a - b`: `["add", a, b]` / `["sub", a, b]`;
-* the page, the low 12 bits and bits [23:12] of a value: `["pg_hi21", e]`, `["lo12", e]` and
-  `["hi12", e]`. -/
+* the page and the low 12 bits of a value: `["pg_hi21", e]` and `["lo12", e]`. -/
 def encConst : ConstExpr → Json
   | .label l => obj [("label", .str l)]
-  | .sym m l => obj [("sym", .str l), ("modifier", .str (modName m))]
+  | .got_entry e l => obj [("got_entry", .str l), ("entry", .str (entryName e))]
+  | .got_entry_lo12 e l => obj [("got_entry_lo12", .str l), ("entry", .str (entryName e))]
+  | .tprel_hi12 l a => obj [("tprel_hi12", .str l), ("addend", int a.toInt)]
+  | .tprel_lo12_nc l a => obj [("tprel_lo12_nc", .str l), ("addend", int a.toInt)]
   | .int64 i => int i.toInt
   | .before_current_instruction => .str "before_current_instruction"
   | .after_current_instruction => .str "after_current_instruction"
@@ -379,7 +384,6 @@ def encConst : ConstExpr → Json
   | .sub a b => .arr ⟨[.str "sub", encConst a, encConst b]⟩
   | .pg_hi21 e => .arr ⟨[.str "pg_hi21", encConst e]⟩
   | .lo12 e => .arr ⟨[.str "lo12", encConst e]⟩
-  | .hi12 e => .arr ⟨[.str "hi12", encConst e]⟩
 
 /-- A shifted register: `{"reg": "x2", "shift": "lsl" | "lsr" | "asr" | "ror", "amount": n}`. -/
 def encShiftReg {w : RegWidth} (s : ShiftRegExpr w) : Json :=
@@ -410,11 +414,13 @@ def encUnscaled (a : UnscaledAddrExpr) : Json :=
 def encBase (a : BaseAddrExpr) : Json := obj [("base", encSp a.base)]
 
 /-- An address or a literal: an address (`encAddr`), a PC-relative literal at a label,
-`{"literal": "l"}`, or a literal-pool value, `{"pool": const}`. -/
+`{"literal": "l"}`, a literal-pool value, `{"pool": const}`, or a GOT entry,
+`{"got_entry": "l", "entry": "got" | "gottprel" | "tlsdesc"}`. -/
 def encAddrOrLit : AddrOrLit → Json
   | .addr a => encAddr a
   | .lit (.addr l) => obj [("literal", .str l.label)]
   | .lit (.pool p) => obj [("pool", encConst p.expr)]
+  | .lit (.got_entry e l) => obj [("got_entry", .str l), ("entry", .str (entryName e))]
 
 /-- A move-wide shift: `0`, `16`, `32` or `48`. -/
 def encMovShift {w : RegWidth} (s : MovShift w) : Json := nat s.toNat
@@ -547,7 +553,6 @@ def encOperation {w : RegWidth} : Operation w → String × List (String × Json
   | .B_cond c t => ("B_cond", [("cond", .str (condName c)), ("target", encConst t)])
   | .BL t => ("BL", [("target", encConst t)])
   | .BLR t => ("BLR", [("target", encZr t)])
-  | .BLR_tlsdesc s t => ("BLR_tlsdesc", [("sym", .str s), ("target", encZr t)])
   | .BR t => ("BR", [("target", encZr t)])
   | .RET t => ("RET", [("target", encZr t)])
   | .RETA k => ("RETA", [("key", .str (keyName k))])
@@ -557,12 +562,12 @@ def encOperation {w : RegWidth} : Operation w → String × List (String × Json
   | .TBNZ r b t => ("TBNZ", [("size", encWidth w), ("reg", encZr r), ("bit", nat b), ("target", encConst t)])
   | .NOP => ("NOP", [("size", encWidth w)])
   | .PRFM p a => ("PRFM", [("prfop", .str (prefetchName p)), ("addr", encAddr a)])
-  | .BTI t => ("BTI", [("targets", .str (btiName t))])
+  | .BTI t => ("BTI", [("targets", opt (fun x => .str (btiName x)) t)])
   | .PACISP k => ("PACISP", [("key", .str (keyName k))])
   | .AUTISP k => ("AUTISP", [("key", .str (keyName k))])
   | .MRS d s => ("MRS", [("dst", encZr d), ("sysreg", .str (sysRegName s))])
-  | .BRK i => ("BRK", [("imm", nat i)])
-  | .UDF i => ("UDF", [("imm", nat i)])
+  | .BRK i => ("BRK", [("imm", nat i.toNat)])
+  | .UDF i => ("UDF", [("imm", nat i.toNat)])
   | .DMB o => ("DMB", [("opt", .str (barrierName o))])
   | .CLREX => ("CLREX", [])
   | .LDAR d s => ("LDAR", [("size", encWidth w), ("dst", encZr d), ("src", encBase s)])
@@ -652,6 +657,11 @@ def decInt64 (j : Json) : Except String Int64 := do
   let i ← getIntIn (-2 ^ 63) (2 ^ 63) j
   return Int64.ofInt i
 
+/-- A 16-bit immediate (`brk`, `udf`): an integer in `[0, 2 ^ 16)`. -/
+def decImm16 (j : Json) : Except String (BitVec 16) := do
+  let n ← getNat j
+  if h : n < 2 ^ 16 then return ⟨⟨n, h⟩⟩ else throw s!"integer {n} out of range [0, 65536)"
+
 /-- One of a fixed list of integer values. -/
 def getNatEnum {α} (table : List (Nat × α)) (what : String) (j : Json) : Except String α := do
   let n ← getNat j
@@ -659,16 +669,34 @@ def getNatEnum {α} (table : List (Nat × α)) (what : String) (j : Json) : Exce
   | some a => .ok a
   | none => .error s!"invalid {what} {n} (expected one of {table.map (·.1)})"
 
+/-- A GOT entry operator's object, `{k: "l", "entry": …}`: the entry and the symbol. -/
+def decEntry (j : Json) (k : String) : Except String (GotEntry × Kraken.Label) := do
+  checkKeys j [k, "entry"]
+  return (← fieldAs j "entry" (getEnum entryTable "GOT entry"), ← fieldAs j k getStr)
+
+/-- A local-exec operator's object, `{k: "l", "addend": n}`: the symbol and the addend. -/
+def decTprel (j : Json) (k : String) : Except String (Kraken.Label × Int64) := do
+  checkKeys j [k, "addend"]
+  return (← fieldAs j k getStr, ← fieldD j "addend" 0 decInt64)
+
 def decConstObj (j : Json) : Except String ConstExpr :=
-  match lookup? j "label" with
-  | some l => do
+  if (lookup? j "label").isSome then do
     checkKeys j ["label"]
-    return .label (← withCtx "label" (getStr l))
-  | none => do
-    checkKeys j ["sym", "modifier"]
-    let s ← fieldAs j "sym" getStr
-    let m ← fieldAs j "modifier" (getEnum modTable "relocation modifier")
-    return .sym m s
+    return .label (← fieldAs j "label" getStr)
+  else if (lookup? j "got_entry").isSome then do
+    let (e, l) ← decEntry j "got_entry"
+    return .got_entry e l
+  else if (lookup? j "got_entry_lo12").isSome then do
+    let (e, l) ← decEntry j "got_entry_lo12"
+    return .got_entry_lo12 e l
+  else if (lookup? j "tprel_hi12").isSome then do
+    let (l, a) ← decTprel j "tprel_hi12"
+    return .tprel_hi12 l a
+  else if (lookup? j "tprel_lo12_nc").isSome then do
+    let (l, a) ← decTprel j "tprel_lo12_nc"
+    return .tprel_lo12_nc l a
+  else .error "expected a constant object with one of the fields \"label\", \"got_entry\", \
+    \"got_entry_lo12\", \"tprel_hi12\" and \"tprel_lo12_nc\""
 
 def decConst : Json → Except String ConstExpr
   | .arr ⟨[.str op, a, b]⟩ => do
@@ -684,17 +712,18 @@ def decConst : Json → Except String ConstExpr
     match op with
     | "pg_hi21" => return .pg_hi21 a'
     | "lo12" => return .lo12 a'
-    | "hi12" => return .hi12 a'
     | _ => .error s!"unknown constant operator {quoteUser op} with one operand (expected \
-        \"pg_hi21\", \"lo12\" or \"hi12\")"
+        \"pg_hi21\" or \"lo12\")"
   | .str s => match s with
     | "before_current_instruction" => .ok .before_current_instruction
     | "after_current_instruction" => .ok .after_current_instruction
     | _ => .error s!"unknown constant {quoteUser s}"
   | .num n => do return .int64 (← decInt64 (.num n))
   | .obj kvs => decConstObj (.obj kvs)
-  | _ => .error "expected a constant: an integer, {\"label\": …}, {\"sym\": …, \"modifier\": …}, \
-      a position string, [\"add\"|\"sub\", a, b] or [\"pg_hi21\"|\"lo12\"|\"hi12\", a]"
+  | _ => .error "expected a constant: an integer, {\"label\": …}, a relocation operator \
+      ({\"got_entry\": …}, {\"got_entry_lo12\": …}, {\"tprel_hi12\": …} or \
+      {\"tprel_lo12_nc\": …}), a position string, [\"add\"|\"sub\", a, b] or \
+      [\"pg_hi21\"|\"lo12\", a]"
 
 /-- A shifted register (`encShiftReg`), or a register name alone for `lsl #0`. -/
 def decShiftReg (w : RegWidth) (j : Json) : Except String (ShiftRegExpr w) :=
@@ -760,7 +789,11 @@ def decAddrOrLit (j : Json) : Except String AddrOrLit :=
     | some _ => do
       checkKeys j ["pool"]
       return .lit (.pool { expr := ← fieldAs j "pool" decConst })
-    | none => return .addr (← decAddr j)
+    | none => match lookup? j "got_entry" with
+      | some _ => do
+        let (e, l) ← decEntry j "got_entry"
+        return .lit (.got_entry e l)
+      | none => return .addr (← decAddr j)
 
 /-- The move-wide shift of width `w` by `n` bits. -/
 def movShiftOf : (w : RegWidth) → Nat → Except String (MovShift w)
@@ -867,7 +900,8 @@ def decOperation (m : String) : Except String Instr :=
     sized ["reg", "bit", "target"] fun w => do
       return f w (← zr "reg" w) (← num "bit") (← cst "target")
   let keyed (f : PACKey → Operation .W64) := fixed .W64 ["key"] do return f (← key)
-  let imm16 (f : Nat → Operation .W64) := fixed .W64 ["imm"] do return f (← num "imm")
+  let imm16 (f : BitVec 16 → Operation .W64) := fixed .W64 ["imm"] do
+    return f (← fieldAs j "imm" decImm16)
   let base (k : String) := fieldAs j k decBase
   let order := fieldAs j "order" (getEnum atomicOrderTable "ordering")
   let atomicOp := fieldAs j "operation" (getEnum atomicOpTable "atomic operation")
@@ -993,8 +1027,6 @@ def decOperation (m : String) : Except String Instr :=
   | "B_cond" => fixed .W64 ["cond", "target"] do return .B_cond (← cond) (← cst "target")
   | "BL" => branch .BL
   | "BLR" => branchReg .BLR
-  | "BLR_tlsdesc" => fixed .W64 ["sym", "target"] do
-      return .BLR_tlsdesc (← fieldAs j "sym" getStr) (← zr "target" .W64)
   | "BR" => branchReg .BR
   | "RET" => branchReg .RET
   | "RETA" => keyed .RETA
@@ -1006,7 +1038,7 @@ def decOperation (m : String) : Except String Instr :=
   | "PRFM" => fixed .W64 ["prfop", "addr"] do
       return .PRFM (← fieldAs j "prfop" (getEnum prefetchTable "prefetch operation")) (← addr "addr")
   | "BTI" => fixed .W64 ["targets"] do
-      return .BTI (← fieldAs j "targets" (getEnum btiTable "BTI target"))
+      return .BTI (← fieldOpt j "targets" (getEnum btiTable "BTI target"))
   | "PACISP" => keyed .PACISP
   | "AUTISP" => keyed .AUTISP
   | "MRS" => fixed .W64 ["dst", "sysreg"] do

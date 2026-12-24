@@ -17,8 +17,10 @@ where it ends. The atomic block tests of 20.16–20.18 build on them.
   they are still there.
 * `run`: `Executable.evalWith`'s loop with fuel, so that a wrong loop cannot hang the suite:
   the program at Kraken's synthetic layout (`Program.fakeLayout`), from its start until its end,
-  each `exclusive_pass` taking the head of `outs` (`Effects.runWith`), and every other choice
-  resolved by `choose` of the state (by default `evalWith`'s hash of the registers). A constant
+  linked against no symbol (`SymbolResolver.empty`) and with no PAC algorithm
+  (`PACFunction.unimplemented`), each `exclusive_pass` taking the head of `outs`
+  (`Effects.runWith`), and every other choice resolved by `choose` of the state (by default
+  `evalWith`'s hash of the registers). A constant
   `choose` of `0` or `-1` runs both branches of an unlabelled choice, such as a failed
   compare-and-swap's write-back (`writeFailedCAS`) or a failing store-exclusive's access check.
 * `exitsWith`: the run reached the end with every outcome used, and the check holds there;
@@ -69,6 +71,9 @@ def canariesIntact (slots : List (BitVec 64 × List UInt8)) (s : MachineData) : 
 /-- The `n` known bytes at `A`. -/
 def readCell (s : MachineData) (A : BitVec 64) (n : Nat) : Option (List UInt8) :=
   Mem.loadBytes s.dmem A n
+
+/- The runs execute no pointer-authentication instruction, and their code refers to no symbol. -/
+attribute [local instance] PACFunction.unimplemented SymbolResolver.empty
 
 /-- `run`'s loop: step until the pc is `stop`, with at most `fuel` steps. A run that reaches
 `stop` in exactly `fuel` steps succeeds. -/

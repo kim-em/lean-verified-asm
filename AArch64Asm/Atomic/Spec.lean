@@ -35,14 +35,14 @@ namespace AArch64Asm.Atomic
 /-! ## Loads, stores and fences -/
 
 section
-variable {R : SymbolResolver} {w : Width} {v : BitVec w.mem.bits} {F : DataMem → Prop}
-  {s : MachineData} {q : Std.Rco Int64} {L : Kraken.Labels} {next : MachineData → Effects}
-  {jmp : Int64 → MachineData → Effects} {P : MachineState → Prop}
+variable [PACFunction] {R : SymbolResolver} {w : Width} {v : BitVec w.mem.bits}
+  {F : DataMem → Prop} {s : MachineData} {q : Std.Rco Int64} {L : Kraken.Labels}
+  {next : MachineData → Effects} {jmp : Int64 → MachineData → Effects} {P : MachineState → Prop}
 
 /-- The load instruction `loadProg` selects, whichever it is. -/
 theorem load_eq {p : Path} {o : Order} {a dst : XReg} (hal : Aligned (xval s a) w.mem.bytes)
     (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F) :
-    (@Directive.interp L R (if !acq o then ldrW w dst a
+    (@Directive.interp L _ R (if !acq o then ldrW w dst a
       else if p.rcpc && o != .seqCst then ldaprW w dst a else ldarW w dst a) s q next jmp).All P =
       (next { s with regs := s.regs.setXReg dst (v.setWidth 64) }).All P := by
   split
@@ -54,7 +54,7 @@ theorem load_eq {p : Path} {o : Order} {a dst : XReg} (hal : Aligned (xval s a) 
 /-- The store instruction `storeProg` selects. -/
 theorem store_eq {o : Order} {a src : XReg} (hal : Aligned (xval s a) w.mem.bytes)
     (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F) :
-    (@Directive.interp L R (if rel o then stlrW w src a else strW w src a) s q next jmp).All P =
+    (@Directive.interp L _ R (if rel o then stlrW w src a else strW w src a) s q next jmp).All P =
       (next { s with
         dmem := Mem.storeInt s.dmem (xval s a) w.mem.bytes (low w (xval s src)).toInt }).All P := by
   split
@@ -62,6 +62,10 @@ theorem store_eq {o : Order} {a src : XReg} (hal : Aligned (xval s a) w.mem.byte
   · exact Interp.strW_eq hm
 
 end
+
+section
+
+variable [PACFunction]
 
 /-- **`atomic_load`** (every order, every path): `dst` gets the object's value, memory is
 unchanged. -/
@@ -108,6 +112,8 @@ def fenceV (p : Path) (o : Order) (_h : (InlineSpec.fence o).Valid p) : Verified
 
 /-! ## Exchange and fetch-op on `lse` -/
 
+end
+
 /-- `low` of a negation at the register width. -/
 theorem low_neg (w : Width) (x : BitVec 64) :
     low w ((-(x.setWidth w.reg.bits)).setWidth 64) = -low w x := by
@@ -122,10 +128,14 @@ theorem low_not (w : Width) (x : BitVec 64) :
     BitVec.setWidth_not w.mem_bits_le_reg,
     BitVec.setWidth_setWidth_of_le _ w.mem_bits_le_reg]
 
+section
+
+variable [PACFunction]
+
 /-- **`swp`**: the object gets `src`'s low bits and `res` the old value. -/
 theorem swp_spec (w : Width) (o : Order) (a src res : XReg) (c : Clobbers)
     (hres : res ∈ c.xregs) (g : CellG w.mem) [WellFormedLayout (swpProg w o a src res)] :
-    Kraken.FragmentSpec step1 (swpProg w o a src res) (fun s => g.HoldsX (xval s a) s)
+    Kraken.FragmentSpec machine.step (swpProg w o a src res) (fun s => g.HoldsX (xval s a) s)
       (fun s s' => ExchangePost w g a src res s s' ∧ c.Agree s s') :=
   Block.spec_of_run fun s ⟨⟨_, hal, _⟩, hm⟩ =>
     Step.lseW (k := 0) rfl hal hm
@@ -138,7 +148,7 @@ theorem lseRmw_spec (w : Width) (op : RmwOp) (l : LseOp) (hl : LseOp.of? op = so
     (o : Order) (a src res tmp : XReg) (c : Clobbers) (hres : res ∈ c.xregs)
     (htmp : l.prep = true → tmp ∈ c.xregs) (hta : l.prep = true → tmp ≠ a) (g : CellG w.mem)
     [WellFormedLayout (lseRmw w l o a src res tmp)] :
-    Kraken.FragmentSpec step1 (lseRmw w l o a src res tmp) (fun s => g.HoldsX (xval s a) s)
+    Kraken.FragmentSpec machine.step (lseRmw w l o a src res tmp) (fun s => g.HoldsX (xval s a) s)
       (fun s s' => FetchOpPost w op g a src res s s' ∧ c.Agree s s') := by
   apply Block.spec_of_run
   rintro s ⟨⟨_, hal, _⟩, hm⟩
@@ -211,6 +221,8 @@ def fetchOpV (p : Path) (hp : p.lse = true) (w : Width) (op : RmwOp) (hop : op �
 
 /-! ## Compare-exchange on `lse` -/
 
+end
+
 /-- A zero-extended `w`-bit value through a register-width move (`mov` at `w.reg`). -/
 theorem wide_reg (w : Width) (v : BitVec w.mem.bits) :
     ((v.setWidth 64).setWidth w.reg.bits).setWidth 64 = v.setWidth 64 := by
@@ -222,12 +234,16 @@ theorem wide_reg (w : Width) (v : BitVec w.mem.bits) :
   · simp only [h, decide_false, Bool.false_and]
     exact (BitVec.getLsbD_of_ge v i (Nat.le_trans h1 (Nat.le_of_not_lt h))).symm
 
+section
+
+variable [PACFunction]
+
 /-- **`casLse`**: `CasResult`, the flag in `res`, the observed value in `obs`. -/
 theorem casLse_spec (w : Width) (sOrd : Order) (a e des exp obs res : XReg)
     (done : Kraken.Label) (c : Clobbers) (hexp : exp ∈ c.xregs) (hobs : obs ∈ c.xregs)
     (hres : res ∈ c.xregs) (hnz : c.nzcv = true) (hn : [a, e, des, exp, obs, res].Nodup)
     (g : CasG w.mem) [WellFormedLayout (casLse w sOrd a e des exp obs res done)] :
-    Kraken.FragmentSpec step1 (casLse w sOrd a e des exp obs res done)
+    Kraken.FragmentSpec machine.step (casLse w sOrd a e des exp obs res done)
       (fun s => g.Holds (xval s a) (xval s e) s)
       (fun s s' => CasPost w g a e des obs res s s' ∧ c.Agree s s') := by
   simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or,
@@ -315,6 +331,8 @@ theorem casLse_spec (w : Width) (sOrd : Order) (a e des exp obs res : XReg)
 
 /-! ## `Agree` through the combined updates of the exclusive steps -/
 
+end
+
 theorem agree_ldx {c : Clobbers} {s t : MachineData} {r : XReg} (h : c.Agree s t)
     (hc : c.excl = true) (hr : r ∈ c.xregs) (m : Monitor) (v : BitVec 64) :
     c.Agree s { t with excl := m, regs := t.regs.setXReg r v } :=
@@ -335,7 +353,7 @@ theorem agree_failSt {c : Clobbers} {s t : MachineData} {st : XReg} (h : c.Agree
     (Clobbers.Agree.excl h hc .openAccess) hr _
 
 section CasWeak
-variable {w : Width} {sOrd : Order} {a e des exp obs st res : XReg}
+variable [PACFunction] {w : Width} {sOrd : Order} {a e des exp obs st res : XReg}
   {retry fail done : Kraken.Label}
 
 /-- The exit through `fail` (a mismatch, or a failed store-exclusive): the expected slot gets
@@ -373,7 +391,7 @@ theorem casWeakLoop_spec (w : Width) (sOrd : Order) (a e des exp obs st res : XR
     (hobs : obs ∈ c.xregs) (hst : st ∈ c.xregs) (hres : res ∈ c.xregs) (hnz : c.nzcv = true)
     (hex : c.excl = true) (hn : [a, e, des, exp, obs, st, res].Nodup) (g : CasG w.mem)
     [WellFormedLayout (casLoop w true sOrd a e des exp obs st res retry fail done)] :
-    Kraken.FragmentSpec step1 (casLoop w true sOrd a e des exp obs st res retry fail done)
+    Kraken.FragmentSpec machine.step (casLoop w true sOrd a e des exp obs st res retry fail done)
       (fun s => g.Holds (xval s a) (xval s e) s)
       (fun s s' => CasWeakPost w g a e des obs res s s' ∧ c.Agree s s') := by
   simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or,
@@ -433,6 +451,10 @@ theorem casWeakLoop_spec (w : Width) (sOrd : Order) (a e des exp obs st res : XR
 end CasWeak
 
 /-! ## The compare-exchange contracts -/
+
+section
+
+variable [PACFunction]
 
 /-- **The strong `atomic_compare_exchange` on `lse`** (`casLse`): `CasResult`, the flag in `res`,
 the observed value in `obs`. On the baseline the strong request is step 20.17 (the retrying
@@ -555,5 +577,7 @@ theorem casWeakV_eq_ok {p : Path} {b : InlineBlock} {w : Width} {sOrd fOrd : Ord
   obtain ⟨rfl, hs⟩ := inlineBlock_eq_ok_iff.mp hb
   exact ⟨hs ▸ b.valid, by simp only [InlineBlock.toFragment, InlineBlock.prog,
     InlineBlock.clobbers, hs]; rfl⟩
+
+end
 
 end AArch64Asm.Atomic
