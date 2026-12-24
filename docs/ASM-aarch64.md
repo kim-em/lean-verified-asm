@@ -4491,8 +4491,9 @@ syntactic obligations (`FnPart.ok`):
   its length, as `Frame.concat`'s are too), and `++` keeps each on its directive
   (`Fragment.marks_append`), so a marker cannot come to mark another part's instruction. Its
   CFI entries are at its own positions in the same way (`Fragment.cfi_le`: `k` is at most its
-  length), so `++` and `Frame.concat` do not move one before another part's directive
-  (`Fragment.cfiAt_append`);
+  length), so `++` and `Frame.concat` do not move one past another part's first directive
+  (`Fragment.cfiAt_append`). An entry at a part's end shares the boundary with the next part:
+  it is emitted before that part's first directive, ahead of the next part's own entries at `0`;
 * in a leaf configuration, no call (`isCall`: `bl`, `blr` and the TLS descriptor call), so no
   `CodeModel.call` sequence either;
 * a direct call `bl` targets exactly a label (no addend, literal or `.`-relative displacement)

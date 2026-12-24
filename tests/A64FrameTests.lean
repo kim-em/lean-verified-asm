@@ -1213,14 +1213,18 @@ def publicFrags (cfg : FrameConfig) : List AArch64Asm.Fragment :=
 
 -- The checks catch a wrong row: a prologue whose `.cfi_offset` is off by 8, one without its
 -- `.cfi_def_cfa`, and an epilogue without a `.cfi_restore`.
+-- A mutation with an entry past the fragment's end cannot be built (`Fragment.cfi_le`), so it
+-- is rejected, as the checker rejected such an entry before the bound existed.
 def mutate (f : AArch64Asm.Fragment) (m : List (Nat × CfiDirective) → List (Nat × CfiDirective)) :
-    AArch64Asm.Fragment :=
-  { f with
-    cfi := (m f.cfi).filter (·.1 ≤ f.prog.length)
-    cfi_le e he := by simpa using (List.mem_filter.mp he).2 }
+    Option AArch64Asm.Fragment :=
+  if h : ∀ e ∈ m f.cfi, e.1 ≤ f.prog.length then some { f with cfi := m f.cfi, cfi_le := h }
+  else none
 def enterWith (cfg : FrameConfig) (m : List (Nat × CfiDirective) → List (Nat × CfiDirective)) :
-    Bool := (runChecked aCie (mutate (Frame.enter (ck cfg)) m) {}) matches .ok _
+    Bool := match mutate (Frame.enter (ck cfg)) m with
+  | some f => ((runChecked aCie f {}) matches .ok _)
+  | none => false
 #guard enterWith twoFp id
+#guard !enterWith twoFp (· ++ [(1000, .defCfaOffset 64)])
 #guard !enterWith twoFp (·.map fun | (k, .offset 19 o) => (k, .offset 19 (o + 8)) | e => e)
 #guard !enterWith twoFp (·.filter fun | (_, .defCfa ..) => false | _ => true)
 #guard !enterWith realVa (·.filter fun | (_, .defCfa ..) => false | _ => true)
@@ -1230,7 +1234,8 @@ def leaveWith (cfg : FrameConfig) (m : List (Nat × CfiDirective) → List (Nat 
     Bool := Id.run do
   let .ok (s, row) := runChecked aCie (Frame.enter (ck cfg)) {} | return false
   let b := (s.set .X19 .junk).set .X30 .junk
-  return (runChecked row (mutate (Frame.epilogue (ck cfg)) m) b) matches .ok _
+  let some f := mutate (Frame.epilogue (ck cfg)) m | return false
+  return (runChecked row f b) matches .ok _
 #guard leaveWith twoFp id
 #guard !leaveWith twoFp (·.filter fun | (_, .restore 19) => false | _ => true)
 #guard !leaveWith twoFp (·.filter fun | (_, .restore 30) => false | _ => true)

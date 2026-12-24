@@ -74,9 +74,11 @@ def mapProg (g : Kraken.Directive A.Instr A.Const → Kraken.Directive A.Instr A
   { f with prog := f.prog.map g, cfi_le := by simpa using f.cfi_le,
            tlsdescCalls_lt := by simpa using f.tlsdescCalls_lt }
 
-/-- The fragment with the unwind state saved before it (`.cfi_remember_state`) and restored
-after it (`.cfi_restore_state`), so that the code after it unwinds as the code before it does.
-For an epilogue in the middle of a function. -/
+/-- The fragment with `.cfi_remember_state` before it and `.cfi_restore_state` after it, for
+an epilogue in the middle of a function. The code after it then unwinds as the code before it
+does only if the fragment's own remember and restore directives are balanced: an unmatched
+`.cfi_remember_state` in it would be what the final `.cfi_restore_state` pops, and an unmatched
+`.cfi_restore_state` would pop the bracket's own save. The epilogues have none. -/
 def bracketState (f : Fragment A C) : Fragment A C :=
   { f with
     cfi := (0, .rememberState) :: f.cfi ++ [(f.prog.length, .restoreState)]
@@ -155,8 +157,10 @@ theorem cfiAt_eq_nil (f : Fragment A C) {k : Nat} (hk : f.prog.length < k) : f.c
   omega
 
 /-- **`++` does not move a CFI entry**: before each position of `a ++ b` come the CFI
-directives `a` put there, then the ones `b` put there. `a`'s are at its own positions
-(`cfiAt_eq_nil`), so none of them reaches one of `b`'s directives. -/
+directives `a` put there, then the ones `b` put there. The two fragments share one position,
+`a`'s end, which is also `b`'s start: there `a`'s end entries come first, then `b`'s entries at
+`0`, all before `b`'s first directive (if any). `a` has nothing past its end (`cfiAt_eq_nil`),
+so none of its entries reaches a position after `b`'s first directive. -/
 theorem cfiAt_append [Union C] (a b : Fragment A C) (k : Nat) :
     (a ++ b).cfiAt k =
       a.cfiAt k ++ if a.prog.length ≤ k then b.cfiAt (k - a.prog.length) else [] := by
