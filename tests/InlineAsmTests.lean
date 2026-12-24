@@ -33,7 +33,9 @@ import Lean.Data.Json
   resolution of Kraken's nondeterminism (as a flag the semantics leaves undefined does). Runs that fault (a load outside the filled window, a division error, an
   out-of-range jump) are skipped; every instruction must complete at least one run, except
   `ud2` and `hlt`. Instructions naming a label are not run (the synthetic layout defines none;
-  Kraken panics on an unresolved label).
+  Kraken panics on an unresolved label). Every shift and rotate by `%cl` of `extra` is also run
+  at each count of `countBoundaries` (`countTests`), so the zero count and the width boundaries
+  are covered deterministically.
 -/
 
 namespace InlineAsmTests
@@ -528,6 +530,16 @@ def clobberTests : T Unit := do
   let i ← items! "jmp .+8; addl $c, %ecx; testl %eax, %eax; sete %al"
   check "jump over a symbolic immediate" (implicitIssues i [.gpr .rax, .gpr .rcx] [] ==
     [.flagsInput [.zf], .branchIntoInstruction])
+  -- Nothing in a template can add padding between its items: every directive is refused, and
+  -- among items given directly an alignment or `nopalign` leaves the layout unknown.
+  for d in [".align 16", ".p2align 4", ".balign 8", ".nops 3", ".fill 2, 1, 0x90", ".skip 2",
+      ".space 2", ".org 8", ".code16"] do
+    check s!"directive {d}" (kindOf (← parseT s!"nop; {d}; nop") == "directive")
+  let i ← items! "jmp .+3; nop"
+  check "jump with an alignment" (issues (i.push (Item.align 4 .explicit)) [] [] ==
+    [.branchIntoInstruction])
+  check "jump with nopalign" (issues (i.push (.kraken (.instr
+    (.regular .W64 .W64 (.nopalign 16 none) false)))) [] [] |>.contains .branchIntoInstruction)
   -- Many branches to unknown targets share one meet.
   let many := String.intercalate "; "
     (["testl %eax, %eax"] ++ List.replicate 3000 "jne foo" ++ ["sete %al"])
@@ -642,7 +654,8 @@ def extra : List String :=
     "rolb %cl, %al", "rolw %cl, %dx", "roll %cl, (%rdi)", "rorb %cl, %bl", "rorl %cl, %eax",
     "rorq %cl, %rdx", "rclb %cl, %al", "rclw %cl, %dx", "rclq %cl, %rbx", "rcrw %cl, %ax",
     "rcrl %cl, %edx", "rcrq %cl, (%rdi)", "shldw %cl, %ax, %bx", "shldq %cl, %rax, (%rdi)",
-    "shrdw %cl, %cx, (%rsi)", "shrdl %cl, %ebx, %eax", "shrdq %cl, %rax, %rbx" ]
+    "shrdw %cl, %cx, (%rsi)", "shrdl %cl, %ebx, %eax", "shrdq %cl, %rax, %rbx",
+    "sarw %cl, 8(%rdi)", "rcll %cl, (%rsi)" ]
 
 /-- The corpus's accepted templates (`expect: accept`), as `(template, features)`. -/
 def corpusTemplates : IO (List (String × FeatureSet)) := do
@@ -845,11 +858,45 @@ def semanticTests : T Unit := do
       check s!"semantics: {shown}" (ran > 0 || exempt) "never completed a step"
   check "semantics: instruction count" (count > 200) s!"{count}"
 
+/-- The masked-count boundaries of shifts and rotates by `%cl`: zero, one, each width's
+neighbours, and counts the hardware masks (to 5 bits, 6 for 64-bit operands). -/
+def countBoundaries : List UInt64 :=
+  [0, 1, 2, 7, 8, 9, 15, 16, 17, 18, 31, 32, 33, 63, 64, 65, 255]
+
+/-- Every shift and rotate by `%cl` of `extra`, memory forms included, run deterministically at
+each count of `countBoundaries` (in `%cl`, the rest of `%rcx` random) from 4 random states each,
+with `%rdi` and `%rsi` inside the filled window so that memory forms complete: every run must
+complete, and `stepProblems` and `flagProblems` find nothing (so the zero-count preservation and
+the width boundaries of `flagUse`, `staysDefined` included, are run for every form). -/
+def countTests : T Unit := do
+  let forms := extra.filter fun t =>
+    (t.splitOn "%cl, ").length > 1 && ["sh", "sa", "ro", "rc"].any (t.startsWith ·)
+  check "count boundaries: forms" (forms.length == 36) s!"{forms.length}"
+  let mut seed : UInt64 := 0x13198a2e03707344
+  for t in forms do
+    let items ← match ← parseT t [] [] with
+      | .ok items => pure items
+      | .error e => check s!"count boundaries: {t}" false s!"refused: {e}"; continue
+    let #[.kraken (.instr i)] := items | check s!"count boundaries: {t}" false "not one instruction"; continue
+    for c in countBoundaries do
+      for _ in [0:4] do
+        let ((s, other, h), seed') := (do return (← randState, ← randFlags, ← rand)).run seed
+        seed := seed'
+        let rcx := (gpr s .rcx &&& ~~~0xff) ||| c
+        let regs := ((s.regs.set64 .rcx rcx.toBitVec).set64 .rdi (base + 256).toBitVec).set64 .rsi
+          (base + 512).toBitVec
+        let s := { s with regs }
+        match stepProblems i s, flagProblems i s other h with
+        | some [], some [] => pure ()
+        | none, _ | _, none => check s!"count boundaries: {t}, count {c}" false "did not complete"
+        | some ps, some qs => check s!"count boundaries: {t}, count {c}" false s!"{(ps ++ qs).eraseDups}"
+
 def run : T Unit := do
   lexerTests
   parserTests
   attTests
   clobberTests
   semanticTests
+  countTests
 
 end InlineAsmTests

@@ -247,7 +247,7 @@
   `pause`, `lfence`, `sfence`, `rdtsc`, `rdtscp` (feature `rdtscp`) and `cpuid`, which Kraken
   lacks, are accepted as their bytes (`InlineAsm.opaques`) with the SDM's implicit registers
   for the clobber check only. `tests/inline-asm/run.py`
-  (CI): 211 accepted corpus templates assemble with `as` 2.46 to the same bytes and relocations
+  (CI): 213 accepted corpus templates assemble with `as` 2.46 to the same bytes and relocations
   as their printed items, 82 refusals have their expected kinds. CLI hook:
   `lean-verified-asm inline-asm [--clobbers …] [--output REG]… [--implicit-cc] TEMPLATE` (JSON;
   exit 4 on a refusal). Kraken gaps IA1 and IA9 in `docs/KRAKEN.md`.

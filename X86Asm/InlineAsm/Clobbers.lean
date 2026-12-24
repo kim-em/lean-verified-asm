@@ -83,6 +83,22 @@ and memory that changes must be in its write set.
   block with an integer `%rip` displacement has no indirect jump or call
   (`indirectBranchIssues`, conservatively: the block could jump to an address inside itself).
 
+**The assembler assumption.** The layout (`itemStarts?`) is the one the object writer and GNU
+`as` give the items: each context-free item (`lengthContextFree`) has its encoder length, and
+nothing comes between items. That holds for the object writer, and for `as` with its default
+options, but not under options that make `as` insert padding, prefixes or instructions the
+source does not contain (`-malign-branch-boundary=`, `-malign-branch=`,
+`-malign-branch-prefix-size=`, `-mbranches-within-32B-boundaries`, `-mlfence-after-load=`,
+`-mlfence-before-indirect-branch=`, `-mlfence-before-ret=`): there, padding depends on the
+block's offset in its section, so a `jmp .+k` may reach another item than the layout says.
+The check cannot see the assembler's command line, so this is part of its contract: a block it
+accepts is correct when assembled by the object writer or by `as` without those options. Inside
+a template nothing else can add padding: `parseTemplate` refuses every directive (`.align`,
+`.p2align`, `.nops`, `.fill`, …) and label; among items given directly, an alignment leaves the
+layout unknown (`itemSize?`), as does Kraken's `nopalign` pseudo-instruction (which the encoder
+refuses), and data words and zeros take their sizes as written (and are refused anyway,
+`uninterpreted`).
+
 **The flags read, set, preserved and kept defined** (`flagUse`) are the Intel SDM's "Flags
 Affected" (a flag it calls undefined is in none of the last three, so it is no longer set after
 the instruction), validated like the write set: under Kraken's semantics, changing the flags an
@@ -681,16 +697,9 @@ inductive Landing where
   | outside
   /-- Inside the block, but not at the start of an item. -/
   | inside
+  /-- Unknown: the block's layout is not fixed (`itemStarts?`). -/
+  | unknown
   deriving DecidableEq, Repr
-
-/-- Where the jump of item `k` to displacement `d` (from the end of the instruction) lands,
-given the layout `starts` (`itemStarts?`). -/
-def landing (starts : Array Nat) (k : Nat) (d : Int) : Landing :=
-  let t : Int := ((starts[k + 1]! : Nat) : Int) + d
-  if t < 0 || t ≥ ((starts.back! : Nat) : Int) then .outside
-  else match (List.range (starts.size - 1)).find? fun j => ((starts[j]! : Nat) : Int) == t with
-    | some j => .item j
-    | none => .inside
 
 /-- The displacement of a jump or call to a constant displacement (`jmp .+k`, `call .+k`:
 `.rel (.int64 k)`, from the end of the instruction). -/
@@ -699,20 +708,36 @@ def relJump? : Instr → Option Int
     some d.toInt
   | _ => none
 
-/-- The items whose jump to a constant displacement (`relJump?`) may land inside the block other
-than at the start of an item: the write sets of the items are what the block executes only if
-every path runs them from their first byte (a jump into the middle of `sfence`, `0f ae f8`,
-would run `f8`, `clc`, and what follows). A target before the block or from its end on leaves
-it. When an item's size is not fixed (`itemSize?`), every such jump is refused. -/
-def jumpTargetIssues (items : Array Item) : List Nat :=
-  let jumps := (List.range items.size).filterMap fun k => match (items[k]? : Option Item) with
-    | some (.kraken (.instr i)) => (relJump? i).map (k, ·)
-    | _ => none
-  if jumps.isEmpty then [] else
+/-- Where each item's jump to a constant displacement (`relJump?`, from the end of the
+instruction) lands (`none`: the item is not such a jump), from one layout (`itemStarts?`) and
+one index from each offset to the first item starting there, shared by `jumpTargetIssues` and
+`flowItems`. Linear in the items. -/
+def jumpLandings (items : Array Item) : Array (Option Landing) :=
+  let disps := items.map fun | .kraken (.instr i) => relJump? i | _ => none
+  if disps.all (·.isNone) then disps.map fun _ => none else
   match itemStarts? items with
-  | none => jumps.map (·.1)
-  | some starts => jumps.filterMap fun (k, d) =>
-    if landing starts k d == .inside then some k else none
+  | none => disps.map (·.map fun _ => .unknown)
+  | some starts =>
+    let index : Std.HashMap Nat Nat := (List.range items.size).foldr
+      (fun j (m : Std.HashMap Nat Nat) => m.insert starts[j]! j) {}
+    let total := starts.back!
+    (List.range items.size).toArray.map fun k => (disps[k]?.join).map fun d =>
+      let t : Int := ((starts[k + 1]! : Nat) : Int) + d
+      if t < 0 || t ≥ (total : Int) then .outside
+      else match index[t.toNat]? with
+        | some j => .item j
+        | none => .inside
+
+/-- The items whose jump to a constant displacement (`relJump?`) may land inside the block other
+than at the start of an item (`jumpLandings`): the write sets of the items are what the block
+executes only if every path runs them from their first byte (a jump into the middle of `sfence`,
+`0f ae f8`, would run `f8`, `clc`, and what follows). A target before the block or from its
+end on leaves it. When the layout is not fixed (`itemStarts?`), every such jump is refused. -/
+def jumpTargetIssues (landings : Array (Option Landing)) : List Nat :=
+  (List.range landings.size).filter fun k =>
+    match (landings[k]?.join : Option Landing) with
+    | some .inside | some .unknown => true
+    | _ => false
 
 /-- An item's place in the block's control flow, for `flagsBefore`. -/
 structure FlowItem where
@@ -724,26 +749,24 @@ structure FlowItem where
   jumps : Option (List Nat) := some []
   deriving Repr, Inhabited
 
-/-- The control flow of the block's items (`checkClobbers`). A jump to a constant displacement
-(`relJump?`) in a block whose layout is fixed (`itemStarts?`) goes to the item at its target,
+/-- The control flow of the block's items (`checkClobbers`), given where their jumps land
+(`jumpLandings`). A jump to a constant displacement (`relJump?`) in a block whose layout is
+fixed (`itemStarts?`) goes to the item at its target,
 or leaves the block; any other branch (`jmp *%rax`, `jne foo`, and every branch when the layout
 is not fixed) may jump to any item. Only an unconditional `jmp` does not continue with the next
 item. A `call` may return to the next item after the callee has run, so it is taken to make
 every flag undefined (`call` is refused anyway: it writes `%rsp`). Items other than
 instructions use no flag and fall through. -/
-def flowItems (items : Array Item) : Array FlowItem :=
-  let starts := itemStarts? items
+def flowItems (items : Array Item) (landings : Array (Option Landing)) : Array FlowItem :=
   (List.range items.size).toArray.map fun k => match (items[k]? : Option Item) with
     | some (.kraken (.instr i)) =>
       let next := !(i matches .regular _ _ (.jmp ..) _)
       let jumps : Option (List Nat) :=
         if !(effects i).branch then some []
-        else match relJump? i, starts with
-          | some d, some st => match landing st k d with
-            | .item j => some [j]
-            | .outside => some []
-            | .inside => none
-          | _, _ => none
+        else match (landings[k]?.join : Option Landing) with
+          | some (.item j) => some [j]
+          | some .outside => some []
+          | _ => none
       let use := if i matches .regular _ _ (.call ..) _ then .mk' [] [] else flagUse i
       { use, next, jumps }
     | _ => {}
@@ -1007,7 +1030,10 @@ the other items write nothing. An unknown clobber name is refused first, as `par
 refuses it. With `implicitCc`, the flags count as clobbered whether or not `"cc"` is declared,
 as GCC treats every asm statement on x86 (GCC manual, "Extended Asm", "Clobbers and Scratch
 Registers"); the default is the strict reading, under which a flag write needs `"cc"`. Either
-way a status flag read that is not set on every path to it is refused (`flagsInput`). -/
+way a status flag read that is not set on every path to it is refused (`flagsInput`). The jump
+targets and the flag analysis assume the block is assembled by the object writer or by GNU `as`
+without options that insert implicit padding or prefixes (see "The assembler assumption" in the
+module documentation). -/
 def checkClobbers (items : Array Item) (outputs : List Output) (clobbers : List String)
     (implicitCc : Bool := false) : Except ClobberCheckError Unit := do
   let cl ← clobbers.mapM fun c => match Clobber.ofName? c with
@@ -1016,7 +1042,8 @@ def checkClobbers (items : Array Item) (outputs : List Output) (clobbers : List 
   let cl := if implicitCc then .cc :: cl else cl
   let mut errs : Array ClobberError := #[]
   let mut dfSet := false
-  let fset := flagsBefore (flowItems items)
+  let landings := jumpLandings items
+  let fset := flagsBefore (flowItems items landings)
   let stack := items.any fun | .kraken (.instr i) => namesStack i | _ => false
   for h : k in [0:items.size] do
     match items[k] with
@@ -1038,7 +1065,7 @@ def checkClobbers (items : Array Item) (outputs : List Output) (clobbers : List 
     | .kraken (.word ..) => errs := errs.push { index := k, issue := .uninterpreted }
     | .zero n => if n != 0 then errs := errs.push { index := k, issue := .uninterpreted }
     | _ => pure ()
-  for k in jumpTargetIssues items do errs := errs.push { index := k, issue := .branchIntoInstruction }
+  for k in jumpTargetIssues landings do errs := errs.push { index := k, issue := .branchIntoInstruction }
   for k in indirectBranchIssues items do
     errs := errs.push { index := k, issue := .indirectBranchWithRipOffset }
   if dfSet then errs := errs.push { index := items.size - 1, issue := .directionFlagLeftSet }

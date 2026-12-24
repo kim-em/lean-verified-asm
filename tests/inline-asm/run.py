@@ -13,8 +13,12 @@ tests/inline-asm/corpus.json and checks:
   addend), each printed item whose size `checkClobbers` lays out (`InlineAsm.itemSize?`, the
   layout its jump targets and flag analysis use) assembles alone to that many bytes, a fixed
   layout is the one `as` gives the template alone, after or before hidden definitions of the
-  symbols it names in the same section, and with those symbols absolute (`.equ`), and
-  `checkClobbers` gives the entry's `clobberOk`;
+  symbols it names in the same section, and with those symbols absolute (`.equ`); with the
+  entry's own `context` (lines `before` and `after` it), its layout changes exactly when the
+  entry says so (`layoutDiffers`), and is then not fixed; and `checkClobbers` gives the entry's
+  `clobberOk`;
+* no tracked script, workflow or build file passes `as` an option that inserts padding
+  (`PADDING_OPTIONS`), which the check's layout assumes;
 * for a refused one, `as` accepts the original exactly when the entry's `gas` says so (so the
   corpus records which refusals are of valid GNU assembly: Kraken's missing instructions and
   unsupported constructs, rather than invalid text).
@@ -92,13 +96,43 @@ def contexts(refs):
         yield "absolute values", [f".equ {r}, 1" for r in refs], []
 
 
+# GNU `as` options that insert padding, prefixes or instructions the source does not contain
+# (docs/ASM-x86_64.md, "Assembler assumption"), spelled in parts so this file does not name them.
+PADDING_OPTIONS = ["-m" + o for o in (
+    "align-branch-boundary", "align-branch=", "align-branch-prefix-size",
+    "branches-within-32B-boundaries", "lfence-after-load", "lfence-before-indirect-branch",
+    "lfence-before-ret")]
+
+
+def padding_option_uses():
+    """Every tracked script, workflow or build file of the repository, and Lean file that runs a
+    process, that names one of `PADDING_OPTIONS`: the check's layout assumes `as` runs without
+    them."""
+    files = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True,
+                           check=True).stdout.split()
+    uses = []
+    for rel in files:
+        if not rel.endswith((".sh", ".py", ".yml", ".yaml", ".toml", ".json", ".lean")):
+            continue
+        try:
+            text = open(os.path.join(ROOT, rel), encoding="utf-8").read()
+        except (UnicodeDecodeError, FileNotFoundError):
+            continue
+        if rel.endswith(".lean") and "IO.Process" not in text:
+            continue  # only Lean code that runs a process can pass an option
+        for o in PADDING_OPTIONS:
+            if o in text:
+                uses.append(f"{rel} names {o}")
+    return uses
+
+
 def main():
     subprocess.run(["lake", "build", "inline-asm-gen"], cwd=ROOT, check=True,
                    stdout=subprocess.DEVNULL)
     corpus = os.path.join(HERE, "corpus.json")
     entries = json.load(open(corpus))
-    failures = []
-    accepted = refused = sized = fixed = varying = 0
+    failures = [f"the assembler assumption: {u}" for u in padding_option_uses()]
+    accepted = refused = sized = fixed = varying = differing = 0
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "out.json")
         subprocess.run(["lake", "exe", "inline-asm-gen", corpus, out], cwd=ROOT, check=True)
@@ -146,6 +180,25 @@ def main():
                                                  for _, b, a in contexts(r["refs"])) if g}
                     if len(shapes) > 1:
                         varying += 1
+                # The fixture's own surrounding definitions: a layout that `as` changes there
+                # (`layoutDiffers`) must be classified as not fixed.
+                if "context" in e:
+                    ctx = e["context"]
+                    alone = layout_in(r["printed"], [], [], d)
+                    there = layout_in(r["printed"], ctx.get("before", []), ctx.get("after", []), d)
+                    if alone is None or there is None:
+                        failures.append(f"{name}: `as` rejects the template with its context")
+                    elif e.get("layoutDiffers", False):
+                        if alone == there:
+                            failures.append(f"{name}: the context does not change the layout {alone}")
+                        if r["offsets"] is not None:
+                            failures.append(f"{name}: classified as fixed ({r['offsets']}), but "
+                                            f"`as` lays it out at {alone} alone and {there} in "
+                                            f"its context")
+                        differing += 1
+                    elif r["offsets"] is not None and there != r["offsets"]:
+                        failures.append(f"{name}: in its context `as` lays it out at {there}, "
+                                        f"the layout at {r['offsets']}")
                 want = e.get("clobberOk")
                 if want is not None and (r["clobbers"] == "ok") != want:
                     failures.append(f"{name}: checkClobbers: {r['clobbers']} (expected "
@@ -168,7 +221,8 @@ def main():
     print(f"inline-asm corpus: {accepted} accepted (as-identical bytes and relocations), "
           f"{refused} refused, {sized} item sizes as `as`'s, {fixed} fixed layouts as `as`'s in "
           f"every context ({varying} templates whose layout varies with the context, none "
-          f"fixed), {len(failures)} failures")
+          f"fixed), {differing} fixtures whose context changes the layout, all unfixed, "
+          f"{len(failures)} failures")
     for f in failures:
         print("FAIL " + f)
     return 1 if failures else 0
