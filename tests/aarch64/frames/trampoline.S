@@ -18,6 +18,9 @@
  * return address into the generated function, and the unwinder goes from
  * frames_helper_common's frame straight to it.
  *
+ * frames_noop: returns (the driver's RA-state control calls it to learn frames_top); frames_ret
+ * is the call's return address from fn.
+ *
  * frames_misalign: leaves sp misaligned by 8 and loads through it (the native SIGBUS self-test;
  * QEMU user mode never faults on it).
  */
@@ -64,6 +67,9 @@ frames_call:
 	mov x12, sp
 	str x12, [x11, :lo12:frames_top]
 	blr x9
+	.globl frames_ret
+	.hidden frames_ret
+frames_ret:
 1:	adr x10, 1b
 	mov x12, sp
 	adrp x11, frames_out
@@ -119,6 +125,12 @@ frames_helper\n:
 	HELPER 2
 	HELPER 3
 	HELPER 4
+
+	.globl frames_noop
+	.type frames_noop, %function
+frames_noop:
+	ret
+	.size frames_noop, .-frames_noop
 
 	.globl frames_misalign
 	.type frames_misalign, %function

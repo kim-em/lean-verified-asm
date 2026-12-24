@@ -481,7 +481,9 @@ jobs:
         # and 2^24 bytes on stacks of their own), linked with the C driver and run: x19-x29, x30
         # and sp preserved, slots, traps, early returns, stack arguments, sp alignment at every
         # helper entry and trap, unwinding from helpers and traps; and every unwind row checked
-        # against the instructions (check_cfi.py).
+        # against the instructions (check_cfi.py). Step 21.15: protected, dynamic, BTI-padded
+        # and signed (autiasp; ret and retaa) frames among them, the RA state (column 34) in
+        # every row, and the RA-state control (no .cfi_negate_ra_state: libgcc fails to unwind).
         run: tests/aarch64/frames/run.sh 150 1 2 3 4
 
       - name: "AArch64: calls and varargs harness"
