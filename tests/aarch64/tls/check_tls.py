@@ -217,11 +217,14 @@ def unwind_records(path):
     check_cfi.py's fde_sections): `fde SECTION+LO..HI cie OFF ra COL; ROW...`, each ROW
     `+LOC CFA=REG+N`
     then each register with a rule other than the CIE's default, by column (`x29=c-16`: saved at
-    CFA-16; `x30=undef`, `=same`, `=?`), the last row at each address; and `undefined xN at
+    CFA-16; `x30=undef`, `=same`, `=?`), and the RA state (RA_SIGN_STATE, DWARF column 34,
+    `ra_state=1` where `.cfi_negate_ra_state` has made it 1; absent where it is the CIE's 0),
+    the last row at each address; and `undefined xN at
     +LOC` for every explicit DW_CFA_undefined, whether or not a row still shows it; and for
     each FDE its complete list of raw CFA operations (check_cfi.py's raw_ops), `ops
-    SECTION+LO..HI; +LOC OP...`, so that an operation no row shows (`DW_CFA_GNU_negate_ra_state`,
-    or one a later operation overrides) is still a record."""
+    SECTION+LO..HI; +LOC OP...`, so that an operation no row shows (one a later operation
+    overrides, such as a `def_cfa_offset` replaced by a `def_cfa` to the same rule) is still a
+    record."""
     secs = check_cfi.fde_sections(path)
     frames = check_cfi.run(["readelf", "--debug-dump=frames", path])
     out = cie_records(frames)
@@ -239,6 +242,11 @@ def unwind_records(path):
             rules = [f"CFA={'?' if cfa == '?' else f'{check_cfi.reg_name(cfa[0])}+{cfa[1]}'}"]
             for col in sorted(c for c in row if c != "CFA"):
                 r = row[col]
+                if col == check_cfi.RA_STATE_COL:
+                    # (raw_rows: ("ra_state", 0 or 1), or "?")
+                    if r != ("ra_state", 0):
+                        rules.append("ra_state=" + (str(r[1]) if isinstance(r, tuple) else r))
+                    continue
                 rules.append(f"{check_cfi.reg_name(col)}=" + (f"c-{r[1]}" if isinstance(r, tuple) else r))
             parts.append(f"+{loc - lo:#x} " + " ".join(rules))
         parts += [f"undefined {check_cfi.reg_name(c)} at {a if a == 'CIE' else f'+{a - lo:#x}'}" for a, c in undefs]
