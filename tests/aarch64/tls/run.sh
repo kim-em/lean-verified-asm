@@ -529,7 +529,8 @@ else bad "moving TPREL by 16 does not fail exactly the $nle TPREL accessors of n
 # - lx_own_a's unwind info with x30 saved at CFA-16 (where its stp put x29), with x30 marked
 #   undefined rather than restored at its ret, and moved to another code section at the same
 #   offset: its FDE and its CFA operations; lx_own_a's prologue with .cfi_negate_ra_state
-#   before a .cfi_def_cfa to the same row: its CFA operations alone; lx_own_b marked a signal
+#   before a .cfi_def_cfa to the same row: its FDE (the RA state) and its CFA operations;
+#   lx_own_b marked a signal
 #   frame: its FDE and the CIE as gives it.
 # recctl NAME N AWK|@EDITS RECORDS: RECORDS one `missing R` or `extra R` per line.
 recctl() {
@@ -602,11 +603,15 @@ recctl objundef - '@sub=lx_own_a=.cfi_restore 30=.cfi_undefined 30' \
 extra ${fd% CFA=sp+0} CFA=sp+0 x30=undef; undefined x30 at +0x20
 missing $fo
 extra ${fo/ restore: r30 (x30);/ undefined: r30 (x30);}"
-# Its prologue with an operation no row shows: `.cfi_negate_ra_state` (the return address
-# marked signed, which it is not), then a `.cfi_def_cfa 31, 16` to the same row. Its FDE's
-# complete list of CFA operations (check_tls.py's ops record) must catch it, and only that.
+# Its prologue with `.cfi_negate_ra_state` (the return address marked signed, which it is not),
+# then a `.cfi_def_cfa 31, 16` to the same CFA rule. Both records must catch it, and nothing
+# else: the FDE's rows (check_cfi.py's raw_rows models RA_SIGN_STATE, DWARF column 34, so every
+# row from the negation on shows `ra_state=1`), and its complete list of CFA operations (the ops
+# record, which also shows the `.cfi_def_cfa` replacing the `.cfi_def_cfa_offset`).
 recctl objnegra 1 '$0 == "lx_own_a:" { f = 1 } { if (f && $0 ~ /^[ \t]*\.cfi_def_cfa_offset 16$/) { print "\t.cfi_negate_ra_state"; $0 = "\t.cfi_def_cfa 31, 16"; n++; f = 0 } print }' \
-  "missing $fo
+  "missing $fd
+extra ${fd/ x30=c-8;/ x30=c-8 ra_state=1;} ra_state=1
+missing $fo
 extra ${fo/; +0x4 def_cfa_offset: 16;/; +0x4 AARCH64_negate_ra_state; +0x4 def_cfa: r31 (sp) ofs 16;}"
 # lx_own_b marked a signal frame (`.cfi_signal_frame`): as gives it a CIE of its own, "zRS",
 # after the first CIE (0x14 bytes) and lx_own_a's FDE (0x20), so its FDE names that CIE.

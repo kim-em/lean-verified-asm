@@ -61,8 +61,23 @@ function or only in FUNC; any other callee forgets every word). A call clobbers
 a buffer of BYTES outside its frame; a store through it at a constant offset inside the buffer
 forgets only the words at or above the CFA (it may be in the caller's frame), and any other use
 of `x8`'s value is an unknown address. `brk` and `udf` fall through (the harness's handlers
-resume after them). Both successors of every conditional branch are followed, joining the
-states at merges.
+resume after them), except `brk #0x3e8` (GCC's `__builtin_trap`, the dynamic area's checks),
+after which no harness using this script resumes. Both successors of every conditional branch
+are followed, joining the states at merges: by the hull of the intervals, except at the target
+of a backward branch, where a bound that moves goes to infinity (so the dataflow converges);
+on the edges of a `cbz`/`cbnz` the tested register is refined (zero, or not zero), and an edge
+it rules out is not followed.
+
+**Signed return addresses and dynamic areas** (milestone 21, step 21.15). `paciasp` makes `x30`
+the value `signed(v, m)`, `v` signed with `sp`'s value `m` as the modifier; `autiasp` gives `v`
+back exactly when `m` is an exact value and `sp` is that value now, else an unknown value (a
+failed authentication), and so does `retaa` for the address it returns to (leaving `x30`
+signed). A PAuth hint objdump does not name is an error, not a `hint`. The prologue's probe loop
+(`sub sp, sp, #1, lsl #12; ldr xzr, [sp]; sub x16, x16, #1; cbnz x16`) is run once from a
+summary, for a count known exactly or within finite bounds of at least 1; a dynamic
+allocation's descent (`Frame.dynAlloc`: the distance from `sp` to the target in `x16`, its pages
+by that loop and the rest by one `sub`) ends with `sp` exactly the target, which must be known
+relative to the CFA (its size a constant, or a register set by `movz`/`movk`).
 
 **Checks**, at every reachable instruction:
 * a selected name is on function symbols only, and (`--expect N`, or `--names FILE`) the
@@ -78,8 +93,18 @@ states at merges.
   `c-n` exactly where the word at `E - n` holds it; every explicit `DW_CFA_undefined` in the raw
   stream is an error, wherever it is (any register, an unreachable address, the CIE, or undone by
   a restore at the same address);
-* independently of the CFI, the return address lives only in `x30` or in the frame record's
-  `x30` word (the record being the function's first instruction, `stp x29, x30, [sp, #-n]!`):
+* **the RA state** (AADWARF64's `RA_SIGN_STATE`, DWARF column 34, toggled by
+  `DW_CFA_AARCH64_negate_ra_state`, 0 in the CIE, saved and restored with the other columns by
+  `remember_state`/`restore_state`): where it is 0 the return-address column's location holds
+  the return address, and where it is 1 the return address signed with the CFA as the modifier
+  (which the unwinder authenticates or strips); any other operation on column 34 in the raw
+  stream (a restore, an offset, `same_value`, ...) is an error, wherever it is, even when a later
+  negation leaves the rows as they should be; so is any operation the script does not model
+  (`DW_CFA_AARCH64_negate_ra_state_with_pc`, expressions, user-defined operations), even when a
+  CFA definition at the same address hides it;
+* independently of the CFI, the return address (unsigned, or signed at entry) lives only in
+  `x30` or in the frame record's `x30` word (the record being the function's first instruction
+  after its entry pad, `bti c` or `paciasp`, `stp x29, x30, [sp, #-n]!`):
   one of them holds it at every boundary, and a column-30 `c-n` rule names the record's word;
   while the record may be live (stored and not yet deallocated on some path: at or above `sp`'s
   lower bound), its `x30` word holds it, whether or not `x30` does too;
@@ -96,7 +121,8 @@ states at merges.
   return address must be in its saved slot), since the unwinder uses that row from inside the
   callee;
 * at every `ret`: it returns through `x30`, which holds the entry return address, `sp` is `E`,
-  and `x19`-`x29` hold their entry values.
+  and `x19`-`x29` hold their entry values; at every `retaa` likewise, with `x30` authenticating
+  to the entry return address at that `sp`.
 
 **Rows** are computed at every address from both `readelf --debug-dump=frames` (the raw CFA
 instructions) and `readelf --debug-dump=frames-interp`, which must agree, allowing for step
@@ -141,12 +167,25 @@ access moved `x8`, a result pointer redirected to a by-reference copy's range, a
 while `x8` points elsewhere, a store through `x8` past the declared result buffer or with no
 `--result` (and, clean, declared ranges, a stack argument pointing to one in a realigned frame,
 and a store inside the buffer), and a value spilled above the CFA reloaded after a call or a
-store through `x8`. Each is reported on its own line.
+store through `x8`. Step 21.15's: signed frames as `Frame.function` emits them (`autiasp; ret`
+with an early return, a call and a trap; `retaa`; a recordless leaf) must be clean, and so must a
+dynamic frame (a mark, an allocation with its probe loop, a call and a trap with the block live,
+the release); reported are a `.cfi_negate_ra_state` missing after `paciasp` (with and without a
+record) or after the last `autiasp`, one added after an early return's `restore_state` or
+before `retaa`, `autiasp`, `retaa` and `paciasp` at an `sp` other than the entry one, a rule for
+column 34 other than the negation, a restore of column 34 before the negation,
+`DW_CFA_AARCH64_negate_ra_state_with_pc` and a user-defined operation (each followed by a CFA
+definition at the same address), a dynamic frame
+with an `sp`-based CFA, an allocation of an unknown size, one aligned to 8 bytes only, and its
+probe loop without the `cbz` that skips a count of 0. And `--forms`: the dynamic frame (at
+least a page) is clean, and reported are its page loop without its probe (no recognised
+descent), its allocation made too small to reach the probe loop, and a signed form asked of an
+unsigned function. Each is reported on its own line.
 
 Usage:
   check_cfi.py [--functions REGEX] [--callee [FUNC:]SYM=BYTES[,OFF:LEN@LOC]...]...
                [--result FUNC=BYTES]... [--interp FILE] [--frames FILE] [--expect N]
-               [--names FILE] [--args-file FILE] OBJECT
+               [--names FILE] [--args-file FILE] [--forms FILE] [--max-errors N] OBJECT
   check_cfi.py --self-test     (assembles its test functions with the AArch64 `as` on PATH)
 `objdump` and `readelf` on PATH must read AArch64 objects. `--interp FILE` reads the
 `frames-interp` dump from FILE instead of running readelf (for the self-test of the
@@ -154,7 +193,9 @@ comparison), and `--frames FILE` the raw `frames` dump likewise (for the self-te
 overlapping FDEs). `--expect N`: the selected functions must be exactly `gen_f0` ..
 `gen_f<N-1>` (run.sh passes the case table's count); `--names FILE`: exactly the
 whitespace-separated names in FILE. `--args-file FILE` reads more options from FILE
-(whitespace-separated), as if given in its place.
+(whitespace-separated), as if given in its place. `--forms FILE` checks each function's
+instructions against the forms a64-frames-gen asked for (`check_forms`); `--max-errors N`
+prints at most N errors (default 50).
 """
 
 import math
@@ -171,6 +212,11 @@ ROW_REGS = CALLEE_SAVED + ["x30"]                 # with the return-address colu
 CALLER_SAVED = [f"x{n}" for n in range(0, 19)]    # x0-x18 (x16, x17: IP0, IP1; x18 too)
 ALL_X = [f"x{n}" for n in range(0, 31)]
 RA_COL = 30
+# AADWARF64's RA_SIGN_STATE pseudo-register: bit 0 says the return address (column 30's value)
+# is signed, with key A and the CFA as the modifier. `.cfi_negate_ra_state`
+# (DW_CFA_AARCH64_negate_ra_state) toggles it; its CIE default is 0 (not signed).
+RA_STATE_COL = 34
+ENTRY_RA = ("entry", "x30")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -258,14 +304,15 @@ def vsum(a, b, sign):
     return norm(kind, lo, hi, math.gcd(a[3], b[3]), a[4] + sign * b[4])
 
 
-def vjoin(a, b):
-    """Join with widening (a bound that moves goes to infinity, so loops converge)."""
+def vjoin(a, b, widen=True):
+    """Join with widening (a bound that moves goes to infinity, so loops converge), or without
+    (`widen` False: the hull of the two intervals)."""
     if a == b:
         return a
     if not (is_num(a) and is_num(b)) or a[0] != b[0]:
         return None
-    lo = a[1] if b[1] >= a[1] else -INF
-    hi = a[2] if b[2] <= a[2] else INF
+    lo = a[1] if b[1] >= a[1] else -INF if widen else b[1]
+    hi = a[2] if b[2] <= a[2] else INF if widen else b[2]
     m = math.gcd(math.gcd(a[3], b[3]), abs(a[4] - b[4]))
     return norm(a[0], lo, hi, m, a[4])
 
@@ -301,9 +348,100 @@ def valign_down(v, k):
     return norm("cfa", lo, hi, m, 0)
 
 
+def signed(v, mod):
+    """`v` signed by `paciasp` with the modifier `mod` (the value of `sp`)."""
+    return ("signed", v, mod)
+
+
+# The return address signed as AADWARF64 describes it under RA_SIGN_STATE 1: with the CFA (the
+# entry sp, E + 0) as the modifier.
+SIGNED_RA = signed(ENTRY_RA, ("cfa", 0, 0, 0, 0))
+
+
+def auth(v, mod):
+    """What `autiasp` (or `retaa`) gives for `v` at `sp = mod`: the signed value back when `v`
+    was signed with exactly that modifier (an exact value), else unknown (a failed
+    authentication)."""
+    if v is not None and v[0] == "signed" and v[2] is not None and v[2] == mod and \
+            v[2][0] == "cfa" and exact(mod) is not None:
+        return v[1]
+    return None
+
+
+def is_ra(v):
+    """`v` is the return address, unsigned or as `paciasp` signs it at entry."""
+    return v in (ENTRY_RA, SIGNED_RA)
+
+
+def vlsr(v, n):
+    """v >> n (logical) for a nonnegative number v: the interval's bounds shifted."""
+    if not is_num(v, "abs") or v[1] < 0 or not 0 <= n < 64:
+        return None
+    if exact(v, "abs") is not None:
+        return num("abs", exact(v, "abs") >> n)
+    hi = v[2] if v[2] == INF else int(v[2]) >> n
+    return norm("abs", int(v[1]) >> n, hi, 1, 0)
+
+
+def vlow_bits(v, n):
+    """v & (2^n - 1) for a nonnegative number v: v itself shifted down by a multiple of 2^n when
+    the interval lies in one block of 2^n, else [0, 2^n - 1]; the residue modulo a divisor of
+    2^n kept."""
+    if not is_num(v, "abs") or v[1] < 0:
+        return None
+    a = 1 << n
+    m = math.gcd(v[3], a) if v[3] else a
+    if v[2] != INF and int(v[1]) // a == int(v[2]) // a:
+        base = int(v[1]) // a * a
+        return norm("abs", int(v[1]) - base, int(v[2]) - base, m, v[4] - base)
+    r = v[4] % m
+    return norm("abs", r, a - m + r, m, r)
+
+
+def nonzero(v):
+    """v refined by v != 0 (a `cbz`'s fall-through, a `cbnz`'s branch): False if v is exactly 0
+    (the edge is not taken), else v with a lower bound of 0 raised to the next value of its
+    residue."""
+    if exact(v, "abs") == 0:
+        return False
+    if is_num(v, "abs") and v[1] == 0:
+        m = v[3] or 1
+        lo = m if v[4] % m == 0 else v[4] % m
+        return norm("abs", lo, v[2], v[3], v[4])
+    return v
+
+
+def refine_edge(st, c, branch):
+    """The state on one edge of `cbz`/`cbnz` (`branch`: the taken one), with the tested
+    register refined by its value being zero or not; None if the edge cannot be taken. Other
+    instructions' edges are unrefined."""
+    if c.mnem not in ("cbz", "cbnz") or not c.ops:
+        return st
+    r = reg_of(c.ops[0])
+    if r is None or r[0] != "x" or r[2] != 8:
+        return st
+    v = st.regs.get(r[1])
+    if (c.mnem == "cbz") == branch:
+        # Zero on this edge.
+        if is_num(v, "abs") and (v[1] > 0 or v[2] < 0):
+            return None
+        if not is_num(v, "abs"):
+            return st
+        v = num("abs", 0)
+    else:
+        v = nonzero(v)
+        if v is False:
+            return None
+    st = st.copy()
+    st.regs[r[1]] = v
+    return st
+
+
 def show(v):
     if v is None:
         return "unknown"
+    if v[0] == "signed":
+        return f"signed({show(v[1])}, modifier {show(v[2])})"
     if v[0] in ("cfa", "abs"):
         base = "E" if v[0] == "cfa" else ""
         if v[1] == v[2]:
@@ -333,11 +471,11 @@ class State:
     def copy(self):
         return State(dict(self.regs), dict(self.mem), dict(self.out), dict(self.spo))
 
-    def join(self, other):
-        regs = {r: vjoin(self.regs.get(r), other.regs.get(r)) for r in ALL_X + ["sp"]}
+    def join(self, other, widen=True):
+        regs = {r: vjoin(self.regs.get(r), other.regs.get(r), widen) for r in ALL_X + ["sp"]}
         mem = {}
         for k, v in self.mem.items():
-            j = vjoin(v, other.mem.get(k)) if k in other.mem else None
+            j = vjoin(v, other.mem.get(k), widen) if k in other.mem else None
             if j is not None:
                 mem[k] = j
         # sp-relative facts survive a join only where both sides agree, and sp is the same
@@ -1099,9 +1237,27 @@ def step_raw(st, insn, mn, o, ctx, errors, where):
         if callee == "__stack_chk_fail":
             return False, None, ("call", callee)
         return True, None, ("call", callee)
+    if mn == "brk" and o and parse_imm(o[0]) == 0x3e8:
+        # GCC's __builtin_trap, the dynamic area's checks (`Frame.dynAlloc`, `Frame.release`):
+        # no harness using this script resumes after it.
+        return False, None, None
     if mn in ("brk", "udf"):
         return True, None, None
-    if mn in ("br", "blraa", "blrab", "braa", "brab", "retaa", "retab", "eret"):
+    if mn == "retaa":
+        # Authenticates x30 with sp as the modifier and returns to the result (x30 itself
+        # unchanged): checked at the return (`check_function`).
+        return False, None, None
+    if mn == "paciasp":
+        st.regs["x30"] = signed(st.regs.get("x30"), st.regs.get("sp"))
+        return True, None, None
+    if mn == "autiasp":
+        st.regs["x30"] = auth(st.regs.get("x30"), st.regs.get("sp"))
+        return True, None, None
+    if mn == "hint" and o and o[0].startswith("#") and \
+            parse_imm(o[0]) in (8, 10, 12, 14, 24, 25, 26, 27, 28, 29, 30, 31, 7):
+        # A PAuth hint (or xpaclri) objdump did not name: not modelled as a nop.
+        raise ValueError("a PAuth hint")
+    if mn in ("br", "blraa", "blrab", "braa", "brab", "retab", "eret"):
         errors.append(f"{where}: {insn.raw}: leaves the function by a register")
         return False, None, None
     if mn in FLAGS:
@@ -1148,6 +1304,8 @@ def step_raw(st, insn, mn, o, ctx, errors, where):
             elif exact(nv, "abs") is not None:
                 e = exact(nv, "abs")
                 val = num("abs", (e & k) if mn != "orr" else (e | k))
+            elif mn == "and" and k > 0 and k & (k + 1) == 0:
+                val = vlow_bits(nv, k.bit_length())
         elif mn == "orr" and len(o) == 3 and exact(nv, "abs") == 0:
             val = get(st, m_)   # mov
             src = reg_of(m_)
@@ -1184,6 +1342,9 @@ def step_raw(st, insn, mn, o, ctx, errors, where):
         got = insn.reloc("R_AARCH64_ADR_GOT_PAGE")
         page = insn.reloc("R_AARCH64_ADR_PREL_PG_HI21", "R_AARCH64_ADR_PREL_PG_HI21_NC")
         set_reg(st, o[0], ("gotpage", got) if got else ("page", page) if page else None)
+        return True, None, None
+    if mn == "lsr" and len(o) == 3 and o[2].startswith("#") and is_x(o[0]):
+        set_reg(st, o[0], vlsr(get(st, o[1]), parse_imm(o[2])))
         return True, None, None
     if mn in ALU:
         set_reg(st, o[0], None)
@@ -1261,6 +1422,27 @@ def reg_name(col):
     return {31: "sp", RA_COL: "x30"}.get(col, f"x{col}")
 
 
+# The augmentation string of each FDE's CIE, by the FDE's offset in `.eh_frame` (set by
+# `raw_rows`): a `B` says the return address is signed with key B (`.cfi_b_key_frame`).
+FDE_AUG = {}
+# The operations this script does not accept, by the FDE's offset (set by `raw_rows`): (address
+# or "CIE", operation, why). Those on RA_SIGN_STATE (column 34) other than
+# DW_CFA_AARCH64_negate_ra_state, and every operation it does not model (with or without a
+# register operand: DW_CFA_AARCH64_negate_ra_state_with_pc, an expression, a user-defined op
+# readelf prints as `DW_CFA_???`). Each is an error wherever it is, so that a later operation
+# (a negation after a restore, a CFA definition at the same address) cannot hide it from the
+# rows.
+FDE_BADOPS = {}
+# The operations `raw_rows` models; any other is in FDE_BADOPS.
+MODELLED_OPS = {"nop", "def_cfa", "def_cfa_offset", "def_cfa_register", "offset",
+                "offset_extended", "offset_extended_sf", "restore", "restore_extended",
+                "undefined", "same_value", "AARCH64_negate_ra_state", "GNU_window_save",
+                "remember_state", "restore_state"}
+# Each function's dynamic allocations' descents (set by `check_function`): (address, whether
+# its probe loop is entered).
+DESCENTS = {}
+
+
 def raw_rows(text):
     """The rows of `readelf --debug-dump=frames`, of `.eh_frame` only: a list of FDEs
     [lo, hi, racol, rows, undefs, offset], offset the FDE's in `.eh_frame`, undefs the (address
@@ -1286,7 +1468,8 @@ def raw_rows(text):
             continue
         m = re.match(r"^([0-9a-f]+) [0-9a-f]+ [0-9a-f]+ CIE", line)
         if m:
-            cur = {"kind": "cie", "st": {"cfa": "?", "regs": {}}, "racol": None, "undefs": []}
+            cur = {"kind": "cie", "st": {"cfa": "?", "regs": {}}, "racol": None, "undefs": [],
+                   "badops": []}
             cies[int(m.group(1), 16)] = cur
             continue
         m = re.search(r"^([0-9a-f]+) .*FDE cie=([0-9a-f]+) pc=([0-9a-f]+)\.\.([0-9a-f]+)", line)
@@ -1301,14 +1484,27 @@ def raw_rows(text):
                    "racol": cie["racol"] if cie else None, "rows": [],
                    "undefs": [("CIE", col) for _, col in (cie["undefs"] if cie else [])]}
             cur["rows"].append((lo, snap(st)))
+            FDE_AUG[off] = cie.get("aug", "") if cie else "?"
+            cur["badops"] = FDE_BADOPS[off] = [("CIE", o, w)
+                                               for _, o, w in (cie["badops"] if cie else [])]
             fdes.append([lo, int(m.group(3), 16), cur["racol"], cur["rows"], cur["undefs"], off])
+            continue
+        m = re.match(r'^\s+Augmentation:\s+"([^"]*)"', line)
+        if m and cur is not None and cur["kind"] == "cie":
+            cur["aug"] = m.group(1)
             continue
         m = re.match(r"^\s+Return address column:\s+(\d+)", line)
         if m and cur is not None and cur["kind"] == "cie":
             cur["racol"] = int(m.group(1))
             continue
+        if cur is None or not re.match(r"^\s+DW_CFA_", line):
+            continue
+        at = cur["loc"] if cur["kind"] == "fde" else "CIE"
         m = re.match(r"^\s+DW_CFA_(\w+)(?::\s*(.*))?$", line)
-        if not m or cur is None:
+        if not m:
+            # An operation readelf does not name (`DW_CFA_??? (User defined ...)`).
+            cur["badops"].append((at, line.strip(), "an operation this script does not model"))
+            cur["st"]["cfa"] = "?"
             continue
         op, arg = m.group(1), (m.group(2) or "")
         st = cur["st"]
@@ -1319,6 +1515,16 @@ def raw_rows(text):
             continue
         if op == "nop":
             continue
+        if col == RA_STATE_COL and op not in ("AARCH64_negate_ra_state", "GNU_window_save"):
+            # Only the negation is emitted for RA_SIGN_STATE: libgcc aborts on, or misreads, a
+            # restore (to the CIE's rule), an offset or any other rule for it.
+            cur["badops"].append((at, f"DW_CFA_{op}", "of RA_SIGN_STATE (r34): only "
+                                  "DW_CFA_AARCH64_negate_ra_state may change it"))
+            st["regs"][col] = "?"
+            continue
+        if op not in MODELLED_OPS:
+            # (Before a CFA definition at the same address could make the rows look right.)
+            cur["badops"].append((at, f"DW_CFA_{op}", "an operation this script does not model"))
         if op == "def_cfa":
             mm = re.match(r"r(\d+) \(\w+\) ofs (\d+)", arg)
             st["cfa"] = (int(mm.group(1)), int(mm.group(2))) if mm else "?"
@@ -1342,6 +1548,12 @@ def raw_rows(text):
             cur["undefs"].append((cur["loc"] if cur["kind"] == "fde" else "CIE", col))
         elif op == "same_value":
             st["regs"][col] = "same"
+        elif op in ("AARCH64_negate_ra_state", "GNU_window_save"):
+            # (0x2d, which readelf before binutils 2.31 names after SPARC's window save.)
+            # RA_SIGN_STATE toggled (remember_state and restore_state save and restore it with
+            # the other columns, as libgcc's do).
+            ra = st["regs"].get(RA_STATE_COL, ("ra_state", 0))
+            st["regs"][RA_STATE_COL] = ("ra_state", 1 - ra[1]) if ra[0] == "ra_state" else "?"
         elif op == "remember_state":
             cur["stack"].append({"cfa": st["cfa"], "regs": dict(st["regs"])})
             continue
@@ -1447,7 +1659,8 @@ def raw_as_interp(row, racol):
     cfa = row.get("CFA", "?")
     out["CFA"] = "?" if cfa == "?" else f"{reg_name(cfa[0])}+{cfa[1]}"
     for col, rule in row.items():
-        if col == "CFA":
+        if col == "CFA" or col == RA_STATE_COL:
+            # frames-interp does not print RA_SIGN_STATE: the raw stream decides it.
             continue
         name = "ra" if col == racol else reg_name(col)
         out[name] = (f"c-{rule[1]}" if isinstance(rule, tuple) else
@@ -1485,27 +1698,41 @@ def check_row(st, row, racol, errors, where, during=""):
         if rel is None or rel + cfa[1] != 0:
             errors.append(f"{where}: CFA rule {reg_name(cfa[0])}+{cfa[1]} wrong "
                           f"({reg_name(cfa[0])} = {show(base)})")
+    ra_state = row.get(RA_STATE_COL, ("ra_state", 0))
+    if not (isinstance(ra_state, tuple) and ra_state[0] == "ra_state"):
+        errors.append(f"{where}: unexpected rule {ra_state} for column {RA_STATE_COL} "
+                      f"(RA_SIGN_STATE)")
+        ra_state = ("ra_state", 0)
     for col in list(range(19, 30)) + [RA_COL]:
         reg = reg_name(col)
         name = "ra (x30)" if col == RA_COL else reg
         rule = row.get(col)
+        # The value the unwinder takes the rule's location to hold: the register's entry value,
+        # and for the return address under RA_SIGN_STATE 1, the return address signed with
+        # the CFA as the modifier (which the unwinder authenticates or strips).
+        want = ("entry", reg)
+        signed_ra = col == RA_COL and ra_state[1] == 1
+        if signed_ra:
+            want = SIGNED_RA
+        what = ("the return address signed with the CFA as the modifier (RA_SIGN_STATE 1)"
+                if signed_ra else "its entry value")
         if rule is None or rule == "same":
-            if not st.holds(reg):
+            if st.regs.get(reg) != want:
                 errors.append(f"{where}: {name} has the default rule but {reg} no longer holds "
-                              f"its entry value{during}")
+                              f"{what}{during}: it holds {show(st.regs.get(reg))}")
         elif rule == "undef":
             errors.append(f"{where}: {name}: explicit DW_CFA_undefined (the caller's value is "
                           f"lost)")
         elif isinstance(rule, tuple) and rule[0] == "c":
-            if st.mem.get(-rule[1]) != ("entry", reg):
+            if st.mem.get(-rule[1]) != want:
                 errors.append(f"{where}: {name} rule c-{rule[1]} wrong: the word at CFA-{rule[1]} "
-                              f"may not hold its entry value{during}")
+                              f"may not hold {what}{during}: it holds {show(st.mem.get(-rule[1]))}")
         else:
             errors.append(f"{where}: {name}: unexpected rule {rule}")
     # Any other column (x0-x18, sp, anything else) must have no rule: the frame code describes
     # only the CFA and x19-x30, and a rule elsewhere (say, sp's) is not checked to recover its
     # register's entry value.
-    for col in sorted(k for k in row if k != "CFA" and k not in range(19, 31)):
+    for col in sorted(k for k in row if k not in ("CFA", RA_STATE_COL) and k not in range(19, 31)):
         errors.append(f"{where}: unexpected rule {row[col]} for column {col} "
                       f"({reg_name(col)})")
 
@@ -1533,26 +1760,79 @@ def probe_loop_at(code, i, relocs=False):
             bool(a.relocs or b.relocs or c.relocs or d.relocs) == relocs)
 
 
-def probe_loop_summary(st, q):
-    """The counted probe loop of `q >= 1` pages entered in `st` (`x16 = q`, `sp = X`): the
-    state at its head over every iteration (`sp` in `[X - 4096 (q - 1), X]`, a multiple of 4096
-    from `X`; `x16` in `[1, q]`), and the state after its `cbnz` falls through (`sp = X - 4096 q`
-    exactly, `x16 = 0`). Facts relative to the current `sp` are dropped inside the loop and
-    shifted by the loop's descent after it."""
+def dyn_descent_at(code, i):
+    """The address of `.Ldone` if code[i:i + 11] is a dynamic allocation's descent
+    (`Frame.dynAlloc`, from `sp = C` to the target `T` in `x16`):
+    `sub x17, sp, x16; lsr x16, x17, #12; and x17, x17, #0xfff; cbz x16, .Lrest; <the probe
+    loop>; .Lrest: cbz x17, .Ldone; sub sp, sp, x17; ldr xzr, [sp]; .Ldone:`, none of it
+    relocated; else None."""
+    if i + 11 > len(code):
+        return None
+    c = code[i:i + 11]
+    done = c[10].addr + 4
+    ok = (c[0].mnem == "sub" and c[0].ops == ["x17", "sp", "x16", "uxtx"] and
+          c[1].mnem == "lsr" and c[1].ops == ["x16", "x17", "#12"] and
+          c[2].mnem == "and" and c[2].ops[:2] == ["x17", "x17"] and len(c[2].ops) == 3 and
+          c[2].ops[2].startswith("#") and parse_imm(c[2].ops[2]) == PAGE - 1 and
+          c[3].mnem == "cbz" and c[3].ops[0] == "x16" and c[3].target == c[8].addr and
+          probe_loop_at(code, i + 4) and
+          c[8].mnem == "cbz" and c[8].ops[0] == "x17" and c[8].target == done and
+          c[9].mnem == "sub" and c[9].ops == ["sp", "sp", "x17", "uxtx"] and
+          c[10].mnem == "ldr" and c[10].ops == ["xzr", "[sp]"] and
+          not any(x.relocs for x in c))
+    return done if ok else None
+
+
+def dyn_descent_summary(st):
+    """The state at `.Ldone` after a dynamic allocation's descent entered in `st` (`sp = C`,
+    `x16 = T`): `sp = T` (the distance `C - T` is the loop's pages and the rest), `x16 = 0`, `x17`
+    the distance's low 12 bits; facts relative to the current `sp` shifted by the distance when
+    it is exact, else dropped. None unless `T` is known relative to the CFA."""
+    sp, t = st.regs.get("sp"), st.regs.get("x16")
+    if not (is_num(sp, "cfa") and is_num(t, "cfa")):
+        return None
+    after = st.copy()
+    dist = vsum(sp, t, -1)
+    after.regs["sp"] = t
+    after.regs["x16"] = num("abs", 0)
+    after.regs["x17"] = vlow_bits(dist, 12)
+    d = exact(dist, "abs")
+    if d is not None:
+        after.out = {k + d: (v, None if o is None else o + d) for k, (v, o) in st.out.items()}
+        after.spo = {r: k + d for r, k in st.spo.items()}
+    else:
+        after.out, after.spo = {}, {}
+    keep_above(after)
+    return after
+
+
+def probe_loop_summary(st, qs):
+    """The counted probe loop of `q` pages, `1 <= qlo <= q <= qhi` (`qs = (qlo, qhi)`), entered
+    in `st` (`x16 = q`, `sp = X`): the state at its head over every iteration (`sp` in
+    `[X - 4096 (qhi - 1), X]`, a multiple of 4096 from `X`; `x16` in `[1, qhi]`), and the state
+    after its `cbnz` falls through (`sp = X - 4096 q`, exactly for an exact count, `x16 = 0`).
+    Facts relative to the current `sp` are dropped inside the loop, and after it shifted by the
+    loop's descent for an exact count, else dropped."""
     sp = st.regs.get("sp")
     if not is_num(sp, "cfa"):
         return None, None
+    qlo, qhi = qs
     m = math.gcd(sp[3], PAGE) if sp[3] else PAGE
     head = st.copy()
-    head.regs["sp"] = norm("cfa", sp[1] - PAGE * (q - 1), sp[2], m, sp[4])
-    head.regs["x16"] = norm("abs", 1, q, 1, 0)
+    head.regs["sp"] = norm("cfa", sp[1] - PAGE * (qhi - 1), sp[2], m, sp[4])
+    head.regs["x16"] = norm("abs", 1, qhi, 1, 0)
     head.out, head.spo = {}, {}
     after = st.copy()
-    after.regs["sp"] = vadd(sp, -PAGE * q)
     after.regs["x16"] = num("abs", 0)
-    after.out = {k + PAGE * q: (v, None if o is None else o + PAGE * q)
-                 for k, (v, o) in st.out.items()}
-    after.spo = {r: k + PAGE * q for r, k in st.spo.items()}
+    if qlo == qhi:
+        q = qlo
+        after.regs["sp"] = vadd(sp, -PAGE * q)
+        after.out = {k + PAGE * q: (v, None if o is None else o + PAGE * q)
+                     for k, (v, o) in st.out.items()}
+        after.spo = {r: k + PAGE * q for r, k in st.spo.items()}
+    else:
+        after.regs["sp"] = norm("cfa", sp[1] - PAGE * qhi, sp[2] - PAGE * qlo, m, sp[4])
+        after.out, after.spo = {}, {}
     return head, after
 
 
@@ -1584,9 +1864,11 @@ def check_function(name, insns, fdes, interp, ctx):
     def where(c):
         return f"{name}+{c.addr - start:#x}"
 
-    # The frame record, if the function stores one: its first instruction.
+    # The frame record, if the function stores one: its first instruction, after the entry pad
+    # (`bti c`, or the signing `paciasp`) if there is one.
     record = None
-    first = code[0]
+    pad = code[0].mnem == "paciasp" or (code[0].mnem, code[0].ops) == ("bti", ["c"])
+    first = code[1] if pad and len(code) > 1 else code[0]
     if first.mnem == "stp" and first.ops[:2] == ["x29", "x30"] and \
             re.fullmatch(r"\[sp, #-(\d+)\]!", first.ops[2]) and len(first.ops) == 3:
         record = -int(re.fullmatch(r"\[sp, #-(\d+)\]!", first.ops[2]).group(1)) + 8
@@ -1612,6 +1894,29 @@ def check_function(name, insns, fdes, interp, ctx):
     # of that one fall-through edge; the summary and the exit state are recomputed from it.
     loop_entry = {}
     loop_exit = {}
+    back_targets = {c.target for c in code if c.target is not None and c.target <= c.addr}
+    # The dynamic allocations' descents (`dyn_descent_at`), by their `.Ldone`: the addresses of
+    # the descent and the address of its first instruction. Every edge into `.Ldone` from the
+    # descent carries its summary (`dyn_descent_summary`) of the state at that instruction,
+    # which keeps `sp = T` exactly (the dataflow's own state there only bounds the loop's pages
+    # and the rest apart, losing that they add up to the distance).
+    # The summary assumes the descent has one entry, the fall-through into its first instruction:
+    # a branch from outside into any other of its instructions (or to `.Ldone`) is an error, and
+    # that descent is not summarised.
+    descents = {}
+    for i in range(len(code)):
+        done = dyn_descent_at(code, i)
+        if done is None:
+            continue
+        inside = {code[i + k].addr for k in range(11)}
+        bad = [x for x in code if x.addr not in inside and x.target is not None and
+               (x.target in inside - {code[i].addr} or x.target == done)]
+        for x in bad:
+            errors.append(f"{where(x)}: a branch into the dynamic allocation's descent at "
+                          f"{name}+{x.target - start:#x} (its only entry is the fall-through into "
+                          f"{name}+{code[i].addr - start:#x})")
+        if not bad:
+            descents[done] = (code[i].addr, inside)
     while work:
         steps += 1
         if steps > 200000:
@@ -1645,7 +1950,17 @@ def check_function(name, insns, fdes, interp, ctx):
             succs = [(t, b) for t, b in succs if not b]
             st = loop_exit[addr]
         for t, branch in succs:
-            st_t = st
+            st_t = refine_edge(st, c, branch)
+            if st_t is None:
+                continue
+            if t in descents and addr in descents[t][1]:
+                st_t = dyn_descent_summary(states[descents[t][0]])
+                if st_t is None:
+                    ent = states[descents[t][0]]
+                    errors.append(f"{name}+{t - start:#x}: a dynamic allocation's descent "
+                                  f"entered with x16 = {show(ent.regs.get('x16'))} and sp = "
+                                  f"{show(ent.regs.get('sp'))}, not known relative to the CFA")
+                    continue
             if branch and t in loop_body and loop_body[t] != addr:
                 errors.append(f"{where(c)}: a branch into the probe loop at "
                               f"{name}+{t - start:#x} (its only entry is the fall-through "
@@ -1653,12 +1968,14 @@ def check_function(name, insns, fdes, interp, ctx):
                 continue
             if t in loop_heads and not branch:
                 # Entering a probe loop (its one entry, joined over the dataflow's updates):
-                # the count must be exact.
-                ent = st if t not in loop_entry else loop_entry[t].join(st)
+                # the count must be known, exactly (the prologue's) or within finite bounds
+                # of at least 1 (a dynamic allocation's, `Frame.dynAlloc`, after its `cbz`).
+                ent = st_t if t not in loop_entry else loop_entry[t].join(st_t, widen=False)
                 loop_entry[t] = ent
-                q = exact(ent.regs.get("x16"), "abs")
-                head, after = (probe_loop_summary(ent, q) if q is not None and q >= 1
-                               else (None, None))
+                qv = ent.regs.get("x16")
+                q = ((int(qv[1]), int(qv[2])) if is_num(qv, "abs") and qv[1] >= 1 and
+                     qv[2] != INF else None)
+                head, after = probe_loop_summary(ent, q) if q is not None else (None, None)
                 if head is None:
                     errors.append(f"{name}+{t - start:#x}: a probe loop entered with x16 = "
                                   f"{show(ent.regs.get('x16'))} and sp = "
@@ -1672,10 +1989,17 @@ def check_function(name, insns, fdes, interp, ctx):
                         work.append(e)
                 st_t = head
             old = states.get(t)
-            new = st_t if old is None else old.join(st_t)
+            # Joins widen only at the target of a backward branch, which every cycle has, so the
+            # dataflow converges; elsewhere they take the hull (the paths of a dynamic
+            # allocation meet with different bounds on sp).
+            new = st_t if old is None else old.join(st_t, widen=t in back_targets)
             if old is None or not new.same(old):
                 states[t] = new
                 work.append(t)
+    # Each recognised descent, and whether its probe loop was reached (with a count of at least
+    # 1, else an error above): `check_forms` requires a descent of every dynamic function, and a
+    # reached probe loop of one whose allocation is of at least a page.
+    DESCENTS[name] = [(a, code[index[a] + 4].addr in loop_entry) for a, _ in descents.values()]
     # Every word of the function is an instruction this script interprets, reachable or not
     # (no data in a frame body).
     for c in code:
@@ -1697,6 +2021,15 @@ def check_function(name, insns, fdes, interp, ctx):
     if fde is None:
         return errors + [f"{name}: no FDE covers the function"]
     lo, hi, racol, rows, undefs, foff, _ = fde
+    # The key the unwinder authenticates a signed return address with is the CIE's: A, unless
+    # its augmentation has `B`. The signing this script models is `paciasp`, key A.
+    if "B" in FDE_AUG.get(foff, "") and any(c.mnem in ("paciasp", "autiasp", "retaa")
+                                             for c in code):
+        errors.append(f"{name}: the CIE's augmentation {FDE_AUG[foff]!r} selects key B, but the "
+                      f"function signs its return address with key A (paciasp)")
+    for loc, op, why in FDE_BADOPS.get(foff, []):
+        at = f"{name}+{loc - start:#x}" if loc != "CIE" else f"{name} (in the CIE)"
+        errors.append(f"{at}: {op} in the raw stream: {why}")
     for loc, col in undefs:
         at = f"{name}+{loc - start:#x}" if loc != "CIE" else f"{name} (in the CIE)"
         errors.append(f"{at}: explicit DW_CFA_undefined of r{col} (in the raw stream)")
@@ -1733,7 +2066,7 @@ def check_function(name, insns, fdes, interp, ctx):
         # The return address's lifetime, independently of the CFI: x30 holds it, or the frame
         # record's x30 word does (the record is the function's first instruction,
         # `stp x29, x30, [sp, #-n]!`, at CFA - n); nowhere else.
-        if not st.holds("x30") and (record is None or st.mem.get(record) != ("entry", "x30")):
+        if not is_ra(st.regs.get("x30")) and (record is None or not is_ra(st.mem.get(record))):
             errors.append(f"{w}: x30 does not hold the return address, and " +
                           ("the frame has no record" if record is None
                            else f"neither does the frame record's word at CFA{record:+d}"))
@@ -1741,7 +2074,7 @@ def check_function(name, insns, fdes, interp, ctx):
         # here: its word at or above sp's lower bound), its x30 word holds the return address,
         # whether or not x30 does too.
         if record is not None and is_num(sp, "cfa") and sp[1] <= record and \
-                st.mem.get(record) != ("entry", "x30"):
+                not is_ra(st.mem.get(record)):
             errors.append(f"{w}: the frame record's x30 word at CFA{record:+d} does not hold "
                           "the return address while the record is live")
         rule = row.get(RA_COL)
@@ -1763,8 +2096,11 @@ def check_function(name, insns, fdes, interp, ctx):
             frame_pointers(st, spec, errors, w)
             callee_writes(during, spec)
             check_row(during, row, racol, errors, w, " (during the call)")
-        if c.mnem == "ret":
-            if not st.holds("x30"):
+        if c.mnem == "retaa" and auth(st.regs.get("x30"), sp) != ENTRY_RA:
+            errors.append(f"{w}: retaa with x30 = {show(st.regs.get('x30'))} and sp = {show(sp)}: "
+                          f"does not authenticate to the entry return address")
+        if c.mnem in ("ret", "retaa"):
+            if c.mnem == "ret" and not st.holds("x30"):
                 errors.append(f"{w}: ret with x30 = {show(st.regs.get('x30'))}, not the entry "
                               f"return address")
             if exact(sp) != 0:
@@ -1775,8 +2111,200 @@ def check_function(name, insns, fdes, interp, ctx):
     return errors
 
 
+def dests(mnem, ops):
+    """The general registers an instruction writes, as x-names: every destination (both of a
+    pair, the status register of a store-exclusive, the result of an atomic), a written-back
+    base, and for a call x16, x17 (a veneer may clobber them) and x30. Branches, compares and
+    plain stores write none (their writeback aside)."""
+    o = [x.strip() for x in re.split(r",(?![^\[]*\])", ops)] if ops else []
+
+    def x(r):
+        r = r.strip()
+        return "x" + r[1:] if re.fullmatch(r"[wx]\d+", r) else r
+    out = set()
+    m = mnem
+    if m in ("bl", "blr", "blraa", "blrab", "blraaz", "blrabz"):
+        return {"x16", "x17", "x30"}
+    base = re.search(r"\[\s*([wx]\d+|sp)\b[^\]]*\](!|\s*,)", ops or "")
+    if base and (base.group(2) == "!" or re.search(r"\],\s*#?-?\w", ops)):
+        out.add(x(base.group(1)))
+    if re.match(r"^(pac|aut)i[ab]", m):                # PAuth: in place
+        if m.endswith("1716"):
+            return out | {"x17"}
+        if m.endswith(("sp", "z")) and not o:
+            return out | {"x30"}
+        return out | ({x(o[0])} if o else set())
+    if m.startswith(("b", "cb", "tb", "ret", "cmp", "cmn", "tst", "ccmp", "ccmn", "prfm",
+                     "hint", "nop", "brk", "udf", "msr", "dmb", "dsb", "isb")) and \
+            not m.startswith(("bic", "bfi", "bfx", "bfm")):
+        return out
+    if re.match(r"^st(l|n)?(x|ax)?r[bh]?$|^st[l]?xp$|^stlxp$", m):
+        if "x" in m.replace("st", "", 1)[:3]:      # stxr/stlxr/stxp: the status register
+            out.add(x(o[0]))
+        return out
+    if m.startswith("st"):                          # str, stur, stp, stnp, ...: no destination
+        return out
+    if re.match(r"^ld(n?p|psw|xp|axp)$", m) or m in ("casp", "caspa", "caspl", "caspal"):
+        out |= {x(o[0]), x(o[1])}
+    elif re.match(r"^(swp|ld(add|clr|eor|set|smax|smin|umax|umin))", m):
+        out.add(x(o[1]))
+    elif o:
+        out.add(x(o[0]))
+    return out
+
+
+def check_forms(funcs, forms):
+    """The forms each function was asked for (`--forms FILE`: lines `NAME bti=B pac=P
+    protector=R dynamic=D`), against its instructions: the entry pad (`paciasp` first when
+    signed, else `bti c` first with `bti=1`, else neither); the signing (`pac=1`: every return
+    an `autiasp; ret`, `pac=2`: every return a `retaa`, `pac=0`: no PAuth instruction, and with
+    `paciasp` only first); with the protector, a call of `__stack_chk_fail` between each return
+    and the one before it (or the entry), and none without; with both, the canary at `x29 - 8`
+    (`canary_dyn`): one store `stur x17, [x29, #-8]`, and for each return the guard comparison
+    of its check (the last such call before it: `cmp x17, x16; mov; mov; b.eq` just before the
+    call) compares the `x17` of a load `ldur x17, [x29, #-8]` (the nearest write of `x17` before
+    the comparison, after the previous return); with a dynamic area, an allocation's
+    descent (`dyn_descent_at`, summarised by `check_function`, which runs first), and none
+    without (no `sub sp, sp, x17`); with `pages=1` (an allocation of at least a page), a descent
+    whose probe loop is reached, with a count of at least 1; with `returns=N`, exactly N returns;
+    with `call=C`, the helper call's form: none (0), one direct `bl` of a helper and no GOT
+    reference or `blr` (1), or one `adrp`/`ldr` pair of a helper's GOT slot and one `blr` of the
+    loaded register, and no direct call (2). The write of `x17` that feeds a comparison is found
+    with `dests`: every register an instruction writes. Every function must have a line."""
+    errors = []
+    for name in sorted(funcs, key=lambda n: (len(n), n)):
+        want = forms.get(name)
+        if want is None:
+            errors.append(f"{name}: form: no line in the forms file")
+            continue
+        ins = [(m, o.strip(), r) for _, m, o, r in funcs[name]]
+        mn = [m for m, _, _ in ins]
+        bad = []
+        first = ins[0][:2] if ins else ("", "")
+        if want["pac"]:
+            if first[0] != "paciasp":
+                bad.append(f"signed (pac={want['pac']}) but the first instruction is not paciasp")
+        elif want["bti"]:
+            if first != ("bti", "c"):
+                bad.append("BTI-padded but the first instruction is not bti c")
+        elif first[0] in ("bti", "paciasp"):
+            bad.append(f"no entry pad asked for, but the function starts with {first[0]}")
+        if mn[1:].count("paciasp") or (not want["pac"] and mn[:1] == ["paciasp"]):
+            bad.append("a paciasp not asked for")
+        rets = [k for k, m in enumerate(mn) if m in ("ret", "retaa", "retab")]
+        if not rets:
+            bad.append("no return")
+        for k in rets:
+            m = mn[k]
+            if want["pac"] == 1 and not (m == "ret" and k > 0 and mn[k - 1] == "autiasp"):
+                bad.append(f"a return ({m}) at +{4 * k:#x} not by autiasp; ret")
+            if want["pac"] == 2 and m != "retaa":
+                bad.append(f"a return ({m}) at +{4 * k:#x} not by retaa")
+            if want["pac"] == 0 and m != "ret":
+                bad.append(f"a return ({m}) at +{4 * k:#x} in an unsigned function")
+        if want["pac"] != 1 and "autiasp" in mn:
+            bad.append("an autiasp not asked for")
+        chk = [k for k, (m, _, r) in enumerate(ins) if m == "bl" and
+               any(t == "R_AARCH64_CALL26" and sy == "__stack_chk_fail" for t, sy, _ in r)]
+        if want["protector"]:
+            prev = -1
+            for k in rets:
+                if not any(prev < j < k for j in chk):
+                    bad.append(f"protected, but no __stack_chk_fail check before the return at "
+                               f"+{4 * k:#x}")
+                prev = k
+        elif chk:
+            bad.append("a __stack_chk_fail call in an unprotected function")
+        if want["protector"] and want["dynamic"]:
+            # A protected dynamic frame's canary is at x29 - 8, wherever the blocks put sp.
+            def at_fp(m):
+                return [k for k, (mm, o, _) in enumerate(ins) if mm == m and
+                        o.replace(" ", "") == "x17,[x29,#-8]"]
+            stores, loads = at_fp("stur"), at_fp("ldur")
+            if len(stores) != 1:
+                bad.append(f"protected dynamic, but {len(stores)} canary stores at x29 - 8 "
+                           f"(stur x17, [x29, #-8]), not one")
+            def writes(i, reg):
+                return reg in dests(*ins[i][:2])
+
+            def compares_canary(j, prev):
+                # cmp x17, x16 (or subs xzr, x17, x16); the two clearing movs; b.eq; then the call.
+                if j < 4 or mn[j - 1] != "b.eq":
+                    return False
+                m, o, _ = ins[j - 4]
+                o = o.replace(" ", "")
+                if not ((m == "cmp" and o == "x17,x16") or (m == "subs" and o == "xzr,x17,x16")):
+                    return False
+                for i in range(j - 5, prev, -1):
+                    if writes(i, "x17"):
+                        return i in loads
+                return False
+            prev = -1
+            for k in rets:
+                calls = [j for j in chk if prev < j < k]
+                if calls and not compares_canary(calls[-1], prev):
+                    bad.append(f"protected dynamic, but the guard comparison of the check of the "
+                               f"return at +{4 * k:#x} does not compare the canary loaded from "
+                               f"x29 - 8 (ldur x17, [x29, #-8])")
+                prev = k
+        if "returns" in want and len(rets) != want["returns"]:
+            bad.append(f"{len(rets)} returns, not the {want['returns']} asked for")
+        if "call" in want:
+            # The helper call's form: none (0), a direct bl (1), or through its GOT slot (2:
+            # adrp xN, :got:frames_helperK; ldr xN, [xN, :got_lo12:frames_helperK]; ...; blr xN).
+            def helper_relocs(kind):
+                return [k for k, (_, _, r) in enumerate(ins) if any(
+                    t == kind and sy.startswith("frames_helper") for t, sy, _ in r)]
+            direct = helper_relocs("R_AARCH64_CALL26") + helper_relocs("R_AARCH64_JUMP26")
+            page, lo = helper_relocs("R_AARCH64_ADR_GOT_PAGE"), helper_relocs(
+                "R_AARCH64_LD64_GOT_LO12_NC")
+            blrs = [k for k, (m, _, _) in enumerate(ins) if m == "blr"]
+            c = want["call"]
+            if c == 0 and (direct or page or lo or blrs):
+                bad.append("a helper call in a leaf")
+            if c == 1 and (len(direct) != 1 or page or lo or blrs):
+                bad.append(f"a direct call asked for, but {len(direct)} direct calls of a helper, "
+                           f"{len(page)} GOT references, {len(blrs)} blr")
+            if c == 2:
+                ok = len(direct) == 0 and len(page) == 1 and len(lo) == 1 and lo[0] > page[0]
+                if ok:
+                    reg = ins[lo[0]][1].split(",")[0].strip()
+                    ok = ins[lo[0]][0] == "ldr" and \
+                        ins[page[0]][1].split(",")[0].strip() == reg and \
+                        [k for k in blrs if k > lo[0] and ins[k][1].strip() == reg] != [] and \
+                        len(blrs) == 1
+                if not ok:
+                    bad.append(f"a call through the GOT asked for, but {len(page)} GOT page and "
+                               f"{len(lo)} GOT slot references to a helper, {len(blrs)} blr "
+                               f"(through the loaded slot), {len(direct)} direct calls")
+        descents = sum(1 for m, o, _ in ins if m == "sub" and o.replace(" ", "") in
+                       ("sp,sp,x17", "sp,sp,x17,uxtx"))
+        rec = DESCENTS.get(name, [])
+        if want["dynamic"] and not rec:
+            bad.append("dynamic, but no allocation's descent (Frame.dynAlloc's, summarised)")
+        if want.get("pages") and not any(probed for _, probed in rec):
+            bad.append("an allocation of at least a page, but no descent's probe loop is "
+                       "reached with a count of at least 1")
+        if not want["dynamic"] and descents:
+            bad.append("an allocation's descent in a function without a dynamic area")
+        errors += [f"{name}: form: {b}" for b in bad]
+    for name in sorted(set(forms) - set(funcs)):
+        errors.append(f"{name}: form: in the forms file, but not a function of the object")
+    return errors
+
+
+def read_forms(path):
+    forms = {}
+    with open(path) as f:
+        for line in f:
+            w = line.split()
+            if w:
+                forms[w[0]] = {k: int(v) for k, v in (x.split("=") for x in w[1:])}
+    return forms
+
+
 def check(obj, select, callees, interp_file=None, frames_file=None, expect=None, results=None,
-          names=None):
+          names=None, forms=None):
     """`expect`: the number of functions there must be, gen_f0 .. gen_f<expect - 1>; `names`:
     the set of their names instead. `callees` and `results` as for `Ctx`."""
     errors = []
@@ -1814,10 +2342,13 @@ def check(obj, select, callees, interp_file=None, frames_file=None, expect=None,
             errors.append(f"FDEs {a0:#x}..{a1:#x} and {b0:#x}..{b1:#x} of {s1} overlap")
     for name in sorted(set(extents) - set(funcs)):
         errors.append(f"{name}: selected but not disassembled")
+    DESCENTS.clear()
     for name in sorted(funcs, key=lambda n: (len(n), n)):
         ctx = Ctx(name, callees, results)
         ctx.extent = extents[name]
         errors += check_function(name, funcs[name], fdes, interp, ctx)
+    if forms is not None:
+        errors += check_forms(funcs, forms)
     return len(funcs), errors
 
 
@@ -2018,6 +2549,136 @@ LOCAL_CALL = """
 LOCAL_FN = """
 	.type .Llocal_fn, %function
 .Llocal_fn:
+	ret
+"""
+
+
+# Milestone 21, step 21.15: a signed twoStep frame (`pacRet = adjacent`, `paciasp` first and
+# `autiasp; ret` in each epilogue, `.cfi_negate_ra_state` after each), with an early return
+# (whose remember_state and restore_state carry the RA state), a call and a trap.
+PAC_TWO_STEP = """
+	paciasp
+	.cfi_negate_ra_state
+	stp x29, x30, [sp, #-32]!
+	.cfi_def_cfa_offset 32
+	.cfi_offset 29, -32
+	.cfi_offset 30, -24
+	stp x19, x20, [sp, #16]
+	.cfi_offset 19, -16
+	.cfi_offset 20, -8
+	add x29, sp, #0
+	.cfi_def_cfa 29, 32
+	sub sp, sp, #32
+	movz x19, #1
+	cbz x0, .Lcont
+	.cfi_remember_state
+	add sp, sp, #32
+	ldp x19, x20, [sp, #16]
+	.cfi_restore 19
+	.cfi_restore 20
+	ldp x29, x30, [sp], #32
+	.cfi_restore 30
+	.cfi_restore 29
+	.cfi_def_cfa 31, 0
+	autiasp
+	.cfi_negate_ra_state
+	ret
+	.cfi_restore_state
+.Lcont:
+	bl frames_helper0
+	brk #0x7a1
+	add sp, sp, #32
+	ldp x19, x20, [sp, #16]
+	.cfi_restore 19
+	.cfi_restore 20
+	ldp x29, x30, [sp], #32
+	.cfi_restore 30
+	.cfi_restore 29
+	.cfi_def_cfa 31, 0
+	autiasp
+	.cfi_negate_ra_state
+	ret
+"""
+
+# The same frame with `pacRet = combined`: `retaa` authenticates and returns, and the row stays
+# signed (no negation).
+PAC_COMBINED = "\t.arch_extension pauth\n" + PAC_TWO_STEP.replace(
+    "\tautiasp\n\t.cfi_negate_ra_state\n\tret\n", "\tretaa\n")
+
+# A signed recordless leaf: the signed return address stays in x30 (the default rule) under
+# RA_SIGN_STATE 1.
+PAC_LEAF = """
+	paciasp
+	.cfi_negate_ra_state
+	sub sp, sp, #16
+	.cfi_def_cfa_offset 16
+	udf #0x7a2
+	add sp, sp, #16
+	.cfi_def_cfa_offset 0
+	autiasp
+	.cfi_negate_ra_state
+	ret
+"""
+
+# A dynamic frame (step 21.5a's code): twoStep with the frame pointer, the mark slot at x29 - 16,
+# `Frame.mark`, `Frame.dynAlloc` of 4050 bytes aligned to 64 (a distance of 4066 to 4114
+# bytes: the probe loop over its page, if there is one, then the rest), a call with a stack
+# argument and a trap with the block live, `Frame.release`, and the epilogue from x29.
+DYN = """
+	stp x29, x30, [sp, #-32]!
+	.cfi_def_cfa_offset 32
+	.cfi_offset 29, -32
+	.cfi_offset 30, -24
+	str x19, [sp, #16]
+	.cfi_offset 19, -16
+	add x29, sp, #0
+	.cfi_def_cfa 29, 32
+	sub sp, sp, #16
+	movz x19, #1
+	add x16, sp, #0
+	stur x16, [x29, #-16]
+	movz x17, #4050
+	subs x16, sp, x17, uxtx
+	b.lo .Ltrap
+	and x16, x16, #-64
+	subs x16, x16, #16
+	b.hs .Lok
+.Ltrap:
+	brk #0x3e8
+.Lok:
+	sub x17, sp, x16, uxtx
+	lsr x16, x17, #12
+	and x17, x17, #0xfff
+	cbz x16, .Lrest
+.Lloop:
+	sub sp, sp, #1, lsl #12
+	ldr xzr, [sp]
+	sub x16, x16, #1
+	cbnz x16, .Lloop
+.Lrest:
+	cbz x17, .Ldone
+	sub sp, sp, x17, uxtx
+	ldr xzr, [sp]
+.Ldone:
+	add x10, sp, #16
+	str x9, [sp]
+	bl frames_helper1
+	brk #0x7a1
+	ldur x16, [x29, #-16]
+	cmp sp, x16
+	b.ls .Lrel
+	brk #0x3e8
+.Lrel:
+	add sp, x16, #0
+	strb w9, [sp, #8]
+	add sp, x29, #0
+	.cfi_def_cfa 31, 32
+	ldr x19, [sp, #16]
+	.cfi_restore 19
+	ldp x29, x30, [sp], #32
+	.cfi_restore 30
+	.cfi_restore 29
+	.cfi_def_cfa_offset 0
 	ret
 """
 
@@ -2231,6 +2892,87 @@ SELF_TESTS = [
      r"gen_f0\+0x18: sp is not 16-byte aligned"),
     ("a ret with sp not restored", drop_last(NO_RECORD, "\tadd sp, sp, #32\n"),
      r"ret with sp = E-32"),
+    # Milestone 21, step 21.15: signed frames and RA_SIGN_STATE (column 34), dynamic frames.
+    ("clean signed twoStep (autiasp; ret, early return, call, trap)", PAC_TWO_STEP, "clean"),
+    ("clean signed twoStep (retaa)", PAC_COMBINED, "clean"),
+    ("clean signed recordless leaf", PAC_LEAF, "clean"),
+    ("no .cfi_negate_ra_state after paciasp",
+     mutate(PAC_TWO_STEP, "\tpaciasp\n\t.cfi_negate_ra_state\n", "\tpaciasp\n"),
+     r"gen_f0\+0x8: ra \(x30\) rule c-24 wrong: the word at CFA-24 may not hold its entry "
+     r"value: it holds signed\(entry x30, modifier E\+0\)"),
+    ("no .cfi_negate_ra_state after the last autiasp",
+     drop_last(PAC_TWO_STEP, "\t.cfi_negate_ra_state\n"),
+     r"ra \(x30\) has the default rule but x30 no longer holds the return address signed with "
+     r"the CFA as the modifier \(RA_SIGN_STATE 1\): it holds entry x30"),
+    ("no .cfi_negate_ra_state after paciasp in a recordless leaf",
+     mutate(PAC_LEAF, "\tpaciasp\n\t.cfi_negate_ra_state\n", "\tpaciasp\n"),
+     r"gen_f0\+0x4: ra \(x30\) has the default rule but x30 no longer holds its entry value: "
+     r"it holds signed"),
+    ("the RA state negated after the early return's restore_state",
+     mutate(PAC_TWO_STEP, "\t.cfi_restore_state\n",
+            "\t.cfi_restore_state\n\t.cfi_negate_ra_state\n"),
+     r"ra \(x30\) rule c-24 wrong: the word at CFA-24 may not hold its entry value: it holds "
+     r"signed"),
+    ("a .cfi_negate_ra_state before retaa",
+     mutate(PAC_COMBINED, "\tretaa\n", "\t.cfi_negate_ra_state\n\tretaa\n"),
+     r"ra \(x30\) has the default rule but x30 no longer holds its entry value: it holds signed"),
+    ("autiasp with sp not the entry sp (a failed authentication)",
+     mutate(PAC_LEAF, "\tadd sp, sp, #16\n\t.cfi_def_cfa_offset 0\n\tautiasp\n",
+            "\tautiasp\n\tadd sp, sp, #16\n\t.cfi_def_cfa_offset 0\n"),
+     r"ret with x30 = unknown, not the entry return address"),
+    ("retaa with sp not the entry sp",
+     drop_last(PAC_COMBINED, "\t.cfi_def_cfa 31, 0\n").replace(
+         "\tldp x29, x30, [sp], #32\n\t.cfi_restore 30\n\t.cfi_restore 29\n\tretaa\n",
+         "\tldp x29, x30, [sp], #16\n\t.cfi_restore 30\n\t.cfi_restore 29\n"
+         "\t.cfi_def_cfa 31, 16\n\tretaa\n"),
+     r"retaa with x30 = signed\(entry x30, modifier E\+0\) and sp = E-16: does not "
+     r"authenticate"),
+    ("paciasp with sp not the entry sp",
+     mutate(PAC_LEAF,
+            "\tpaciasp\n\t.cfi_negate_ra_state\n\tsub sp, sp, #16\n\t.cfi_def_cfa_offset 16\n",
+            "\tsub sp, sp, #16\n\t.cfi_def_cfa_offset 16\n\tpaciasp\n\t.cfi_negate_ra_state\n"),
+     r"ra \(x30\) has the default rule but x30 no longer holds the return address signed with "
+     r"the CFA as the modifier \(RA_SIGN_STATE 1\): it holds signed\(entry x30, modifier E-16\)"),
+    ("a rule for column 34 other than the negation (.cfi_same_value 34)",
+     mutate(PAC_LEAF, "\tudf #0x7a2\n", "\t.cfi_same_value 34\n\tudf #0x7a2\n"),
+     r"DW_CFA_same_value in the raw stream: of RA_SIGN_STATE \(r34\)"),
+    ("a restore of column 34 before the negation (.cfi_restore 34; hidden by the negation)",
+     mutate(PAC_LEAF, "\tpaciasp\n\t.cfi_negate_ra_state\n",
+            "\tpaciasp\n\t.cfi_restore 34\n\t.cfi_negate_ra_state\n"),
+     r"DW_CFA_restore in the raw stream: of RA_SIGN_STATE \(r34\)"),
+    ("DW_CFA_AARCH64_negate_ra_state_with_pc (0x2c) after the negation, then a CFA definition at "
+     "the same address",
+     mutate(PAC_LEAF, "\tpaciasp\n\t.cfi_negate_ra_state\n",
+            "\tpaciasp\n\t.cfi_negate_ra_state\n\t.cfi_escape 0x2c\n"
+            "\t.cfi_def_cfa_offset 0\n"),
+     r"gen_f0\+0x4: DW_CFA_(AARCH64_negate_ra_state_with_pc|\?\?\? \(User defined call frame "
+     r"op: 0x2c\)) in the raw stream: an operation this script does not model"),
+    ("a user-defined CFA operation (0x3f), then a CFA definition at the same address",
+     mutate(PAC_LEAF, "\tpaciasp\n\t.cfi_negate_ra_state\n",
+            "\tpaciasp\n\t.cfi_negate_ra_state\n\t.cfi_escape 0x3f\n"
+            "\t.cfi_def_cfa_offset 0\n"),
+     r"gen_f0\+0x4: DW_CFA_\?\?\? \(User defined call frame op: 0x3f\) in the raw stream"),
+    ("a signed frame whose CIE selects key B (.cfi_b_key_frame)",
+     "\t.cfi_b_key_frame\n" + PAC_LEAF, r"augmentation 'zRB' selects key B"),
+    ("clean dynamic frame (mark, dynAlloc with a probe loop, call, release)", DYN, "clean"),
+    ("a branch into a dynamic allocation's descent (past the allocation)",
+     mutate(DYN, "\tmovz x17, #4050\n", "\tmovz x17, #0\n\tcbz x0, .Lrest\n\tmovz x17, #4050\n"),
+     r"a branch into the dynamic allocation's descent"),
+    ("clean dynamic frame with either of two sizes (the probe count joined, not widened)",
+     mutate(DYN, "\tmovz x17, #4050\n",
+            "\tmovz x17, #4096\n\tcbz x0, .Lsize\n\tmovz x17, #8192\n.Lsize:\n"), "clean"),
+    ("a dynamic frame with an sp-based CFA",
+     mutate(DYN, "\tadd x29, sp, #0\n\t.cfi_def_cfa 29, 32\n\tsub sp, sp, #16\n",
+            "\tadd x29, sp, #0\n\tsub sp, sp, #16\n\t.cfi_def_cfa_offset 48\n"),
+     r"CFA rule sp\+48 wrong \(sp = E\+\["),
+    ("a dynamic allocation of an unknown size",
+     mutate(DYN, "\tmovz x17, #4050\n", "\tldr x17, [x0]\n"),
+     r"a probe loop entered with x16 = unknown"),
+    ("a dynamic allocation aligned to 8 only", mutate(DYN, "#-64", "#-8"),
+     r"sp is not 16-byte aligned"),
+    ("a dynamic allocation's probe loop without its cbz (a count of 0)",
+     mutate(DYN, "\tcbz x16, .Lrest\n", ""),
+     r"a probe loop entered with x16 = \+\[0, 1\]"),
 ]
 
 
@@ -2430,6 +3172,89 @@ CALL_SELF_TESTS = [
 ]
 
 
+# `--forms` against a function (its line for gen_f0): (name, source, form, expected).
+DYN_FORM = {"bti": 0, "pac": 0, "protector": 0, "dynamic": 1, "pages": 1}
+GUARD = "\tadrp x16, :got:__stack_chk_guard\n\tldr x16, [x16, :got_lo12:__stack_chk_guard]\n"
+# DYN protected (the canary at x29 - 8, above the mark slot): the store after the prologue, the
+# check before the epilogue (the body's byte store at sp + 8 after the release, which is the
+# canary's, taken out).
+DYN_PROT = mutate(mutate(mutate(
+    DYN, "\tsub sp, sp, #16\n\tmovz x19, #1\n",
+    "\tsub sp, sp, #16\n" + GUARD + "\tldr x17, [x16]\n\tstur x17, [x29, #-8]\n\tmovz x17, #0\n"
+    "\tmovz x19, #1\n"),
+    "\tstrb w9, [sp, #8]\n", ""),
+    "\tadd sp, x29, #0\n",
+    "\tldur x17, [x29, #-8]\n" + GUARD + "\tldr x16, [x16]\n\tsubs xzr, x17, x16\n\tmovz x16, #0\n"
+    "\tmovz x17, #0\n\tb.eq .Lssp_ok\n\tbl __stack_chk_fail\n.Lssp_ok:\n\tadd sp, x29, #0\n")
+DYN_PROT_FORM = dict(DYN_FORM, protector=1)
+# DYN with its helper called through the GOT (CodeModel.call with nullable), and the forms
+# asking for the call and the number of returns.
+DYN_GOT = mutate(DYN, "\tbl frames_helper1\n",
+                 "\tadrp x16, :got:frames_helper1\n\tldr x16, [x16, :got_lo12:frames_helper1]\n"
+                 "\tcbz x16, .Lskiph\n\tblr x16\n.Lskiph:\n")
+CALL_FORM = dict(DYN_FORM, call=1, returns=1)
+FORMS_SELF_TESTS = [
+    ("forms: clean dynamic frame with its probe loop reached (pages=1)", DYN, DYN_FORM, "clean"),
+    ("forms: a dynamic frame's page loop without its probe (not Frame.dynAlloc's descent)",
+     mutate(DYN, "\tsub sp, sp, #1, lsl #12\n\tldr xzr, [sp]\n", "\tsub sp, sp, #1, lsl #12\n"),
+     DYN_FORM, r"form: dynamic, but no allocation's descent"),
+    ("forms: a dynamic frame of at least a page whose probe loop is never reached",
+     mutate(DYN, "\tmovz x17, #4050\n", "\tmovz x17, #16\n"), DYN_FORM,
+     r"form: an allocation of at least a page, but no descent's probe loop is reached"),
+    ("forms: an unsigned frame asked for as signed",
+     DYN, dict(DYN_FORM, pac=1), r"form: signed \(pac=1\) but the first instruction is not "
+     r"paciasp"),
+    ("forms: clean protected dynamic frame (the canary at x29 - 8)", DYN_PROT, DYN_PROT_FORM,
+     "clean"),
+    ("forms: a protected dynamic frame storing its canary at x29 - 16",
+     mutate(DYN_PROT, "\tstur x17, [x29, #-8]\n", "\tstur x17, [x29, #-16]\n"), DYN_PROT_FORM,
+     r"form: protected dynamic, but 0 canary stores at x29 - 8"),
+    ("forms: a protected dynamic frame checking its canary at x29 - 16",
+     mutate(DYN_PROT, "\tldur x17, [x29, #-8]\n", "\tldur x17, [x29, #-16]\n"), DYN_PROT_FORM,
+     r"form: protected dynamic, but the guard comparison of the check of the return at \+0x\w+ "
+     r"does not compare the canary loaded from x29 - 8"),
+    ("forms: a protected dynamic frame whose check compares a load from x29 - 16 after an "
+     "unrelated load from x29 - 8",
+     mutate(DYN_PROT, "\tldur x17, [x29, #-8]\n",
+            "\tldur x17, [x29, #-8]\n\tldur x17, [x29, #-16]\n"), DYN_PROT_FORM,
+     r"form: protected dynamic, but the guard comparison of the check of the return at \+0x\w+ "
+     r"does not compare the canary loaded from x29 - 8"),
+    ("forms: a protected dynamic frame whose canary load is overwritten before the comparison",
+     mutate(DYN_PROT, "\tldr x16, [x16]\n\tsubs xzr, x17, x16\n",
+            "\tldr x16, [x16]\n\tadd x17, x16, #0\n\tsubs xzr, x17, x16\n"), DYN_PROT_FORM,
+     r"form: protected dynamic, but the guard comparison of the check of the return at \+0x\w+ "
+     r"does not compare the canary loaded from x29 - 8"),
+    ("forms: a protected dynamic frame whose canary load is replaced by a paired load's second "
+     "register before the comparison",
+     mutate(DYN_PROT, "\tldr x16, [x16]\n\tsubs xzr, x17, x16\n",
+            "\tldr x16, [x16]\n\tldp x9, x17, [sp]\n\tsubs xzr, x17, x16\n"), DYN_PROT_FORM,
+     r"form: protected dynamic, but the guard comparison of the check of the return at \+0x\w+ "
+     r"does not compare the canary loaded from x29 - 8"),
+    ("forms: a protected dynamic frame whose canary register is a written-back base before "
+     "the comparison",
+     mutate(DYN_PROT, "\tldr x16, [x16]\n\tsubs xzr, x17, x16\n",
+            "\tldr x16, [x16]\n\tldr x9, [x17], #0\n\tsubs xzr, x17, x16\n"), DYN_PROT_FORM,
+     r"form: protected dynamic, but the guard comparison of the check of the return at \+0x\w+ "
+     r"does not compare the canary loaded from x29 - 8"),
+    ("forms: clean direct helper call, one return", DYN, CALL_FORM, "clean"),
+    ("forms: clean helper call through the GOT", DYN_GOT, dict(CALL_FORM, call=2), "clean"),
+    ("forms: a direct helper call asked for through the GOT", DYN, dict(CALL_FORM, call=2),
+     r"form: a call through the GOT asked for, but 0 GOT page"),
+    ("forms: a helper call through the GOT asked for as direct", DYN_GOT, CALL_FORM,
+     r"form: a direct call asked for, but 0 direct calls"),
+    ("forms: a GOT call whose blr is not of the loaded slot",
+     mutate(DYN_GOT, "\tblr x16\n", "\tblr x9\n"), dict(CALL_FORM, call=2),
+     r"form: a call through the GOT asked for"),
+    ("forms: a helper call in a frame asked for as a leaf", DYN, dict(CALL_FORM, call=0),
+     r"form: a helper call in a leaf"),
+    ("forms: one return where two are asked for", DYN, dict(CALL_FORM, returns=2),
+     r"form: 1 returns, not the 2 asked for"),
+    ("forms: a protected dynamic frame without its check's failure call",
+     mutate(DYN_PROT, "\tbl __stack_chk_fail\n", ""), DYN_PROT_FORM,
+     r"form: protected, but no __stack_chk_fail check before the return"),
+]
+
+
 def assemble_src(d, name, src):
     path = os.path.join(d, name + ".s")
     with open(path, "w") as f:
@@ -2466,6 +3291,14 @@ def self_test():
                 fail = 1
                 continue
             n, errors = check(obj, select, {})
+            fail |= report(name, n, errors, expect)
+        for k, (name, src, form, expect) in enumerate(FORMS_SELF_TESTS):
+            obj, err = assemble(d, f"f{k}", src)
+            if obj is None:
+                print(f"check_cfi self-test: {name}: as failed: {err.strip()}")
+                fail = 1
+                continue
+            n, errors = check(obj, select, {}, forms={"gen_f0": form})
             fail |= report(name, n, errors, expect)
         for k, (name, src, expect, callees, results) in enumerate(CALL_SELF_TESTS):
             obj, err = assemble(d, f"c{k}", src)
@@ -2561,7 +3394,8 @@ def main(argv):
         return self_test()
     select = re.compile(r"gen_f\d+")
     callees, results = {}, {}
-    interp_file = frames_file = expect = names = None
+    interp_file = frames_file = expect = names = forms = None
+    max_errors = 50
     args = list(argv)
     obj = None
     while args:
@@ -2594,6 +3428,10 @@ def main(argv):
             frames_file = args.pop(0)
         elif a == "--expect":
             expect = int(args.pop(0))
+        elif a == "--forms":
+            forms = read_forms(args.pop(0))
+        elif a == "--max-errors":
+            max_errors = int(args.pop(0))
         elif obj is None and not a.startswith("--"):
             obj = a
         else:
@@ -2602,8 +3440,9 @@ def main(argv):
     if obj is None:
         print(__doc__.split("Usage:")[1].split("`objdump`")[0], file=sys.stderr)
         return 2
-    n, errors = check(obj, select, callees, interp_file, frames_file, expect, results, names)
-    for e in errors[:50]:
+    n, errors = check(obj, select, callees, interp_file, frames_file, expect, results, names,
+                      forms)
+    for e in errors[:max_errors]:
         print(e)
     print(f"check_cfi: {n} functions, {len(errors)} errors")
     return 1 if errors or not n else 0

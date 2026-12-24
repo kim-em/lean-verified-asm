@@ -11,7 +11,21 @@
 # helpers' stack arguments, sp alignment at every helper entry and trap, unwinding with
 # _Unwind_Backtrace from helpers and traps, large frames on stacks of their own), and check every
 # unwind row against the instructions (check_cfi.py on the object, which also checks sp's
-# alignment at every instruction boundary). Natively (LXA_EXEC unset) the driver's
+# alignment at every instruction boundary). Milestone 21 (step 21.15): the random and directed
+# frames include protected, dynamic (mark, dynAlloc and release, or alloca), protected dynamic
+# (the canary at x29 - 8, checked by the driver there and with the block live), BTI-padded and
+# signed ones (`autiasp; ret` and `retaa`), whose unwind rows check_cfi.py checks with the RA
+# state (column 34) and their forms (--forms: the pads, signing, protector checks, the canary at
+# x29 - 8 of protected dynamic frames, allocations, the helper call's form, direct or through
+# the GOT, and the number of returns each was asked for, in its instructions);
+# protected cases also run with the canary smashed, which the exercised epilogue must catch.
+# Then the controls, on the first seed: the RA-state control (without `.cfi_negate_ra_state`,
+# libgcc's unwinder must fail in unwinding at the first signed case whose signed return address
+# differs, and check_cfi.py report the rows of every signed function), and the others (the allocations, the protector's checks, the BTI
+# pads or the adjacent signing pairs taken out, each caught in every function with it, by its
+# own diagnostic, on every exercised path; and the protected dynamic frames' canary moved from
+# x29 - 8, caught at the protector trap and by --forms), all judged by controls.py, with the
+# run's exit status (neither 0 nor a timeout). Natively (LXA_EXEC unset) the driver's
 # --sigbus-selftest must see a load through a misaligned sp fault, so the run's SIGBUS handler
 # would catch one; under QEMU, which never faults on a misaligned sp, that check is skipped
 # and the skip is printed.
@@ -65,13 +79,50 @@ for seed in "${seeds[@]}"; do
   st=0; timeout "$timeout_s" "${exec_prefix[@]}" "$out/frames_test" > "$out/run.log" 2>&1 || st=$?
   if [ $st -ne 0 ] || ! tail -n 1 "$out/run.log" | grep -Eq '^frames: [0-9]+ cases .*, 0 failures$'; then
     [ $st -eq 124 ] && echo "timed out after $timeout_s s"
-    echo "FAIL (exit $st):"; head -n 30 "$out/run.log"; fail=1
+    echo "FAIL (exit $st):"; grep -v "^run: case " "$out/run.log" | head -n 30; fail=1
   else
     tail -n 1 "$out/run.log"
   fi
   # Exactly the generated functions, gen_f0 .. gen_f<n-1>, from the case table.
   n=$(sed -n 's/^#define FRAMES_NCASES \([0-9][0-9]*\)$/\1/p' "$out/frames_cases.h")
-  python3 "$dir/check_cfi.py" --expect "${n:?no FRAMES_NCASES in frames_cases.h}" "$out/frames.o" || fail=1
+  python3 "$dir/check_cfi.py" --expect "${n:?no FRAMES_NCASES in frames_cases.h}" \
+    --forms "$out/frames_forms.txt" "$out/frames.o" || fail=1
+done
+# The controls (milestone 21, step 21.15), on the first seed, linked with its driver.
+s1=$tmp/${seeds[0]}; ctl=$tmp/controls; mkdir -p "$ctl"
+n1=$(sed -n 's/^#define FRAMES_NCASES \([0-9][0-9]*\)$/\1/p' "$s1/frames_cases.h")
+link_ctl() { # NAME: assemble and link $ctl/NAME.s
+  as --fatal-warnings -o "$ctl/$1.o" "$ctl/$1.s" &&
+    gcc -pie -o "$ctl/$1.t" "$s1/driver.o" "$tmp/trampoline.o" "$ctl/$1.o"
+}
+# The RA-state control: frames.s without its `.cfi_negate_ra_state` lines, so every row says
+# the return address is unsigned. Run with --ra-control, the driver names the first signed case
+# that traps or calls whose signed return address differs from the unsigned one in that very
+# process; libgcc's unwinder must fail first there, by its own report or a fault inside
+# _Unwind_Backtrace (no earlier case fails, and the run neither passes nor times out), and
+# check_cfi.py must report the rows of every signed function (a rule's word or register holding
+# the signed return address), and of no other (controls.py expect ra).
+grep -v '^	\.cfi_negate_ra_state$' "$s1/frames.s" > "$ctl/ra.s"
+# The feature controls (controls.py): the dynamic allocations, the protector's checks, the BTI
+# pads, or the adjacent signing pairs taken out, or the protected dynamic frames' canary moved
+# or their block released before the failure call;
+# each must be caught, for its own reason, in every function with it, on every exercised path.
+for k in ra noalloc nocheck moveslot relfail nobti nopair; do
+  [ "$k" = ra ] ||
+    python3 -I "$dir/controls.py" mutate "$k" "$s1/frames_forms.txt" "$s1/frames.s" "$ctl/$k.s"
+  if ! link_ctl "$k"; then echo "$k control: FAIL: does not assemble or link"; fail=1; continue; fi
+  : > "$ctl/$k.run"; st=1
+  if [ "$k" = ra ] || [ "$k" = noalloc ] || [ "$k" = nocheck ] || [ "$k" = moveslot ] ||
+    [ "$k" = relfail ]; then
+    flag=(); [ "$k" = ra ] && flag=(--ra-control)
+    st=0; timeout "$timeout_s" "${exec_prefix[@]}" "$ctl/$k.t" "${flag[@]}" > "$ctl/$k.run" 2>&1 ||
+      st=$?
+  fi
+  forms=(--forms "$s1/frames_forms.txt"); [ "$k" = ra ] && forms=()
+  python3 "$dir/check_cfi.py" --expect "$n1" "${forms[@]}" --max-errors 1000000 \
+    "$ctl/$k.o" > "$ctl/$k.cfi" 2>&1 || true
+  python3 -I "$dir/controls.py" expect "$k" "$s1/frames_forms.txt" "$ctl/$k.run" "$ctl/$k.cfi" \
+    "$st" || fail=1
 done
 [ $fail -eq 0 ] && echo "frames: ok"
 exit $fail
