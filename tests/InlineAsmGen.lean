@@ -11,8 +11,9 @@ import Lean.Data.Json
 Runs `InlineAsm.parseTemplate` on every template of the corpus
 `CORPUS` (a JSON array of `{name, template, clobbers?, features?, outputs?, implicitCc?, …}`), and
 `checkClobbers` on the accepted ones (with the register `outputs`, and `implicitCc` when the
-entry has `"implicitCc": true`), and writes `OUT`: for each entry, `{name, ok, printed}` (the
-items as `Program.print` writes them: a tab, then `itemText?`) or `{name, ok: false, kind, message, line, column}`, and `clobbers` (`"ok"` or
+entry has `"implicitCc": true`), and writes `OUT`: for each entry, `{name, ok, printed, sizes}`
+(the items as `Program.print` writes them: a tab, then `itemText?`; and the size of each, as
+`InlineAsm.itemSize?` lays it out for the flag analysis and `jumpTargetIssues`, or `null`) or `{name, ok: false, kind, message, line, column}`, and `clobbers` (`"ok"` or
 the check's message). `tests/inline-asm/run.py` assembles both texts with GNU `as` and compares.
 -/
 
@@ -41,12 +42,17 @@ def main (args : List String) : IO UInt32 := do
     match parseTemplate template clobbers features with
     | .ok items =>
       let printed := items.toList.filterMap fun it => (itemText? it).map ("\t" ++ ·)
+      -- The size `checkClobbers` lays each printed item out with (`itemSize?`; `null`: not fixed).
+      let sizes : List Json := items.toList.filterMap fun it =>
+        (itemText? it).map fun _ => match itemSize? it with
+          | some n => toJson n
+          | none => Json.null
       let implicitCc := (e.getObjValAs? Bool "implicitCc").toOption.getD false
       let cl := match checkClobbers items outputs clobbers implicitCc with
         | .ok () => "ok"
         | .error err => toString err
       res := res.push <| Json.mkObj [("name", name), ("ok", true), ("printed", toJson printed),
-        ("clobbers", cl)]
+        ("sizes", Json.arr sizes.toArray), ("clobbers", cl)]
     | .error err =>
       let (line, col) := match err.pos with
         | some p => (p.line, p.column)

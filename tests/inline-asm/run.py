@@ -10,7 +10,9 @@ tests/inline-asm/corpus.json and checks:
   gives them, its `line` and `column`);
 * for an accepted template, `as --64 --fatal-warnings` assembles the original text and the
   printed items to the same `.text` bytes and the same relocations (offset, type, symbol,
-  addend), and `checkClobbers` gives the entry's `clobberOk`;
+  addend), each printed item whose size `checkClobbers` lays out (`InlineAsm.itemSize?`, the
+  layout its jump targets and flag analysis use) assembles alone to that many bytes, and
+  `checkClobbers` gives the entry's `clobberOk`;
 * for a refused one, `as` accepts the original exactly when the entry's `gas` says so (so the
   corpus records which refusals are of valid GNU assembly: Kraken's missing instructions and
   unsupported constructs, rather than invalid text).
@@ -57,7 +59,7 @@ def main():
     corpus = os.path.join(HERE, "corpus.json")
     entries = json.load(open(corpus))
     failures = []
-    accepted = refused = 0
+    accepted = refused = sized = 0
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "out.json")
         subprocess.run(["lake", "exe", "inline-asm-gen", corpus, out], cwd=ROOT, check=True)
@@ -80,6 +82,18 @@ def main():
                 elif orig != ours:
                     failures.append(f"{name}: `as` differs: original {orig[0].hex()} {orig[1]}, "
                                     f"printed {ours[0].hex()} {ours[1]}:\n{printed}")
+                # Each item's size in `checkClobbers`' layout (`itemSize?`) is `as`'s: assembled
+                # alone, a fixed-size item is that long.
+                for text, size in zip(r["printed"], r["sizes"]):
+                    if size is None:
+                        continue
+                    alone = assemble(text, d, "item")
+                    if alone is None:
+                        failures.append(f"{name}: `as` rejects the item {text.strip()!r}")
+                    elif len(alone[0]) != size:
+                        failures.append(f"{name}: {text.strip()!r} is {len(alone[0])} bytes for "
+                                        f"`as`, {size} in the layout (`itemSize?`)")
+                    sized += 1
                 want = e.get("clobberOk")
                 if want is not None and (r["clobbers"] == "ok") != want:
                     failures.append(f"{name}: checkClobbers: {r['clobbers']} (expected "
@@ -100,7 +114,7 @@ def main():
                                     f"original, expected the opposite")
             print(f"{name}: {'accepted' if r['ok'] else r['message']}")
     print(f"inline-asm corpus: {accepted} accepted (as-identical bytes and relocations), "
-          f"{refused} refused, {len(failures)} failures")
+          f"{refused} refused, {sized} item sizes as `as`'s, {len(failures)} failures")
     for f in failures:
         print("FAIL " + f)
     return 1 if failures else 0

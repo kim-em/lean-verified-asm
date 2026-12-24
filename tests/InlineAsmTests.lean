@@ -424,8 +424,24 @@ def clobberTests : T Unit := do
       ("addl %eax, %eax; shldl %cl, %ebx, %edx; seto %al", [.flagsInput [.of]]),
       ("addl %eax, %eax; shldw %cl, %bx, %dx; setz %al", [.flagsInput [.zf]]),
       ("addl %eax, %eax; shll %cl, %edx; adcl %ebx, %ebx", []),
+      ("addl %eax, %eax; shldl %cl, %ebx, %edx; setp %al", []),
+      ("addl %eax, %eax; shrdq %cl, %rbx, %rdx; sets %al", []),
       ("shll %cl, %edx; setz %al", [.flagsInput [.zf]])] do
     check s!"by %cl: {t}" (implicitIssues (← items! t) regs [] == exp)
+  -- The flags each `%cl` form keeps defined, exactly.
+  for (t, exp) in [
+      ("shlb %cl, %al", [.sf, .zf, .pf]), ("shrw %cl, %ax", [.sf, .zf, .pf]),
+      ("shll %cl, %eax", [.cf, .sf, .zf, .pf]), ("shrq %cl, %rax", [.cf, .sf, .zf, .pf]),
+      ("sarb %cl, %al", [.cf, .sf, .zf, .pf]), ("sarw %cl, %ax", [.cf, .sf, .zf, .pf]),
+      ("rolb %cl, %al", [.cf]), ("rorq %cl, %rax", [.cf]), ("rclb %cl, %al", []),
+      ("rcrq %cl, %rax", []), ("shldw %cl, %bx, %ax", []), ("shrdw %cl, %bx, %ax", []),
+      ("shldl %cl, %ebx, %eax", [.cf, .sf, .zf, .pf]), ("shrdl %cl, %ebx, %eax", [.cf, .sf, .zf, .pf]),
+      ("shldq %cl, %rbx, %rax", [.cf, .sf, .zf, .pf]), ("shrdq %cl, %rbx, %rax", [.cf, .sf, .zf, .pf]),
+      ("shll $3, %eax", []), ("rolb $1, %al", [])] do
+    let ok := match ← items! t with
+      | #[.kraken (.instr i)] => (flagUse i).staysDefined == (exp : List Flag)
+      | _ => false
+    check s!"stays defined: {t}" ok
   let i ← items! "shll $1, %eax; seto %dl"
   check "shift by 1 sets OF" (implicitIssues i [.gpr .rax, .gpr .rdx] [] == [])
   let i ← items! "shll $2, %eax; seto %dl"
@@ -488,6 +504,14 @@ def clobberTests : T Unit := do
   let i ← items! "jmp .+7; sete %al; jmp .+100; imull %ecx, %ecx; jmp .-8"
   check "jump back to the read" (implicitIssues i [.gpr .rax, .gpr .rcx] [] ==
     [.flagsInput [.zf]])
+  -- An instruction `as` encodes with another length (`xchgq %rax, %rax`, `as`'s one-byte
+  -- `nop`) leaves the layout unknown: the jump may reach `sete` directly, and is refused.
+  let i ← items! "jmp .+5; xchgq %rax, %rax; testl %eax, %eax; sete %al"
+  check "jump over an as-length difference" (implicitIssues i [.gpr .rax] [] ==
+    [.flagsInput [.zf], .branchIntoInstruction])
+  -- A long straight-line block is analysed in linear time.
+  let long := String.intercalate "; " (List.replicate 5000 "addl %eax, %eax" ++ ["adcl %ebx, %ebx"])
+  check "long block" (implicitIssues (← items! long) [.gpr .rax, .gpr .rbx] [] == [])
   -- An indirect jump may still reach every item.
   let i ← items! "testl %eax, %eax; seto %al; shll $2, %ecx; jmp *%rdx"
   check "indirect jump" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [.flagsInput [.of]])

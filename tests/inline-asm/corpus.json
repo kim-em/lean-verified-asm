@@ -283,6 +283,7 @@
 {"name": "flags-shift-by-cl-keeps-zf", "template": "testl %eax, %eax\n\tshll %cl, %edx\n\tsetz %al", "outputs": ["eax", "edx"], "clobbers": ["cc"], "expect": "accept", "clobberOk": true},
 {"name": "flags-shift-by-cl-undefines-of", "template": "testl %eax, %eax\n\tshll %cl, %edx\n\tseto %al", "outputs": ["eax", "edx"], "clobbers": ["cc"], "expect": "accept", "clobberOk": false},
 {"name": "flags-jump-over-undefining", "template": "testl %eax, %eax\n\tjmp .+5\n\timull %ecx, %ecx\n\tsete %al", "outputs": ["eax", "ecx"], "clobbers": ["cc"], "expect": "accept", "clobberOk": true},
+{"name": "flags-jump-over-as-nop", "template": "jmp .+5\n\txchgq %rax, %rax\n\ttestl %eax, %eax\n\tsete %al", "outputs": ["eax"], "clobbers": ["cc"], "expect": "accept", "clobberOk": false},
 {"name": "unknown-mnemonic-before-lexing", "template": "frob %", "expect": "unknownMnemonic", "line": 1, "column": 1, "gas": false},
 {"name": "unknown-mnemonic-before-literal", "template": "frob \"hello\"", "expect": "unknownMnemonic", "line": 1, "column": 1, "gas": false},
 {"name": "jump-into-sfence", "template": "sfence\n\tjmp .-2", "expect": "accept", "clobberOk": false},
