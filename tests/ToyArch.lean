@@ -734,6 +734,23 @@ def errorWith (r : Except String ByteArray) (what : String) : Bool :=
 #guard errorWith (writeObject { aarch64Elf with relocWidth := fun t => if t == 2 ^ 32 then some 4 else aarch64Elf.relocWidth t }
     callG toyObject.refOf' { callGLayout with relocs := callGLayout.relocs.modify 0 (·.map ({ · with type := 2 ^ 32 })) })
   "more than r_info's 32 bits hold"
+-- The relocations the writer generates for `.eh_frame` and the line information: an addend
+-- outside `r_addend`'s signed 64 bits (an FDE, or a line sequence, starting at `2 ^ 63` in a
+-- large `@nobits` section) is refused; one just below it is written.
+/-- `callGLayout` with a `.bss` of `size` bytes, and an FDE `[start, start + 4)` in it. -/
+def bssFde (size start : Nat) : Assembly :=
+  { callGLayout with sizes := callGLayout.sizes.set! 2 size,
+                     fdes := callGLayout.fdes.push { sec := ".bss", start, stop := start + 4, ops := [] } }
+/-- `callGLayout` with a `.bss` of `size` bytes, and a line row at `addr` in it. -/
+def bssRow (size addr : Nat) : Assembly :=
+  { callGLayout with sizes := callGLayout.sizes.set! 2 size,
+                     rows := callGLayout.rows.push (2, { addr, file := 1, line := 5, col := 0 }) }
+#guard refuses (bssFde (2 ^ 63 + 4) (2 ^ 63))
+  ".eh_frame+60: a generated relocation addend 9223372036854775808, outside r_addend's signed 64 bits"
+#guard (writeObject aarch64Elf callG toyObject.refOf' (bssFde (2 ^ 63 - 1) (2 ^ 63 - 5))).toOption.isSome
+#guard refuses (bssRow (2 ^ 63 + 4) (2 ^ 63))
+  ".debug_line+61: a generated relocation addend 9223372036854775808, outside r_addend's signed 64 bits"
+#guard (writeObject aarch64Elf callG toyObject.refOf' (bssRow (2 ^ 63 - 1) (2 ^ 63 - 1))).toOption.isSome
 -- Symbol sizes outside `st_size`'s 64 bits.
 #guard errorWith (writeObject aarch64Elf { callG with symbols := callG.symbols.map fun s =>
     if s.name == "p" then { s with definition := some (.atLabel (.bytes (2 ^ 64)) 3) } else s }

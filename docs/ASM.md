@@ -1116,9 +1116,10 @@ layout, section, symbol, `RELA` and string tables), `Dwarf` (`.eh_frame` over a
 builds the section table, symbol table, string tables and the line and CFI sections around the
 sections an architecture's assembler has laid out (`Assembly`), and checks what the
 architecture supplies before using it (`Assembly.issue`, `ElfArch.issue`,
-`CfiConvention.issue`). One gap: of the debug and CFI relocation types, `ElfArch.issue` checks
-only that the machine gives each the expected width, not that the number fits `r_info`'s 32
-bits, so a new backend must keep them below `2 ^ 32` itself. The machine is a parameter,
+`CfiConvention.issue`). Of the debug and CFI relocation types, `ElfArch.issue` checks that
+each fits `r_info`'s 32 bits and that the machine gives it the expected width; `writeObject`
+checks that the addends of the relocations it generates for them fit `r_addend`'s signed 64
+bits. The machine is a parameter,
 `ElfArch`: `e_machine`, the relocation types of the debug sections, the relocation widths and
 the CFI convention (code and data alignment factors, the return-address column, the CIE's
 initial instructions). The assembler (layout, encoding, branch relaxation, relocation kinds and

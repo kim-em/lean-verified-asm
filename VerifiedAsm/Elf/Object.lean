@@ -58,8 +58,9 @@ object:
 What the machine (`ElfArch.issue`) and the architecture's assembler (`Assembly.issue`) supply
 is checked before it is used: every index and range, and the values the two checks list
 (`e_machine`, the relocation types and addends, sizes, alignments, note types, the CFI
-convention's fields) against the fixed-width or enumerated ELF or DWARF fields they end up in.
-These are checks, not a proved theorem that every field fits.
+convention's fields) against the fixed-width or enumerated ELF or DWARF fields they end up in;
+`writeObject` checks that the addends of the relocations it generates for the line information
+and `.eh_frame` fit `r_addend`. These are checks, not a proved theorem that every field fits.
 
 What is the machine's is a parameter (`ElfArch`): `e_machine`, the relocation types of the
 debug sections and the CFI convention; the assembler, the relocation kinds of instructions
@@ -204,7 +205,8 @@ a program with symbols `syms` and source files `files`, if it cannot: every inde
 it is checked before the writer uses it, so that none is read out of bounds or silently
 replaced by a default, and each of the values listed below that ends up in a fixed-width ELF
 or DWARF field is checked to fit it. (The relocations the writer generates for the debug
-sections and `.eh_frame` are `ElfArch.issue`'s to check.)
+sections and `.eh_frame` are checked elsewhere: their types by `ElfArch.issue`, their addends
+by `writeObject`.)
 
 * **Sections**: `data`, `sizes`, `aligns` and `relocs` have one entry per section of `secs`;
   a `@nobits` section has no contents, any other exactly its size; sizes and entry sizes fit
@@ -367,6 +369,12 @@ def writeObject {A : Arch} (m : ElfArch) (p : Program A) (refs : Item A → List
   -- section offsets, `.eh_frame`'s CIE pointers).
   if let some d := extra.find? (·.data.size ≥ 2 ^ 32) then
     throw s!"{d.name}: {d.data.size} bytes, more than its 4-byte (32-bit DWARF) lengths and offsets hold"
+  -- The addends of the relocations generated for them (addresses in the program's sections:
+  -- an FDE's or a line sequence's start) must fit `r_addend`'s signed 64 bits, as
+  -- `Assembly.issue` requires of the assembler's.
+  for d in extra do
+    if let some r := d.relocs.find? fun r => !(-2 ^ 63 ≤ r.addend && r.addend < 2 ^ 63) then
+      throw s!"{d.name}+{r.offset}: a generated relocation addend {r.addend}, outside r_addend's signed 64 bits"
   -- Every section is found by its name (section symbols, `sh_info`, the FDEs' relocations), so
   -- no two may share one: a program section, a note or a generated section (a `.rela`,
   -- `.note.GNU-stack`, a debug section, `.symtab`, `.strtab`, `.shstrtab`).
