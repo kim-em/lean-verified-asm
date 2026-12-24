@@ -546,7 +546,8 @@ See "Code models on AArch64" for the rules.
   symbol, black box; the checker refuses the form for every local name.)
 * A GOT form, from an allocated section, to a symbol of a non-allocated one. The slot holds the
   symbol's offset in its section, which is not a loaded address.
-* A GOT form from a non-allocated section (`Interface.entryIssue`). GNU `ld` creates GOT slots,
+* A GOT form from a non-allocated section (`SectionName.entryIssue`, the core's rule, which the
+  x86-64 checker shares: `ErrorKind.nonAllocEntry`). GNU `ld` creates GOT slots,
   initial-exec slots and TLS descriptors only for allocated sections' relocations
   (`_bfd_elf_link_check_relocs` skips the others), so the reference has a slot only if an
   allocated reference of the link creates it. Black box, 2.46: with none, `ld` fails an assertion
@@ -1160,7 +1161,7 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
 * the descriptor sequence only under `pic`, to any name but an undefined weak one: in an
   executable GNU `ld` relaxes it to initial-exec or local-exec, so the linked words are not the
   sequence's (`CodeModel.kindOk` allows the descriptor kinds only under `pic` too);
-* no initial-exec or descriptor access from a non-allocated section (`Interface.entryIssue`, as
+* no initial-exec or descriptor access from a non-allocated section (`SectionName.entryIssue`, as
   for the GOT forms): GNU `ld` makes their slots and descriptors only for allocated sections'
   relocations, and with no allocated reference to create one, `ld -shared` fails with
   `relocation truncated to fit` (black box, 2.42 and 2.46: the descriptor fixture's `lib_tv`
@@ -1375,7 +1376,7 @@ access, into every register and with every scratch register, passes `check` unde
 targets its model claims (local-exec in executables, initial-exec in executables and under
 `pic` with `iePic`, the descriptor under `pic`) and is refused under the others; and that its
 clobbers name exactly the registers its instructions write. The initial-exec and descriptor
-accesses need an allocated section (`Interface.entryIssue`, above). That each sequence computes
+accesses need an allocated section (`SectionName.entryIssue`, above). That each sequence computes
 the address is `AArch64Asm.Link.Tls`'s (see "The TLS lowering theorems", under "The AArch64 link
 model").
 

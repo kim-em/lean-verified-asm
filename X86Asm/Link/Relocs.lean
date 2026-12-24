@@ -152,6 +152,24 @@ theorem Program.relocErrors_of_checkLink {p : Program} {cm : CodeModel}
   rw [List.filter_eq_nil_iff] at h2
   exact List.eq_nil_iff_forall_not_mem.mpr fun x hx => by simpa using h2 x hx
 
+/-- **No linker-created entry from a non-allocated section.** If the link checker finds
+nothing, every reference of the program that needs a GOT slot or TLS entry (`Ref.needsEntry`:
+`@GOTPCREL`, `@gottpoff`, `@tlsgd`, `@tlsld`) is in an allocated section
+(`SectionName.makesEntries`), under every code model. -/
+theorem Program.makesEntries_of_checkLink {p : Program} {cm : CodeModel}
+    {iePic assumeCopy assumePlt : Bool} (h : p.checkLink cm iePic assumeCopy assumePlt = [])
+    {s : Section} (hs : s ∈ p.sections) {it : Item} (hit : it ∈ s.items) {r : Ref}
+    (hr : r ∈ itemRefs it) (hn : r.needsEntry = true) : s.name.makesEntries = true := by
+  simp only [Program.checkLink, List.append_eq_nil_iff] at h
+  replace h := h.1
+  unfold Program.checkCodeModel at h
+  obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hs
+  obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hit
+  simp only [List.append_eq_nil_iff, List.flatMap_eq_nil_iff] at h
+  have := (h.1.1.1.1 r hr).1
+  simp only [Check.refErrors, List.map_eq_nil_iff, Option.toList_eq_nil_iff] at this
+  exact Check.makesEntries_of_refError? this hn
+
 /-- A fixup of a program that passes `relocErrors` is allowed. -/
 theorem Program.allowed_of_relocErrors {p : Program} {cm : CodeModel} {assumeCopy assumePlt : Bool}
     (h : p.relocErrors cm assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)

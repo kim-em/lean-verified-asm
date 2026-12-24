@@ -2697,6 +2697,26 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **No linker-created entry from a non-allocated section, on x86-64 too (issue #154).** Breaking
+  for programs the checker accepted: `X86Asm.check` (and `Program.checkLink`) now refuses, under
+  every code model, a reference from a non-allocated section that needs a GOT slot or TLS entry
+  (`Ref.needsEntry`: `@GOTPCREL`, `@gottpoff`, `@tlsgd`, `@tlsld`), with the new
+  `ErrorKind.nonAllocEntry` (CLI exit 4). GNU `ld` 2.46 creates those entries only for
+  allocated sections' relocations and with none stops with an internal error under `-shared`,
+  `-pie` and `-no-pie`. Local-exec, `@dtpoff` words and direct references stay accepted. The
+  rule is the core's, shared with AArch64: `VerifiedAsm.SectionName.makesEntries` and
+  `SectionName.entryIssue`, which replaces `AArch64Asm.Interface.entryIssue` (now
+  `s.name.entryIssue`; the message is unchanged). `X86Asm.Check.refError?` is now the code
+  model's rules (`modelError?`, the former body) followed by the entry rule (`entryError?`).
+  Proved: `Check.makesEntries_of_refError?`, `Program.makesEntries_of_checkLink` and
+  `CheckedProgram.entriesAllocated` (every such reference of a checked program is in an
+  allocated section). Tested: `tests/LinkTests.lean` (each refused combination and the
+  controls, and their allocated twins), four mutations in `tests/link-mutations.py`, the CLI
+  fixture `invalid/nonalloc_got.json`, and the link oracle's `nonAllocCases` (19 programs
+  linked alone: the accepted ones link, the refused ones fail with `ld`'s diagnostic).
+  Not covered (a follow-up): a `call f@PLT` from a non-allocated section to a shared library's
+  function also fails `ld` ("unresolvable `R_X86_64_PLT32` relocation"), and is still accepted.
+
 - **The property note is generic, and `.cfi_negate_ra_state` (milestone 21, step 21.1).**
   Breaking, with no compatibility path; x86-64's output is byte-identical (every `tests/json`
   run's assembly and object compared with `main`'s).
@@ -3390,7 +3410,8 @@ this library at `076f3f98` (the milestone-13 split):
     `Interface.tlsErrors` takes the assembled section and the item's index there. The
     local-exec note's bound for a definition in a mergeable section is `16 + A`. A GOT form, an
     initial-exec access or a descriptor access from a non-allocated section is refused
-    (`Interface.entryIssue`: GNU ld creates those entries only for allocated sections).
+    (`SectionName.entryIssue`, since issue #154 the core's rule: GNU ld creates those entries
+    only for allocated sections).
   - `b`/`bl` to a weak definition with a nonzero addend is now refused, under every code model
     (another object's strong definition may replace it).
   - `Interface.tlsErrors` takes the unit's initial-exec names (`ieNames`).

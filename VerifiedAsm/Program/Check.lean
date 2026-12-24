@@ -251,6 +251,10 @@ field. -/
   /-- `@gottpoff` other than in `movq sym@gottpoff(%rip), %r64`, the form the linker can relax to
   local-exec without changing the flags. -/
   | gottpoffForm (l : String)
+  /-- A reference under modifier `m` (`@GOTPCREL`, `@gottpoff`, `@tlsgd`, `@tlsld`) from a
+  non-allocated section: it needs a GOT slot or TLS entry, which GNU `ld` creates only for
+  allocated sections' relocations (`SectionName.makesEntries`). -/
+  | nonAllocEntry (l : String) (m : String)
   /-- A relocation (an encoder fixup or a data word's relocation) of a kind the code model does
   not allow for its symbol (`CodeModel.kindOk`; see `X86Asm.Link.Relocs`). -/
   | relocKind (l : String) (kind : String)

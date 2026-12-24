@@ -68,8 +68,8 @@ relaxation (`Layout.finalLayout`):
    writable section to a name that may be a shared library's function only with
    `--assume-canonical-plt` and not to an undefined weak one), and the rules that need the layout:
    from a non-allocated section no reference needs an entry the linker creates (a GOT form, an
-   initial-exec or descriptor access: `entryIssue`); from an allocated section no reference, a GOT
-   form included, names a label of a non-allocated one
+   initial-exec or descriptor access: the core's `SectionName.entryIssue`, as on x86-64); from
+   an allocated section no reference, a GOT form included, names a label of a non-allocated one
    (`loadIssue`; for a symbol another object defines, such as a hidden import, that its section is
    allocated is a whole-link requirement, the user's); a relocated reference to a label of this
    program stays within the label's section (for a 4-byte PC-relative word to a section that is
@@ -916,23 +916,6 @@ def loadIssue (N : Names) (s : Section) (l : Kraken.Label) : Option String :=
         some s!"{repr l} is in the non-allocated section {ls}, which is not loaded"
     | none => none
 
-/-- **No linker-created entry from a non-allocated section.** GNU `ld` makes the GOT slots, the
-initial-exec slots and the TLS descriptors from the relocations of allocated sections only
-(`_bfd_elf_link_check_relocs` skips the others: "we don't allow them to create GOT or PLT
-entries"), so a reference from a non-allocated section that needs one has none unless an
-allocated reference of the link creates it. Black box, 2.46, with no such reference: a GOT load
-there fails `ld` (an assertion, under `-shared`, `-pie` and `-no-pie`), and the initial-exec
-and descriptor loads fail `ld -shared` (`relocation truncated to fit`, also 2.42). The checker
-refuses each: a non-allocated section is never loaded, so its code never runs, and the theorems
-cover allocated sections only (`Fixup.Loaded`); the refusal is conservative when another
-reference would create the entry. `what` names the reference. -/
-def entryIssue (s : Section) (what : String) : Option String :=
-  if s.name.flags.alloc then none else
-  some s!"{what} from the non-allocated section {s.name.name}: GNU ld creates GOT slots and TLS \
-    descriptors only for allocated sections' relocations, so it links only if an allocated \
-    reference creates the same entry (code there is never loaded, so it never runs; keep the \
-    access in an allocated section)"
-
 /-- The checker's bound on the addend of an `adrp` and a 4-byte data word: `[-2^31, 2^31)`. This
 is the checker's policy, tighter than the tools: black box, `as` keeps a global `.4byte gx+A`
 for `A` up to `2^32 - 8` and refuses `2^32`, and `ld` rejects `adrp x0, .Lx+2^32` at `.Lx`. -/
@@ -1095,7 +1078,7 @@ def refMessage? (t : Target) (N : Names) (L : Layout.Layout) (s : Section) (si :
   match Check.refError? t.codeModel t.assumeCanonicalPlt s.name si dsoFn r with
   | some k => some (k.text t N s si r.sym)
   | none =>
-    if r.got then (entryIssue s s!"a GOT reference to {repr r.sym}").orElse fun _ =>
+    if r.got then (s.name.entryIssue s!"a GOT reference to {repr r.sym}").orElse fun _ =>
       loadIssue N s r.sym
     else if r.field matches .condbr19 | .tstbr14 | .adr then none
     else if r.field matches .data true _ && si.here then
@@ -1765,7 +1748,7 @@ def tlsErrors (t : Target) (iePic : Bool) (N : Names) (L : Layout.Layout)
         if b ≥ 2 ^ 32 then some (Error.reference pos s!"{txt}: {ieOverflowIssue l b}") else none
     let cm := cm.orElse fun _ =>
       if m == .localExec then none else
-      (entryIssue s s!"{if m == .initialExec then "an initial-exec" else "a TLS descriptor"} \
+      (s.name.entryIssue s!"{if m == .initialExec then "an initial-exec" else "a TLS descriptor"} \
         reference to {repr l}").map fun w => Error.reference pos s!"{txt}: {w}"
     let cm := cm.orElse fun _ =>
       if m == .generalDynamic && IE.contains l then

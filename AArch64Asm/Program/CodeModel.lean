@@ -395,7 +395,7 @@ checker, `AArch64Asm.Interface.checkCodeModel`); the forms of each instruction a
   the final link fixes (the alignment and placement of the other TLS sections, of this unit or
   other inputs, included), is a link-time assumption the user guarantees (docs/ASM-aarch64.md,
   "Platform assumption: initial-exec offsets");
-* no initial-exec or descriptor access from a non-allocated section (`Interface.entryIssue`, as
+* no initial-exec or descriptor access from a non-allocated section (`SectionName.entryIssue`, as
   for the GOT forms): GNU `ld` creates their slots and descriptors only for allocated sections'
   relocations;
 * a descriptor only under `pic` (`descriptorExe`: GNU `ld` relaxes a descriptor in an executable,

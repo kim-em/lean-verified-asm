@@ -244,6 +244,28 @@ if as --64 oc-pl-nt.asm -o oc-pl-nt.o && gcc -no-pie -fPIC -Wl,-z,text -o oc-pl-
     -Lplt-ntlib -lplt -Wl,-rpath,"$tmp/plt-ntlib" 2> oc-pl-nt.ld; then
   outside "plt untyped import, untyped provider: lx_plt_fn $(canon oc-pl-nt lx_plt_fn), copy relocations $(readelf -rW oc-pl-nt | grep -c 'R_X86_64_COPY.*lx_plt_fn'), lx_pl_addr() == the library's &lx_plt_fn: $(./oc-pl-nt 2>&1 | head -1)"
 else outside "plt untyped import, untyped provider: does not link: $(head -1 oc-pl-nt.ld)"; fi
+# References from a non-allocated section (issue #154): each case alone, linked under its code
+# model; the accepted ones (no diagnostic in nonalloc-cases.txt) must link, the refused ones must
+# fail with the listed ld diagnostic (an internal error when no allocated reference creates the
+# GOT slot or TLS entry).
+nna=0
+while IFS=$'\t' read -r name cm diag; do
+  nna=$((nna + 1)); b=na-$name
+  asm "$b" || continue
+  case $cm in
+    nonpic) cmd=(gcc -no-pie -nostartfiles -Wl,-z,text -Wl,-e,lx_f -o "$b" "$b.o") ;;
+    pie) cmd=(gcc -pie -nostartfiles -Wl,-z,text -Wl,-e,lx_f -o "$b" "$b.o") ;;
+    pic) cmd=(gcc -shared -Wl,-z,text -o "$b.so" "$b.o") ;;
+  esac
+  if "${cmd[@]}" 2> "$b.ld"; then
+    [ -z "$diag" ] || note "nonalloc case $name links, but the checker refuses it"
+  elif [ -z "$diag" ]; then
+    note "nonalloc case $name: the checker accepts it, but it does not link: $(grep -v collect2 "$b.ld" | head -1)"
+  else
+    grep -qF -- "$diag" "$b.ld" || note "nonalloc case $name: ld did not report \"$diag\": $(grep -v collect2 "$b.ld" | head -1)"
+  fi
+done < nonalloc-cases.txt
+[ "$nna" -eq 19 ] || note "expected 19 nonalloc cases, found $nna"
 # PIC: a shared library, and a PIE harness linked against it that interposes its globals.
 if asm pic && gcc -shared -Wl,-z,text -o liblx.so pic.o 2> pic.ld &&
     gcc -pie -fPIE -Wl,-z,text -o pic pic-harness.c -L. -llx -Wl,-rpath,"$tmp" 2>> pic.ld; then
@@ -320,6 +342,6 @@ done
 
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
 fi
 exit $fail

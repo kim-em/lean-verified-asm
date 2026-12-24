@@ -131,9 +131,14 @@ data word (`Ref`) is classified by its field; the rules are:
   `leaq s@PLT(%rip)` is the PLT entry's address, not the function's; not to an undefined weak
   symbol (`nullableDirect`: `ld` resolves it to the image base for a hidden one); and without
   addend (`pltAddend`: `s@PLT+1` jumps into the stub). The emitters use `@PLT` only for
-  `__tls_get_addr`.
+  `__tls_get_addr`;
+* from a non-allocated section, no reference that needs an entry the linker creates
+  (`Ref.needsEntry`: `@GOTPCREL`, `@gottpoff`, `@tlsgd`, `@tlsld`), under every code model and
+  after the rules above (`entryError?`, `nonAllocEntry`): GNU `ld` creates GOT slots and TLS
+  entries only for allocated sections' relocations (the core's `SectionName.makesEntries`), and
+  with none stops with an internal error. `Program.makesEntries_of_checkLink` states the rule.
 
-`@GOTPCREL` is allowed everywhere. The rules are about references as written; the relocations
+`@GOTPCREL` is allowed everywhere else. The rules are about references as written; the relocations
 actually emitted are checked against the same code model by `Program.checkLink`
 (`X86Asm.Link.Relocs`). The structural checker (`Program.check`) is a
 separate pass; these rules assume it holds.
@@ -313,6 +318,13 @@ structure Ref where
   to 32 bits. -/
   eip : Bool := false
   deriving DecidableEq, Repr, Inhabited
+
+/-- Whether a reference needs an entry the linker creates: a GOT slot (`@GOTPCREL`), an
+initial-exec slot (`@gottpoff`), or a general- or local-dynamic GOT pair (`@tlsgd`, `@tlsld`).
+Local-exec (`@tpoff`), `@dtpoff` and direct references need none. A `@PLT` branch is not
+counted: it needs a PLT entry only to reach another module's function. -/
+def Ref.needsEntry (r : Ref) : Bool :=
+  r.mod matches some .got | some .gottpoff | some .tlsgd | some .tlsld
 
 /-- `as` resolves a reference itself, with no relocation: a PC-relative one to a label of its
 own section, which for an instruction must not be a global or weak symbol (`as` keeps a
@@ -507,9 +519,9 @@ instruction (below 16 bytes), so `|A| + 16 ≤ 2 ^ 22`; otherwise `|A| ≤ 2 ^ 2
 def addendOk (r : Ref) : Bool :=
   r.addend.natAbs + (if r.inCode && r.field matches .pcrel _ then 16 else 0) ≤ addendBound
 
-/-- The code-model error of one reference in section `sec`, if any (see the module
-documentation): `si` describes its symbol. -/
-def refError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo) (r : Ref) :
+/-- The error of the code model's rules for one reference in section `sec`, if any (see the
+module documentation): `si` describes its symbol. -/
+def modelError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo) (r : Ref) :
     Option ErrorKind :=
   let l := r.sym
   -- An absolute 64-bit data word in allocated, writable data: a dynamic relocation is allowed
@@ -575,6 +587,31 @@ def refError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo)
     else if si.nullable then some (.nullableDirect l)
     else if r.addend != 0 then some (.pltAddend l) else none
   | some .got => none
+
+/-- The entry rule's error for one reference in section `sec`, if any: a reference that needs a
+linker-created entry (`Ref.needsEntry`) from a non-allocated section, under every code model
+(`SectionName.makesEntries`: GNU `ld` creates the entry only for allocated sections'
+relocations, and with none fails with an internal error). -/
+def entryError? (sec : SectionName) (r : Ref) : Option ErrorKind :=
+  if r.needsEntry && !sec.makesEntries then
+    some (.nonAllocEntry r.sym ((r.mod.map toString).getD ""))
+  else none
+
+/-- The code-model error of one reference in section `sec`, if any (see the module
+documentation): `si` describes its symbol. The code model's rules first (`modelError?`), then
+the entry rule (`entryError?`). -/
+def refError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo) (r : Ref) :
+    Option ErrorKind :=
+  (modelError? cm iePic sec si r).orElse fun _ => entryError? sec r
+
+/-- A reference the code-model rules accept that needs a linker-created entry is in an allocated
+section. -/
+theorem makesEntries_of_refError? {cm : CodeModel} {iePic : Bool} {sec : SectionName}
+    {si : SymInfo} {r : Ref} (h : refError? cm iePic sec si r = none) (hr : r.needsEntry = true) :
+    sec.makesEntries = true := by
+  unfold refError? entryError? at h
+  revert h
+  cases modelError? cm iePic sec si r <;> cases sec.makesEntries <;> simp_all [Option.orElse]
 
 /-- The code-model errors of one reference in section `sec`, at `pos`. -/
 def refErrors (cm : CodeModel) (iePic : Bool) (pos : Pos) (sec : SectionName) (si : SymInfo)

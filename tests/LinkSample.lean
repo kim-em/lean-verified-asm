@@ -724,6 +724,59 @@ def pltAddr : X86Asm.Program :=
       ⟨.text, fn "lx_pl_addr" [leaRip f, ret]⟩],
     symbols := [{ name := f, type := .function }, fnSym "lx_pl_force", fnSym "lx_pl_addr"] }
 
+/-! ## References from a non-allocated section (issue #154) -/
+
+/-- What may refer from a non-allocated section (`SectionName.makesEntries`), one case per
+program: name, code model, `iePic`, the program, and the diagnostic `ld` must report, or `""`
+when it must link. A case links exactly when `X86Asm.check` accepts it. The script links each
+alone (`-no-pie`, `-pie` with entry `lx_f`, or `-shared`, all `-z text`). GNU `ld` 2.46 creates
+GOT slots and TLS entries only for allocated sections' relocations, so with no allocated
+reference to create one, a GOT or initial-exec load or a general-dynamic sequence there stops
+`ld` with an internal error (`elf64-x86-64.c:3727` and `:4714`); a local-dynamic sequence
+fails at its `__tls_get_addr@PLT` call. The controls, which need no entry, link: local-exec
+(in executables), `@dtpoff` words, and direct references to a local object. -/
+def nonAllocCases : List (String × CodeModel × Bool × X86Asm.Program × String) :=
+  let obj (n : String) (b : Binding) (t : SymType := .object) : Symbol :=
+    { name := n, binding := b, type := t, definition := some (.atLabel (.bytes 8)) }
+  let prog (items : List Item) (exec : Bool := true) : X86Asm.Program :=
+    { sections := [⟨.text, fn "lx_f" [ret]⟩,
+        ⟨.data, [Item.align 3 .explicit, Item.label "lx_g", Item.int 8 1, Item.label "lx_d",
+          Item.int 8 2]⟩,
+        ⟨.tdata, [Item.align 3 .explicit, Item.label "lx_t", Item.int 8 3, Item.label "lx_u",
+          Item.int 8 4]⟩,
+        ⟨.custom ".lx_nx" { alloc := false, exec }, items⟩],
+      symbols := [fnSym "lx_f", obj "lx_g" .global, obj "lx_d" .«local»,
+        obj "lx_t" .global .tlsObject, obj "lx_u" .«local» .tlsObject,
+        { name := "__tls_get_addr", type := .function }] }
+  let ice := "internal error, aborting at"
+  let cms : List (String × CodeModel) := [("nonpic", .nonPic), ("pie", .pie), ("pic", .pic)]
+  -- Refused: a GOT load, under every code model; initial-exec, in executables and under `pic`
+  -- with `iePic`; general-dynamic, under every code model; local-dynamic under `pic`.
+  cms.map (fun (n, cm) =>
+      (s!"got-{n}", cm, false, prog (Emit.items (CodeModel.dataLoad cm true "lx_g" .rax)), ice)) ++
+  [("ie-nonpic", .nonPic, false, prog (Emit.items (CodeModel.tlsAddr .nonPic true "lx_t" .rax)), ice),
+   ("ie-pie", .pie, false, prog (Emit.items (CodeModel.tlsAddr .pie true "lx_t" .rax)), ice),
+   ("ie-pic", .pic, true, prog (Emit.items (CodeModel.tlsAddr .pic true "lx_t" .rax true)), ice)] ++
+  cms.map (fun (n, cm) =>
+      (s!"gd-{n}", cm, false, prog (Emit.items (CodeModel.tlsAddr .pic true "lx_t" .rax)), ice)) ++
+  [("ld-pic", .pic, false, prog (Emit.items (CodeModel.tlsAddr .pic false "lx_u" .rax)),
+     "unresolvable R_X86_64_PLT32 relocation against symbol `__tls_get_addr")] ++
+  -- Accepted: local-exec in executables, `@dtpoff` words (in a non-executable section), and
+  -- direct references to a local object (`leaq`, a PC-relative word, and under `nonPic`
+  -- absolute ones).
+  [("le-nonpic", .nonPic, false, prog (Emit.items (CodeModel.tlsAddr .nonPic false "lx_u" .rax)), ""),
+   ("le-pie", .pie, false, prog (Emit.items (CodeModel.tlsAddr .pie false "lx_u" .rax)), ""),
+   ("abs-nonpic", .nonPic, false,
+     { prog [movAbs "lx_d"] with sections := (prog [movAbs "lx_d"]).sections ++
+         [⟨.custom ".lx_nd" { alloc := false }, [Item.symAbs 8 "lx_d" 0, Item.symAbs 4 "lx_d" 0]⟩] },
+     "")] ++
+  cms.flatMap fun (n, cm) =>
+    [(s!"dtpoff-{n}", cm, false,
+       prog [Item.symModified 4 .dtpoff "lx_u" 0, Item.symModified 8 .dtpoff "lx_u" 0] false, ""),
+     (s!"direct-{n}", cm, false,
+       { prog [leaRip "lx_d"] with sections := (prog [leaRip "lx_d"]).sections ++
+           [⟨.custom ".lx_nd" { alloc := false }, [Item.symPcRel32 "lx_d" 0]⟩] }, "")]
+
 /-- The negative samples are well formed (`Program.check` finds nothing), except `gottpoff-lea`,
 which GNU `as` 2.46 refuses to assemble ("@GOTTPOFF operator cannot be used with `lea'"; 2.41
 accepted it), so that `Program.check` reports its `lea` as `modifierInstr`. -/

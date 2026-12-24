@@ -703,3 +703,79 @@ def leaRipPlus (l : String) (k : Int64) : Item :=
   | .ok c => ((X86Asm.print c).splitOn "\t.type f, @function").length == 2 &&
       (X86Asm.objOptions c).typedImports
   | .error _ => false
+
+/-! ## No linker-created entry from a non-allocated section (issue #154)
+
+GNU `ld` creates GOT slots and TLS entries only for allocated sections' relocations
+(`SectionName.makesEntries`); with none, a reference from a non-allocated section that needs one
+stops `ld` with an internal error (2.46, under `-shared`, `-pie` and `-no-pie`). `X86Asm.check`
+refuses each (`nonAllocEntry`, `Check.entryError?`), under every code model, after the code
+model's own rules; local-exec, `@dtpoff` words and direct references stay accepted. The link
+oracle links the accepted ones (`LinkSample.nonAllocCases`, `tests/link-oracle.sh`). -/
+
+def nxSec (items : List Item) (alloc : Bool := false) (exec : Bool := true) : Section :=
+  ⟨.custom (if alloc then ".text.nx" else ".lx_nx") { alloc, exec }, items⟩
+def nxProg (items : List Item) (alloc : Bool := false) (exec : Bool := true) : X86Asm.Program :=
+  { sections := [⟨.tdata, [Item.label "u", Item.int 8 0]⟩,
+      ⟨.data, [Item.align 3 .explicit, Item.label "d", Item.int 8 0]⟩, nxSec items alloc exec],
+    symbols := [ext, loc, tlsE, tlsL, tlsGetAddr] }
+def nxErrs (t : Target) (p : X86Asm.Program) : List String :=
+  match X86Asm.check t p with
+  | .ok _ => []
+  | .error es => es.toList.map toString
+def nxErr (k : Nat) (l m : String) : String := s!"sections[2].items[{k}]: nonAllocEntry \"{l}\" \"{m}\""
+def allCm : List CodeModel := [.nonPic, .pie, .pic]
+
+-- A GOT load (the emitters' `@GOTPCREL` access to a preemptible name), under every code model;
+-- a `@GOTPCREL` data word too.
+#guard allCm.all fun cm =>
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.dataLoad cm true "e" .rax))) ==
+    [nxErr 0 "e" "GOTPCREL"] &&
+  nxErrs { codeModel := cm } (nxProg [Item.symModified 4 .got "e" 0] (exec := false)) ==
+    [nxErr 0 "e" "GOTPCREL"]
+-- Initial-exec (the emitters' sequence for a preemptible name in an executable, and under `pic`
+-- with `iePic`).
+#guard [CodeModel.nonPic, .pie].all fun cm =>
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr cm true "t" .rax))) ==
+    [nxErr 0 "t" "gottpoff"]
+#guard nxErrs { codeModel := .pic, iePic := true }
+    (nxProg (Emit.items (CodeModel.tlsAddr .pic true "t" .rax (iePic := true)))) ==
+  [nxErr 0 "t" "gottpoff"]
+-- General-dynamic, under every code model (the emitters use it under `pic` only, but the
+-- checker accepts the sequence in an allocated section under each), and local-dynamic under
+-- `pic` (outside `pic` the code model refuses it already: `tlsModel`).
+#guard allCm.all fun cm =>
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr .pic true "t" .rax))) ==
+    [nxErr 1 "t" "tlsgd"]
+#guard nxErrs { codeModel := .pic } (nxProg (Emit.items (CodeModel.tlsAddr .pic false "u" .rax))) ==
+  [nxErr 0 "u" "tlsld"]
+#guard nxErrs { codeModel := .pie } (nxProg (Emit.items (CodeModel.tlsAddr .pic false "u" .rax))) ==
+  ["sections[2].items[0]: tlsModel \"u\" \"tlsld\"", "sections[2].items[2]: tlsModel \"u\" \"dtpoff\""]
+-- The code model's rules come first: initial-exec under `pic` without `iePic` is `tlsModel`.
+#guard nxErrs { codeModel := .pic } (nxProg (Emit.items (CodeModel.tlsAddr .pie true "t" .rax))) ==
+  ["sections[2].items[0]: tlsModel \"t\" \"gottpoff\""]
+-- The same accesses from an allocated code section are accepted.
+#guard allCm.all fun cm =>
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.dataLoad cm true "e" .rax)) true) == [] &&
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr .pic true "t" .rax)) true) == []
+#guard [CodeModel.nonPic, .pie].all fun cm =>
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr cm true "t" .rax)) true) == []
+#guard nxErrs { codeModel := .pic, iePic := true }
+    (nxProg (Emit.items (CodeModel.tlsAddr .pic true "t" .rax (iePic := true))) true) == [] &&
+  nxErrs { codeModel := .pic } (nxProg (Emit.items (CodeModel.tlsAddr .pic false "u" .rax)) true) == []
+-- Controls from the non-allocated section: local-exec in executables, `@dtpoff` words (in a
+-- non-executable section, as `@dtpoff` data must be), and direct references to a local object:
+-- `leaq`, a PC-relative word, and under `nonPic` absolute ones.
+#guard [CodeModel.nonPic, .pie].all fun cm =>
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr cm false "u" .rax))) == []
+#guard allCm.all fun cm =>
+  nxErrs { codeModel := cm } (nxProg [Item.symModified 4 .dtpoff "u" 0, Item.symModified 8 .dtpoff "u" 0]
+    (exec := false)) == [] &&
+  nxErrs { codeModel := cm } (nxProg [leaRip "d"]) == [] &&
+  nxErrs { codeModel := cm } (nxProg [Item.symPcRel32 "d" 0] (exec := false)) == []
+#guard nxErrs { codeModel := .nonPic } (nxProg [movAbs "d"]) == [] &&
+  nxErrs { codeModel := .nonPic } (nxProg [Item.symAbs 8 "d" 0] (exec := false)) == []
+-- `Ref.needsEntry`: exactly `@GOTPCREL`, `@gottpoff`, `@tlsgd` and `@tlsld`.
+#guard [none, some SymModifier.got, some .plt, some .tpoff, some .gottpoff, some .tlsgd, some .tlsld,
+    some .dtpoff].map (fun m => ({ sym := "s", mod := m, field := .pcrel 4, inCode := true } : Ref).needsEntry) ==
+  [false, true, false, false, true, true, true, false]
