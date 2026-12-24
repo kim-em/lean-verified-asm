@@ -51,9 +51,9 @@
    (or the case's `stderr`) on stderr. (The Lean decoder's verdict on each, and its error
    message, are checked by `lake test`: `tests/A64JsonTests.lean`.) The end-to-end programs of
    `tests/aarch64/e2e/` must be valid against the schema too (`tests/aarch64/e2e.sh` runs them).
-5. Deep nesting: constants nested 250 to 2000 levels deep validate in at most 4 times the time
-   a minimal recursive schema takes on them, for both targets, a ratio that does not grow with
-   the depth (`deep_nesting`).
+5. Deep nesting: validating a constant does a constant amount of work per level, within a
+   small factor of a minimal recursive schema's (counted, not timed), for both targets, and a
+   malformed array is refused before its operands are validated (`deep_nesting`).
 6. Output failures: writing to `/dev/full` (the flush fails; also with `--emit=obj`) and past a file-size limit with
    `SIGXFSZ` ignored (the write fails) exit 5. (With the default disposition the limit kills
    the process with `SIGXFSZ`; that is not tested.)
@@ -568,39 +568,79 @@ def aarch64_fixtures(v, tmp):
 
 
 def deep_nesting(v):
-    """Validating deeply nested constant expressions costs a small constant multiple of
-    validating them against a minimal recursive schema, `reference` (any integer, string or
-    array of them), at every depth. A program whose constant nests `DEPTHS` levels deep (unary
-    and binary AArch64 operators, both mixed, and x86-64's `add`) is validated against the
-    schema, and its constant alone against `reference`; at each depth the ratio of the two
-    times must be at most `RATIO`, and it must not grow with the depth: the ratio at the deepest
-    level is at most `GROWTH` times the ratio at the shallowest.
+    """Validating deeply nested constant expressions does a constant amount of work per level,
+    within a small factor of a minimal recursive schema's, `reference` (any integer, string or
+    array of them), and a malformed array is refused without validating its operands.
 
-    The test compares growth shapes, not a wall-clock limit, so that a loaded machine does not
-    fail it (#94, as #91 did for the link oracle): each time is the CPU time of this thread, the
-    fastest of three runs, the two validations alternate, and both run in the same process and
-    validator class. The comparison is with `reference` because `jsonschema` itself is
-    super-linear in the depth: it validates with generators, nested once per level, and CPython
-    runs a generator in time proportional to the number of generators it is nested in
-    (`reference` takes 3 times as long at 2000 levels as at 1000, and 5 times at 4000 as at
-    2000). Measured with `jsonschema` 4.26 on Python 3.12, the schema takes 1.1 to 2.5 times as
-    long as `reference` at every depth from 250 to 4000 (issue #70). The schema before #70 took
-    up to 9 times as long, growing with the depth (`if` conditions in an `allOf` on each array,
-    so a longer chain of generators per level); a schema whose failed alternatives (`oneOf`)
-    format the rest of the expression in their error messages took 32 to 48 times as long; one
-    that tries every recursive alternative on each operand takes time exponential in the
-    depth."""
-    DEPTHS, RATIO, GROWTH = [250, 500, 1000, 2000], 4.0, 1.5
+    The test counts work rather than timing it, so that neither a loaded machine nor the
+    Python version moves it (#94, as #91 did for the link oracle; #70, where a time ratio grew
+    differently on CPython 3.12 and 3.14). `jsonschema` applies each keyword of a schema by a
+    generator, and these nest once per level of the instance. CPython 3.12 runs a generator in
+    time proportional to the number of generators it is nested in (so `reference` is quadratic
+    too); 3.14 no longer does, but on both an exception raised inside nested generators takes
+    time proportional to their number, and a failing condition (an `if` that does not hold, a
+    failed alternative) closes its generators by raising one in each. `counted(cls)` is the
+    validator class `cls` with every keyword counted: how many are applied, how deeply their
+    generators nest, how many errors they create (on a valid program, each is a failing
+    condition), and how many of those are on an array holding an array or object (the message
+    formats that array, the rest of the expression: a `oneOf`, or a condition on the array's
+    length, does it at every level, which is quadratic). For a program whose constant nests
+    `DEPTHS` levels deep (unary and binary AArch64 operators, both mixed, and x86-64's `add`),
+    and that constant alone against `reference`:
+    - the applications, the nesting and the errors grow by the same amount from each depth to
+      the next (a constant per level);
+    - per level, the nesting is at most `NEST` times `reference`'s, and the applications at most
+      `CALLS` times;
+    - a valid program creates no error on such an array, and at most one per level: one where
+      the operator is unary, none where it is binary (a chain of `add`s, the deep form real
+      programs write, then validates in linear time on CPython 3.14).
+    Counted with `jsonschema` 4.26 (the same on CPython 3.12 and 3.14), per level: `reference`
+    applies 6 to 9 keywords and nests 2; the schema applies 3.3 to 3.9 times as many, nested 1.5
+    times as deep, with a failing condition for a unary operator only; the schema before #70
+    applied 3.8 to 5 times as many, nested twice as deep, which `NEST` refuses, with a failing
+    condition for a binary operator too. A malformed array whose operand nests `DEPTHS[-1]`
+    levels deep (an unknown operator, or a unary or binary operator with the other's arity)
+    must be refused with as many applications as with the operand 0: the operands are
+    validated only once the operator and the length are known good."""
+    DEPTHS, NEST, CALLS = [100, 200, 300], 1.75, 6.0
     sys.setrecursionlimit(max(sys.getrecursionlimit(), 100000))
-    reference = type(v)({"$ref": "#/$defs/e", "$defs": {"e": {
-        "type": ["integer", "string", "array"], "items": {"$ref": "#/$defs/e"}}}})
+    reference = {"$ref": "#/$defs/e", "$defs": {"e": {
+        "type": ["integer", "string", "array"], "items": {"$ref": "#/$defs/e"}}}}
+    count = {}
+
+    def counted(cls):
+        def wrap(fn):
+            def keyword(validator, value, instance, schema):
+                count["calls"] += 1
+                count["depth"] += 1
+                count["nest"] = max(count["nest"], count["depth"])
+                try:
+                    for e in fn(validator, value, instance, schema) or ():
+                        # A new error (its keyword not yet recorded by `iter_errors`).
+                        if repr(e.validator) == "<unset>":
+                            count["errors"] += 1
+                            if isinstance(instance, list) and \
+                                    any(isinstance(x, (list, dict)) for x in instance):
+                                count["formats"] += 1
+                        yield e
+                finally:
+                    count["depth"] -= 1
+            return keyword
+        return jsonschema.validators.extend(
+            cls, validators={k: wrap(f) for k, f in cls.VALIDATORS.items()})
+    cls = counted(type(v))
+    schema_v, reference_v = cls(v.schema), cls(reference)
+
+    def measure(validator, doc):
+        count.update(calls=0, depth=0, nest=0, errors=0, formats=0)
+        ok = validator.is_valid(doc)
+        return ok, count["calls"], count["nest"], count["errors"], count["formats"]
 
     def prog(target, instr):
         return {"format": "lean-verified-asm", "version": 1, "target": target,
                 "sections": [{"name": ".text", "items": [{"instr": instr}]}]}
 
-    def chain(n, f):
-        e = 0
+    def chain(n, f, e=0):
         for _ in range(n):
             e = f(e)
         return e
@@ -610,45 +650,57 @@ def deep_nesting(v):
 
     def x86(e):
         return prog("x86_64", {"op": "jmp", "size": 64, "target": {"rel": e}})
-    timings = []
-    for name, step, levels, wrap in [
-            ("aarch64 lo12", lambda e: ["lo12", e], 1, a64),
-            ("aarch64 add", lambda e: ["add", e, 1], 1, a64),
-            ("aarch64 mixed", lambda e: ["sub", 4, ["hi12", e]], 2, a64),
-            ("x86_64 add", lambda e: ["add", e, 1], 1, x86)]:
-        ratios = []
+    rows = []
+    for name, step, levels, errors, wrap in [
+            ("aarch64 lo12", lambda e: ["lo12", e], 1, 1, a64),
+            ("aarch64 add", lambda e: ["add", e, 1], 1, 0, a64),
+            ("aarch64 mixed", lambda e: ["sub", 4, ["hi12", e]], 2, 1, a64),
+            ("x86_64 add", lambda e: ["add", e, 1], 1, 0, x86)]:
+        got = []
         for depth in DEPTHS:
             e = chain(depth // levels, step)
-            doc = wrap(e)
-            ok, ref_ok, t, r = True, True, None, None
-            # CPU time of this thread, so time spent descheduled on a loaded machine counts
-            # towards neither measurement.
-            for _ in range(3):
-                t0 = time.thread_time()
-                ok = v.is_valid(doc) and ok
-                t1 = time.thread_time()
-                ref_ok = reference.is_valid(e) and ref_ok
-                t2 = time.thread_time()
-                t = t1 - t0 if t is None else min(t, t1 - t0)
-                r = t2 - t1 if r is None else min(r, t2 - t1)
-            if not ok:
-                fail(f"deep nesting ({name}, {depth} levels): the schema refuses it")
+            ok, calls, nest, errs, formats = measure(schema_v, wrap(e))
+            ref_ok, ref_calls, ref_nest, _, _ = measure(reference_v, e)
+            if not ok or not ref_ok:
+                fail(f"deep nesting ({name}, {depth} levels): "
+                     f"{'the schema' if not ok else 'the reference schema'} refuses it")
                 break
-            if not ref_ok:
-                fail(f"deep nesting ({name}, {depth} levels): the reference schema refuses it")
-                break
-            ratios.append(t / max(r, 1e-6))
-            if ratios[-1] > RATIO:
-                fail(f"deep nesting ({name}, {depth} levels): validation took {t:.3f} s, "
-                     f"{ratios[-1]:.1f} times the reference schema's {r:.3f} s (limit {RATIO})")
+            if formats:
+                fail(f"deep nesting ({name}, {depth} levels): {formats} error(s) formatting "
+                     f"a nested array")
+            got.append((calls, nest, ref_calls, ref_nest, errs))
         else:
-            if ratios[-1] > GROWTH * ratios[0]:
-                fail(f"deep nesting ({name}): the ratio to the reference schema grows from "
-                     f"{ratios[0]:.1f} at {DEPTHS[0]} levels to {ratios[-1]:.1f} at {DEPTHS[-1]} "
-                     f"(limit {GROWTH} times)")
-            timings.append(f"{name} " + "/".join(f"{x:.1f}" for x in ratios) + "x")
-    print(f"json: deep nesting at {'/'.join(map(str, DEPTHS))} levels, times the reference "
-          f"schema's: {', '.join(timings)}")
+            steps = [tuple(b - a for a, b in zip(x, y)) for x, y in zip(got, got[1:])]
+            if any(st != steps[0] for st in steps):
+                fail(f"deep nesting ({name}): not a constant amount of work per level: "
+                     f"{got} at {DEPTHS} levels")
+                continue
+            calls, nest, ref_calls, ref_nest, errs = (x / (DEPTHS[1] - DEPTHS[0])
+                                                      for x in steps[0])
+            if nest > NEST * ref_nest or calls > CALLS * ref_calls:
+                fail(f"deep nesting ({name}): per level, {calls:g} keyword applications nested "
+                     f"{nest:g} deep, against the reference schema's {ref_calls:g} and "
+                     f"{ref_nest:g} (limits {CALLS} and {NEST} times)")
+            if errs > errors:
+                fail(f"deep nesting ({name}): {errs:g} failing condition(s) per level of a valid "
+                     f"expression (limit {errors})")
+            rows.append(f"{name} {calls:g}/{nest:g}/{errs:g} ({ref_calls:g}/{ref_nest:g})")
+    print(f"json: deep nesting, keyword applications/nesting/errors per level (the reference "
+          f"schema's): {', '.join(rows)}")
+    deep = chain(DEPTHS[-1], lambda e: ["lo12", e])
+    for name, outer, wrap in [
+            ("an unknown operator", lambda e: ["frob", e], a64),
+            ("a unary operator with two operands", lambda e: ["lo12", e, 1], a64),
+            ("a binary operator with one operand", lambda e: ["add", e], a64),
+            ("x86-64, an unknown operator", lambda e: ["frob", e, 1], x86),
+            ("x86-64, one operand", lambda e: ["add", e], x86)]:
+        ok, calls, _, _, _ = measure(schema_v, wrap(outer(deep)))
+        ok0, calls0, _, _, _ = measure(schema_v, wrap(outer(0)))
+        if ok or ok0:
+            fail(f"deep nesting: {name} passes the schema")
+        elif calls != calls0:
+            fail(f"deep nesting: {name} is refused after validating its operands "
+                 f"({calls} keyword applications, {calls0} with the operand 0)")
 
 
 def register_probes(v, path):

@@ -2567,12 +2567,19 @@ operations with the same fields share one schema, and `a64Instr` finds an instru
 binary search on `op` (`if` it is one of the first half's, `then` those, `else` the rest), so
 an instruction meets one guard per level of the search, not one per operation. A constant
 expression's schema (`a64Const`, and x86-64's `const`, built the same way) has no `oneOf`: one
-schema per JSON type, with one `if` on a unary operator giving the array's length, so each
-operand is validated once and no failed alternative formats the rest of the expression into an
-error message. Python's `jsonschema` is itself super-linear in the nesting depth (it nests a
-generator per level, and CPython runs a generator in time proportional to how many it is nested
-in), so `tests/json/run.py` checks the time against a minimal recursive schema's, at depths 250
-to 2000: at most 4 times as long, and a ratio that does not grow with the depth.
+schema per JSON type, with one `if` on the operator and the length (for a unary operator, two
+items; for a binary one, three; the condition fails only for a unary operator), whose `then`
+validates the operands, so each operand is validated once, no failed alternative formats the rest of the expression into an error message,
+and a malformed array is refused before its operands are validated (`jsonschema` collects every
+error of a `oneOf`'s alternatives, so an operand schema outside the `if` would validate them).
+Python's `jsonschema` is itself super-linear in the nesting depth (it nests a generator per
+keyword and level, and CPython runs a generator in time proportional to how many it is nested
+in), so `tests/json/run.py` counts work rather than timing it: per level, the keywords applied
+and the depth of their nesting must be constant and within a small factor of a minimal
+recursive schema's, a valid expression may fail at most one condition per level (none for a
+binary operator: a failing condition raises exceptions, which CPython 3.14 too handles in time
+proportional to the nesting), no error may format a nested array, and a malformed array with a
+deep operand must take as many keyword applications as one with the operand 0.
 
 ## Testing on AArch64
 

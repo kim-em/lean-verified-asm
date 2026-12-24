@@ -338,15 +338,18 @@
   register's width against `size` as the decoder does (`a64Reg32Sp`, `a64ShiftReg32`/`64`; an
   extended or index register still has either width), so `invalid/width_mismatch.json` now
   fails the schema too. `tests/json/run.py` compares the schema's verdict with the decoder's on
-  8793 register probes (`A64JsonTests.registerProbes`, via `json-gen`). Operations with the same
-  fields share one schema, found by a binary search on `op` (59 schemas for 136 operations, 5
-  to 7 guards): 10,000 `NOP`s validate in 2.1 s, from 14.7 s. `a64Const` and x86-64's `const`
-  have fewer keywords per level and no `allOf`: 4000 levels of `lo12` validate in 0.71 s, from
-  5.3 s, and every form stays within 2.5 times a minimal recursive schema's time from 250 to
-  4000 levels; `deep_nesting` now checks that ratio at four depths and that it does not grow.
-  The decoder's `fixed` takes the operands' decoder as a function, as `sized` does, so the
-  operands are decoded after the key check. x86-64's schema still checks no register width
-  and has the flat `allOf` (1.8 ms per instruction).
+  9439 register probes (`A64JsonTests.registerProbes`, via `json-gen`; shifted registers also
+  as bare names). Operations with the same fields share one schema, found by a binary search on
+  `op` (59 schemas for 136 operations, 5 to 7 guards): 10,000 `NOP`s validate in 2.1 s, from
+  14.7 s. `a64Const` and x86-64's `const` have fewer keywords per level, no `allOf`, and their
+  operands under one `if` on the operator and the length, so a malformed array is refused
+  before its operands are validated; a chain of binary operators fails no condition. 4000
+  levels of `add` validate in 1.9 s on CPython 3.12 (from 6.1 s) and 0.21 s on 3.14 (from
+  1.19 s). `deep_nesting` counts the keywords applied, their nesting and the failing conditions
+  per level against a minimal recursive schema's, the same on every Python version, instead of
+  timing them. The decoder's `fixed` takes the operands' decoder as a function, as `sized`
+  does, so the operands are decoded after the key check. x86-64's schema still checks no
+  register width and has the flat `allOf` (1.8 ms per instruction).
 - **Relative CFI directives and comment items** (branch `cfi-comment`, issue #33; on top of
   13.3):
   - **`CfiDirective.adjustCfaOffset delta` and `relOffset reg off`** (`.cfi_adjust_cfa_offset`,

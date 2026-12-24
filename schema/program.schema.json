@@ -343,22 +343,41 @@
           "maxProperties": 1
         }
       },
-      "prefixItems": [
-        {
-          "enum": [
-            "add",
-            "sub"
-          ]
-        },
-        {
-          "$ref": "#/$defs/const"
-        },
-        {
-          "$ref": "#/$defs/const"
-        }
-      ],
       "minItems": 3,
-      "maxItems": 3
+      "maxItems": 3,
+      "if": {
+        "prefixItems": [
+          {
+            "enum": [
+              "add",
+              "sub"
+            ]
+          }
+        ],
+        "minItems": 3
+      },
+      "then": {
+        "prefixItems": [
+          true,
+          {
+            "$ref": "#/$defs/const"
+          },
+          {
+            "$ref": "#/$defs/const"
+          }
+        ]
+      },
+      "else": {
+        "prefixItems": [
+          {
+            "enum": [
+              "add",
+              "sub"
+            ]
+          }
+        ],
+        "minItems": 3
+      }
     },
     "addr": {
       "type": "object",
@@ -9166,41 +9185,72 @@
           "maxProperties": 1
         }
       },
-      "prefixItems": [
-        true,
-        {
-          "$ref": "#/$defs/a64Const"
-        },
-        {
-          "$ref": "#/$defs/a64Const"
-        }
-      ],
       "minItems": 2,
       "maxItems": 3,
       "if": {
+        "if": {
+          "prefixItems": [
+            {
+              "enum": [
+                "add",
+                "sub"
+              ]
+            }
+          ]
+        },
+        "then": {
+          "minItems": 3
+        },
+        "else": {
+          "prefixItems": [
+            {
+              "enum": [
+                "pg_hi21",
+                "lo12",
+                "hi12"
+              ]
+            }
+          ],
+          "maxItems": 2
+        }
+      },
+      "then": {
         "prefixItems": [
+          true,
           {
-            "enum": [
-              "pg_hi21",
-              "lo12",
-              "hi12"
-            ]
+            "$ref": "#/$defs/a64Const"
+          },
+          {
+            "$ref": "#/$defs/a64Const"
           }
         ]
       },
-      "then": {
-        "maxItems": 2
-      },
       "else": {
-        "prefixItems": [
-          {
-            "enum": [
-              "add",
-              "sub"
-            ]
-          }
-        ],
-        "minItems": 3
+        "if": {
+          "prefixItems": [
+            {
+              "enum": [
+                "add",
+                "sub"
+              ]
+            }
+          ]
+        },
+        "then": {
+          "minItems": 3
+        },
+        "else": {
+          "prefixItems": [
+            {
+              "enum": [
+                "pg_hi21",
+                "lo12",
+                "hi12"
+              ]
+            }
+          ],
+          "maxItems": 2
+        }
       }
     },
     "a64ShiftReg32": {

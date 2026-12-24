@@ -16,9 +16,10 @@ tool does not run AArch64 programs yet (it exits 2 for `--target=aarch64`, which
   class, enumeration value and constant-expression constructor in some position. `json-gen`
   writes it as `a64-all-instrs.json`, which `tests/json/run.py` validates against the
   schema's `aarch64` branch.
-* `registerProbes`: those instructions with one register name or the `size` changed, each with
-  whether it decodes. `json-gen` writes them as `a64-register-probes.json`, and
-  `tests/json/run.py` checks that the schema accepts exactly the ones that decode.
+* `registerProbes`: those instructions (and their shifted registers `lsl #0` as bare names)
+  with one register name or the `size` changed, each with whether it decodes. `json-gen`
+  writes them as `a64-register-probes.json`, and `tests/json/run.py` checks that the schema
+  accepts exactly the ones that decode.
 * `failures`: the text round trip of every instruction and of the whole program (the `Json`-level
   round trip is the theorem `AArch64Asm.JsonFmt.decodeJson_encodeJson`), and the fixtures of
   `tests/json/aarch64/` as `tests/json/aarch64/cases.json` lists them: a valid fixture decodes and
@@ -257,9 +258,10 @@ def allProgram : Program testArch :=
 
 The schema's `aarch64` branch must refuse exactly the register names the decoder refuses, in
 every register position: a width-dependent register at each `size`, a fixed-width one, a memory
-base, an extended or index register. `registerProbes` is every instruction of `allInstrs` with
-one register name changed (at any depth) to one of `probeNames`, or with its `size` changed to
-the other width, each with whether `decInstr` decodes it. `json-gen` writes them as
+base, an extended or index register. `registerProbes` is every instruction of `allInstrs`, and
+every one with a shifted register `lsl #0` spelled as its bare name (`bareShifts`, the form
+`encInstr` never writes), with one register name changed (at any depth) to one of `probeNames`,
+or with its `size` changed to the other width, each with whether `decInstr` decodes it. `json-gen` writes them as
 `a64-register-probes.json`, and `tests/json/run.py` checks that the schema accepts exactly the
 probes that decode. -/
 
@@ -289,6 +291,19 @@ def sizeFlips (j : Json) : List Json :=
   | .ok 64 => [j.setObjVal! "size" (32 : Nat)]
   | _ => []
 
+/-- `j` with one of its fields that is a shifted register `lsl #0`, `{"reg": r, "shift": "lsl",
+"amount": 0}` as `encShiftReg` writes it, replaced by the bare name `r`, which `decShiftReg`
+also reads. -/
+def bareShifts (j : Json) : List Json :=
+  match j with
+  | .obj kvs => kvs.toList.filterMap fun (k, v) =>
+      match v.getObjValAs? String "reg", v.getObjValAs? String "shift", v.getObjValAs? Int "amount",
+        v.getObj? with
+      | .ok r, .ok "lsl", .ok 0, .ok o =>
+        if o.toList.length == 3 then some (j.setObjVal! k (.str r)) else none
+      | _, _, _, _ => none
+  | _ => []
+
 /-- `j` with every value but its mnemonic, `size` and register names erased: two instructions
 with the same skeleton have the same register positions, with the same names. -/
 partial def skeleton : Json → Json
@@ -297,14 +312,13 @@ partial def skeleton : Json → Json
   | .obj kvs => .obj (kvs.map fun k v => if k == "op" || k == "size" then v else skeleton v)
   | _ => .null
 
-/-- The register probes (`regMutants` and `sizeFlips` of the instructions of `allInstrs`, one
-per `skeleton`, each probe once), with whether each decodes. -/
+/-- The register probes (`regMutants` and `sizeFlips` of the instructions of `allInstrs` and of
+their `bareShifts`, one per `skeleton`, each probe once), with whether each decodes. -/
 def registerProbes : List (Json × Bool) := Id.run do
   let mut skeletons : Std.HashSet String := {}
   let mut seen : Std.HashSet String := {}
   let mut out := #[]
-  for i in allInstrs do
-    let j := A64.encInstr i
+  for j in allInstrs.flatMap fun i => A64.encInstr i :: bareShifts (A64.encInstr i) do
     let sk := (skeleton j).compress
     if skeletons.contains sk then continue
     skeletons := skeletons.insert sk

@@ -33,23 +33,20 @@ def const_schema(description, modifiers, self_ref, unary):
 
     There is no `oneOf` over the forms: each form is described by keywords that apply to one JSON
     type only and ignore the others (`minimum` for integers, `pattern` for strings, `properties`,
-    `minProperties` and the `dependent…` keywords for objects, `prefixItems` and `minItems` for
-    arrays), so validating an operator's array creates no failed alternative (Python's
+    `minProperties` and the `dependent…` keywords for objects, `minItems`, `maxItems` and an
+    `if` for arrays), so validating an operator's array creates no failed alternative (Python's
     `jsonschema` formats the whole failing instance into each error message, which made a `oneOf`
     quadratic in the depth, and trying several recursive alternatives exponential), and each
-    operand is validated once, by the top-level `prefixItems`. With unary operators, one `if` on
-    the operator gives the length: two items for a unary operator (`then`), and otherwise a
-    binary operator and three items (`else`). The condition is on the operator alone, as a
-    failing condition's error message (discarded, but formatted) holds the instance it fails on:
-    a condition on the array, such as its length, would format the whole rest of the expression
-    at every level.
+    operand is validated once, in the `then` of that `if` (see below).
 
-    The keywords are few because each one costs Python's `jsonschema` a generator at every level,
-    and CPython resumes a generator in time proportional to the depth of the chain of generators
-    it runs inside (so even a minimal recursive schema takes time quadratic in the depth): the
-    validation time is a small constant multiple of a minimal schema's at every depth
-    (`tests/json/run.py`, `deep_nesting`). An object is a label (`dependentSchemas`: `label` is
-    the only key) or a symbol with its modifier (`dependentRequired`: each of `sym` and `modifier`
+    The keywords are few, and the operands' schema is one `if` deep, because each keyword costs
+    Python's `jsonschema` a generator at every level, these nest once per level of the
+    instance, and CPython 3.12 runs a generator in time proportional to the number of
+    generators it is nested in (so even a minimal recursive schema takes time quadratic in the
+    depth there).
+    `tests/json/run.py` (`deep_nesting`) counts the keywords applied and their nesting per
+    level against a minimal schema's. An object is a label (`dependentSchemas`: `label` is the
+    only key) or a symbol with its modifier (`dependentRequired`: each of `sym` and `modifier`
     needs the other), and not empty."""
     ref = lambda n: {"$ref": f"#/$defs/{n}"}
     s = {
@@ -64,12 +61,28 @@ def const_schema(description, modifiers, self_ref, unary):
         "dependentRequired": {"sym": ["modifier"], "modifier": ["sym"]},
         "dependentSchemas": {"label": {"maxProperties": 1}}}
     binary = ["add", "sub"]
+    # The operands are validated only in the `then` of an `if` whose condition (`shape`) is that
+    # the operator is known and the length is its arity: `jsonschema` applies the alternatives
+    # of a `oneOf` (as `a64Item`'s) by collecting every error, so an operand schema beside the
+    # operator check would be applied, recursively, to the operands of an array whose operator
+    # is unknown. With unary operators, `shape` asks `if` the operator is binary (`then` three
+    # items, `else` a unary operator and two items). The condition is on the operator alone, as
+    # a failing condition's error message (discarded, but formatted) holds the instance it fails
+    # on, and a condition on the array, such as its length, would format the whole rest of the
+    # expression at every level of a valid one. It fails for a unary operator, and a failing
+    # condition costs `jsonschema` an exception raised inside the generators it is nested in,
+    # in time proportional to their number on CPython 3.12 and 3.14 alike: a chain of `add`s,
+    # the deep form real programs write, raises none. A malformed array fails `shape` again in
+    # `else`, with its error.
+    binary_shape = {"prefixItems": [{"enum": binary}], "minItems": 3}
     if unary:
-        s.update({"prefixItems": [True, ref(self_ref), ref(self_ref)], "minItems": 2, "maxItems": 3,
-                  "if": {"prefixItems": [{"enum": unary}]}, "then": {"maxItems": 2},
-                  "else": {"prefixItems": [{"enum": binary}], "minItems": 3}})
+        shape = {"if": {"prefixItems": [{"enum": binary}]}, "then": {"minItems": 3},
+                 "else": {"prefixItems": [{"enum": unary}], "maxItems": 2}}
     else:
-        s.update({"prefixItems": [{"enum": binary}, ref(self_ref), ref(self_ref)], "minItems": 3, "maxItems": 3})
+        shape = binary_shape
+    s.update({"minItems": 2 if unary else 3, "maxItems": 3,
+              "if": shape, "then": {"prefixItems": [True, ref(self_ref), ref(self_ref)]},
+              "else": shape})
     return s
 
 
