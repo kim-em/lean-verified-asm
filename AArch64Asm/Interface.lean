@@ -916,6 +916,19 @@ def loadIssue (N : Names) (s : Section) (l : Kraken.Label) : Option String :=
         some s!"{repr l} is in the non-allocated section {ls}, which is not loaded"
     | none => none
 
+/-- Whether an access under model `m` to a name with facts `si` needs no linker-created entry
+in an executable although its model has one: initial-exec under `nonPic` or `pie` to a name
+that is not preemptible there (the unit defines it, with any binding). GNU `ld` rewrites the
+sequence to local-exec (`movz`/`movk` of the `TPREL`, as `ieOverflowIssue` says) without the GOT
+slot, so it links from a non-allocated section too (black box, 2.42 and 2.46: local, hidden,
+global and weak definitions, under `-no-pie` and `-pie`; an import, which `ld` cannot rewrite,
+fails with `relocation truncated to fit`). Unlike x86-64, where `ld` rewrites only a symbol of
+local binding (`X86Asm.Ref.needsEntry`), so the exemption is per architecture
+(`SectionName.makesEntries`). Descriptors are refused in executables already
+(`descriptorExe`). -/
+def ieExeExempt (cm : CodeModel) (si : SymInfo) (m : TlsModel) : Bool :=
+  m == .initialExec && cm != .pic && !si.pre
+
 /-- The checker's bound on the addend of an `adrp` and a 4-byte data word: `[-2^31, 2^31)`. This
 is the checker's policy, tighter than the tools: black box, `as` keeps a global `.4byte gx+A`
 for `A` up to `2^32 - 8` and refuses `2^32`, and `ld` rejects `adrp x0, .Lx+2^32` at `.Lx`. -/
@@ -1746,8 +1759,10 @@ def tlsErrors (t : Target) (iePic : Bool) (N : Names) (L : Layout.Layout)
       if m != .initialExec then none else
       (tprelBound N L l 0).bind fun b =>
         if b ≥ 2 ^ 32 then some (Error.reference pos s!"{txt}: {ieOverflowIssue l b}") else none
+    -- No entry needed for local-exec, nor for initial-exec in an executable to a name the unit
+    -- defines (not preemptible there), which GNU `ld` rewrites to local-exec (`ieExeExempt`).
     let cm := cm.orElse fun _ =>
-      if m == .localExec then none else
+      if m == .localExec || ieExeExempt t.codeModel (N.info t.codeModel s l) m then none else
       (s.name.entryIssue s!"{if m == .initialExec then "an initial-exec" else "a TLS descriptor"} \
         reference to {repr l}").map fun w => Error.reference pos s!"{txt}: {w}"
     let cm := cm.orElse fun _ =>

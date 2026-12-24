@@ -56,10 +56,12 @@ muts=[
  ('plt-typed-target', W+'/X86Asm/Interface.lean', 't.codeModel == .nonPic && t.assumeCanonicalPlt', 'false'),
  ('plt-typed-print', W+'/VerifiedAsm/Program/Print.lean', 'if typedImports then [s!"\\t.type {n}, @function"] else []', '[]'),
  ('plt-weak', V, "s.type == .function && !Symbol.nullable s\n", "s.type == .function\n"),
- ('entry-got', CM, 'r.mod matches some .got | some .gottpoff | some .tlsgd | some .tlsld', 'r.mod matches some .gottpoff | some .tlsgd | some .tlsld'),
- ('entry-gottpoff', CM, 'r.mod matches some .got | some .gottpoff | some .tlsgd | some .tlsld', 'r.mod matches some .got | some .tlsgd | some .tlsld'),
- ('entry-tlsgd', CM, 'r.mod matches some .got | some .gottpoff | some .tlsgd | some .tlsld', 'r.mod matches some .got | some .gottpoff | some .tlsld'),
- ('entry-tlsld', CM, 'r.mod matches some .got | some .gottpoff | some .tlsgd | some .tlsld', 'r.mod matches some .got | some .gottpoff | some .tlsgd'),
+ ('entry-got', CM, '  | some .got | some .tlsld => true\n', '  | some .tlsld => true\n'),
+ ('entry-tlsld', CM, '  | some .got | some .tlsld => true\n', '  | some .got => true\n'),
+ ('entry-tls-never', CM, '  | some .gottpoff | some .tlsgd => cm == .pic || global\n', '  | some .gottpoff | some .tlsgd => false\n'),
+ ('entry-tls-always', CM, '  | some .gottpoff | some .tlsgd => cm == .pic || global\n', '  | some .gottpoff | some .tlsgd => true\n'),
+ ('entry-tls-binding', CM, '  | some .gottpoff | some .tlsgd => cm == .pic || global\n', '  | some .gottpoff | some .tlsgd => cm == .pic\n'),
+ ('entry-tls-model', CM, '  | some .gottpoff | some .tlsgd => cm == .pic || global\n', '  | some .gottpoff | some .tlsgd => global\n'),
  ('got-call', CM, '  | .got => [callMem (ripRel (.sym .got sym))]', '  | .got => [callq (.sym .plt sym)]'),
 ]
 env=dict(os.environ)

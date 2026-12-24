@@ -2698,22 +2698,30 @@ this library at `076f3f98` (the milestone-13 split):
 ## Notes for consumers
 
 - **No linker-created entry from a non-allocated section, on x86-64 too (issue #154).** Breaking
-  for programs the checker accepted: `X86Asm.check` (and `Program.checkLink`) now refuses, under
-  every code model, a reference from a non-allocated section that needs a GOT slot or TLS entry
-  (`Ref.needsEntry`: `@GOTPCREL`, `@gottpoff`, `@tlsgd`, `@tlsld`), with the new
+  for programs the checker accepted: `X86Asm.check` (and `Program.checkLink`) now refuses a
+  reference from a non-allocated section that needs a GOT slot or TLS entry under its code model
+  (`Ref.needsEntry cm global`: `@GOTPCREL` and `@tlsld`, and `@gottpoff` and `@tlsgd` but in an
+  executable to a symbol of local binding, which GNU `ld` rewrites to local-exec), with the new
   `ErrorKind.nonAllocEntry` (CLI exit 4). GNU `ld` 2.46 creates those entries only for
   allocated sections' relocations and with none stops with an internal error under `-shared`,
   `-pie` and `-no-pie`. Local-exec, `@dtpoff` words and direct references stay accepted. The
-  rule is the core's, shared with AArch64: `VerifiedAsm.SectionName.makesEntries` and
+  section rule is the core's, shared with AArch64: `VerifiedAsm.SectionName.makesEntries` and
   `SectionName.entryIssue`, which replaces `AArch64Asm.Interface.entryIssue` (now
-  `s.name.entryIssue`; the message is unchanged). `X86Asm.Check.refError?` is now the code
-  model's rules (`modelError?`, the former body) followed by the entry rule (`entryError?`).
-  Proved: `Check.makesEntries_of_refError?`, `Program.makesEntries_of_checkLink` and
-  `CheckedProgram.entriesAllocated` (every such reference of a checked program is in an
-  allocated section). Tested: `tests/LinkTests.lean` (each refused combination and the
-  controls, and their allocated twins), four mutations in `tests/link-mutations.py`, the CLI
-  fixture `invalid/nonalloc_got.json`, and the link oracle's `nonAllocCases` (19 programs
-  linked alone: the accepted ones link, the refused ones fail with `ld`'s diagnostic).
+  `s.name.entryIssue`; the message is unchanged). Which references need an entry is per
+  architecture, as `ld` is: AArch64 now accepts initial-exec in an executable to a name the unit
+  defines, with any binding (`Interface.ieExeExempt`; `ld` 2.42, 2.45.1 and 2.46 rewrite it to
+  local-exec), where x86-64's `ld` rewrites only local-binding symbols. `X86Asm.Check.refError?`
+  is now the code model's rules (`modelError?`, the former body) followed by the entry rule
+  (`entryError? cm sec si r`). Proved: `Check.makesEntries_of_refError?`,
+  `Program.makesEntries_of_checkLink` and `CheckedProgram.entriesAllocated` (every reference of
+  a checked program that needs an entry under its code model, given its symbol's binding
+  `globalName`, is in an allocated section). Tested: `tests/LinkTests.lean` and
+  `tests/A64LinkTests.lean` (each refused combination, the controls and their allocated twins),
+  six mutations in `tests/link-mutations.py`, the CLI fixture `invalid/nonalloc_got.json`, and
+  both link oracles: x86-64's `nonAllocCases` (31 programs linked alone: the accepted ones link,
+  the refused ones fail with `ld`'s diagnostic, and a local-dynamic sequence with a locally
+  bound resolver links without an `R_X86_64_DTPMOD64`) and AArch64's
+  `A64TlsLinkSample.nonAllocCases` (14 programs).
   Not covered (a follow-up): a `call f@PLT` from a non-allocated section to a shared library's
   function also fails `ld` ("unresolvable `R_X86_64_PLT32` relocation"), and is still accepted.
 

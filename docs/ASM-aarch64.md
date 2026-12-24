@@ -1165,7 +1165,13 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
   for the GOT forms): GNU `ld` makes their slots and descriptors only for allocated sections'
   relocations, and with no allocated reference to create one, `ld -shared` fails with
   `relocation truncated to fit` (black box, 2.42 and 2.46: the descriptor fixture's `lib_tv`
-  moved to a non-allocated section). Local-exec needs no entry and is accepted there;
+  moved to a non-allocated section). Local-exec needs no entry and is accepted there, and so is
+  initial-exec in an executable to a name the unit defines, with any binding
+  (`Interface.ieExeExempt`): `ld` rewrites it to local-exec (`movz`/`movk`) without a slot
+  (black box, 2.42, 2.45.1 and 2.46, local, hidden, global and weak definitions, `-no-pie` and
+  `-pie`; to an import it fails, `relocation truncated to fit`). x86-64's `ld` rewrites only
+  symbols of local binding there, so the exemption is per architecture (the link oracle's
+  `A64TlsLinkSample.nonAllocCases`);
 * initial-exec not to a name whose offset from the thread pointer the unit already shows to be
   at least `2^32` (`Interface.ieOverflowIssue`, from the note's lower bound `tprelBound`): in an
   executable `ld` rewrites the sequence to `movz`/`movk` of the low 32 bits, even with

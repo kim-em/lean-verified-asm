@@ -302,4 +302,15 @@ def main (args : List String) : IO UInt32 := do
     tn := tn ++ s!"{ng.name}\t{ng.mode}\t{ng.diag}\n"
   out "tls-negatives.txt" tn
   out "libtlsneg.c" A64TlsLinkSample.negLib
+  -- References from a non-allocated section (issue #154): `check`'s verdict here, `ld`'s in the
+  -- script (`nonalloc-cases.txt`). An accepted case must link.
+  let mut na := ""
+  for (name, mode, iePic, p, ok, outcome) in A64TlsLinkSample.nonAllocCases do
+    let t := { tgt (modeModel mode) with iePic }
+    unless accepted t p == ok && (!ok || outcome == "link") do
+      IO.eprintln s!"FAIL nonalloc-{name}: check does not {if ok then "accept" else "refuse"} it, or an accepted case is not listed as linking: {(errs t p).take 3}"
+      bad := true
+    out s!"na-{name}.s" (source t p)
+    na := na ++ s!"{name}\t{mode}\t{outcome}\n"
+  out "nonalloc-cases.txt" na
   return if bad then 1 else 0

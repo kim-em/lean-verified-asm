@@ -53,8 +53,9 @@ The `pltCases` record which references give the canonical entry, checked like th
 `pltAddr` is linked against two of the flag's whole-link requirements (reported).
 
 References from a non-allocated section (issue #154): `X86Asm.check` accepts exactly the
-`nonAllocCases` without a diagnostic, and the script links each case alone under its code model:
-the accepted ones must link, the refused ones must fail with their diagnostic (GNU `ld`'s
+`nonAllocCases` listed as accepted, each of which must link (with its TLS pair where it needs
+one), and the script links each case alone under its code model and checks the listed outcome: a
+link, with or without an `R_X86_64_DTPMOD64`, or a failure with its diagnostic (GNU `ld`'s
 internal error when no allocated reference creates the GOT slot or TLS entry).
 
 Usage: `link-oracle DIR`.
@@ -188,18 +189,18 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln "FAIL outside-contract plt-addr: the checker rejects it with the flag"
     bad := true
   ElfOut.writeProgram s!"{dir}/oc-plt-addr" pltAddr typed
-  -- References from a non-allocated section (issue #154): `X86Asm.check` accepts exactly the
-  -- cases that must link (`nonalloc-cases.txt`, linked by the script).
+  -- References from a non-allocated section (issue #154): `X86Asm.check`'s verdict here, `ld`'s
+  -- in the script (`nonalloc-cases.txt`). An accepted case must link with its entries.
   let mut namanifest := ""
-  for (name, cm, iePic, q, diag) in nonAllocCases do
-    let ok := (X86Asm.check { codeModel := cm, iePic } q).toOption.isSome
-    unless q.check.isEmpty && ok == (diag == "") do
-      let es := match X86Asm.check { codeModel := cm, iePic } q with
-        | .ok _ => [] | .error es => es.toList.take 3 |>.map toString
-      IO.eprintln s!"FAIL nonalloc-case {name}: check does not {if diag == "" then "accept" else "refuse"} it: {es}"
+  for (name, cm, iePic, q, accepted, outcome) in nonAllocCases do
+    let r := X86Asm.check { codeModel := cm, iePic } q
+    unless q.check.isEmpty && r.toOption.isSome == accepted &&
+        (!accepted || outcome == "link" || outcome == "link-dtpmod") do
+      let es := match r with | .ok _ => [] | .error es => es.toList.take 3 |>.map toString
+      IO.eprintln s!"FAIL nonalloc-case {name}: check does not {if accepted then "accept" else "refuse"} it, or an accepted case is listed as not linking: {es}"
       bad := true
     ElfOut.writeProgram s!"{dir}/na-{name}" q
-    namanifest := namanifest ++ s!"{name}\t{cmName cm}\t{diag}\n"
+    namanifest := namanifest ++ s!"{name}\t{cmName cm}\t{outcome}\n"
   IO.FS.writeFile s!"{dir}/nonalloc-cases.txt" namanifest
   -- Assembler fixtures: folded `bt` immediates (the checker's verdict here, `as`'s in the
   -- script), and the return address after a relaxed GOT call.

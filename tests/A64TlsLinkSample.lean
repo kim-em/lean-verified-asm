@@ -180,6 +180,37 @@ def negatives : List Neg :=
    { name := "le-undef", mode := "nopie", prog := prog [] [undef] (leSeq "lx_u"), sym := "lx_u",
      err := notLocal "lx_u", diag := "undefined reference to `lx_u'" }]
 
+/-- References from a non-allocated section (issue #154, Codex's round 1 of #225): name, link
+mode (`nopie`, `pie`, `shared`), `iePic`, the program (`lx_f` in `.text`, the access in the
+non-allocated executable section `.nx`), whether `check` accepts it, and what GNU `ld` must do
+with it, linked alone (against `libtlsneg.so`, which defines `lx_d`): `"link"`, or fail with the
+listed diagnostic. `ld` creates GOT slots and descriptors only for allocated sections'
+relocations, but in an executable it rewrites initial-exec to local-exec for a name the unit
+defines, with any binding (`Interface.ieExeExempt`), which needs no slot; to an import it
+cannot. Black box, 2.42 and 2.46. (Initial-exec to a local definition under `-shared` makes
+`ld` crash with a segmentation fault, so that case is not linked here; the checker refuses it.) -/
+def nonAllocCases : List (String × String × Bool × AArch64Asm.Program × Bool × String) :=
+  let v (b : Binding) (vis : Visibility := .default) : Symbol :=
+    { tlsSym "lx_v" b 8 with visibility := vis }
+  let mk (syms : List Symbol) (code : Code) : AArch64Asm.Program :=
+    { sections := [{ name := .text, items := fnItems [] },
+        tdata [Item.align 3 .explicit, Item.label "lx_v", Item.int 8 7],
+        { name := .custom ".nx" { alloc := false, exec := true }, items := Emit.items code }],
+      symbols := fnSym :: syms }
+  let ie (s : String) : Code := Emit.initialExecSeq s .X0 .X1
+  let trunc (r : String) := s!"relocation truncated to fit: {r}"
+  let ieTrunc := trunc "R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC"
+  let binds : List (String × Symbol) :=
+    [("global", v .global), ("local", v .«local»), ("hidden", v .global .hidden), ("weak", v .weak)]
+  (["nopie", "pie"].flatMap fun m =>
+    binds.map (fun (n, y) => (s!"ie-{n}-{m}", m, false, mk [y] (ie "lx_v"), true, "link")) ++
+    [(s!"le-{m}", m, false, mk [v .global] (leSeq "lx_v"), true, "link"),
+     (s!"ie-import-{m}", m, false, mk [v .global, { name := "lx_d", type := .tlsObject }] (ie "lx_d"),
+       false, ieTrunc)]) ++
+  [("ie-global-shared", "shared", true, mk [v .global] (ie "lx_v"), false, ieTrunc),
+   ("desc-global-shared", "shared", false, mk [v .global] (Emit.descriptorSeq "lx_v" .X2), false,
+     trunc "R_AARCH64_TLSDESC_LD64_LO12")]
+
 /-- The shared library the `le-dso` negatives link against. -/
 def negLib : String := "__thread long lx_d = 3;\n"
 

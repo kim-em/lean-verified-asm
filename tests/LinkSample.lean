@@ -726,56 +726,92 @@ def pltAddr : X86Asm.Program :=
 
 /-! ## References from a non-allocated section (issue #154) -/
 
-/-- What may refer from a non-allocated section (`SectionName.makesEntries`), one case per
-program: name, code model, `iePic`, the program, and the diagnostic `ld` must report, or `""`
-when it must link. A case links exactly when `X86Asm.check` accepts it. The script links each
-alone (`-no-pie`, `-pie` with entry `lx_f`, or `-shared`, all `-z text`). GNU `ld` 2.46 creates
-GOT slots and TLS entries only for allocated sections' relocations, so with no allocated
-reference to create one, a GOT or initial-exec load or a general-dynamic sequence there stops
-`ld` with an internal error (`elf64-x86-64.c:3727` and `:4714`); a local-dynamic sequence
-fails at its `__tls_get_addr@PLT` call. The controls, which need no entry, link: local-exec
-(in executables), `@dtpoff` words, and direct references to a local object. -/
-def nonAllocCases : List (String × CodeModel × Bool × X86Asm.Program × String) :=
-  let obj (n : String) (b : Binding) (t : SymType := .object) : Symbol :=
-    { name := n, binding := b, type := t, definition := some (.atLabel (.bytes 8)) }
+/-- What may refer from a non-allocated section (`SectionName.makesEntries`, `Ref.needsEntry`),
+one case per program: name, code model, `iePic`, the program, whether `X86Asm.check` accepts
+it, and what GNU `ld` must do with it, linked alone by the script (`-no-pie`, `-pie` with entry
+`lx_f`, or `-shared`, all `-z text`): `"link"`; `"link-dtpmod"` or `"link-nodtpmod"`, link with
+or without an `R_X86_64_DTPMOD64` (the local-dynamic GOT pair's module slot); or fail, reporting
+the listed diagnostic. An accepted case must link, with its entry where it needs one.
+
+GNU `ld` 2.46 creates GOT slots and TLS entries only for allocated sections' relocations. With
+no allocated reference to create one, a GOT load stops `ld` with an internal error
+(`elf64-x86-64.c:3727`), and so do an initial-exec load and a general-dynamic sequence (`:4714`)
+but in an executable against a symbol of local binding, which `ld` rewrites to local-exec (also
+for direct objects, under `LXA_EMIT=obj`); against a hidden global it fails too. A local-dynamic
+sequence fails at its `__tls_get_addr@PLT` call against libc's resolver; with the resolver
+a hidden function of the unit, bound locally (`ld-local-get-addr`), it links, but with no TLS pair at all (no
+`R_X86_64_DTPMOD64`), where the same sequence in `.text` gets one: the entry is missing, not
+merely the call's target. The controls, which need no entry, link: local-exec (in executables),
+`@dtpoff` words, and direct references to a local object. -/
+def nonAllocCases : List (String × CodeModel × Bool × X86Asm.Program × Bool × String) :=
+  let obj (n : String) (b : Binding) (t : SymType := .object) (v : Visibility := .default) :
+      Symbol :=
+    { name := n, binding := b, visibility := v, type := t, definition := some (.atLabel (.bytes 8)) }
+  let base (t : Binding := .global) (tv : Visibility := .default) : List Symbol :=
+    [fnSym "lx_f", obj "lx_g" .global, obj "lx_d" .«local», obj "lx_t" t .tlsObject tv,
+     obj "lx_u" .«local» .tlsObject]
+  let secs (items : List Item) (exec : Bool) (text : List Item) : List Section :=
+    [⟨.text, fn "lx_f" [ret] ++ text⟩,
+     ⟨.data, [Item.align 3 .explicit, Item.label "lx_g", Item.int 8 1, Item.label "lx_d",
+       Item.int 8 2]⟩,
+     ⟨.tdata, [Item.align 3 .explicit, Item.label "lx_t", Item.int 8 3, Item.label "lx_u",
+       Item.int 8 4]⟩,
+     ⟨.custom ".lx_nx" { alloc := false, exec }, items⟩]
   let prog (items : List Item) (exec : Bool := true) : X86Asm.Program :=
-    { sections := [⟨.text, fn "lx_f" [ret]⟩,
-        ⟨.data, [Item.align 3 .explicit, Item.label "lx_g", Item.int 8 1, Item.label "lx_d",
-          Item.int 8 2]⟩,
-        ⟨.tdata, [Item.align 3 .explicit, Item.label "lx_t", Item.int 8 3, Item.label "lx_u",
-          Item.int 8 4]⟩,
-        ⟨.custom ".lx_nx" { alloc := false, exec }, items⟩],
-      symbols := [fnSym "lx_f", obj "lx_g" .global, obj "lx_d" .«local»,
-        obj "lx_t" .global .tlsObject, obj "lx_u" .«local» .tlsObject,
-        { name := "__tls_get_addr", type := .function }] }
+    { sections := secs items exec [], symbols := base ++ [{ name := "__tls_get_addr", type := .function }] }
   let ice := "internal error, aborting at"
   let cms : List (String × CodeModel) := [("nonpic", .nonPic), ("pie", .pie), ("pic", .pic)]
-  -- Refused: a GOT load, under every code model; initial-exec, in executables and under `pic`
-  -- with `iePic`; general-dynamic, under every code model; local-dynamic under `pic`.
+  let exes : List (String × CodeModel) := [("nonpic", .nonPic), ("pie", .pie)]
+  let ie (cm : CodeModel) (l : String) := Emit.items (CodeModel.tlsAddr cm true l .rax (cm == .pic))
+  let gd (l : String) := Emit.items (CodeModel.tlsAddr .pic true l .rax)
+  -- The local-dynamic sequence with `__tls_get_addr` a hidden function of `.text`, which the
+  -- `@PLT` call binds to locally, in the non-allocated section or in `.text` itself.
+  let ldLocal (alloc : Bool) : X86Asm.Program :=
+    let seq := Emit.items (CodeModel.tlsAddr .pic false "lx_u" .rax)
+    { sections := secs (if alloc then [] else seq) true
+        ((if alloc then fn "lx_ld" (seq ++ [ret]) else []) ++ fn "__tls_get_addr" [ret]),
+      symbols := base ++ [fnSym "__tls_get_addr" .global .hidden] ++
+        (if alloc then [{ fnSym "lx_ld" with binding := .«local» }] else []) }
+  -- Refused: a GOT load, under every code model; initial-exec and general-dynamic to a global
+  -- (and to a hidden global) everywhere, and to a symbol of local binding under `pic`;
+  -- local-dynamic under `pic`.
   cms.map (fun (n, cm) =>
-      (s!"got-{n}", cm, false, prog (Emit.items (CodeModel.dataLoad cm true "lx_g" .rax)), ice)) ++
-  [("ie-nonpic", .nonPic, false, prog (Emit.items (CodeModel.tlsAddr .nonPic true "lx_t" .rax)), ice),
-   ("ie-pie", .pie, false, prog (Emit.items (CodeModel.tlsAddr .pie true "lx_t" .rax)), ice),
-   ("ie-pic", .pic, true, prog (Emit.items (CodeModel.tlsAddr .pic true "lx_t" .rax true)), ice)] ++
-  cms.map (fun (n, cm) =>
-      (s!"gd-{n}", cm, false, prog (Emit.items (CodeModel.tlsAddr .pic true "lx_t" .rax)), ice)) ++
-  [("ld-pic", .pic, false, prog (Emit.items (CodeModel.tlsAddr .pic false "lx_u" .rax)),
-     "unresolvable R_X86_64_PLT32 relocation against symbol `__tls_get_addr")] ++
-  -- Accepted: local-exec in executables, `@dtpoff` words (in a non-executable section), and
-  -- direct references to a local object (`leaq`, a PC-relative word, and under `nonPic`
-  -- absolute ones).
-  [("le-nonpic", .nonPic, false, prog (Emit.items (CodeModel.tlsAddr .nonPic false "lx_u" .rax)), ""),
-   ("le-pie", .pie, false, prog (Emit.items (CodeModel.tlsAddr .pie false "lx_u" .rax)), ""),
-   ("abs-nonpic", .nonPic, false,
+      (s!"got-{n}", cm, false, prog (Emit.items (CodeModel.dataLoad cm true "lx_g" .rax)), false,
+        ice)) ++
+  cms.flatMap (fun (n, cm) =>
+    [(s!"ie-{n}", cm, cm == .pic, prog (ie cm "lx_t"), false, ice),
+     (s!"gd-{n}", cm, false, prog (gd "lx_t"), false, ice)]) ++
+  let hidden (q : X86Asm.Program) : X86Asm.Program :=
+    { q with symbols := base .global .hidden ++ [{ name := "__tls_get_addr", type := .function }] }
+  exes.flatMap (fun (n, cm) =>
+    [(s!"ie-hidden-{n}", cm, false, hidden (prog (ie cm "lx_t")), false, ice),
+     (s!"gd-hidden-{n}", cm, false, hidden (prog (gd "lx_t")), false, ice)]) ++
+  [("ie-local-pic", .pic, true, prog (ie .pic "lx_u"), false, ice),
+   ("gd-local-pic", .pic, false, prog (gd "lx_u"), false, ice),
+   ("ld-pic", .pic, false, prog (Emit.items (CodeModel.tlsAddr .pic false "lx_u" .rax)), false,
+     "unresolvable R_X86_64_PLT32 relocation against symbol `__tls_get_addr"),
+   ("ld-local-get-addr", .pic, false, ldLocal false, false, "link-nodtpmod"),
+   -- Its allocated twin, accepted, gets the pair.
+   ("ld-local-get-addr-text", .pic, false, ldLocal true, true, "link-dtpmod")] ++
+  -- Accepted: initial-exec and general-dynamic to a symbol of local binding in executables,
+  -- local-exec in executables, `@dtpoff` words (in a non-executable section), and direct
+  -- references to a local object (`leaq`, a PC-relative word, and under `nonPic` absolute ones).
+  exes.flatMap (fun (n, cm) =>
+    [(s!"ie-local-{n}", cm, false, prog (ie cm "lx_u"), true, "link"),
+     (s!"gd-local-{n}", cm, false, prog (gd "lx_u"), true, "link"),
+     (s!"le-{n}", cm, false, prog (Emit.items (CodeModel.tlsAddr cm false "lx_u" .rax)), true,
+       "link")]) ++
+  [("abs-nonpic", .nonPic, false,
      { prog [movAbs "lx_d"] with sections := (prog [movAbs "lx_d"]).sections ++
          [⟨.custom ".lx_nd" { alloc := false }, [Item.symAbs 8 "lx_d" 0, Item.symAbs 4 "lx_d" 0]⟩] },
-     "")] ++
+     true, "link")] ++
   cms.flatMap fun (n, cm) =>
     [(s!"dtpoff-{n}", cm, false,
-       prog [Item.symModified 4 .dtpoff "lx_u" 0, Item.symModified 8 .dtpoff "lx_u" 0] false, ""),
+       prog [Item.symModified 4 .dtpoff "lx_u" 0, Item.symModified 8 .dtpoff "lx_u" 0] false, true,
+       "link"),
      (s!"direct-{n}", cm, false,
        { prog [leaRip "lx_d"] with sections := (prog [leaRip "lx_d"]).sections ++
-           [⟨.custom ".lx_nd" { alloc := false }, [Item.symPcRel32 "lx_d" 0]⟩] }, "")]
+           [⟨.custom ".lx_nd" { alloc := false }, [Item.symPcRel32 "lx_d" 0]⟩] }, true, "link")]
 
 /-- The negative samples are well formed (`Program.check` finds nothing), except `gottpoff-lea`,
 which GNU `as` 2.46 refuses to assemble ("@GOTTPOFF operator cannot be used with `lea'"; 2.41

@@ -709,8 +709,9 @@ def leaRipPlus (l : String) (k : Int64) : Item :=
 GNU `ld` creates GOT slots and TLS entries only for allocated sections' relocations
 (`SectionName.makesEntries`); with none, a reference from a non-allocated section that needs one
 stops `ld` with an internal error (2.46, under `-shared`, `-pie` and `-no-pie`). `X86Asm.check`
-refuses each (`nonAllocEntry`, `Check.entryError?`), under every code model, after the code
-model's own rules; local-exec, `@dtpoff` words and direct references stay accepted. The link
+refuses each (`nonAllocEntry`, `Check.entryError?`), after the code model's own rules, but for
+initial-exec and general-dynamic to a symbol of local binding in an executable, which `ld`
+rewrites to local-exec; local-exec, `@dtpoff` words and direct references stay accepted. The link
 oracle links the accepted ones (`LinkSample.nonAllocCases`, `tests/link-oracle.sh`). -/
 
 def nxSec (items : List Item) (alloc : Bool := false) (exec : Bool := true) : Section :=
@@ -775,7 +776,29 @@ def allCm : List CodeModel := [.nonPic, .pie, .pic]
   nxErrs { codeModel := cm } (nxProg [Item.symPcRel32 "d" 0] (exec := false)) == []
 #guard nxErrs { codeModel := .nonPic } (nxProg [movAbs "d"]) == [] &&
   nxErrs { codeModel := .nonPic } (nxProg [Item.symAbs 8 "d" 0] (exec := false)) == []
--- `Ref.needsEntry`: exactly `@GOTPCREL`, `@gottpoff`, `@tlsgd` and `@tlsld`.
-#guard [none, some SymModifier.got, some .plt, some .tpoff, some .gottpoff, some .tlsgd, some .tlsld,
-    some .dtpoff].map (fun m => ({ sym := "s", mod := m, field := .pcrel 4, inCode := true } : Ref).needsEntry) ==
-  [false, true, false, false, true, true, true, false]
+-- Initial-exec and general-dynamic to a symbol of local binding (`u`) in an executable: GNU
+-- `ld` rewrites them to local-exec, which needs no entry (Codex's round 1), so they are
+-- accepted there; under `pic` they stay refused.
+#guard [CodeModel.nonPic, .pie].all fun cm =>
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr .pie true "u" .rax))) == [] &&
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr .pic true "u" .rax))) == []
+#guard nxErrs { codeModel := .pic, iePic := true }
+    (nxProg (Emit.items (CodeModel.tlsAddr .pie true "u" .rax))) == [nxErr 0 "u" "gottpoff"] &&
+  nxErrs { codeModel := .pic } (nxProg (Emit.items (CodeModel.tlsAddr .pic true "u" .rax))) ==
+    [nxErr 1 "u" "tlsgd"]
+-- A hidden global is not local binding: refused in an executable too.
+#guard [CodeModel.nonPic, .pie].all fun cm =>
+  nxErrs { codeModel := cm } { nxProg (Emit.items (CodeModel.tlsAddr .pie true "u" .rax)) with
+      symbols := [ext, loc, tlsE, { tlsL with binding := .global, visibility := .hidden },
+        tlsGetAddr] } == [nxErr 0 "u" "gottpoff"]
+-- `Ref.needsEntry`: `@GOTPCREL` and `@tlsld` always, `@gottpoff` and `@tlsgd` but in an
+-- executable to a symbol of local binding.
+#guard [(CodeModel.nonPic, false), (.pie, false), (.pic, false), (.nonPic, true), (.pic, true)].map
+    (fun (cm, g) => [none, some SymModifier.got, some .plt, some .tpoff, some .gottpoff, some .tlsgd,
+      some .tlsld, some .dtpoff].map fun m =>
+        ({ sym := "s", mod := m, field := .pcrel 4, inCode := true } : Ref).needsEntry cm g) ==
+  [[false, true, false, false, false, false, true, false],
+   [false, true, false, false, false, false, true, false],
+   [false, true, false, false, true, true, true, false],
+   [false, true, false, false, true, true, true, false],
+   [false, true, false, false, true, true, true, false]]

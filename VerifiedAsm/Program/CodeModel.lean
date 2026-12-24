@@ -251,8 +251,12 @@ under `-shared`, `-pie` and `-no-pie` with an internal error (`elf64-x86-64.c:37
 an `@gottpoff` load and a general-dynamic sequence (`:4714`); on AArch64 a GOT load
 fails an assertion under every code model, and the initial-exec and descriptor loads fail
 `ld -shared` (`relocation truncated to fit`, also 2.42). Both checkers refuse every such
-reference, under every code model (x86-64: `ErrorKind.nonAllocEntry`, from `Check.entryError?`;
-AArch64: `SectionName.entryIssue`'s message, from its `Interface`'s reference and TLS rules): a
+reference (x86-64: `ErrorKind.nonAllocEntry`, from `Check.entryError?`; AArch64:
+`SectionName.entryIssue`'s message, from its `Interface`'s reference and TLS rules). Which
+references need an entry is the architecture's, as `ld`'s rewrites are: in an executable,
+x86-64's `ld` rewrites initial-exec and general-dynamic to local-exec for a symbol of local
+binding only (`X86Asm.Ref.needsEntry`), AArch64's initial-exec for every name the unit defines
+(`AArch64Asm.Interface.ieExeExempt`), and those rewrites need no entry. A
 non-allocated section is never loaded, so its code never runs, and the theorems cover allocated
 sections only (AArch64's `Fixup.Loaded`); the refusal is conservative when
 another reference would create the entry. References that need no entry (direct ones, local-exec,

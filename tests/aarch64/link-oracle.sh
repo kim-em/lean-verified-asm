@@ -1005,7 +1005,28 @@ fi
 modefl nopie
 [ "$npctl" -eq 17 ] || note "$npctl of the 17 pair controls passed"
 
+# References from a non-allocated section (issue #154; nonalloc-cases.txt: NAME, MODE, OUTCOME):
+# each linked alone (with libtlsneg.so, which defines lx_d): "link", or a failure with the listed
+# ld diagnostic. The oracle binary checked that the checker accepts exactly the linking cases.
+nna=0
+while IFS=$'\t' read -r name mode want; do
+  nna=$((nna + 1)); b=na-$name
+  asm "$b" || continue
+  case $mode in
+    nopie) out=$b; k=exec; cmd=(cc -no-pie -nostartfiles -Wl,-z,text -Wl,-e,lx_f -o "$b" "$b.o" -L. -ltlsneg) ;;
+    pie) out=$b; k=pie; cmd=(cc -pie -nostartfiles -Wl,-z,text -Wl,-e,lx_f -o "$b" "$b.o" -L. -ltlsneg) ;;
+    shared) out=$b.so; k=shared; cmd=(cc -shared -Wl,-z,text -o "$b.so" "$b.o") ;;
+    *) note "nonalloc case $name: unknown link mode $mode"; continue ;;
+  esac
+  if "${cmd[@]}" 2> "$b.ld"; then
+    if [ "$want" = link ]; then hygiene $k "$out"
+    else note "nonalloc case $name links, but ld must report \"$want\""; fi
+  elif [ "$want" = link ]; then note "nonalloc case $name does not link: $(grep -v collect2 "$b.ld" | head -1)"
+  else grep -qF -- "$want" "$b.ld" || note "nonalloc case $name: ld did not report \"$want\": $(grep -v collect2 "$b.ld" | head -1)"; fi
+done < nonalloc-cases.txt
+[ "$nna" -eq 14 ] || note "expected 14 nonalloc cases, found $nna"
+
 if [ $fail -eq 0 ]; then
-  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld, each refusal with its twin, 17 pair controls; ELF hygiene of $nobj objects and $nout outputs)"
+  echo "a64-link-oracle: ok ($nna non-allocated-section cases; $(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld, each refusal with its twin, 17 pair controls; ELF hygiene of $nobj objects and $nout outputs)"
 fi
 exit $fail

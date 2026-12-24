@@ -904,7 +904,8 @@ def descAt (k : Nat) (s s' : String) : List AArch64Asm.Item :=
 -- box, 2.46: with no allocated reference to create it, the descriptor's and the initial-exec
 -- loads fail `ld -shared`, "relocation truncated to fit", also 2.42; a GOT load fails an
 -- assertion under every code model). Refused at each such item; local-exec, which needs no
--- entry, is accepted there, and the same sequences in an allocated code section are accepted.
+-- entry, is accepted there, and so is initial-exec in an executable to a name the unit defines
+-- (`ieExeExempt`), and the same sequences in an allocated code section are accepted.
 def nxs (items : List AArch64Asm.Item) (alloc : Bool := false) : AArch64Asm.Section :=
   { name := .custom (if alloc then ".text.x" else ".nx") { alloc, exec := true }, items }
 #guard tlsErrs (tgt .pic) (tprog [] [nxs (desc "tv")]) ==
@@ -913,12 +914,25 @@ def nxs (items : List AArch64Asm.Item) (alloc : Bool := false) : AArch64Asm.Sect
     s!"sections[3].items[{k}]: {t}: a TLS descriptor reference to \"tv\" from the non-allocated section .nx: GNU ld creates GOT slots and TLS descriptors only for allocated sections' relocations, so it links only if an allocated reference creates the same entry (code there is never loaded, so it never runs; keep the access in an allocated section)"
 #guard tlsVerdicts (tprog [] [nxs (desc "tv")]) == [false, false, false] &&
   tlsVerdicts (tprog [] [nxs (desc "tv") true]) == [false, false, true] &&
-  tlsVerdicts (tprog [] [nxs (ie "tv")]) == [false, false, false] &&
+  tlsVerdicts (tprog [] [nxs (ie "tv")]) == [true, true, false] &&
   !ok (tgtIe .pic) (tprog [] [nxs (ie "tv")]) &&
   tlsVerdicts (tprog [] [nxs (ie "tv") true]) == [true, true, false] &&
   ok (tgtIe .pic) (tprog [] [nxs (ie "tv") true]) &&
   tlsVerdicts (tprog [] [nxs (le "tv")]) == [true, true, false]
-#guard (tlsErrs (tgt .nonPic) (tprog [] [nxs (ie "tv")])).length == 2 &&
+-- Initial-exec in an executable to a name the unit defines needs no entry: GNU ld rewrites it to
+-- local-exec (`ieExeExempt`; black box, 2.42 and 2.46, any binding). To an import it does not,
+-- and the access is refused at both GOT items; `tl` (local), `th` (hidden) and `twd` (weak)
+-- are exempt like `tv`.
+#guard (tlsErrs (tgt .nonPic) (tprog [] [nxs (ie "tv")])) == [] &&
+  ["tl", "th", "twd"].all (fun n => tlsVerdicts (tprog [] [nxs (ie n)]) == [true, true, false]) &&
+  tlsVerdicts (tprog [] [nxs (ie "te")]) == [false, false, false] &&
+  tlsVerdicts (tprog [] [nxs (ie "te") true]) == [true, true, false] &&
+  (tlsErrs (tgt .pie) (tprog [] [nxs (ie "te")])).length == 2 &&
+  (let si (pre : Bool) : SymInfo := { pre, nullable := false, here := false, global := true }
+   [CodeModel.nonPic, .pie, .pic].all (fun cm => !Interface.ieExeExempt cm (si false) .generalDynamic) &&
+   !Interface.ieExeExempt .pic (si false) .initialExec && Interface.ieExeExempt .pie (si false) .initialExec &&
+   !Interface.ieExeExempt .nonPic (si true) .initialExec)
+#guard
   verdicts (prog [] [nxs (got "g")]) == [false, false, false] &&
   verdicts (prog [] [nxs (got "g") true]) == [true, true, true] &&
   tlsErrs (tgt .pie) (prog [] [nxs (got "g")]) ==
