@@ -724,6 +724,120 @@ def pltAddr : X86Asm.Program :=
       ⟨.text, fn "lx_pl_addr" [leaRip f, ret]⟩],
     symbols := [{ name := f, type := .function }, fnSym "lx_pl_force", fnSym "lx_pl_addr"] }
 
+/-! ## References from a non-allocated section (issue #154) -/
+
+/-- What may refer from a non-allocated section (`SectionName.makesEntries`, `Ref.gotPltTls`),
+one case per program: name, code model, `iePic`, the program, whether `X86Asm.check` accepts
+it, and what GNU `ld` must do with it, linked alone by the script (`-no-pie`, `-pie` with entry
+`lx_f`, or `-shared`, all `-z text`):
+* `"link"`: link (the accepted cases);
+* `"link-dtpmod"`: link, with an `R_X86_64_DTPMOD64` (the local-dynamic GOT pair's module slot)
+  at the RIP-relative target of `lx_ld`'s `leaq` (an accepted case);
+* `"fail"`: fail (exit nonzero), whatever the diagnostic;
+* `"may-link"`: link, or fail reporting `in non-alloc section`;
+* `"may-link-nodtpmod"`: the same, and when it links, with no `R_X86_64_DTPMOD64`.
+
+The refused cases' references are GOT, PLT and TLS ones. GNU `ld` 2.46-3ubuntu2.2 (Ubuntu's
+2.46 with H.J. Lu's "x86: Check invalid GOT/PLT/TLS relocations", PR ld/34444) refuses every
+one: `relocation R_X86_64_... against symbol ... in non-alloc section`. Upstream 2.46 creates
+GOT slots and TLS entries only for allocated sections' relocations, so it fails where one is
+needed (`"fail"`): a GOT load (an internal error, `elf64-x86-64.c:3727`), initial-exec and
+general-dynamic to a global symbol, a hidden one included, or under `-shared` (`:4714`), and a
+local-dynamic sequence against libc's resolver (`unresolvable R_X86_64_PLT32 relocation`). It
+links the rest (`"may-link"`): initial-exec and general-dynamic to a symbol of local binding in
+an executable, which it rewrites to local-exec, local-exec, `@dtpoff` words, a call to a hidden
+function of the unit, and a local-dynamic sequence with the resolver a hidden function of the
+unit (`ld-local-get-addr`), which gets no TLS pair at all (no `R_X86_64_DTPMOD64`), where the same
+sequence in `.text` gets one (`ld-local-get-addr-text`). The accepted controls are direct
+references to a local object, a call to a local function, and a `jmp` and a `jcc` to a hidden
+function of the non-allocated section itself, which `as` resolves (`jmp-hidden`). -/
+def nonAllocCases : List (String × CodeModel × Bool × X86Asm.Program × Bool × String) :=
+  let obj (n : String) (b : Binding) (t : SymType := .object) (v : Visibility := .default) :
+      Symbol :=
+    { name := n, binding := b, visibility := v, type := t, definition := some (.atLabel (.bytes 8)) }
+  let base (t : Binding := .global) (tv : Visibility := .default) : List Symbol :=
+    [fnSym "lx_f", obj "lx_g" .global, obj "lx_d" .«local», obj "lx_t" t .tlsObject tv,
+     obj "lx_u" .«local» .tlsObject]
+  let secs (items : List Item) (exec : Bool) (text : List Item) : List Section :=
+    [⟨.text, fn "lx_f" [ret] ++ text⟩,
+     ⟨.data, [Item.align 3 .explicit, Item.label "lx_g", Item.int 8 1, Item.label "lx_d",
+       Item.int 8 2]⟩,
+     ⟨.tdata, [Item.align 3 .explicit, Item.label "lx_t", Item.int 8 3, Item.label "lx_u",
+       Item.int 8 4]⟩,
+     ⟨.custom ".lx_nx" { alloc := false, exec }, items⟩]
+  let prog (items : List Item) (exec : Bool := true) : X86Asm.Program :=
+    { sections := secs items exec [], symbols := base ++ [{ name := "__tls_get_addr", type := .function }] }
+  let cms : List (String × CodeModel) := [("nonpic", .nonPic), ("pie", .pie), ("pic", .pic)]
+  let exes : List (String × CodeModel) := [("nonpic", .nonPic), ("pie", .pie)]
+  let ie (cm : CodeModel) (l : String) := Emit.items (CodeModel.tlsAddr cm true l .rax (cm == .pic))
+  let gd (l : String) := Emit.items (CodeModel.tlsAddr .pic true l .rax)
+  -- The local-dynamic sequence with `__tls_get_addr` a hidden function of `.text`, which the
+  -- `@PLT` call binds to locally, in the non-allocated section or in `.text` itself.
+  let ldLocal (alloc : Bool) : X86Asm.Program :=
+    let seq := Emit.items (CodeModel.tlsAddr .pic false "lx_u" .rax)
+    { sections := secs (if alloc then [] else seq) true
+        ((if alloc then fn "lx_ld" (seq ++ [ret]) else []) ++ fn "__tls_get_addr" [ret]),
+      symbols := base ++ [fnSym "__tls_get_addr" .global .hidden] ++
+        (if alloc then [{ fnSym "lx_ld" with binding := .«local» }] else []) }
+  -- A `jmp` and a `jcc` to a hidden function of the non-allocated section itself, which `as`
+  -- relaxes and resolves, leaving no relocation.
+  let jmpHere : X86Asm.Program :=
+    let j : Item := ins (.jmp (.rel (.sub (.label "lx_n") .after_current_instruction)) false)
+    { sections := secs ([j, ins (.jcc .e "lx_n")] ++ fn "lx_n" [ret]) true [],
+      symbols := base ++ [{ name := "__tls_get_addr", type := .function },
+        fnSym "lx_n" .global .hidden] }
+  -- A call from the non-allocated section to a function `f` of `.text`.
+  let callIn (f : String) (b : Binding) (v : Visibility := .default) : X86Asm.Program :=
+    { sections := secs [callRel (.label f)] true (fn f [ret]),
+      symbols := base ++ [{ name := "__tls_get_addr", type := .function }, fnSym f b v] }
+  -- Refused, failing with every `ld`: a GOT load, under every code model; initial-exec and
+  -- general-dynamic to a global (and to a hidden global) everywhere, and to a symbol of local
+  -- binding under `pic`; local-dynamic under `pic`.
+  cms.map (fun (n, cm) =>
+      (s!"got-{n}", cm, false, prog (Emit.items (CodeModel.dataLoad cm true "lx_g" .rax)), false,
+        "fail")) ++
+  cms.flatMap (fun (n, cm) =>
+    [(s!"ie-{n}", cm, cm == .pic, prog (ie cm "lx_t"), false, "fail"),
+     (s!"gd-{n}", cm, false, prog (gd "lx_t"), false, "fail")]) ++
+  let hidden (q : X86Asm.Program) : X86Asm.Program :=
+    { q with symbols := base .global .hidden ++ [{ name := "__tls_get_addr", type := .function }] }
+  exes.flatMap (fun (n, cm) =>
+    [(s!"ie-hidden-{n}", cm, false, hidden (prog (ie cm "lx_t")), false, "fail"),
+     (s!"gd-hidden-{n}", cm, false, hidden (prog (gd "lx_t")), false, "fail")]) ++
+  [("ie-local-pic", .pic, true, prog (ie .pic "lx_u"), false, "fail"),
+   ("gd-local-pic", .pic, false, prog (gd "lx_u"), false, "fail"),
+   ("ld-pic", .pic, false, prog (Emit.items (CodeModel.tlsAddr .pic false "lx_u" .rax)), false,
+     "fail"),
+   -- Refused, linking with upstream 2.46 only.
+   ("ld-local-get-addr", .pic, false, ldLocal false, false, "may-link-nodtpmod"),
+   -- Its allocated twin, accepted, gets the pair.
+   ("ld-local-get-addr-text", .pic, false, ldLocal true, true, "link-dtpmod")] ++
+  -- Refused, linking with upstream 2.46 only: initial-exec and general-dynamic to a symbol of
+  -- local binding in executables, local-exec in executables, `@dtpoff` words (in a
+  -- non-executable section), and a call to a hidden function of `.text`.
+  exes.flatMap (fun (n, cm) =>
+    [(s!"ie-local-{n}", cm, false, prog (ie cm "lx_u"), false, "may-link"),
+     (s!"gd-local-{n}", cm, false, prog (gd "lx_u"), false, "may-link"),
+     (s!"le-{n}", cm, false, prog (Emit.items (CodeModel.tlsAddr cm false "lx_u" .rax)), false,
+       "may-link")]) ++
+  cms.flatMap (fun (n, cm) =>
+    [(s!"dtpoff-{n}", cm, false,
+       prog [Item.symModified 4 .dtpoff "lx_u" 0, Item.symModified 8 .dtpoff "lx_u" 0] false, false,
+       "may-link"),
+     (s!"call-hidden-{n}", cm, false, callIn "lx_h" .global .hidden, false, "may-link")]) ++
+  -- Accepted: direct references to a local object (`leaq`, a PC-relative word, and under
+  -- `nonPic` absolute ones), and a call to a local function.
+  [("abs-nonpic", .nonPic, false,
+     { prog [movAbs "lx_d"] with sections := (prog [movAbs "lx_d"]).sections ++
+         [⟨.custom ".lx_nd" { alloc := false }, [Item.symAbs 8 "lx_d" 0, Item.symAbs 4 "lx_d" 0]⟩] },
+     true, "link")] ++
+  cms.flatMap fun (n, cm) =>
+    [(s!"direct-{n}", cm, false,
+       { prog [leaRip "lx_d"] with sections := (prog [leaRip "lx_d"]).sections ++
+           [⟨.custom ".lx_nd" { alloc := false }, [Item.symPcRel32 "lx_d" 0]⟩] }, true, "link"),
+     (s!"call-local-{n}", cm, false, callIn "lx_l" .«local», true, "link"),
+     (s!"jmp-hidden-{n}", cm, false, jmpHere, true, "link")]
+
 /-- The negative samples are well formed (`Program.check` finds nothing), except `gottpoff-lea`,
 which GNU `as` 2.46 refuses to assemble ("@GOTTPOFF operator cannot be used with `lea'"; 2.41
 accepted it), so that `Program.check` reports its `lea` as `modifierInstr`. -/

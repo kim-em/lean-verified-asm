@@ -1005,7 +1005,36 @@ fi
 modefl nopie
 [ "$npctl" -eq 17 ] || note "$npctl of the 17 pair controls passed"
 
+# References from a non-allocated section (issue #154; nonalloc-cases.txt: NAME, MODE, OUTCOME):
+# each linked alone (with libtlsneg.so, which defines lx_d, kept with --no-as-needed so that every
+# executable is dynamic: Ubuntu's gcc passes --as-needed, which drops the library when nothing
+# refers to it, and then a -no-pie link is a static image; MODE nopie-def and pie-def also with
+# na-def.o, a regular object defining lx_w): "link", "link-refused" (links, though the checker
+# refuses it: a conservative refusal), or a failure with the listed ld diagnostic. The oracle
+# binary checked that the checker accepts exactly the "link" cases.
+nna=0
+asm na-def || note "na-def.s does not assemble"
+while IFS=$'\t' read -r name mode want; do
+  nna=$((nna + 1)); b=na-$name
+  asm "$b" || continue
+  def=(); case $mode in *-def) def=(na-def.o); mode=${mode%-def} ;; esac
+  case $mode in
+    nopie) out=$b; k=exec; cmd=(cc -no-pie -nostartfiles -Wl,-z,text -Wl,-e,lx_f -o "$b" "$b.o" "${def[@]}" -L. -Wl,--no-as-needed -ltlsneg) ;;
+    pie) out=$b; k=pie; cmd=(cc -pie -nostartfiles -Wl,-z,text -Wl,-e,lx_f -o "$b" "$b.o" "${def[@]}" -L. -Wl,--no-as-needed -ltlsneg) ;;
+    shared) out=$b.so; k=shared; cmd=(cc -shared -Wl,-z,text -o "$b.so" "$b.o") ;;
+    *) note "nonalloc case $name: unknown link mode $mode"; continue ;;
+  esac
+  if "${cmd[@]}" 2> "$b.ld"; then
+    case $want in
+      link|link-refused) hygiene $k "$out" ;;
+      *) note "nonalloc case $name links, but ld must report \"$want\"" ;;
+    esac
+  elif [ "$want" = link ] || [ "$want" = link-refused ]; then note "nonalloc case $name does not link: $(grep -v collect2 "$b.ld" | head -1)"
+  else grep -qF -- "$want" "$b.ld" || note "nonalloc case $name: ld did not report \"$want\": $(grep -v collect2 "$b.ld" | head -1)"; fi
+done < nonalloc-cases.txt
+[ "$nna" -eq 18 ] || note "expected 18 nonalloc cases, found $nna"
+
 if [ $fail -eq 0 ]; then
-  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld, each refusal with its twin, 17 pair controls; ELF hygiene of $nobj objects and $nout outputs)"
+  echo "a64-link-oracle: ok ($nna non-allocated-section cases; $(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld, each refusal with its twin, 17 pair controls; ELF hygiene of $nobj objects and $nout outputs)"
 fi
 exit $fail

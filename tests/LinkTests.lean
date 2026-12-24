@@ -703,3 +703,126 @@ def leaRipPlus (l : String) (k : Int64) : Item :=
   | .ok c => ((X86Asm.print c).splitOn "\t.type f, @function").length == 2 &&
       (X86Asm.objOptions c).typedImports
   | .error _ => false
+
+/-! ## No GOT, PLT or TLS reference from a non-allocated section (issue #154)
+
+GNU `ld` refuses GOT, PLT and TLS relocations from a non-allocated section
+(`SectionName.makesEntries`): 2.46-3ubuntu2.2 with `in non-alloc section` for each, upstream 2.46
+with an internal error where it would need a GOT slot or TLS entry, which it creates only for
+allocated sections' relocations. `X86Asm.check` refuses each (`nonAllocEntry`,
+`Check.entryError?`, `Ref.gotPltTls`), after the code model's own rules; direct references stay
+accepted. The link oracle links each case (`LinkSample.nonAllocCases`, `tests/link-oracle.sh`). -/
+
+def nxSec (items : List Item) (alloc : Bool := false) (exec : Bool := true) : Section :=
+  ⟨.custom (if alloc then ".text.nx" else ".lx_nx") { alloc, exec }, items⟩
+def nxProg (items : List Item) (alloc : Bool := false) (exec : Bool := true) : X86Asm.Program :=
+  { sections := [⟨.tdata, [Item.label "u", Item.int 8 0]⟩,
+      ⟨.data, [Item.align 3 .explicit, Item.label "d", Item.int 8 0]⟩, nxSec items alloc exec],
+    symbols := [ext, loc, tlsE, tlsL, tlsGetAddr] }
+def nxErrs (t : Target) (p : X86Asm.Program) : List String :=
+  match X86Asm.check t p with
+  | .ok _ => []
+  | .error es => es.toList.map toString
+def nxErr (k : Nat) (l m : String) : String := s!"sections[2].items[{k}]: nonAllocEntry \"{l}\" \"{m}\""
+def allCm : List CodeModel := [.nonPic, .pie, .pic]
+
+-- A GOT load (the emitters' `@GOTPCREL` access to a preemptible name), under every code model;
+-- a `@GOTPCREL` data word too.
+#guard allCm.all fun cm =>
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.dataLoad cm true "e" .rax))) ==
+    [nxErr 0 "e" "GOTPCREL"] &&
+  nxErrs { codeModel := cm } (nxProg [Item.symModified 4 .got "e" 0] (exec := false)) ==
+    [nxErr 0 "e" "GOTPCREL"]
+-- Initial-exec (the emitters' sequence for a preemptible name in an executable, and under `pic`
+-- with `iePic`).
+#guard [CodeModel.nonPic, .pie].all fun cm =>
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr cm true "t" .rax))) ==
+    [nxErr 0 "t" "gottpoff"]
+#guard nxErrs { codeModel := .pic, iePic := true }
+    (nxProg (Emit.items (CodeModel.tlsAddr .pic true "t" .rax (iePic := true)))) ==
+  [nxErr 0 "t" "gottpoff"]
+-- General-dynamic, under every code model (the emitters use it under `pic` only, but the
+-- checker accepts the sequence in an allocated section under each), and local-dynamic under
+-- `pic` (outside `pic` the code model refuses it already: `tlsModel`), each with its
+-- `__tls_get_addr@PLT` call and the local-dynamic `@dtpoff`.
+#guard allCm.all fun cm =>
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr .pic true "t" .rax))) ==
+    [nxErr 1 "t" "tlsgd", nxErr 3 "__tls_get_addr" "PLT"]
+#guard nxErrs { codeModel := .pic } (nxProg (Emit.items (CodeModel.tlsAddr .pic false "u" .rax))) ==
+  [nxErr 0 "u" "tlsld", nxErr 1 "__tls_get_addr" "PLT", nxErr 2 "u" "dtpoff"]
+#guard nxErrs { codeModel := .pie } (nxProg (Emit.items (CodeModel.tlsAddr .pic false "u" .rax))) ==
+  ["sections[2].items[0]: tlsModel \"u\" \"tlsld\"", nxErr 1 "__tls_get_addr" "PLT",
+   "sections[2].items[2]: tlsModel \"u\" \"dtpoff\""]
+-- The code model's rules come first: initial-exec under `pic` without `iePic` is `tlsModel`.
+#guard nxErrs { codeModel := .pic } (nxProg (Emit.items (CodeModel.tlsAddr .pie true "t" .rax))) ==
+  ["sections[2].items[0]: tlsModel \"t\" \"gottpoff\""]
+-- The same accesses from an allocated code section are accepted.
+#guard allCm.all fun cm =>
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.dataLoad cm true "e" .rax)) true) == [] &&
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr .pic true "t" .rax)) true) == []
+#guard [CodeModel.nonPic, .pie].all fun cm =>
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr cm true "t" .rax)) true) == []
+#guard nxErrs { codeModel := .pic, iePic := true }
+    (nxProg (Emit.items (CodeModel.tlsAddr .pic true "t" .rax (iePic := true))) true) == [] &&
+  nxErrs { codeModel := .pic } (nxProg (Emit.items (CodeModel.tlsAddr .pic false "u" .rax)) true) == []
+-- Local-exec in executables, `@dtpoff` words (in a non-executable section, as `@dtpoff` data
+-- must be), and initial-exec and general-dynamic to a symbol of local binding (`u`), which
+-- upstream 2.46 links in an executable (it rewrites them to local-exec) and 2.46-3ubuntu2.2
+-- refuses, are refused under every code model the code model allows them in.
+#guard [CodeModel.nonPic, .pie].all fun cm =>
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr cm false "u" .rax))) ==
+    [nxErr 1 "u" "tpoff"] &&
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr .pie true "u" .rax))) ==
+    [nxErr 0 "u" "gottpoff"] &&
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr .pic true "u" .rax))) ==
+    [nxErr 1 "u" "tlsgd", nxErr 3 "__tls_get_addr" "PLT"]
+#guard allCm.all fun cm =>
+  nxErrs { codeModel := cm } (nxProg [Item.symModified 4 .dtpoff "u" 0, Item.symModified 8 .dtpoff "u" 0]
+    (exec := false)) == [nxErr 0 "u" "dtpoff", nxErr 1 "u" "dtpoff"]
+-- A call to a global function, with `@PLT` or (to a hidden one, so that the call may be direct)
+-- without (`as` makes both `R_X86_64_PLT32`), is refused; one to a local function is not. A `jmp`
+-- or `jcc` to the hidden global of its own section is accepted: `as` relaxes it and resolves it
+-- itself (Codex's round 4); to a weak one, or to one of another section, it is refused.
+#guard allCm.all fun cm =>
+  let fns : List Symbol := [LinkSample.fnSym "lx_g" .global .hidden, LinkSample.fnSym "lx_l" .«local»,
+    LinkSample.fnSym "lx_w" .weak .hidden]
+  let q (items : List Item) : X86Asm.Program :=
+    { nxProg (items ++ [Item.label "lx_g", Item.label ".Lend_lx_g", Item.label "lx_l",
+        Item.label ".Lend_lx_l", Item.label "lx_w", Item.label ".Lend_lx_w"]) with
+      symbols := [ext, loc, tlsE, tlsL, tlsGetAddr, extFn] ++ fns }
+  let jmp (l : String) : Item := ins (.jmp (.rel (.sub (.label l) .after_current_instruction)) false)
+  let je (l : String) : Item := ins (.jcc .e l)
+  nxErrs { codeModel := cm } (q [callTo (.sym .plt "f")]) == [nxErr 0 "f" "PLT"] &&
+  nxErrs { codeModel := cm } (q [callTo (.label "lx_g")]) == [nxErr 0 "lx_g" "PLT"] &&
+  nxErrs { codeModel := cm } (q [callTo (.label "lx_l")]) == [] &&
+  nxErrs { codeModel := cm } (q [jmp "lx_g", je "lx_g"]) == [] &&
+  nxErrs { codeModel := cm } (q [jmp "lx_w", je "lx_w"]) == [nxErr 0 "lx_w" "PLT", nxErr 1 "lx_w" "PLT"] &&
+  nxErrs { codeModel := cm } { nxProg [jmp "lx_g"] with
+      sections := (nxProg [jmp "lx_g"]).sections ++ [⟨.text, [Item.label "lx_g", Item.label ".Lend_lx_g"]⟩],
+      symbols := [ext, loc, tlsE, tlsL, tlsGetAddr, LinkSample.fnSym "lx_g" .global .hidden] } ==
+    [nxErr 0 "lx_g" "PLT"]
+-- Controls from the non-allocated section: direct references to a local object, `leaq`, a
+-- PC-relative word, and under `nonPic` absolute ones.
+#guard allCm.all fun cm =>
+  nxErrs { codeModel := cm } (nxProg [leaRip "d"]) == [] &&
+  nxErrs { codeModel := cm } (nxProg [Item.symPcRel32 "d" 0] (exec := false)) == []
+#guard nxErrs { codeModel := .nonPic } (nxProg [movAbs "d"]) == [] &&
+  nxErrs { codeModel := .nonPic } (nxProg [Item.symAbs 8 "d" 0] (exec := false)) == []
+-- `Ref.gotPltTls`: every modifier, and a branch to a global symbol, but for a relaxable one to a
+-- label here that is not weak.
+#guard
+  let si (global here weak : Bool) : SymInfo := { pre := false, nullable := false, here, global, weak }
+  [false, true].map (fun g => [none, some SymModifier.got, some .plt, some .tpoff, some .gottpoff,
+      some .tlsgd, some .tlsld, some .dtpoff].map fun m =>
+        ({ sym := "s", mod := m, field := .pcrel 4, inCode := true } : Ref).gotPltTls (si g true false)) ==
+    [[false, true, true, true, true, true, true, true], [false, true, true, true, true, true, true, true]] &&
+  [(false, false, false, false), (true, false, false, false), (true, true, true, false),
+   (true, true, false, true), (true, false, true, false), (true, true, false, false)].map
+    (fun (g, rx, here, w) =>
+      ({ sym := "s", mod := none, field := .pcrel 4, inCode := true, branch := true, relaxable := rx } :
+        Ref).gotPltTls (si g here w)) ==
+    [false, true, false, true, true, true]
+-- `X86.instrRefList` marks a `jmp` and a `jcc` relaxable, not a `call` or a `jrcxz`.
+#guard [ins (.jmp (.rel (.sub (.label "l") .after_current_instruction)) false), ins (.jcc .e "l"),
+    callTo (.label "l"), ins (.jrcxz "l")].map (fun it => (itemRefs it).map (·.relaxable)) ==
+  [[true], [true], [false], [false]]

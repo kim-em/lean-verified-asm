@@ -2697,6 +2697,40 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **No GOT, PLT or TLS reference from a non-allocated section on x86-64, and no
+  linker-created entry on either architecture (issue #154).** Breaking for programs the checker
+  accepted: `X86Asm.check` (and `Program.checkLink`) now refuses every GOT, PLT and TLS reference
+  from a non-allocated section (`Ref.gotPltTls si`: any modified symbol, and a direct branch to
+  a global symbol, which `as` emits as `R_X86_64_PLT32`, but for a `jmp` or `jcc` to a label of
+  its own section that is not weak, which `as` resolves, the new `Ref.relaxable`), with the new
+  `ErrorKind.nonAllocEntry` (CLI exit 4). GNU `ld` 2.46-3ubuntu2.2, the hosted runner's (Ubuntu's
+  2.46 with PR ld/34444, "x86: Check invalid GOT/PLT/TLS relocations"), refuses each such
+  relocation outside allocated and debugging sections (`relocation ... in non-alloc section`);
+  upstream 2.46 creates GOT slots and TLS entries only for allocated sections' relocations,
+  stops with an internal error where it needs one, and links the rest (initial-exec and
+  general-dynamic to a local-binding symbol in an executable, local-exec, `@dtpoff` words, a call
+  to a function of the link), for which the refusal is conservative, as it is for `@tpoff` and
+  `@dtpoff` in `.gdb_index`, the one debugging section a program can name. Direct references
+  stay accepted. The section rule is the core's, shared with AArch64:
+  `VerifiedAsm.SectionName.makesEntries` and `SectionName.entryIssue`, which replaces
+  `AArch64Asm.Interface.entryIssue` (now `s.name.entryIssue`; the message is unchanged). What is
+  refused is per architecture, as `ld` is: AArch64 now accepts initial-exec in an executable to a
+  name that is not preemptible there, a definition of the unit with any binding or a non-weak
+  import with non-default visibility (`Interface.ieExeExempt`; `ld` 2.42, 2.45.1 and 2.46 rewrite it to local-exec for every
+  name that resolves within the executable, so a default-visible import a regular object
+  defines, which the checker refuses, links too). `X86Asm.Check.refError?` is now the code
+  model's rules (`modelError?`, the former body) followed by the entry rule
+  (`entryError? sec si r`). Proved: `Check.makesEntries_of_refError?`,
+  `Program.makesEntries_of_checkLink` and `CheckedProgram.entriesAllocated` (every GOT, PLT or
+  TLS reference of a checked program, given what the checker knows of its symbol,
+  `Program.symInfo`, is in an allocated section). Tested: `tests/LinkTests.lean` and `tests/A64LinkTests.lean` (each refused
+  combination, the controls and their allocated twins), seven mutations in
+  `tests/link-mutations.py`, the CLI fixture `invalid/nonalloc_got.json`, and both link oracles:
+  x86-64's `nonAllocCases` (40 programs linked alone: the accepted ones link, 16 refused ones fail
+  with every `ld`, and 13 link with upstream 2.46, the local-dynamic one with no
+  `R_X86_64_DTPMOD64`, and fail with 2.46-3ubuntu2.2, each run locally against both builds) and AArch64's `A64TlsLinkSample.nonAllocCases` (18 programs, linked with
+  `--no-as-needed`, so every executable is dynamic under Ubuntu's `--as-needed` gcc too).
+
 - **The property note is generic, and `.cfi_negate_ra_state` (milestone 21, step 21.1).**
   Breaking, with no compatibility path; x86-64's output is byte-identical (every `tests/json`
   run's assembly and object compared with `main`'s).
@@ -3388,9 +3422,11 @@ this library at `076f3f98` (the milestone-13 split):
     one name concatenated (`Interface.streams`, `tlsSeqPos`), so one may span two entries (and
     no `.loc` ending an intervening entry may annotate its interior, `Interface.tlsLocErrors`);
     `Interface.tlsErrors` takes the assembled section and the item's index there. The
-    local-exec note's bound for a definition in a mergeable section is `16 + A`. A GOT form, an
-    initial-exec access or a descriptor access from a non-allocated section is refused
-    (`Interface.entryIssue`: GNU ld creates those entries only for allocated sections).
+    local-exec note's bound for a definition in a mergeable section is `16 + A`. A GOT form, a
+    descriptor access or an initial-exec access from a non-allocated section is refused
+    (`SectionName.entryIssue`, since issue #154 the core's rule: GNU ld creates those entries
+    only for allocated sections), but for initial-exec in an executable to a name that is not
+    preemptible there (`Interface.ieExeExempt`, issue #154).
   - `b`/`bl` to a weak definition with a nonzero addend is now refused, under every code model
     (another object's strong definition may replace it).
   - `Interface.tlsErrors` takes the unit's initial-exec names (`ieNames`).

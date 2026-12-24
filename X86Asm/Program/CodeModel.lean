@@ -131,9 +131,17 @@ data word (`Ref`) is classified by its field; the rules are:
   `leaq s@PLT(%rip)` is the PLT entry's address, not the function's; not to an undefined weak
   symbol (`nullableDirect`: `ld` resolves it to the image base for a hidden one); and without
   addend (`pltAddend`: `s@PLT+1` jumps into the stub). The emitters use `@PLT` only for
-  `__tls_get_addr`.
+  `__tls_get_addr`;
+* from a non-allocated section, no GOT, PLT or TLS reference (`Ref.gotPltTls`: any modified
+  symbol, and a direct branch to a global symbol, which `as` makes `R_X86_64_PLT32` unless it
+  relaxes a `jcc` or `jmp` within the section), after the rules above (`entryError?`,
+  `nonAllocEntry`; the core's `SectionName.makesEntries`): GNU `ld`
+  refuses those relocations there but in debugging sections (2.46-3ubuntu2.2: `in non-alloc
+  section`; upstream 2.46
+  fails where it would need a GOT slot or TLS entry, since it creates them only for allocated
+  sections' relocations). `Program.makesEntries_of_checkLink` states the rule.
 
-`@GOTPCREL` is allowed everywhere. The rules are about references as written; the relocations
+`@GOTPCREL` is allowed everywhere else. The rules are about references as written; the relocations
 actually emitted are checked against the same code model by `Program.checkLink`
 (`X86Asm.Link.Relocs`). The structural checker (`Program.check`) is a
 separate pass; these rules assume it holds.
@@ -312,7 +320,39 @@ structure Ref where
   /-- A `(%eip)` operand: PC-relative at a 32-bit address size, so the address is truncated
   to 32 bits. -/
   eip : Bool := false
+  /-- The target of a `jcc` or `jmp` to a label, which `as` relaxes to its short or near form and
+  resolves itself, with no relocation, when the label is of the branch's own section and not
+  weak, a global one included (`Elf.relaxCandidate`; a `call` keeps its relocation). -/
+  relaxable : Bool := false
   deriving DecidableEq, Repr, Inhabited
+
+/-- Whether reference `r` to a symbol `si` describes is a GOT, PLT or TLS one for GNU `ld`: any
+modified symbol (`@GOTPCREL`, `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@tpoff`, `@dtpoff`), and
+a direct branch to a global or weak symbol, which `as` emits as `R_X86_64_PLT32`, but for a
+`jcc` or `jmp` that `as` relaxes and resolves within its section (`Ref.relaxable`, to a label
+here that is not weak). Conservatively, a branch with an addend and a `jrcxz` to a global, which
+keep a PC-relative relocation, count too.
+
+From a non-allocated section other than a debugging one, `ld` refuses all of them. From
+2.46-3ubuntu2.2 on (H.J. Lu's "x86: Check invalid GOT/PLT/TLS relocations", PR ld/34444, in
+Ubuntu's 2.46 security update), it reports `relocation R_X86_64_... against symbol ... in
+non-alloc section` for every such relocation in a section that is neither allocated nor
+debugging (BFD's `SEC_DEBUGGING`:
+the prefixes `.debug`, `.zdebug`, `.gnu.debuglto_.debug_`, `.gnu.linkonce.wi.`, `.line` and
+`.stab`, and `.gdb_index`). Upstream 2.46 itself creates GOT slots and TLS entries only for
+allocated sections' relocations: with none it stops with an internal error
+(`elf64-x86-64.c:3727`, `:4714`) or an assertion (`:5022`, `@tpoff` under `-shared`), and
+links the rest. The rule takes the newer `ld`'s, and is conservative for the older one: an
+initial-exec or general-dynamic access to a symbol of local binding in an executable, a
+local-exec one, a `@dtpoff` word and a `PLT32` branch to a defined function link there (link
+oracle, `nonAllocCases`). It is conservative for `.gdb_index` too, the only debugging section a
+program can name (`Check.reservedPrefixes` reserves the prefixes), which the newer `ld`'s ban
+skips: there it links what upstream 2.46 links, `@tpoff` and `@dtpoff` words and a `PLT32` call
+to a function of the link among them. This is the entry rule's predicate only: the code model's
+rules come first (`Check.refError?`), so a folded `jmp` to a preemptible global is still
+`preemptibleDirect`. -/
+def Ref.gotPltTls (si : SymInfo) (r : Ref) : Bool :=
+  r.mod.isSome || (r.branch && si.global && !(r.relaxable && si.here && !si.weak))
 
 /-- `as` resolves a reference itself, with no relocation: a PC-relative one to a label of its
 own section, which for an instruction must not be a global or weak symbol (`as` keeps a
@@ -372,7 +412,12 @@ def instrRefList (i : Instr) : List Ref :=
     | .regular _ _ (.jrcxz l) _ =>
       [{ sym := l, mod := none, field := .pcrel 1, inCode := true, branch := true }]
     | _ => []
-  br ++ (instrConsts i).filterMap (ctxRef aw (isNarrowLea i))
+  -- `as` relaxes a `jcc` or a `jmp` to a label (`Elf.relaxCandidate`).
+  let relaxable := match i with
+    | .regular _ _ (.jcc ..) _ | .regular _ _ (.jmp (.rel _) _) _ => true
+    | _ => false
+  (br ++ (instrConsts i).filterMap (ctxRef aw (isNarrowLea i))).map fun r =>
+    if r.branch && relaxable then { r with relaxable := true } else r
 
 /-- The reference of a data word of `n` bytes, if it has one (by `wordShape`). -/
 def wordRef (n : Nat) (e : ConstExpr) : Option Ref :=
@@ -507,9 +552,9 @@ instruction (below 16 bytes), so `|A| + 16 ≤ 2 ^ 22`; otherwise `|A| ≤ 2 ^ 2
 def addendOk (r : Ref) : Bool :=
   r.addend.natAbs + (if r.inCode && r.field matches .pcrel _ then 16 else 0) ≤ addendBound
 
-/-- The code-model error of one reference in section `sec`, if any (see the module
-documentation): `si` describes its symbol. -/
-def refError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo) (r : Ref) :
+/-- The error of the code model's rules for one reference in section `sec`, if any (see the
+module documentation): `si` describes its symbol. -/
+def modelError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo) (r : Ref) :
     Option ErrorKind :=
   let l := r.sym
   -- An absolute 64-bit data word in allocated, writable data: a dynamic relocation is allowed
@@ -575,6 +620,31 @@ def refError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo)
     else if si.nullable then some (.nullableDirect l)
     else if r.addend != 0 then some (.pltAddend l) else none
   | some .got => none
+
+/-- The entry rule's error for one reference in section `sec`, if any (`si` describes its
+symbol): a GOT, PLT or TLS reference (`Ref.gotPltTls`) from a non-allocated section
+(`SectionName.makesEntries`: GNU `ld` refuses those relocations there). The second field names
+the modifier, `PLT` for a direct branch. -/
+def entryError? (sec : SectionName) (si : SymInfo) (r : Ref) : Option ErrorKind :=
+  if r.gotPltTls si && !sec.makesEntries then
+    some (.nonAllocEntry r.sym ((r.mod.map toString).getD "PLT"))
+  else none
+
+/-- The code-model error of one reference in section `sec`, if any (see the module
+documentation): `si` describes its symbol. The code model's rules first (`modelError?`), then
+the entry rule (`entryError?`). -/
+def refError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo) (r : Ref) :
+    Option ErrorKind :=
+  (modelError? cm iePic sec si r).orElse fun _ => entryError? sec si r
+
+/-- A GOT, PLT or TLS reference the code-model rules accept is in an allocated section. -/
+theorem makesEntries_of_refError? {cm : CodeModel} {iePic : Bool} {sec : SectionName}
+    {si : SymInfo} {r : Ref} (h : refError? cm iePic sec si r = none)
+    (hr : r.gotPltTls si = true) :
+    sec.makesEntries = true := by
+  unfold refError? entryError? at h
+  revert h
+  cases modelError? cm iePic sec si r <;> cases sec.makesEntries <;> simp_all [Option.orElse]
 
 /-- The code-model errors of one reference in section `sec`, at `pos`. -/
 def refErrors (cm : CodeModel) (iePic : Bool) (pos : Pos) (sec : SectionName) (si : SymInfo)

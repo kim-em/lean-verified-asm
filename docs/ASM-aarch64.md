@@ -546,7 +546,8 @@ See "Code models on AArch64" for the rules.
   symbol, black box; the checker refuses the form for every local name.)
 * A GOT form, from an allocated section, to a symbol of a non-allocated one. The slot holds the
   symbol's offset in its section, which is not a loaded address.
-* A GOT form from a non-allocated section (`Interface.entryIssue`). GNU `ld` creates GOT slots,
+* A GOT form from a non-allocated section (`SectionName.entryIssue`, the core's rule, which the
+  x86-64 checker shares: `ErrorKind.nonAllocEntry`). GNU `ld` creates GOT slots,
   initial-exec slots and TLS descriptors only for allocated sections' relocations
   (`_bfd_elf_link_check_relocs` skips the others), so the reference has a slot only if an
   allocated reference of the link creates it. Black box, 2.46: with none, `ld` fails an assertion
@@ -1160,11 +1161,26 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
 * the descriptor sequence only under `pic`, to any name but an undefined weak one: in an
   executable GNU `ld` relaxes it to initial-exec or local-exec, so the linked words are not the
   sequence's (`CodeModel.kindOk` allows the descriptor kinds only under `pic` too);
-* no initial-exec or descriptor access from a non-allocated section (`Interface.entryIssue`, as
-  for the GOT forms): GNU `ld` makes their slots and descriptors only for allocated sections'
+* no descriptor access from a non-allocated section, nor an initial-exec one but in an
+  executable to a name that is not preemptible there (`SectionName.entryIssue`, as for the GOT
+  forms): GNU `ld` makes their slots and descriptors only for allocated sections'
   relocations, and with no allocated reference to create one, `ld -shared` fails with
   `relocation truncated to fit` (black box, 2.42 and 2.46: the descriptor fixture's `lib_tv`
-  moved to a non-allocated section). Local-exec needs no entry and is accepted there;
+  moved to a non-allocated section). Local-exec needs no entry and is accepted there, and so is
+  initial-exec in an executable to a name that is not preemptible there
+  (`Interface.ieExeExempt`): a definition of the unit, with any binding, or a non-weak import
+  with non-default visibility (hidden, protected or internal), which another regular object must
+  define. In an executable `ld` rewrites initial-exec to
+  local-exec (`movz`/`movk`) without a slot for every name that resolves within it (black box,
+  2.42, 2.45.1 and 2.46, `-no-pie` and `-pie`: local, hidden, global and weak definitions, and
+  hidden and default-visible imports a regular object defines); to a name a shared library
+  defines it fails, `relocation truncated to fit`. A default-visible import may be either, so
+  the checker refuses it (conservative: with a regular object defining it, it links).
+  x86-64's `ld` refuses every GOT, PLT and TLS relocation from a non-allocated, non-debugging
+  section (2.46-3ubuntu2.2, PR ld/34444; upstream 2.46 rewrites a lone non-allocated reference
+  only for a symbol of local binding), and the x86-64 checker refuses them all (`X86Asm.Ref.gotPltTls`),
+  so the exemption is per architecture (the link oracle's `A64TlsLinkSample.nonAllocCases`, each
+  executable linked with `--no-as-needed`, so dynamic under every gcc default);
 * initial-exec not to a name whose offset from the thread pointer the unit already shows to be
   at least `2^32` (`Interface.ieOverflowIssue`, from the note's lower bound `tprelBound`): in an
   executable `ld` rewrites the sequence to `movz`/`movk` of the low 32 bits, even with
@@ -1374,8 +1390,9 @@ name under the six targets (each code model, with and without `iePic`); the refu
 access, into every register and with every scratch register, passes `check` under exactly the
 targets its model claims (local-exec in executables, initial-exec in executables and under
 `pic` with `iePic`, the descriptor under `pic`) and is refused under the others; and that its
-clobbers name exactly the registers its instructions write. The initial-exec and descriptor
-accesses need an allocated section (`Interface.entryIssue`, above). That each sequence computes
+clobbers name exactly the registers its instructions write. The descriptor access needs an
+allocated section, and so does the initial-exec one but in an executable to a name that is not
+preemptible there (`SectionName.entryIssue`, `Interface.ieExeExempt`, above). That each sequence computes
 the address is `AArch64Asm.Link.Tls`'s (see "The TLS lowering theorems", under "The AArch64 link
 model").
 

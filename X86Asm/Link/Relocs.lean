@@ -152,6 +152,29 @@ theorem Program.relocErrors_of_checkLink {p : Program} {cm : CodeModel}
   rw [List.filter_eq_nil_iff] at h2
   exact List.eq_nil_iff_forall_not_mem.mpr fun x hx => by simpa using h2 x hx
 
+/-- **No GOT, PLT or TLS reference from a non-allocated section.** If the link checker finds
+nothing, every GOT, PLT or TLS reference of the program (`Ref.gotPltTls`, given what the
+checker knows of its symbol, `Program.symInfo`: a modified symbol, or a direct branch to a global
+one that `as` does not resolve) is in an allocated section (`SectionName.makesEntries`). -/
+theorem Program.makesEntries_of_checkLink {p : Program} {cm : CodeModel}
+    {iePic assumeCopy assumePlt : Bool} (h : p.checkLink cm iePic assumeCopy assumePlt = [])
+    {s : Section} (hs : s ∈ p.sections) {it : Item} (hit : it ∈ s.items) {r : Ref}
+    (hr : r ∈ itemRefs it) (hn : r.gotPltTls (p.symInfo cm s.name r.sym) = true) :
+    s.name.makesEntries = true := by
+  simp only [Program.checkLink, List.append_eq_nil_iff] at h
+  replace h := h.1
+  unfold Program.checkCodeModel at h
+  obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hs
+  obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hit
+  simp only [List.append_eq_nil_iff, List.flatMap_eq_nil_iff] at h
+  have := (h.1.1.1.1 r hr).1
+  simp only [Check.refErrors, List.map_eq_nil_iff, Option.toList_eq_nil_iff] at this
+  refine Check.makesEntries_of_refError? this ?_
+  have hg : SymInfo.ofEntry (Check.labelDefs p).1 cm s.name r.sym (symIndex p.symbols)[r.sym]? =
+      p.symInfo cm s.name r.sym := by
+    rw [← SymInfo.of_eq_index]; rfl
+  simpa [Ref.gotPltTls, hg] using hn
+
 /-- A fixup of a program that passes `relocErrors` is allowed. -/
 theorem Program.allowed_of_relocErrors {p : Program} {cm : CodeModel} {assumeCopy assumePlt : Bool}
     (h : p.relocErrors cm assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)

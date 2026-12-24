@@ -180,6 +180,56 @@ def negatives : List Neg :=
    { name := "le-undef", mode := "nopie", prog := prog [] [undef] (leSeq "lx_u"), sym := "lx_u",
      err := notLocal "lx_u", diag := "undefined reference to `lx_u'" }]
 
+/-- References from a non-allocated section (issue #154, Codex's round 1 of #225): name, link
+mode (`nopie`, `pie`, `shared`), `iePic`, the program (`lx_f` in `.text`, the access in the
+non-allocated executable section `.nx`), whether `check` accepts it, and what GNU `ld` must do
+with it, linked alone (against `libtlsneg.so`, which defines `lx_d`; with mode `nopie-def` or
+`pie-def` also with `nonAllocDef`, a regular object defining `lx_w`): `"link"`; `"link-refused"`,
+links although the checker refuses it (a conservative refusal); or fail with the listed
+diagnostic. `ld` creates GOT slots and descriptors only for allocated sections' relocations, but
+in an executable it rewrites initial-exec to local-exec for every name that resolves within the
+executable, which needs no slot: the unit's definitions with any binding, and imports another
+regular object defines. The checker exempts the names that are not preemptible there
+(`Interface.ieExeExempt`): its definitions and its non-weak imports with non-default visibility;
+a default-visible import may
+come from a shared library, where `ld` cannot rewrite it (`relocation truncated to fit`, the
+`ie-import` cases against `libtlsneg.so`). Black box, 2.42, 2.45.1 and 2.46. (Initial-exec to a local definition under `-shared` makes
+`ld` crash with a segmentation fault, so that case is not linked here; the checker refuses it.) -/
+def nonAllocCases : List (String × String × Bool × AArch64Asm.Program × Bool × String) :=
+  let v (b : Binding) (vis : Visibility := .default) : Symbol :=
+    { tlsSym "lx_v" b 8 with visibility := vis }
+  let mk (syms : List Symbol) (code : Code) : AArch64Asm.Program :=
+    { sections := [{ name := .text, items := fnItems [] },
+        tdata [Item.align 3 .explicit, Item.label "lx_v", Item.int 8 7],
+        { name := .custom ".nx" { alloc := false, exec := true }, items := Emit.items code }],
+      symbols := fnSym :: syms }
+  let ie (s : String) : Code := Emit.initialExecSeq s .X0 .X1
+  let trunc (r : String) := s!"relocation truncated to fit: {r}"
+  let ieTrunc := trunc "R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC"
+  let binds : List (String × Symbol) :=
+    [("global", v .global), ("local", v .«local»), ("hidden", v .global .hidden), ("weak", v .weak)]
+  let w (vis : Visibility) : Symbol := { name := "lx_w", type := .tlsObject, visibility := vis }
+  (["nopie", "pie"].flatMap fun m =>
+    binds.map (fun (n, y) => (s!"ie-{n}-{m}", m, false, mk [y] (ie "lx_v"), true, "link")) ++
+    -- An import another regular object defines (`nonAllocDef`, mode `-def`): hidden, it is not
+    -- preemptible and is accepted; default-visible, `ld` rewrites it too, but the checker cannot
+    -- tell that object from a shared library, so it refuses it (conservative: `link-refused`).
+    [(s!"ie-hidden-import-{m}", s!"{m}-def", false, mk [v .global, w .hidden] (ie "lx_w"), true,
+       "link"),
+     (s!"ie-import-static-{m}", s!"{m}-def", false, mk [v .global, w .default] (ie "lx_w"), false,
+       "link-refused")] ++
+    [(s!"le-{m}", m, false, mk [v .global] (leSeq "lx_v"), true, "link"),
+     (s!"ie-import-{m}", m, false, mk [v .global, { name := "lx_d", type := .tlsObject }] (ie "lx_d"),
+       false, ieTrunc)]) ++
+  [("ie-global-shared", "shared", true, mk [v .global] (ie "lx_v"), false, ieTrunc),
+   ("desc-global-shared", "shared", false, mk [v .global] (Emit.descriptorSeq "lx_v" .X2), false,
+     trunc "R_AARCH64_TLSDESC_LD64_LO12")]
+
+/-- The regular object defining `lx_w` that the `-def` cases of `nonAllocCases` link with. -/
+def nonAllocDef : AArch64Asm.Program :=
+  { sections := [tdata [Item.align 3 .explicit, Item.label "lx_w", Item.int 8 5]],
+    symbols := [tlsSym "lx_w" .global 8] }
+
 /-- The shared library the `le-dso` negatives link against. -/
 def negLib : String := "__thread long lx_d = 3;\n"
 

@@ -1,0 +1,8 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "x86_64",
+  "symbols": [{"name": "g", "type": "object"}],
+  "sections": [{"name": {"custom": ".lx_nx", "flags": {"alloc": false, "exec": true}}, "items": [
+    {"instr": {"op": "mov", "size": 64, "dst": "rax",
+               "src": {"mem": {"base": "rip", "disp": ["sub", {"sym": "g", "modifier": "GOTPCREL"}, "after_current_instruction"]}}}}
+  ]}]
+}

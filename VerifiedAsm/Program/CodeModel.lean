@@ -14,8 +14,10 @@ The architecture-neutral part of the code-model rules: which symbols are *preemp
 definition elsewhere may take its place at link or load time) or *nullable* (an undefined weak
 symbol, which may resolve to 0), whose references the backend's code-model rules restrict; the
 kinds of reference a backend emits (`RefKind`) and the thread-local access models
-(`TlsModel`); the relocated fields a reference is stored in (`Field`); and `SymInfo`, what the code-model checker
-knows of a reference's symbol. How each architecture reaches a symbol under each `CodeModel`,
+(`TlsModel`); the relocated fields a reference is stored in (`Field`); `SymInfo`, what the code-model checker
+knows of a reference's symbol; and the rule, shared by the checkers, that only allocated sections'
+references get linker-created entries (`SectionName.makesEntries`, `SectionName.entryIssue`).
+How each architecture reaches a symbol under each `CodeModel`,
 and its checker rules, are in the architecture's library (for x86-64,
 `X86Asm.Program.CodeModel`).
 -/
@@ -236,5 +238,43 @@ theorem SymInfo.of_eq_index (defs : Std.HashMap String Check.LabelDef) (syms : L
 def Program.symInfo {A : Arch} (p : Program A) (cm : CodeModel) (sec : SectionName)
     (l : Kraken.Label) : SymInfo :=
   SymInfo.of (Check.labelDefs p).1 p.symbols cm sec l
+
+/-! ## Linker-created entries -/
+
+/-- **Linker-created entries come from allocated sections only.** GNU `ld` makes the GOT slots,
+the initial-exec slots, the general- and local-dynamic GOT pairs and the TLS descriptors of a
+link from the relocations of its allocated sections only (bfd's `_bfd_elf_link_check_relocs`
+skips the others: "we don't allow them to create GOT or PLT entries"), so a reference from a
+non-allocated section that needs one has none unless an allocated reference of the link creates
+it. Black box, 2.46, with no such allocated reference: on x86-64 a `@GOTPCREL` load fails `ld`
+under `-shared`, `-pie` and `-no-pie` with an internal error (`elf64-x86-64.c:3727`), and so do
+an `@gottpoff` load and a general-dynamic sequence (`:4714`); on AArch64 a GOT load
+fails an assertion under every code model, and the initial-exec and descriptor loads fail
+`ld -shared` (`relocation truncated to fit`, also 2.42). Both checkers refuse every such
+reference (x86-64: `ErrorKind.nonAllocEntry`, from `Check.entryError?`; AArch64:
+`SectionName.entryIssue`'s message, from its `Interface`'s reference and TLS rules). What each
+refuses is the architecture's, as `ld` is. x86-64's `ld` from 2.46-3ubuntu2.2 on (Ubuntu's 2.46
+with PR ld/34444) refuses every GOT, PLT and TLS relocation from a non-allocated,
+non-debugging section, local-exec and `@dtpoff` included, and the x86-64 checker refuses all of
+them (`X86Asm.Ref.gotPltTls`). AArch64's `ld` rewrites initial-exec in an executable to
+local-exec, with no entry, for every name that resolves within it, of which the checker exempts
+the ones not preemptible there (`AArch64Asm.Interface.ieExeExempt`); local-exec and direct
+references stay allowed there. A non-allocated section is never loaded, so its code never runs,
+and the theorems cover allocated sections only (AArch64's `Fixup.Loaded`); the refusal is
+conservative when another reference would create the entry. -/
+def SectionName.makesEntries (sec : SectionName) : Bool := sec.flags.alloc
+
+/-- The reason a reference from section `sec` that needs a linker-created entry is refused
+(`SectionName.makesEntries`), if it is: `what` names the reference. -/
+def SectionName.entryIssue (sec : SectionName) (what : String) : Option String :=
+  if sec.makesEntries then none else
+  some s!"{what} from the non-allocated section {sec.name}: GNU ld creates GOT slots and TLS \
+    descriptors only for allocated sections' relocations, so it links only if an allocated \
+    reference creates the same entry (code there is never loaded, so it never runs; keep the \
+    access in an allocated section)"
+
+theorem SectionName.entryIssue_eq_none {sec : SectionName} {what : String} :
+    sec.entryIssue what = none ↔ sec.makesEntries = true := by
+  unfold entryIssue; split <;> simp_all
 
 end VerifiedAsm
