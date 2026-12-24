@@ -636,7 +636,8 @@ in the low 2 GiB; on AArch64, SYSVABI64's, with text spanning at most 2 GiB and 
 GOT together at most 4 GiB, and each relocation's own bound (PLAN.md, "Program structure", the
 code-models item). x86-64's range theorem derives every 32-bit relocation's bound from the psABI's
 small-model layout (the `nonPic` image, or under `pie`/`pic` the distance from each instruction),
-or for TLS from the TLS block's size, addend included, and the checker refuses an addend outside its kind's range, whatever the symbol
+or for TLS from two contracts, the static TLS size `ld` subtracts (`@tpoff`) and the TLS block's
+size (`@dtpoff`), addend included, and the checker refuses an addend outside its kind's range, whatever the symbol
 (`ASM-x86_64.md`, "Addend bounds"). AArch64's range theorem takes each relocation's own bound as a
 premise, with no window imposed. Of the link as a whole it takes the model's well-formedness and agreement with the
 symbol table (`M.Wf`, `M.Agrees`) and the small model, whose only content is the GOT slots'

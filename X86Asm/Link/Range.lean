@@ -21,7 +21,7 @@ its modifier's value, and an overflow error when the result does not fit the fie
   `R_X86_64_PC32`/`_PC64` (together the `RelocKind.direct` kinds), only for a symbol that is not
   remote;
 * `LinkModel.SmallModel` and `LinkModel.SiteOk`: the small-model assumption, for layout bounds
-  `L` (`Layout`), one premise for each code model's image and one for TLS, each the statement of
+  `L` (`Layout`), one premise for each code model's image and two for TLS, each the statement of
   the ABI or of `ld` it models. The addresses the code reaches directly (`LinkModel.Reached`: the
   bindings of names that are not remote, PLT entries, GOT slots) are, under `nonPic`, in the
   image `[floor, 2 ^ 31 - top)`, and so is each patched PC-relative field; under `pie` and
@@ -34,9 +34,9 @@ its modifier's value, and an overflow error when the result does not fit the fie
   entry need be near. The link checker takes `Check.layout`: `floor = 2 ^ 22` (GNU `ld`'s non-PIC
   base), `top = reach = 2 ^ 24` (the psABI's small models: every symbol below `2 ^ 31 - 2 ^ 24`,
   and within `2 ^ 31 - 2 ^ 24 - 1` of every instruction's end) and
-  `tlsStatic = tlsBlock = 2 ^ 22` (link contracts: the static TLS size `ld` computes, the TLS
-  segment's size rounded up to its alignment, is at most `2 ^ 31 - 2 ^ 22` bytes, and so is the
-  segment's size);
+  `tlsStatic = tlsBlock = 2 ^ 22` (link contracts: the static TLS size `ld` subtracts, the end
+  of the TLS segment rounded up to its alignment, less its start, is at most `2 ^ 31 - 2 ^ 22`
+  bytes, and so is the segment's size);
 * `RelocKind.addendRange L cm g`: for each kind of a field of at most 32 bits, the exact addends
   `A` (the fixup's) for which every value the premises allow gives a value that fits: for
   `R_X86_64_32` (`S + A` in `[0, 2 ^ 32)`, `S` in the image) `[-floor, 2 ^ 31 + top]`; for
@@ -120,10 +120,12 @@ ABI or of `ld` it models (see the module documentation and `Check.layout`):
   is within `2 ^ 31 - reach - 1` of each PC-relative reference's anchor (the end of its
   instruction; the field, for a data word): the psABI's distance limit;
 * `tlsStatic`: a static TLS offset (`@tpoff`) is in `[-(2 ^ 31 - tlsStatic), 0]`. GNU `ld`
-  computes it as the symbol's module offset less the static TLS size, the `PT_TLS` segment's
-  `p_memsz` rounded up to its `p_align` (`elf_x86_64_tpoff`): x86-64's TLS variant II, where the
-  block lies just below the thread pointer (the TCB), at an address aligned to `p_align`. So the
-  premise is that the aligned size is at most `2 ^ 31 - tlsStatic`;
+  computes it as the symbol's module offset less the static TLS size it subtracts,
+  `align_up(p_vaddr + p_memsz, p_align) - p_vaddr` for the `PT_TLS` segment (`elf_x86_64_tpoff`,
+  `bfd_elf_final_link`): x86-64's TLS variant II, where the block lies just below the thread
+  pointer (the TCB), at an address aligned to `p_align`. So the premise is that this size, at
+  least `p_memsz` and `align_up(p_memsz, p_align)` for an aligned start, is at most
+  `2 ^ 31 - tlsStatic`;
 * `tlsBlock`: a module offset (`@dtpoff`, from the start of the module's TLS block) is in
   `[0, 2 ^ 31 - tlsBlock]`: the segment's `p_memsz` is at most `2 ^ 31 - tlsBlock`. -/
 structure Layout where

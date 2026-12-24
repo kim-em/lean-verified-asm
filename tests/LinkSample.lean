@@ -1062,12 +1062,21 @@ def addendEdge : List (String × X86Asm.Program × CodeModel × String × Nat ×
 /-- Outside the TLS contract of `Check.layout` (`tlsStatic`): `lx_ab_ta`, a hidden `.tbss`
 object at module offset 0, read with `leaq lx_ab_ta@tpoff+A(%rax)` under `pie`, `A = 0`
 (`tpAlignSample 0`) and `A = -2^22` (the end of the `TPOFF32` range, which the checker accepts).
-The script links each with a companion object whose `.tbss` (aligned to `0x800000`) makes the
-`PT_TLS` segment `p_memsz = 0x7fc00000` (within the module-offset contract) and
-`p_align = 0x800000`: `ld` rounds the static TLS size up to `2^31`, so the static offset of
-`lx_ab_ta` is `-2^31`, outside `[-(2^31 - 2^22), 0]`, and `ld` refuses `A = -2^22` (Codex's
-round-4 example). The checker cannot see the segment's alignment, which other objects set, so
-the contract must cover it. Never run. -/
+The script links each in two layouts outside the contract, both with `PT_TLS`
+`p_memsz = 0x7fc00000` (within the module-offset contract), and checks the `lea` displacement
+`ld` writes for `A = 0`:
+
+* with a companion object whose `.tbss` is aligned to `0x800000`, at `ld`'s default layout:
+  `p_align = 0x800000`, so the static TLS size `ld` subtracts,
+  `align_up(p_vaddr + p_memsz, p_align) - p_vaddr`, is `2^31`, and the static offset of
+  `lx_ab_ta` is `-0x80000000` (Codex's round-4 example);
+* with a companion aligned to `0x400000` and `--section-start=.tbss=0x800008`: `p_align =
+  0x400000` and `p_vaddr = 0x800008`, misaligned, so the size is `0x80800000 - 0x800008 =
+  0x7ffffff8` although `align_up(p_memsz, p_align)` is `0x7fc00000`, and the offset is
+  `-0x7ffffff8` (Codex's round-5 example).
+
+In both `ld` refuses `A = -2^22`. The checker cannot see the segment's alignment or placement,
+which other objects and the link set, so the contract must cover them. Never run. -/
 def tpAlignSample (k : Int64) : X86Asm.Program :=
   { sections := [⟨.text, fn "lx_ab_f" [ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem Emit.fsZero))),
         ins (.lea (.low .rax .W64) (Emit.regAt .rax (.add (.sym .tpoff "lx_ab_ta") (.int64 k)))),

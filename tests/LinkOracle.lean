@@ -72,7 +72,8 @@ accepts those at the bounds and refuses one past them, and the script checks tha
 the former and refuses the latter. `addendFar` also has `pie`/`pic` regression probes for
 Codex's round-2 counterexample, about `0x7ed02000` bytes away. `tpAlignSample` is outside the
 static TLS contract: the checker accepts it, and the script shows `ld` refusing it when a
-companion object's alignment rounds the static TLS size up to `2^31`.
+companion object's alignment (or, with a misaligned TLS start, the placement) makes the static
+TLS size `ld` subtracts exceed `2^31 - 2^22`.
 
 Usage: `link-oracle DIR`.
 -/

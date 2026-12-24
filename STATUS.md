@@ -301,13 +301,14 @@
   the written addend), and `Program.relocs_ok` took the addend bound as a premise. The ranges
   (`RelocKind.addendRange`) are the exact ones the range theorem's premises prove
   (`RelocKind.addendRange_exact`) for its layout bounds `Check.layout`, one premise per image and
-  one for TLS: under `nonPic` the image `[2^22, 2^31 - 2^24)` (the psABI's small model above
+  two for TLS: under `nonPic` the image `[2^22, 2^31 - 2^24)` (the psABI's small model above
   `ld`'s base; it was `[2^22, 2^31 - 2^22)`); under `pie`/`pic` every symbol within
   `2^31 - 2^24 - 1` of each referring instruction's end (the psABI's small PIC model) and of
   each PC-relative data word's field (this project's extension); it was a common window of
   `2^31 - 2^23` bytes, so the premises are not ordered: no common window, but a distance bound
-  8 MiB tighter; two TLS link contracts, a static TLS size (`PT_TLS`'s `p_memsz` rounded up to
-  `p_align`, as `ld` computes `@tpoff`) and a `p_memsz` of at most `2^31 - 2^22` bytes each
+  8 MiB tighter; two TLS link contracts, the static TLS size `ld` subtracts for `@tpoff`
+  (`align_up(p_vaddr + p_memsz, p_align) - p_vaddr` of `PT_TLS`) and a `p_memsz` of at most
+  `2^31 - 2^22` bytes each
   (`ld` makes static TLS offsets at most 0 and module offsets at least 0; the checker cannot see
   the segment, which other objects add to). `R_X86_64_32`
   (`movl $s+A`, `.long s+A`) `[-2^22, 2^31 + 2^24]`, `R_X86_64_32S` (`movq $s+A`)
@@ -334,9 +335,11 @@
   `pie`/`pic` regression probes for Codex's round-2 counterexample (an object about
   `0x7ed02000` bytes away: `ld` links `2^24` and refuses `2^24+2^22+4`), 8 `addendEdge` cases
   with the object exactly `0x7effffff` bytes from the anchor (a `leaq`'s end, a `.long`'s
-  field; `pie` and `pic`: `ld` links `2^24` and refuses `2^24+1`, as the checker does), one case
-  outside the static TLS contract (`tpAlignSample`: `p_memsz = 0x7fc00000`, `p_align =
-  0x800000`; the checker accepts `x@tpoff-2^22`, which `ld` refuses), a relaxed same-section
+  field; `pie` and `pic`: `ld` links `2^24` and refuses `2^24+1`, as the checker does), two layouts
+  outside the static TLS contract (`tpAlignSample`: `p_memsz = 0x7fc00000` with `p_align =
+  0x800000`, and with `p_align = 0x400000` at `p_vaddr = 0x800008`; the checker accepts
+  `x@tpoff-2^22`, which `ld` refuses, and the controls' linked `lea` displacements are
+  `-0x80000000` and `-0x7ffffff8`), a relaxed same-section
   `jmp` past the range that `as` leaves without a relocation, and the `pltCases`/`pltSample` bounds moved to the new ranges (46 cases).
 - **Function addresses in non-PIC executables: canonical PLT entries** (branch `i56-cplt`,
   issue kim-em/lean-verified-asm#56, part 3; `docs/ASM-x86_64.md`, "Canonical PLT entries").
