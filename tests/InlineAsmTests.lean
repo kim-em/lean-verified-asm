@@ -428,18 +428,29 @@ def clobberTests : T Unit := do
       ("addl %eax, %eax; shrdq %cl, %rbx, %rdx; sets %al", []),
       ("shll %cl, %edx; setz %al", [.flagsInput [.zf]])] do
     check s!"by %cl: {t}" (implicitIssues (← items! t) regs [] == exp)
-  -- The flags each `%cl` form keeps defined, exactly.
-  for (t, exp) in [
-      ("shlb %cl, %al", [.sf, .zf, .pf]), ("shrw %cl, %ax", [.sf, .zf, .pf]),
-      ("shll %cl, %eax", [.cf, .sf, .zf, .pf]), ("shrq %cl, %rax", [.cf, .sf, .zf, .pf]),
-      ("sarb %cl, %al", [.cf, .sf, .zf, .pf]), ("sarw %cl, %ax", [.cf, .sf, .zf, .pf]),
-      ("rolb %cl, %al", [.cf]), ("rorq %cl, %rax", [.cf]), ("rclb %cl, %al", []),
-      ("rcrq %cl, %rax", []), ("shldw %cl, %bx, %ax", []), ("shrdw %cl, %bx, %ax", []),
-      ("shldl %cl, %ebx, %eax", [.cf, .sf, .zf, .pf]), ("shrdl %cl, %ebx, %eax", [.cf, .sf, .zf, .pf]),
-      ("shldq %cl, %rbx, %rax", [.cf, .sf, .zf, .pf]), ("shrdq %cl, %rbx, %rax", [.cf, .sf, .zf, .pf]),
-      ("shll $3, %eax", []), ("rolb $1, %al", [])] do
+  -- The flags each `%cl` form keeps defined, exactly, at every width.
+  let regOf : String → String
+    | "b" => "%al" | "w" => "%ax" | "l" => "%eax" | _ => "%rax"
+  let srcOf : String → String
+    | "w" => "%bx" | "l" => "%ebx" | _ => "%rbx"
+  let all4 : List Flag := [.cf, .sf, .zf, .pf]
+  let matrix : List (String × List Flag) :=
+    (["b", "w", "l", "q"].flatMap fun sz =>
+      let r := regOf sz
+      let wide := sz == "l" || sz == "q"
+      [(s!"shl{sz} %cl, {r}", if wide then all4 else [.sf, .zf, .pf]),
+       (s!"shr{sz} %cl, {r}", if wide then all4 else [.sf, .zf, .pf]),
+       (s!"sar{sz} %cl, {r}", all4),
+       (s!"rol{sz} %cl, {r}", [.cf]), (s!"ror{sz} %cl, {r}", [.cf]),
+       (s!"rcl{sz} %cl, {r}", []), (s!"rcr{sz} %cl, {r}", [])]) ++
+    (["w", "l", "q"].flatMap fun sz =>
+      let e := if sz == "w" then [] else all4
+      [(s!"shld{sz} %cl, {srcOf sz}, {regOf sz}", e), (s!"shrd{sz} %cl, {srcOf sz}, {regOf sz}", e)]) ++
+    [("shll $3, %eax", []), ("rolb $1, %al", [])]
+  check "stays defined: matrix size" (matrix.length == 36)
+  for (t, exp) in matrix do
     let ok := match ← items! t with
-      | #[.kraken (.instr i)] => (flagUse i).staysDefined == (exp : List Flag)
+      | #[.kraken (.instr i)] => (flagUse i).staysDefined == exp
       | _ => false
     check s!"stays defined: {t}" ok
   let i ← items! "shll $1, %eax; seto %dl"
@@ -509,6 +520,18 @@ def clobberTests : T Unit := do
   let i ← items! "jmp .+5; xchgq %rax, %rax; testl %eax, %eax; sete %al"
   check "jump over an as-length difference" (implicitIssues i [.gpr .rax] [] ==
     [.flagsInput [.zf], .branchIntoInstruction])
+  -- So does one naming a symbol, whose length `as` may decide from the code around the block
+  -- (`jmp f@PLT` is two bytes next to a hidden definition of `f`).
+  let i ← items! "jmp .+7; jmp f@PLT; testl %eax, %eax; sete %al"
+  check "jump over a symbolic jump" (implicitIssues i [.gpr .rax] [] ==
+    [.flagsInput [.zf], .branchIntoInstruction])
+  let i ← items! "jmp .+8; addl $c, %ecx; testl %eax, %eax; sete %al"
+  check "jump over a symbolic immediate" (implicitIssues i [.gpr .rax, .gpr .rcx] [] ==
+    [.flagsInput [.zf], .branchIntoInstruction])
+  -- Many branches to unknown targets share one meet.
+  let many := String.intercalate "; "
+    (["testl %eax, %eax"] ++ List.replicate 3000 "jne foo" ++ ["sete %al"])
+  check "many unknown branches" (implicitIssues (← items! many) [.gpr .rax] [] == [])
   -- A long straight-line block is analysed in linear time.
   let long := String.intercalate "; " (List.replicate 5000 "addl %eax, %eax" ++ ["adcl %ebx, %ebx"])
   check "long block" (implicitIssues (← items! long) [.gpr .rax, .gpr .rbx] [] == [])

@@ -633,17 +633,33 @@ def effectIssues (e : Effects) (outputs : List Output) (cl : List Clobber)
     (if mem && !cl.contains .memory then [.memory m] else []) ++
       (if rz && !cl.contains .redzone then [.redzone m] else [])
 
+/-- Whether an instruction's length is context-free: it names no symbol or label anywhere (no
+`jcc`/`jrcxz` label, and every constant of its operands, branch target, immediate and
+displacement alike, an integer literal, `X86.instrConsts`), and GNU `as` does not encode it
+with another length than the encoder (`Elf.asLengthDiffers`). `as` then picks each field's
+width from the literal as written and from the instruction alone, with nothing to resolve
+later: no symbol whose value, section, binding or visibility another part of the file
+decides (`jmp f@PLT` shrinks to two bytes next to a hidden definition of `f`, `addl $c, %eax`
+to an 8-bit immediate after `.equ c, 1`), and no relaxation, since a jump to a literal
+displacement (`jmp .+k`) has its size from `k` alone (`Elf.fixedBranchSize`). -/
+def lengthContextFree (i : Instr) : Bool :=
+  (X86.branchLabels i).isEmpty &&
+    (X86.instrConsts i).all (fun | (_, .int64 _) => true | _ => false) &&
+    (Elf.asLengthDiffers i).isNone
+
 /-- The size of an item in the block as GNU `as` and the object writer lay it out
-(`Elf.encodeAs`, with `Elf.fixedBranchSize`), or `none` when it is not fixed or not known to
-be `as`'s: a branch the layout may relax (`Elf.relaxCandidate`), an alignment, an instruction
-the encoder refuses, or one that `as` encodes with another length (`Elf.asLengthDiffers`:
-`xchgq %rax, %rax` is `as`'s one-byte `nop`, the encoder's three-byte `xchg`). Otherwise the
-encoder's length is `as`'s, the claim the object writer rests on too (validated against `as`
-by the encoding oracle, the displacement sweep, the direct ELF comparison, and for templates
-by `tests/inline-asm/run.py`, which compares each fixed layout's bytes with `as`'s). -/
+(`Elf.encodeAs`, with `Elf.fixedBranchSize`), or `none` when it may depend on the code around
+the block or is not `as`'s: an instruction whose length is not context-free
+(`lengthContextFree`: one naming a symbol, which includes every branch the layout may relax,
+or one `as` encodes with another length, such as `xchgq %rax, %rax`, `as`'s one-byte `nop`), an
+alignment, or an instruction the encoder refuses. Otherwise the encoder's length is `as`'s, the
+claim the object writer rests on too (validated against `as` by the encoding oracle, the
+displacement sweep, the direct ELF comparison, and for templates by `tests/inline-asm/run.py`,
+which compares each fixed layout with `as`'s, alone and among definitions of the symbols the
+template names). -/
 def itemSize? : Item → Option Nat
   | .kraken (.instr i) =>
-    if (Elf.relaxCandidate i).isSome || (Elf.asLengthDiffers i).isSome then none
+    if !lengthContextFree i then none
     else (Elf.encodeAs i (Elf.fixedBranchSize i)).toOption.map (·.bytes.length)
   | .kraken (.byteArray b) => some b.size
   | .kraken (.word n _) => some n
@@ -738,16 +754,24 @@ def FlowItem.edge (fs : Array FlowItem) (k j : Nat) : Bool :=
   | some f => (f.next && j == k + 1) || (match f.jumps with | none => true | some js => js.contains j)
   | none => false
 
-/-- The items that item `k` of `fs` may be followed by: those of `FlowItem.edge` below
-`fs.size`, listed directly from the item (every item only for an unknown target). -/
+/-- The items that item `k` of `fs` may be followed by through its known edges (`FlowItem.edge`
+below `fs.size`): the next item, and the known targets of a jump. A jump to an unknown target
+(`jumps = none`) may reach every item; `flagsWork` and `flowConsistent` treat those together
+(`unknownJump`), with one meet shared by every such jump. -/
 def FlowItem.succs (fs : Array FlowItem) (k : Nat) : List Nat :=
   match fs[k]? with
   | some f =>
     (if f.next && k + 1 < fs.size then [k + 1] else []) ++
       (match f.jumps with
-        | none => List.range fs.size
+        | none => []
         | some js => js.filter (· < fs.size))
   | none => []
+
+/-- Whether item `k` of `fs` jumps to an unknown target (any item). -/
+def FlowItem.unknownJump (fs : Array FlowItem) (k : Nat) : Bool :=
+  match fs[k]? with
+  | some f => f.jumps.isNone
+  | none => false
 
 /-- The meet of the entry flags `old` of an item (`none`: not reached yet) with flags `new`
 arriving along an edge. -/
@@ -756,46 +780,77 @@ def meetFlags (old : Option (List Flag)) (new : List Flag) : List Flag :=
   | none => new
   | some o => o.filter new.contains
 
-/-- The flags each item is entered with (`none`: no path reaches it), by a worklist over the
-successors (`FlowItem.succs`) from the first item, entered with no flag set: an item whose
-entry flags change is propagated again. Each item's entry is reached once and then only loses
-flags, so with `fuel` at least `7 * n + 1` the worklist empties; with too little, `none`. -/
+/-- Meet `new` into item `j`'s entry flags, adding `j` to the worklist when they change. -/
+def flagsPush (j : Nat) (new : List Flag) (st : Array (Option (List Flag)) × List Nat) :
+    Array (Option (List Flag)) × List Nat :=
+  let (ins, work) := st
+  let old := ins[j]?.join
+  let nw := meetFlags old new
+  if j < ins.size && old != some nw then (ins.set! j (some nw), j :: work) else (ins, work)
+
+/-- The flags each item is entered with (`none`: no path reaches it), by a worklist from the
+first item, entered with no flag set: an item whose entry flags change is propagated again,
+along its known edges (`FlowItem.succs`), and, for a jump to an unknown target, into `any`,
+the meet of the flags after every such jump reached so far, which enters every item (each
+time `any` changes, at most seven times). Each item's entry is reached once and then only
+loses flags, so with `fuel` at least `7 * n + 1` the worklist empties; with too little, `none`. -/
 def flagsWork (fs : Array FlowItem) :
-    Nat → List Nat → Array (Option (List Flag)) → Option (Array (Option (List Flag)))
-  | _, [], ins => some ins
-  | 0, _ :: _, _ => none
-  | fuel + 1, k :: work, ins => Id.run do
-    let some cur := ins[k]?.join | return flagsWork fs fuel work ins
-    let out := (fs[k]!.use).after cur
-    let mut ins := ins
-    let mut work := work
-    for j in FlowItem.succs fs k do
-      let old := ins[j]?.join
-      let nw := meetFlags old out
-      if old != some nw then
-        ins := ins.set! j (some nw)
-        work := j :: work
-    return flagsWork fs fuel work ins
+    Nat → List Nat → Array (Option (List Flag)) → Option (List Flag) →
+      Option (Array (Option (List Flag)))
+  | _, [], ins, _ => some ins
+  | 0, _ :: _, _, _ => none
+  | fuel + 1, k :: work, ins, any =>
+    match ins[k]?.join with
+    | none => flagsWork fs fuel work ins any
+    | some cur =>
+      let out := (fs[k]!.use).after cur
+      let st := (FlowItem.succs fs k).foldl (fun st j => flagsPush j out st) (ins, work)
+      if FlowItem.unknownJump fs k then
+        let any' := meetFlags any out
+        if any != some any' then
+          let st := (List.range fs.size).foldl (fun st j => flagsPush j any' st) st
+          flagsWork fs fuel st.2 st.1 (some any')
+        else flagsWork fs fuel st.2 st.1 any
+      else flagsWork fs fuel st.2 st.1 any
+
+/-- The meet of the flags set after every jump to an unknown target that `R` reaches: the flags
+an item may be entered with through such a jump. -/
+def unknownMeet (fs : Array FlowItem) (R : Array (Option (List Flag))) : List Flag :=
+  allFlags.filter fun f => (List.range fs.size).all fun k =>
+    !FlowItem.unknownJump fs k || match R[k]?.join with
+      | some S => ((fs[k]!.use).after S).contains f
+      | none => true
+
+/-- Whether `R` reaches a jump to an unknown target. -/
+def reachesUnknown (fs : Array FlowItem) (R : Array (Option (List Flag))) : Bool :=
+  (List.range fs.size).any fun k => FlowItem.unknownJump fs k && (R[k]?.join).isSome
 
 /-- Whether `R` is consistent with the control flow `fs`: one entry per item, the first entered
-with no flag set, and along every edge from an item `R` reaches, the target reached with at most
-the flags set after the item (`FlagUse.after`). `flagsBefore` checks its result with this, so
-that its soundness (`flagsBefore_sound`) does not depend on the worklist. -/
+with no flag set; along every known edge from an item `R` reaches, the target reached with at
+most the flags set after the item (`FlagUse.after`); and, when `R` reaches a jump to an unknown
+target, every item reached with at most `unknownMeet`. Linear in the number of known edges plus
+the items. `flagsBefore` checks its result with this, so that its soundness
+(`flagsBefore_sound`) does not depend on the worklist. -/
 def flowConsistent (fs : Array FlowItem) (R : Array (Option (List Flag))) : Bool :=
+  let any := unknownMeet fs R
+  let hasAny := reachesUnknown fs R
   R.size == fs.size && (fs.size == 0 || R[0]? == some (some [])) &&
-  (List.range fs.size).all fun k => match R[k]?.join with
+  ((List.range fs.size).all fun k => match R[k]?.join with
     | none => true
     | some S => (FlowItem.succs fs k).all fun j => match R[j]?.join with
       | some T => T.all ((fs[k]!.use).after S).contains
-      | none => false
+      | none => false) &&
+  ((List.range fs.size).all fun j => match R[j]?.join with
+    | some T => T.all any.contains
+    | none => !hasAny)
 
 /-- The flags set on entry to each item, on every path (`checkClobbers`), given the block's
 control flow (`flowItems`): the worklist's result (`flagsWork`), when it is consistent
 (`flowConsistent`), with every flag for an item that no path reaches (it never runs); otherwise
-(which does not happen) no flag anywhere. Linear in the number of edges. -/
+(which does not happen) no flag anywhere. Linear in the number of known edges plus the items. -/
 def flagsBefore (fs : Array FlowItem) : Array (List Flag) :=
   let init := (List.range fs.size).toArray.map fun j => if j == 0 then some [] else none
-  match flagsWork fs (7 * fs.size + 2) (if fs.size == 0 then [] else [0]) init with
+  match flagsWork fs (7 * fs.size + 2) (if fs.size == 0 then [] else [0]) init none with
   | some R => if flowConsistent fs R then R.map (·.getD allFlags) else fs.map fun _ => []
   | none => fs.map fun _ => []
 
@@ -815,24 +870,24 @@ theorem FlagUse.after_mono (u : FlagUse) {S D : List Flag} (h : ∀ f ∈ S, f �
   · exact ⟨ha, .inl hs⟩
   · exact ⟨ha, .inr ⟨h f hS, hp⟩⟩
 
-/-- `FlowItem.succs` lists every edge's target in the block. -/
-theorem FlowItem.mem_succs {fs : Array FlowItem} {k j : Nat} (he : FlowItem.edge fs k j = true)
-    (hj : j < fs.size) : j ∈ FlowItem.succs fs k := by
+/-- An edge in the block is a known one (`FlowItem.succs`) or from a jump to an unknown
+target. -/
+theorem FlowItem.edge_cases {fs : Array FlowItem} {k j : Nat} (he : FlowItem.edge fs k j = true)
+    (hj : j < fs.size) : j ∈ FlowItem.succs fs k ∨ FlowItem.unknownJump fs k = true := by
   unfold FlowItem.edge at he
-  unfold FlowItem.succs
+  unfold FlowItem.succs FlowItem.unknownJump
   cases hk : fs[k]? with
   | none => simp [hk] at he
   | some f =>
     simp only [hk, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at he
     simp only [List.mem_append]
     rcases he with ⟨hn, rfl⟩ | hjs
-    · exact .inl (by simp [hn, hj])
-    · right
-      cases hJ : f.jumps with
-      | none => simp [hj]
+    · exact .inl (.inl (by simp [hn, hj]))
+    · cases hJ : f.jumps with
+      | none => exact .inr (by simp)
       | some js =>
         simp only [hJ, List.contains_iff_mem] at hjs
-        simp [List.mem_filter, hjs, hj]
+        exact .inl (.inr (by simp [List.mem_filter, hjs, hj]))
 
 /-- Under a consistent `R`, every item a path reaches is entered with at most the flags set along
 that path. -/
@@ -841,7 +896,7 @@ theorem flowConsistent_sound (fs : Array FlowItem) (R : Array (Option (List Flag
     ∃ S, R[j]? = some (some S) ∧ ∀ f ∈ S, f ∈ D := by
   simp only [flowConsistent, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, List.all_eq_true,
     List.mem_range] at hR
-  obtain ⟨⟨_, h0⟩, hall⟩ := hR
+  obtain ⟨⟨⟨_, h0⟩, hall⟩, hany⟩ := hR
   induction hp with
   | entry hpos =>
     refine ⟨[], ?_, by simp⟩
@@ -853,17 +908,38 @@ theorem flowConsistent_sound (fs : Array FlowItem) (R : Array (Option (List Flag
     have hkn : k < fs.size := by
       have := (Array.getElem?_eq_some_iff.mp hk).1
       omega
-    have hk' := hall k hkn
-    simp only [hk, Option.join_some, List.all_eq_true] at hk'
-    have := hk' j (FlowItem.mem_succs hedge hj)
-    cases hRj : R[j]? with
-    | none => simp [hRj] at this
-    | some o =>
-      cases o with
+    rcases FlowItem.edge_cases hedge hj with hsucc | hunk
+    · have hk' := hall k hkn
+      simp only [hk, Option.join_some, List.all_eq_true] at hk'
+      have := hk' j hsucc
+      cases hRj : R[j]? with
       | none => simp [hRj] at this
-      | some T =>
-        simp only [hRj, Option.join_some, List.all_eq_true, List.contains_iff_mem] at this
-        exact ⟨T, rfl, fun f hf => FlagUse.after_mono _ hS (this f hf)⟩
+      | some o =>
+        cases o with
+        | none => simp [hRj] at this
+        | some T =>
+          simp only [hRj, Option.join_some, List.all_eq_true, List.contains_iff_mem] at this
+          exact ⟨T, rfl, fun f hf => FlagUse.after_mono _ hS (this f hf)⟩
+    · have hreach : reachesUnknown fs R = true := by
+        simp only [reachesUnknown, List.any_eq_true, List.mem_range, Bool.and_eq_true]
+        exact ⟨k, hkn, hunk, by simp [hk]⟩
+      have hj' := hany j hj
+      cases hRj : R[j]? with
+      | none => simp [hRj, hreach] at hj'
+      | some o =>
+        cases o with
+        | none => simp [hRj, hreach] at hj'
+        | some T =>
+          simp only [hRj, Option.join_some, List.all_eq_true, List.contains_iff_mem] at hj'
+          refine ⟨T, rfl, fun f hf => ?_⟩
+          have hA := hj' f hf
+          simp only [unknownMeet, List.mem_filter, List.all_eq_true, List.mem_range,
+            Bool.or_eq_true, Bool.not_eq_true'] at hA
+          have := hA.2 k hkn
+          simp only [hunk, hk, Option.join_some, List.contains_iff_mem] at this
+          rcases this with h | h
+          · exact absurd h (by simp)
+          · exact FlagUse.after_mono _ hS h
 
 /-- **Soundness of `flagsBefore`** over the block's control flow: a flag it gives as set on
 entry to item `j` is set along every path to `j`. (That the edges cover the block's real control

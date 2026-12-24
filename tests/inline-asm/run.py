@@ -11,7 +11,9 @@ tests/inline-asm/corpus.json and checks:
 * for an accepted template, `as --64 --fatal-warnings` assembles the original text and the
   printed items to the same `.text` bytes and the same relocations (offset, type, symbol,
   addend), each printed item whose size `checkClobbers` lays out (`InlineAsm.itemSize?`, the
-  layout its jump targets and flag analysis use) assembles alone to that many bytes, and
+  layout its jump targets and flag analysis use) assembles alone to that many bytes, a fixed
+  layout is the one `as` gives the template alone, after or before hidden definitions of the
+  symbols it names in the same section, and with those symbols absolute (`.equ`), and
   `checkClobbers` gives the entry's `clobberOk`;
 * for a refused one, `as` accepts the original exactly when the entry's `gas` says so (so the
   corpus records which refusals are of valid GNU assembly: Kraken's missing instructions and
@@ -53,13 +55,50 @@ def assemble(text, d, stem):
     return code, relocs
 
 
+def layout_in(printed, before, after, d):
+    """The offset of each printed item and the end, as `as` lays the template out between the
+    lines `before` and `after` (read from marker symbols); None if `as` rejects it."""
+    lines = list(before)
+    for k, text in enumerate(printed):
+        lines += [f"__lxa_m{k}:", text]
+    lines += [f"__lxa_m{len(printed)}:"] + list(after)
+    src = os.path.join(d, "ctx.s")
+    obj = os.path.join(d, "ctx.o")
+    with open(src, "w") as f:
+        f.write("\t.text\n" + "\n".join(lines) + "\n")
+    r = subprocess.run(["as", "--64", "--fatal-warnings", "-o", obj, src],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    syms = subprocess.run(["readelf", "-sW", obj], capture_output=True, text=True,
+                          check=True).stdout
+    at = {}
+    for line in syms.splitlines():
+        parts = line.split()
+        if len(parts) >= 8 and parts[7].startswith("__lxa_m"):
+            at[int(parts[7][len("__lxa_m"):])] = int(parts[1], 16)
+    return [at[k] - at[0] for k in range(len(printed) + 1)]
+
+
+def contexts(refs):
+    """Code around the template that may change how `as` lays it out: none; a hidden
+    definition of each symbol it names in the same section, after it or before it; and each
+    symbol an absolute value (`.equ`)."""
+    yield "alone", [], []
+    if refs:
+        defs = [line for r in refs for line in (f".globl {r}", f".hidden {r}", f"{r}:", "\tret")]
+        yield "hidden definitions after", [], defs
+        yield "hidden definitions before", defs, []
+        yield "absolute values", [f".equ {r}, 1" for r in refs], []
+
+
 def main():
     subprocess.run(["lake", "build", "inline-asm-gen"], cwd=ROOT, check=True,
                    stdout=subprocess.DEVNULL)
     corpus = os.path.join(HERE, "corpus.json")
     entries = json.load(open(corpus))
     failures = []
-    accepted = refused = sized = 0
+    accepted = refused = sized = fixed = varying = 0
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "out.json")
         subprocess.run(["lake", "exe", "inline-asm-gen", corpus, out], cwd=ROOT, check=True)
@@ -94,6 +133,19 @@ def main():
                         failures.append(f"{name}: {text.strip()!r} is {len(alone[0])} bytes for "
                                         f"`as`, {size} in the layout (`itemSize?`)")
                     sized += 1
+                # A fixed layout is `as`'s whatever surrounds the template.
+                if r["offsets"] is not None:
+                    for what, before, after in contexts(r["refs"]):
+                        got = layout_in(r["printed"], before, after, d)
+                        if got is not None and got != r["offsets"]:
+                            failures.append(f"{name}: with {what}, `as` lays the items out at "
+                                            f"{got}, the layout at {r['offsets']}")
+                    fixed += 1
+                elif r["refs"]:
+                    shapes = {tuple(g) for g in (layout_in(r["printed"], b, a, d)
+                                                 for _, b, a in contexts(r["refs"])) if g}
+                    if len(shapes) > 1:
+                        varying += 1
                 want = e.get("clobberOk")
                 if want is not None and (r["clobbers"] == "ok") != want:
                     failures.append(f"{name}: checkClobbers: {r['clobbers']} (expected "
@@ -114,7 +166,9 @@ def main():
                                     f"original, expected the opposite")
             print(f"{name}: {'accepted' if r['ok'] else r['message']}")
     print(f"inline-asm corpus: {accepted} accepted (as-identical bytes and relocations), "
-          f"{refused} refused, {sized} item sizes as `as`'s, {len(failures)} failures")
+          f"{refused} refused, {sized} item sizes as `as`'s, {fixed} fixed layouts as `as`'s in "
+          f"every context ({varying} templates whose layout varies with the context, none "
+          f"fixed), {len(failures)} failures")
     for f in failures:
         print("FAIL " + f)
     return 1 if failures else 0
