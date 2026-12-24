@@ -911,7 +911,8 @@
     `docs/ASM.md`, "Architecture parity").
     - x86-64's `Frame.function` and `functionWith` take a `List FnPart` (`code f` or
       `earlyReturn`), `Varargs.Start.ofSignature` returns `Except String Start`, and
-      `StartOps.clobbers` is new. AArch64's raw `va_start` is `Varargs.start s o :
+      `StartOps.clobbers` is new; their body check, `FnPart.ok`, came with issue #115 (see
+      "Notes for consumers"). AArch64's raw `va_start` is `Varargs.start s o :
       Kraken.AArch64.Program`, x86-64's shape, and `AArch64Asm.Verified G` has x86-64's
       definition.
     - The parity table `tests/parity.txt` and `scripts/check-parity.py` (CI step "Architecture
@@ -2815,6 +2816,49 @@ this library at `076f3f98` (the milestone-13 split):
   `v4.38.0-rc1` tag, and its `v4.37.0` tag does not build on rc1.
 
 ## Notes for consumers
+
+- **x86-64's `Frame.function` checks the body (issue #115).** Breaking for bodies: `Frame.function`
+  and `Frame.functionWith` now refuse, with the reason, a code part that would make the emitted
+  CFI wrong, as AArch64's do (`docs/FRAMES.md`, "Code and CFI (`X86Asm.Frame.Code`)"): a write
+  to `%rsp` outside a dynamic frame (`sub`/`add`, `push`/`pop`, `leave` and any other), a write
+  to a callee-saved register the prologue does not push (`%rbp` with a frame pointer), a CFI
+  directive, a `ret`, a call in a leaf, to a label of the body other than the entry or to the
+  protector's failure label (`opts.fail name`, overrides included), a definition of that label,
+  a named jump to anything but a `.L` label the body defines, an indirect jump outside a
+  dispatch part, and a call or jump whose direct target is not exactly a label (`l+4`; explicit
+  zero addends are folded away, `FnPart.Target`). A frame with nothing to tear down (no frame
+  pointer, push, allocation or canary) may jump out (a tail call, which must reach an
+  ABI-compatible entry) and jump indirectly in a code part, but a named jump to a `.L` label
+  must be to the entry or to one the body defines. `Frame.dynAlloc`, `alloca`, `mark` and
+  `release` stay code parts of a dynamic frame (whose CFA is `%rbp`-based).
+  - Changed types: `FnPart` gains `dispatch f targets` (AArch64's constructor), for an indirect
+    jump with its declared targets (whose jumps must reach only those targets, the caller's
+    obligation: `FnPart.dispatch`, `docs/FRAMES.md`). `Jump.tablePart` and
+    `Jump.tableCheckedPart` are conveniences that build one from a jump table (with no cases,
+    `tableCheckedPart` is the code part `jmp dflt`); a caller may also build its own. A jump
+    table in a `code` part is refused, except in a frame with nothing to tear down.
+  - Changed code: `Frame.dynAlloc` and `alloca` name their internal labels from `localPrefix
+    lbl = .L ++ lbl` (injective, `localPrefix_injective`), so any fresh prefix still passes and
+    distinct prefixes keep distinct labels. Calls and jumps through a name's GOT slot are named
+    by it (`FnPart.Target.ofOperand`).
+  - New: `FnPart.okWith` (for `functionWith`'s options) and `ok` (the default options; now a
+    shared row of `tests/parity.txt`), `FnPart.check`, `keeps`, `nothingToTearDown`,
+    `Writes.ofInstr`, `Target` (with `jumpTarget?`, `callTarget?`), and the proved guarantees
+    `FnPart.ok_of_functionWith`, `ok_of_function`, `ok_frag`, `ok_code`, `ok_instr` (each
+    rule, direct calls included), `ok_dispatch` and `ok_cfi`.
+  - No proved statement changes: the check does not discharge `function_correct`'s (or
+    `function_correct_dyn`'s and `function_correct_dyn_sp`'s) body premises, which are about a
+    body program, not `Frame.function`'s items, and are semantic (`FrameInv` kept) or cover
+    every layout label the body names (plain call targets and data addresses included), while
+    the check closes only named jumps and dispatch targets, and those only in a frame with
+    teardown (with nothing to tear down a named jump may leave as a tail call).
+  - One generated body was refused, wrongly: the frames generator's directed `movq %rbx, %rbx`
+    (for the peephole pass) in a frame that does not save `%rbx`, which changes nothing, so a
+    move or exchange of a register with itself at 8, 16 or 64 bits counts as no write
+    (`Writes.selfMove`, `selfXchg`).
+    The hardening generator's switch functions use `Jump.tableCheckedPart`; the frames
+    generator's failure message now gives `Frame.function`'s reason.
+  - Tests: `tests/Tests.lean` (each refused case and the accepted ones), `tests/ModuleUse.lean`.
 
 - **Architecture parity for the hardening (milestone 21, step 21.17).** Additive: no proved
   statement changes.

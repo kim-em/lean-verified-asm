@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import X86Asm.Linked
+public import X86Asm.Frame.Code
 public import X86Asm.Program.LandingPads
 import X86Asm.Feasibility.JumpTable
 import Kraken.Tactics
@@ -610,5 +611,28 @@ def tableChecked (form : Form) (cet : Cet) (jt dflt : Kraken.Label) (cases : Lis
   spec Rs _ W _ i _ hsub A R hres s hs :=
     checked_runs Rs form jt dflt cases r cet (by have := hs.1; omega) W i hsub.get A hres R s
       hs.2.2.2
+
+/-- **`Jump.table` as a frame body part**: its code as a `Frame.FnPart.dispatch` whose declared
+targets are the cases, which `Frame.function` checks are `.L` labels of the body (its indirect
+`jmp` is allowed only in such a part). `table_jumps` is the dispatch's obligation that its jump
+reaches only those targets (for an in-bounds index). The table itself (`dataSections`) is
+emitted apart, as for `Jump.table`. -/
+def tablePart (form : Form) (cet : Cet) (jt : Kraken.Label) (cases : List Kraken.Label)
+    (r : Regs) : Frame.FnPart :=
+  .dispatch (table form cet jt cases r).toFragment cases
+
+/-- **`Jump.tableChecked` as a frame body part** (see `tablePart`; `checked_runs` is its
+obligation). `dflt`, reached by a `jae`, is not a declared target of the dispatch but a named
+branch's target, so it follows `Frame.function`'s rule for those: a `.L` label of the body,
+unless the frame has nothing to tear down, where it may also leave the function as a tail call
+(to an ABI-compatible entry, the caller's obligation). With no cases every index takes the
+default edge, so the part is a code part `jmp dflt`, with no indirect jump (and no table to
+emit). -/
+def tableCheckedPart (form : Form) (cet : Cet) (jt dflt : Kraken.Label)
+    (cases : List Kraken.Label) (r : Regs) : Frame.FnPart :=
+  if cases.isEmpty then
+    .code { prog := [.instr (.regular .W64 .W64
+      (.jmp (.rel (.sub (.label dflt) .after_current_instruction)) false) false)] }
+  else .dispatch (tableChecked form cet jt dflt cases r).toFragment cases
 
 end X86Asm.Jump

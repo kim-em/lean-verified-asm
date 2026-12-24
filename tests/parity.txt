@@ -123,10 +123,11 @@ type (c : Frame.CheckedFrameConfig) (last : Bool := Bool.true) : Fragment
 == Frame.FnPart
 x86_64   X86Asm.Frame.Code
 aarch64  AArch64Asm.Frame.Function
-differs: AArch64's body also takes a `br` dispatch with its declared in-body targets (`dispatch`, a jump table, milestone 19); x86-64's frame bodies have no `br` check. AArch64's dynamic area is placed by its own parts (`dynAlloc`, `alloca`, `mark`, `release`, milestone 21), each carrying a checked fragment; x86-64's dynamic frames place theirs in `code`
+differs: AArch64's dynamic area is placed by its own parts (`dynAlloc`, `alloca`, `mark`, `release`, milestone 21), each carrying a checked fragment; x86-64's dynamic frames place theirs in `code`
 type : Type
 ctor@x86_64 code (f : Fragment) : Frame.FnPart
 ctor@x86_64 earlyReturn : Frame.FnPart
+ctor@x86_64 dispatch (f : Fragment) (targets : List Kraken.Label) : Frame.FnPart
 ctor@aarch64 code (f : Fragment) : Frame.FnPart
 ctor@aarch64 earlyReturn : Frame.FnPart
 ctor@aarch64 dispatch (f : Fragment) (targets : List Kraken.Label) : Frame.FnPart
@@ -207,9 +208,19 @@ x86_64   X86Asm.Interface
 aarch64  AArch64Asm.Marking
 type (t : Target) : Frame.FnOptions
 
+# Same signature, each architecture's rules for the body `Frame.function` wraps (issue #115 for
+# x86-64): no CFI in a code part, no return, no call in a leaf or into the body, named branches
+# only to `.L` labels the body defines, register branches only in a `dispatch` part whose
+# declared targets are such labels, and no write to a register the unwind row needs kept.
+# AArch64's also check its dynamic-area parts, data and reserved labels; x86-64's allow a write
+# to `%rsp` in a dynamic frame, whose area is placed in code parts, refuse a call to or a
+# definition of the protector's failure label (`FnPart.okWith`, for `functionWith`'s options),
+# and in a frame with nothing to tear down allow a jump out (a tail call, which must reach an
+# ABI-compatible entry) and an indirect jump in a code part, but a named jump to a `.L` label
+# only to the entry or a label of the body.
 == Frame.FnPart.ok
+x86_64   X86Asm.Frame.Code
 aarch64  AArch64Asm.Frame.Function
-only aarch64: the body's control-flow obligations, which AArch64's `Frame.function` checks; x86-64 gets no new control-flow checks in milestone 17
 type (cfg : Frame.FrameConfig) (entry : Kraken.Label) (parts : List Frame.FnPart) : Bool
 
 == Frame.FrameInv
@@ -619,6 +630,20 @@ aarch64  AArch64Asm.Jump.Table
 differs: x86-64's `Form` and `Cet` against AArch64's `Bti` (see `Jump.table`)
 type@x86_64 (form : Jump.Form) (cet : Jump.Cet) (jt dflt : Kraken.Label) (cases : List Kraken.Label) (r : Jump.Regs) : Linked (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) → Prop)
 type@aarch64 [Kraken.PACFunction] (bti : Jump.Bti) (jt dflt : Kraken.Label) (cases : List Kraken.Label) (r : Jump.Regs) : @Linked inst✝ (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) → Prop)
+
+== Jump.tablePart
+x86_64   X86Asm.Jump.Table
+aarch64  AArch64Asm.Jump.Table
+differs: x86-64's `Form` and `Cet` against AArch64's `Bti` (see `Jump.table`); x86-64's `Jump.table` cannot fail, AArch64's is checked (`table?`), so its part is an `Except`; AArch64's refuses a table base `jt` that is not a `.L` label (`AArch64Asm.Jump.problem?`), which x86-64's does not check, so shared switch lowering should give a `.L` base
+type@x86_64 (form : Jump.Form) (cet : Jump.Cet) (jt : Kraken.Label) (cases : List Kraken.Label) (r : Jump.Regs) : Frame.FnPart
+type@aarch64 [Kraken.PACFunction] (bti : Jump.Bti) (jt : Kraken.Label) (cases : List Kraken.Label) (r : Jump.Regs) : Except String Frame.FnPart
+
+== Jump.tableCheckedPart
+x86_64   X86Asm.Jump.Table
+aarch64  AArch64Asm.Jump.Table
+differs: as `Jump.tablePart`; with no cases x86-64's is the code part `jmp dflt`, while AArch64's refuses them (`tableChecked?`), so shared switch lowering must handle an empty case list on AArch64
+type@x86_64 (form : Jump.Form) (cet : Jump.Cet) (jt dflt : Kraken.Label) (cases : List Kraken.Label) (r : Jump.Regs) : Frame.FnPart
+type@aarch64 [Kraken.PACFunction] (bti : Jump.Bti) (jt dflt : Kraken.Label) (cases : List Kraken.Label) (r : Jump.Regs) : Except String Frame.FnPart
 
 == Jump.table_jumps
 x86_64   X86Asm.Jump.Table

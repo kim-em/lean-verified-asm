@@ -178,6 +178,10 @@ example : (X86Asm.Frame.layout { slots := [{ size := 8 }], saved := [.rbx] }).fr
 -- `Frame.function` over a list of parts, with an early return.
 example : (X86Asm.Frame.function { saved := [.rbx] } "f"
     [.code { prog := ⸨prog| nop ⸩ }, .earlyReturn]).toBool = true := by decide
+-- The body's checks (`FnPart.ok`, issue #115): a push outside a dynamic frame is refused.
+example : (X86Asm.Frame.FnPart.ok { saved := [.rbx] } "f" [.code { prog := ⸨prog| nop ⸩ }, .earlyReturn],
+    X86Asm.Frame.FnPart.ok {} "f" [.code { prog := ⸨prog| pushq %rax ⸩ }]) = (true, false) := by
+  decide
 -- `Frame.enter`, `leave` and `epilogue` of the default (empty) checked frame.
 example : ((X86Asm.Frame.enter default).prog.length, (X86Asm.Frame.leave default).prog.length,
     (X86Asm.Frame.epilogue default).prog.length) = (1, 1, 2) := by decide
