@@ -37,9 +37,10 @@ muts=[
  ('copy-check', CM, 'let relies := si.pre && (si.copyForced || si.cpltForced) && Check.copyExempt sec r', 'let relies := false'),
  ('copy-evidence', CM, 'let relies := si.pre && (si.copyForced || si.cpltForced)', 'let relies := si.pre && (si.copy || si.cpltForced)'),
  ('plt-evidence', CM, 'let relies := si.pre && (si.copyForced || si.cpltForced)', 'let relies := si.pre && (si.copyForced || si.cplt)'),
- ('addend-top', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 25, 2 ^ 24, 2 ^ 22⟩'),
- ('addend-reach', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 25, 2 ^ 22⟩'),
- ('addend-tls', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 23⟩'),
+ ('addend-top', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 25, 2 ^ 24, 2 ^ 22, 2 ^ 22⟩'),
+ ('addend-reach', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 25, 2 ^ 22, 2 ^ 22⟩'),
+ ('addend-tls-static', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 23, 2 ^ 22⟩'),
+ ('addend-tls-block', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22, 2 ^ 23⟩'),
  ('relax-global', W+'/X86Asm/Link/Relocs.lean', '!(it.isInstr && si.global && !it.relaxesTo f.symbol)', '!(it.isInstr && si.global)'),
  # The checker reads a data word's addend from its fixup (`X86.wordFixup`), not from its `Ref`.
  ('word-addend', W+'/X86Asm/Link/Relocs.lean', 'kind := RelocKind.ofField n false false, symbol := l,\n                              addend := a }', 'kind := RelocKind.ofField n false false, symbol := l,\n                              addend := 0 }'),

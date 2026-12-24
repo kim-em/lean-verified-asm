@@ -666,7 +666,8 @@ def leaRef (l : String) : Ref := { sym := l, mod := none, field := .pcrel 4, inC
 -- Addends (issue #79): every relocation in a field of at most 32 bits has its addend (the
 -- fixup's) in its kind's range for the range theorem's layout bounds (`Check.layout`: the
 -- `nonPic` image `[l, 2 ^ 31 - h)`, `l = 2 ^ 22`, `h = 2 ^ 24`; the `pie`/`pic` distance limit
--- `2 ^ 31 - 2 ^ 24 - 1`; the TLS block at most `2 ^ 31 - 2 ^ 22` bytes;
+-- `2 ^ 31 - 2 ^ 24 - 1`; the static TLS size (`p_memsz` rounded up to `p_align`) and the
+-- TLS segment's `p_memsz` at most `2 ^ 31 - 2 ^ 22` bytes;
 -- `RelocKind.addendRange`, checked by `Program.relocErrors`, so by `checkLink`: `addendRange`),
 -- whatever its symbol: `[-l, 2 ^ 31 + h]` for `R_X86_64_32` (`movl $s+A`, `.long s+A`),
 -- `[-2 ^ 31 - l, h]` for `R_X86_64_32S` (`movq $s+A`), for the PC-relative kinds
@@ -687,8 +688,8 @@ def leaRipPlus (l : String) (k : Int64) : Item :=
 def tpoffLeaPlus (l : String) (k : Int64) : Item :=
   ins (.lea (.low .rax .W64) (Emit.regAt .rax (.add (.sym .tpoff l) (.int64 k))))
 def locData (its : List Item) : Section := ⟨.data, Item.label "d" :: Item.int 8 0 :: its⟩
-#guard Check.layout == ⟨4194304, 16777216, 16777216, 4194304⟩
-#guard Check.layout = ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22⟩
+#guard Check.layout == ⟨4194304, 16777216, 16777216, 4194304, 4194304⟩
+#guard Check.layout = ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22, 2 ^ 22⟩
 /-- `movq $1, l+k(%rip)`: an immediate after the field, so the instruction ends 8 bytes past it
 (`itemGap`). -/
 def storeRipPlus (l : String) (k : Int64) : Item :=

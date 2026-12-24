@@ -70,7 +70,9 @@ block of `2^31 - 2^22` bytes), and the `addendEdge` cases at the `pie`/`pic` lim
 exactly `0x7effffff` bytes from the anchor, the script resizing the padding): the checker
 accepts those at the bounds and refuses one past them, and the script checks that `ld` links
 the former and refuses the latter. `addendFar` also has `pie`/`pic` regression probes for
-Codex's round-2 counterexample, about `0x7ed02000` bytes away.
+Codex's round-2 counterexample, about `0x7ed02000` bytes away. `tpAlignSample` is outside the
+static TLS contract: the checker accepts it, and the script shows `ld` refusing it when a
+companion object's alignment rounds the static TLS size up to `2^31`.
 
 Usage: `link-oracle DIR`.
 -/
@@ -263,6 +265,14 @@ def main (args : List String) : IO UInt32 := do
     let mode := if cm == .pie then "pie" else "pic"
     emanifest := emanifest ++ s!"{name}\t{mode}\t{anchor}\t{off}\t{diag}\n"
   IO.FS.writeFile s!"{dir}/addend-edge.txt" emanifest
+  -- Outside the TLS contract (`tpAlignSample`): the checker accepts both, and the script shows
+  -- `ld` refusing the one at the end of the range when the segment's alignment breaks it.
+  for (name, k) in [("oc-tp-align-0", (0 : Int64)), ("oc-tp-align", -4194304)] do
+    let q := tpAlignSample k
+    unless q.check.isEmpty && (q.checkLink .pie).isEmpty do
+      IO.eprintln s!"FAIL {name}: the checker rejects it: {(q.check ++ q.checkLink .pie).take 3}"
+      bad := true
+    ElfOut.writeProgram s!"{dir}/{name}" q
   unless addendJmp.check.isEmpty && (addendJmp.checkLink .nonPic).isEmpty do
     IO.eprintln s!"FAIL addend-jmp: the checker rejects the relaxed jmp: {(addendJmp.check ++ addendJmp.checkLink .nonPic).take 3}"
     bad := true

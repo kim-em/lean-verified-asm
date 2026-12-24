@@ -1059,6 +1059,25 @@ def addendEdge : List (String × X86Asm.Program × CodeModel × String × Nat ×
      (s!"word-{m}-max", word 16777216, cm, "lx_ab_w", 0, "", ""),
      (s!"word-{m}-over", word 16777217, cm, "lx_ab_w", 0, "lx_ab_far", trunc)]
 
+/-- Outside the TLS contract of `Check.layout` (`tlsStatic`): `lx_ab_ta`, a hidden `.tbss`
+object at module offset 0, read with `leaq lx_ab_ta@tpoff+A(%rax)` under `pie`, `A = 0`
+(`tpAlignSample 0`) and `A = -2^22` (the end of the `TPOFF32` range, which the checker accepts).
+The script links each with a companion object whose `.tbss` (aligned to `0x800000`) makes the
+`PT_TLS` segment `p_memsz = 0x7fc00000` (within the module-offset contract) and
+`p_align = 0x800000`: `ld` rounds the static TLS size up to `2^31`, so the static offset of
+`lx_ab_ta` is `-2^31`, outside `[-(2^31 - 2^22), 0]`, and `ld` refuses `A = -2^22` (Codex's
+round-4 example). The checker cannot see the segment's alignment, which other objects set, so
+the contract must cover it. Never run. -/
+def tpAlignSample (k : Int64) : X86Asm.Program :=
+  { sections := [⟨.text, fn "lx_ab_f" [ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem Emit.fsZero))),
+        ins (.lea (.low .rax .W64) (Emit.regAt .rax (.add (.sym .tpoff "lx_ab_ta") (.int64 k)))),
+        ret]⟩,
+      ⟨.tbss, [Item.align 3 .explicit, Item.label "lx_ab_ta", Item.zero 8]⟩],
+    symbols := [
+      { name := "lx_ab_ta", visibility := .hidden, type := .tlsObject,
+        definition := some (.atLabel (.bytes 8) 3) },
+      fnSym "lx_ab_f"] }
+
 /-- The negative samples are well formed (`Program.check` finds nothing), except `gottpoff-lea`,
 which GNU `as` 2.46 refuses to assemble ("@GOTTPOFF operator cannot be used with `lea'"; 2.41
 accepted it), so that `Program.check` reports its `lea` as `modifierInstr`. -/

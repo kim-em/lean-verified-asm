@@ -307,6 +307,27 @@ while IFS=$'\t' read -r name mode anchor off diag; do
   fi
 done < addend-edge.txt
 [ "$nedge" -eq 8 ] || note "expected 8 addend edge cases, found $nedge"
+# Outside the TLS contract (`tpAlignSample`; docs/ASM-x86_64.md, "Addend bounds"): a companion
+# object's .tbss, aligned to 0x800000, makes PT_TLS p_memsz = 0x7fc00000 and p_align = 0x800000,
+# so ld rounds the static TLS size up to 2^31 and lx_ab_ta's static offset is -2^31. With A = 0 it
+# links, with that segment; with A = -2^22, which the checker accepts, ld refuses it. Linked,
+# never run.
+printf '\t.section .tbss,"awT",@nobits\n\t.p2align 23\n\t.zero %d\n\t.section .note.GNU-stack,"",@progbits\n' \
+  $((0x7fc00000 - 0x800000)) > tp-align-companion.asm
+if LC_ALL=C as --64 --fatal-warnings tp-align-companion.asm -o tp-align-companion.o 2> tp-align.err &&
+   asm oc-tp-align-0 && asm oc-tp-align; then
+  if gcc -pie -o oc-tp-align-0 cc-main.c oc-tp-align-0.o tp-align-companion.o 2> oc-tp-align-0.ld; then
+    tls=$(readelf -lW oc-tp-align-0 | awk '$1 == "TLS" { print $6, $7 }')
+    [ "$tls" = "0x7fc00000 R" ] && readelf -lW oc-tp-align-0 | awk '$1 == "TLS" { print $8 }' | grep -qx 0x800000 ||
+      note "oc-tp-align-0: PT_TLS is not p_memsz 0x7fc00000, p_align 0x800000: $(readelf -lW oc-tp-align-0 | grep TLS)"
+  else note "oc-tp-align-0: ld refuses it: $(grep -v collect2 oc-tp-align-0.ld | head -2 | tr '\n' ' ')"; fi
+  if gcc -pie -o oc-tp-align cc-main.c oc-tp-align.o tp-align-companion.o 2> oc-tp-align.ld; then
+    note "oc-tp-align: ld links it, expected \"relocation truncated to fit: R_X86_64_TPOFF32\""
+  else
+    grep -qF "relocation truncated to fit: R_X86_64_TPOFF32" oc-tp-align.ld ||
+      note "oc-tp-align: ld did not report \"relocation truncated to fit: R_X86_64_TPOFF32\": $(grep -v collect2 oc-tp-align.ld | head -2 | tr '\n' ' ')"
+  fi
+else note "assembling the oc-tp-align fixtures failed"; head -3 tp-align.err; fi
 # A jmp to a global of its own section, past the PC-relative range, which the checker accepts:
 # as relaxes and resolves it, so its object has no relocation. The object writer refuses the
 # fixture (`.lxa.refused`), so it is always assembled with `as`, in either emit mode.
@@ -461,6 +482,6 @@ done
 
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases ($nfail failing, $nmay of the may-link ones refused); nonpic addend sample at every bound, $nab cases past them, $nfar cases at the extreme layouts the premises allow, $nedge at the pie/pic limit itself, a relaxed same-section jmp without relocation; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases ($nfail failing, $nmay of the may-link ones refused); nonpic addend sample at every bound, $nab cases past them, $nfar cases at the extreme layouts the premises allow, $nedge at the pie/pic limit itself, a static TLS offset outside the contract refused by ld, a relaxed same-section jmp without relocation; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
 fi
 exit $fail

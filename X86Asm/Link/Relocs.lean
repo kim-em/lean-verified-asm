@@ -168,9 +168,21 @@ namespace Check
 * `pie`, `pic`: every symbol is within `2 ^ 31 - 2 ^ 24 - 1` of the end of every instruction
   referring to it (the psABI's small PIC model), and of every PC-relative data word's field
   (this project's extension: the psABI speaks only of instructions);
-* TLS: the TLS block holds at most `2 ^ 31 - 2 ^ 22` bytes. Neither the psABI nor `ld` bounds
-  it, so this is a link contract; `ld` places a static TLS offset in `[-size, 0]` and a module
-  offset in `[0, size]`.
+* TLS, two link contracts (neither the psABI nor `ld` bounds the TLS segment), each about the
+  output's `PT_TLS` segment, a whole-link property: other objects' TLS sections add to its size
+  and alignment, so the checker cannot see either.
+  * Static offsets (`tlsStatic`): `ld` computes `x@tpoff` as `x`'s module offset less the static
+    TLS size, `p_memsz` rounded up to `p_align` (`elf_x86_64_tpoff`: `tls_size`, which
+    `bfd_elf_final_link` rounds up to the alignment of the first TLS section, and
+    `bfd_elf_tls_setup` makes that the largest TLS section alignment; x86-64 GNU/Linux has no
+    further static TLS alignment). That is variant II: the block lies just below the thread
+    pointer, the TCB, which is aligned to `p_align`. The contract: that rounded size is at most
+    `2 ^ 31 - 2 ^ 22`, so a static offset is in `[-(2 ^ 31 - 2 ^ 22), 0]`. A small segment
+    with a large alignment can break it: `p_memsz = 0x7fc00000` with `p_align = 0x800000`
+    rounds up to `2 ^ 31`.
+  * Module offsets (`tlsBlock`): `x@dtpoff` is `x`'s offset in the segment, which the alignment
+    does not change. The contract: `p_memsz` is at most `2 ^ 31 - 2 ^ 22`, so a module offset
+    is in `[0, 2 ^ 31 - 2 ^ 22]`.
 
 The addend ranges follow (`RelocKind.addendRange`): `[-2 ^ 22, 2 ^ 31 + 2 ^ 24]` for
 `R_X86_64_32`, `[-2 ^ 31 - 2 ^ 22, 2 ^ 24]` for `R_X86_64_32S`, for the 32-bit PC-relative kinds
@@ -179,7 +191,7 @@ fixup's addend plus its gap, `itemGap`: the addend as written) under `pie` and `
 `[-2 ^ 22, 2 ^ 31 - 1]` for `R_X86_64_TPOFF32` and `[-2 ^ 31, 2 ^ 22 - 1]` for `_DTPOFF32`.
 A bound on the addend alone does not do: `S + A` must fit, so `movq $puts+2147483647` does not
 link (`ld`: "relocation truncated to fit"). -/
-def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22⟩
+def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22, 2 ^ 22⟩
 
 end Check
 

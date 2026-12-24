@@ -27,14 +27,16 @@ its modifier's value, and an overflow error when the result does not fit the fie
   image `[floor, 2 ^ 31 - top)`, and so is each patched PC-relative field; under `pie` and
   `pic` the image may be anywhere, and each is within `2 ^ 31 - reach - 1` of each PC-relative
   reference's anchor (the end of its instruction, `g` bytes past the field; a data word's
-  field). A static TLS offset is in `[-(2 ^ 31 - tls), 0]` and a module offset in
-  `[0, 2 ^ 31 - tls]`. A remote name's binding (another module, or 0) may be anywhere. An
+  field). A static TLS offset is in `[-(2 ^ 31 - tlsStatic), 0]` and a module offset in
+  `[0, 2 ^ 31 - tlsBlock]`. A remote name's binding (another module, or 0) may be anywhere. An
   `inUnit` name's binding (a static definition, or a copy) is in the unit, so reached. In
   particular a small-model executable may call a function of a DSO mapped far away: only its PLT
   entry need be near. The link checker takes `Check.layout`: `floor = 2 ^ 22` (GNU `ld`'s non-PIC
   base), `top = reach = 2 ^ 24` (the psABI's small models: every symbol below `2 ^ 31 - 2 ^ 24`,
-  and within `2 ^ 31 - 2 ^ 24 - 1` of every instruction's end) and `tls = 2 ^ 22` (a link
-  contract: the TLS block holds at most `2 ^ 31 - 2 ^ 22` bytes);
+  and within `2 ^ 31 - 2 ^ 24 - 1` of every instruction's end) and
+  `tlsStatic = tlsBlock = 2 ^ 22` (link contracts: the static TLS size `ld` computes, the TLS
+  segment's size rounded up to its alignment, is at most `2 ^ 31 - 2 ^ 22` bytes, and so is the
+  segment's size);
 * `RelocKind.addendRange L cm g`: for each kind of a field of at most 32 bits, the exact addends
   `A` (the fixup's) for which every value the premises allow gives a value that fits: for
   `R_X86_64_32` (`S + A` in `[0, 2 ^ 32)`, `S` in the image) `[-floor, 2 ^ 31 + top]`; for
@@ -42,8 +44,8 @@ its modifier's value, and an overflow error when the result does not fit the fie
   PC-relative kinds (`pcRange`), under `nonPic` (`S - P` within `2 ^ 31 - floor - top - 1` of 0)
   `[-(floor + top) - 1, floor + top]`, and under `pie` and `pic` (`S - P` is `g` plus a distance
   within `2 ^ 31 - reach - 1` of 0) `[-reach - 1 - g, reach - g]`, that is `[-reach - 1, reach]`
-  on the addend as written; for `R_X86_64_TPOFF32` `[-tls, 2 ^ 31 - 1]`, and for `_DTPOFF32`
-  `[-2 ^ 31, tls - 1]`. The ranges are exact: just past either end, some value the premises
+  on the addend as written; for `R_X86_64_TPOFF32` `[-tlsStatic, 2 ^ 31 - 1]`, and for
+  `_DTPOFF32` `[-2 ^ 31, tlsBlock - 1]`. The ranges are exact: just past either end, some value the premises
   allow overflows the field (`addendRange_exact`). A 64-bit field takes any addend: the
   linker's value is `S + A - P` modulo `2 ^ 64` (`RelocKind.linked`);
 * `Fixup.value_ok`: then every fixup of a `kindOk` kind, at a site the model allows, whose
@@ -117,14 +119,19 @@ ABI or of `ld` it models (see the module documentation and `Check.layout`):
 * `reach`: under `pie` and `pic` the image may be anywhere, and every address the code reaches
   is within `2 ^ 31 - reach - 1` of each PC-relative reference's anchor (the end of its
   instruction; the field, for a data word): the psABI's distance limit;
-* `tls`: a static TLS offset (`@tpoff`, below the thread pointer) is in `[-(2 ^ 31 - tls), 0]`
-  and a module offset (`@dtpoff`, from the start of the module's TLS block) in
-  `[0, 2 ^ 31 - tls]`: the TLS block holds at most `2 ^ 31 - tls` bytes. -/
+* `tlsStatic`: a static TLS offset (`@tpoff`) is in `[-(2 ^ 31 - tlsStatic), 0]`. GNU `ld`
+  computes it as the symbol's module offset less the static TLS size, the `PT_TLS` segment's
+  `p_memsz` rounded up to its `p_align` (`elf_x86_64_tpoff`): x86-64's TLS variant II, where the
+  block lies just below the thread pointer (the TCB), at an address aligned to `p_align`. So the
+  premise is that the aligned size is at most `2 ^ 31 - tlsStatic`;
+* `tlsBlock`: a module offset (`@dtpoff`, from the start of the module's TLS block) is in
+  `[0, 2 ^ 31 - tlsBlock]`: the segment's `p_memsz` is at most `2 ^ 31 - tlsBlock`. -/
 structure Layout where
   floor : Nat
   top : Nat
   reach : Nat
-  tls : Nat
+  tlsStatic : Nat
+  tlsBlock : Nat
   deriving DecidableEq, Repr
 
 /-- `x` lies in the `nonPic` image `[floor, 2 ^ 31 - top)`. -/
@@ -154,10 +161,10 @@ documentation); the premise on each PC-relative fixup's site is `LinkModel.SiteO
 structure LinkModel.SmallModel (M : Link.LinkModel) (cm : CodeModel) (L : Layout) : Prop where
   /-- Under `nonPic`, every address the code reaches is in the image. -/
   image : cm = .nonPic → ∀ x, LinkModel.Reached M x → InImage L x
-  /-- The static TLS offsets are in `[-(2 ^ 31 - tls), 0]`, -/
-  tpoff : ∀ l x, M.tpoff l = some x → -(2 ^ 31 - L.tls : Int) ≤ x.toInt ∧ x.toInt ≤ 0
-  /-- and the module offsets in `[0, 2 ^ 31 - tls]`. -/
-  dtpoff : ∀ l x, M.dtpoff l = some x → 0 ≤ x.toInt ∧ x.toInt + L.tls ≤ 2 ^ 31
+  /-- The static TLS offsets are in `[-(2 ^ 31 - tlsStatic), 0]`, -/
+  tpoff : ∀ l x, M.tpoff l = some x → -(2 ^ 31 - L.tlsStatic : Int) ≤ x.toInt ∧ x.toInt ≤ 0
+  /-- and the module offsets in `[0, 2 ^ 31 - tlsBlock]`. -/
+  dtpoff : ∀ l x, M.dtpoff l = some x → 0 ≤ x.toInt ∧ x.toInt + L.tlsBlock ≤ 2 ^ 31
 
 /-! ## The addend ranges -/
 
@@ -182,9 +189,9 @@ def Encode.RelocKind.addendRange (L : Layout) (cm : CodeModel) (g : Nat) :
   | .abs32s => some (-2 ^ 31 - L.floor, L.top)
   | .pc32 | .gotpcrel | .gotpcrelx | .rexGotpcrelx | .plt32 | .gottpoff | .tlsgd | .tlsld =>
     some (pcRange L cm g)
-  -- `S` in `[-(2 ^ 31 - tls), 0]`, and in `[0, 2 ^ 31 - tls]`.
-  | .tpoff32 => some (-L.tls, 2 ^ 31 - 1)
-  | .dtpoff32 => some (-2 ^ 31, L.tls - 1)
+  -- `S` in `[-(2 ^ 31 - tlsStatic), 0]`, and in `[0, 2 ^ 31 - tlsBlock]`.
+  | .tpoff32 => some (-L.tlsStatic, 2 ^ 31 - 1)
+  | .dtpoff32 => some (-2 ^ 31, L.tlsBlock - 1)
   | .abs8 | .abs16 | .pc8 | .pc16 | .abs64 | .pc64 | .tpoff64 | .dtpoff64 => none
 
 /-- Whether the addend `A` of a fixup of kind `k` whose anchor is `g` bytes past its field is
@@ -207,26 +214,27 @@ def Encode.RelocKind.WindowValue (L : Layout) (cm : CodeModel) (g : Nat) (k : Re
   | .pc32 | .gotpcrel | .gotpcrelx | .rexGotpcrelx | .plt32 | .gottpoff | .tlsgd | .tlsld =>
     if cm = .nonPic then ∃ S P, InImage L S ∧ InImage L P ∧ d = S - P
     else ∃ x, Near L x ∧ d = x + g
-  | .tpoff32 => -(2 ^ 31 - L.tls : Int) ≤ d ∧ d ≤ 0
-  | .dtpoff32 => 0 ≤ d ∧ d + L.tls ≤ 2 ^ 31
+  | .tpoff32 => -(2 ^ 31 - L.tlsStatic : Int) ≤ d ∧ d ≤ 0
+  | .dtpoff32 => 0 ≤ d ∧ d + L.tlsBlock ≤ 2 ^ 31
   | _ => False
 
 /-- **The addend ranges are exact.** For bounds that leave each premise room
-(`floor + top < 2 ^ 30`, `reach < 2 ^ 30`, `tls < 2 ^ 30`), just past either end of a kind's
+(`floor + top < 2 ^ 30`, `reach < 2 ^ 30`, `tlsStatic < 2 ^ 30`, `tlsBlock < 2 ^ 30`), just past either end of a kind's
 addend range some value the layout allows overflows the field: the checker's ranges (for
 `Check.layout`) are the widest the range argument proves. -/
 theorem Encode.RelocKind.addendRange_exact {L : Layout} (hb : L.floor + L.top < 2 ^ 30)
-    (hr : L.reach < 2 ^ 30) (ht : L.tls < 2 ^ 30) {cm : CodeModel} {g : Nat}
+    (hr : L.reach < 2 ^ 30) (ht : L.tlsStatic < 2 ^ 30)
+    (hb' : L.tlsBlock < 2 ^ 30) {cm : CodeModel} {g : Nat}
     {k : RelocKind} {lo hi : Int} (h : k.addendRange L cm g = some (lo, hi)) :
     ∃ flo fhi, k.range = some (flo, fhi) ∧
       (∃ d, k.WindowValue L cm g d ∧ ¬(flo ≤ d + (hi + 1) ∧ d + (hi + 1) ≤ fhi)) ∧
       (∃ d, k.WindowValue L cm g d ∧ ¬(flo ≤ d + (lo - 1) ∧ d + (lo - 1) ≤ fhi)) := by
-  obtain ⟨a, b, r, t⟩ := L
-  have w : ∀ x : Int, InImage ⟨a, b, r, t⟩ x ↔ a ≤ x ∧ x + b < 2 ^ 31 := fun x => by
+  obtain ⟨a, b, r, t, u⟩ := L
+  have w : ∀ x : Int, InImage ⟨a, b, r, t, u⟩ x ↔ a ≤ x ∧ x + b < 2 ^ 31 := fun x => by
     simp only [InImage]
-  have n : ∀ x : Int, Near ⟨a, b, r, t⟩ x ↔ x.natAbs + r < 2 ^ 31 := fun x => by
+  have n : ∀ x : Int, Near ⟨a, b, r, t, u⟩ x ↔ x.natAbs + r < 2 ^ 31 := fun x => by
     simp only [Near]
-  dsimp only at hb hr ht
+  dsimp only at hb hr ht hb'
   cases k <;> simp only [RelocKind.addendRange, reduceCtorEq, Option.some.injEq,
     Prod.mk.injEq] at h
   case abs32 | abs32s =>
@@ -239,7 +247,7 @@ theorem Encode.RelocKind.addendRange_exact {L : Layout} (hb : L.floor + L.top < 
       (try simp only [RelocKind.WindowValue]) <;> omega
   case dtpoff32 =>
     obtain ⟨rfl, rfl⟩ := h
-    refine ⟨_, _, rfl, ⟨2 ^ 31 - t, ?_, ?_⟩, ⟨0, ?_, ?_⟩⟩ <;>
+    refine ⟨_, _, rfl, ⟨2 ^ 31 - u, ?_, ?_⟩, ⟨0, ?_, ?_⟩⟩ <;>
       (try simp only [RelocKind.WindowValue]) <;> omega
   all_goals
     refine ⟨_, _, rfl, ?_⟩
@@ -289,8 +297,8 @@ end Encode
 /-- The TLS offsets are in their intervals. -/
 theorem modValue_tls {M : Link.LinkModel} {cm : CodeModel} {L : Layout}
     (hsm : LinkModel.SmallModel M cm L) {l : Kraken.Label} {S : Int} :
-    (M.modValue .tpoff l = some S → -(2 ^ 31 - L.tls : Int) ≤ S ∧ S ≤ 0) ∧
-      (M.modValue .dtpoff l = some S → 0 ≤ S ∧ S + L.tls ≤ 2 ^ 31) := by
+    (M.modValue .tpoff l = some S → -(2 ^ 31 - L.tlsStatic : Int) ≤ S ∧ S ≤ 0) ∧
+      (M.modValue .dtpoff l = some S → 0 ≤ S ∧ S + L.tlsBlock ≤ 2 ^ 31) := by
   constructor <;> intro h <;>
     simp only [Link.LinkModel.modValue, Option.map_eq_some_iff] at h <;>
     obtain ⟨x, hx, rfl⟩ := h
