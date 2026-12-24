@@ -664,11 +664,12 @@ def leaRef (l : String) : Ref := { sym := l, mod := none, field := .pcrel 4, inC
     Check.refError? .nonPic false .text (p.symInfo .nonPic .text "e") (leaRef "e") ==
       some (.preemptibleDirect "e")
 -- Addends (issue #79): every relocation in a field of at most 32 bits has its addend (the
--- fixup's) in its kind's range for the range theorem's margin `a = 2 ^ 22`
--- (`RelocKind.addendRange`, checked by `Program.relocErrors`, so by `checkLink`: `addendRange`),
--- whatever its symbol: `[-a, 2 ^ 31 + a]` for `R_X86_64_32` (`movl $s+A`, `.long s+A`),
--- `[-2 ^ 31 - a, a]` for `R_X86_64_32S` (`movq $s+A`), `[-2 a - 1, 2 a]` for the PC-relative
--- kinds (`.long s+A - .`; for `leaq s+A(%rip)` the fixup's addend is `A - 4`), `[-a - 1, a]` for
+-- fixup's) in its kind's range for the range theorem's margins (`Check.margin`: the floor
+-- `l = 2 ^ 22`, the top margin `h = 2 ^ 24`; `RelocKind.addendRange`, checked by
+-- `Program.relocErrors`, so by `checkLink`: `addendRange`), whatever its symbol: `[-l, 2 ^ 31 + h]`
+-- for `R_X86_64_32` (`movl $s+A`, `.long s+A`), `[-2 ^ 31 - l, h]` for `R_X86_64_32S`
+-- (`movq $s+A`), `[-(l + h) - 1, l + h]` for the PC-relative kinds (`.long s+A - .`; for
+-- `leaq s+A(%rip)` the fixup's addend is `A - 4`), `[-h - 1, h]` for
 -- `R_X86_64_TPOFF32`/`_DTPOFF32`. Each bound, and one past it. A bound on `A` alone does not do:
 -- `ld` cannot fit `movq $f+2147483647` (`S + A`). 64-bit fields take any.
 def kindsL (cm : CodeModel) (secs : List Section) (syms : List Symbol) (copy := false)
@@ -683,68 +684,91 @@ def leaRipPlus (l : String) (k : Int64) : Item :=
 def tpoffLeaPlus (l : String) (k : Int64) : Item :=
   ins (.lea (.low .rax .W64) (Emit.regAt .rax (.add (.sym .tpoff l) (.int64 k))))
 def locData (its : List Item) : Section := ⟨.data, Item.label "d" :: Item.int 8 0 :: its⟩
-#guard Check.addendBound == 4194304
-#guard Check.addendBound = 2 ^ 22
+#guard Check.margin == ⟨4194304, 16777216⟩
+#guard Check.margin = ⟨2 ^ 22, 2 ^ 24⟩
 -- The issue's example, a label of the program: `checkCodeModel` alone has no addend rule.
 #guard kindsCM .nonPic [⟨.text, [movAbsPlus "d" 2147483648]⟩, locData []] [loc] == []
 #guard kindsL .nonPic [⟨.text, [movAbsPlus "d" 2147483648]⟩, locData []] [loc] ==
   [.addendRange "d"]
 -- `R_X86_64_32S`.
-#guard kindsL .nonPic [⟨.text, [movAbsPlus "d" 4194304, movAbsPlus "d" (-2151677952)]⟩,
+#guard kindsL .nonPic [⟨.text, [movAbsPlus "d" 16777216, movAbsPlus "d" (-2151677952)]⟩,
     locData []] [loc] == []
-#guard kindsL .nonPic [⟨.text, [movAbsPlus "d" 4194305, movAbsPlus "d" (-2151677953)]⟩,
+#guard kindsL .nonPic [⟨.text, [movAbsPlus "d" 16777217, movAbsPlus "d" (-2151677953)]⟩,
     locData []] [loc] == [.addendRange "d", .addendRange "d"]
--- `R_X86_64_32`: a wider positive range, no negative one beyond `-a`.
-#guard kindsL .nonPic [⟨.text, [movAbs32Plus "d" 2151677952, movAbs32Plus "d" (-4194304)]⟩,
-    locData [Item.symAbs 4 "d" 2151677952, Item.symAbs 4 "d" (-4194304)]] [loc] == []
-#guard kindsL .nonPic [⟨.text, [movAbs32Plus "d" 2151677953, movAbs32Plus "d" (-4194305)]⟩,
-    locData [Item.symAbs 4 "d" 2151677953, Item.symAbs 4 "d" (-4194305)]] [loc] ==
+-- `R_X86_64_32`: a wider positive range, no negative one beyond `-l`.
+#guard kindsL .nonPic [⟨.text, [movAbs32Plus "d" 2164260864, movAbs32Plus "d" (-4194304)]⟩,
+    locData [Item.symAbs 4 "d" 2164260864, Item.symAbs 4 "d" (-4194304)]] [loc] == []
+#guard kindsL .nonPic [⟨.text, [movAbs32Plus "d" 2164260865, movAbs32Plus "d" (-4194305)]⟩,
+    locData [Item.symAbs 4 "d" 2164260865, Item.symAbs 4 "d" (-4194305)]] [loc] ==
   [.addendRange "d", .addendRange "d", .addendRange "d", .addendRange "d"]
 -- `R_X86_64_PC32`, in code (`A - 4`) and data, under every code model; same-section words are
 -- folded by `as` (no relocation, no bound).
 #guard [CodeModel.nonPic, .pie, .pic].all fun cm =>
-  kindsL cm [⟨.text, [leaRipPlus "d" 8388612, leaRipPlus "d" (-8388605)]⟩, locData [],
-    ⟨.rodata, [Item.symPcRel32 "d" 8388608, Item.symPcRel32 "d" (-8388609)]⟩] [loc] == [] &&
-  kindsL cm [⟨.text, [leaRipPlus "d" 8388613, leaRipPlus "d" (-8388606)]⟩, locData [],
-    ⟨.rodata, [Item.symPcRel32 "d" 8388609, Item.symPcRel32 "d" (-8388610)]⟩] [loc] ==
+  kindsL cm [⟨.text, [leaRipPlus "d" 20971524, leaRipPlus "d" (-20971517)]⟩, locData [],
+    ⟨.rodata, [Item.symPcRel32 "d" 20971520, Item.symPcRel32 "d" (-20971521)]⟩] [loc] == [] &&
+  kindsL cm [⟨.text, [leaRipPlus "d" 20971525, leaRipPlus "d" (-20971518)]⟩, locData [],
+    ⟨.rodata, [Item.symPcRel32 "d" 20971521, Item.symPcRel32 "d" (-20971522)]⟩] [loc] ==
     [.addendRange "d", .addendRange "d", .addendRange "d", .addendRange "d"]
 #guard kindsL .nonPic [locData [Item.symPcRel32 "d" 2147483647]] [loc] == []
--- `R_X86_64_TPOFF32`.
-#guard kindsL .pie [⟨.text, [tpoffLeaPlus "u" 4194304, tpoffLeaPlus "u" (-4194305)]⟩,
+-- A `jmp`/`jcc` to a label of its own section that is not weak, a global one included, is
+-- relaxed and resolved by `as` (`Item.relaxesTo`): no relocation, no bound. A `call` or a
+-- `leaq` to the same global keeps its relocation, and so does a `jmp` to a weak one, or to a
+-- label of another section.
+def jmpPlus (l : String) (k : Int64) : Item :=
+  ins (.jmp (.rel (.sub (.add (.label l) (.int64 k)) .after_current_instruction)) false)
+def callPlus (l : String) (k : Int64) : Item :=
+  ins (.call (.rel (.sub (.add (.label l) (.int64 k)) .after_current_instruction)) false)
+#guard kindsL .nonPic [⟨.text, Item.label "g" :: Item.label ".Lh" ::
+    [jmpPlus "g" 20971525, jmpPlus ".Lh" 20971525]⟩] [fnSym "g"] == []
+#guard kindsL .nonPic [⟨.text, Item.label "g" :: [callPlus "g" 20971525, leaRipPlus "g" 20971525]⟩]
+    [fnSym "g"] == [.addendRange "g", .addendRange "g"]
+#guard kindsL .nonPic [⟨.text, Item.label "w" :: [jmpPlus "w" 20971525]⟩] [fnSym "w" .weak] ==
+  [.addendRange "w"]
+#guard kindsL .nonPic [⟨.text, [jmpPlus "g" 20971525]⟩, ⟨.custom ".text.x" { exec := true },
+    [Item.label "g"]⟩] [fnSym "g"] == [.addendRange "g"]
+#guard (Item.relaxesTo (jmpPlus "g" 8) "g") && !(Item.relaxesTo (callPlus "g" 8) "g") &&
+  !(Item.relaxesTo (leaRipPlus "g" 8) "g")
+-- `R_X86_64_TPOFF32` and `R_X86_64_DTPOFF32`.
+#guard kindsL .pie [⟨.text, [tpoffLeaPlus "u" 16777216, tpoffLeaPlus "u" (-16777217)]⟩,
     ⟨.tdata, [Item.label "u", Item.int 8 0]⟩] [tlsL] == []
-#guard kindsL .pie [⟨.text, [tpoffLeaPlus "u" 4194305, tpoffLeaPlus "u" (-4194306)]⟩,
+#guard kindsL .pie [⟨.text, [tpoffLeaPlus "u" 16777217, tpoffLeaPlus "u" (-16777218)]⟩,
     ⟨.tdata, [Item.label "u", Item.int 8 0]⟩] [tlsL] == [.addendRange "u", .addendRange "u"]
+#guard kindsL .pic [⟨.data, [Item.symModified 4 .dtpoff "u" 16777216,
+    Item.symModified 4 .dtpoff "u" (-16777217)]⟩, ⟨.tdata, [Item.label "u", Item.int 8 0]⟩]
+    [tlsL] == []
+#guard kindsL .pic [⟨.data, [Item.symModified 4 .dtpoff "u" 16777217,
+    Item.symModified 4 .dtpoff "u" (-16777218)]⟩, ⟨.tdata, [Item.label "u", Item.int 8 0]⟩]
+    [tlsL] == [.addendRange "u", .addendRange "u"]
 -- 64-bit fields: any addend.
 #guard kindsL .nonPic [locData [Item.symAbs 8 "d" 0x10000000000, Item.symAbs 8 "d" (-0x10000000000)],
     ⟨.rodata, [.kraken (.word 8 (.sub (.add (.label "d") (.int64 0x10000000000))
       .before_current_instruction))]⟩] [loc] == []
--- The same rule for the references that rely on a canonical entry or a copy (issue #56's
--- `|A| ≤ 2 ^ 22` is this rule's `R_X86_64_32S` upper bound).
+-- The same rule for the references that rely on a canonical entry or a copy.
 #guard kindsL .nonPic [⟨.text, [movAbsPlus "f" 2147483647]⟩] [extFn] (plt := true) ==
   [.addendRange "f"]
-#guard kindsL .nonPic [⟨.text, [movAbsPlus "f" 4194305]⟩] [extFn] (plt := true) ==
+#guard kindsL .nonPic [⟨.text, [movAbsPlus "f" 16777217]⟩] [extFn] (plt := true) ==
   [.addendRange "f"]
-#guard kindsL .nonPic [⟨.text, [movAbsPlus "f" 4194304, movAbsPlus "f" (-2151677952)]⟩] [extFn]
+#guard kindsL .nonPic [⟨.text, [movAbsPlus "f" 16777216, movAbsPlus "f" (-2151677952)]⟩] [extFn]
   (plt := true) == []
-#guard kindsL .nonPic [⟨.text, [movAbs32Plus "f" (-4194304), movAbs32Plus "f" 2151677952]⟩] [extFn]
+#guard kindsL .nonPic [⟨.text, [movAbs32Plus "f" (-4194304), movAbs32Plus "f" 2164260864]⟩] [extFn]
   (plt := true) == []
 #guard kindsL .nonPic [⟨.text, [movAbs32Plus "f" (-4194305)]⟩] [extFn] (plt := true) ==
   [.addendRange "f"]
-#guard kindsL .nonPic [⟨.text, [movAbs "f", leaRipPlus "f" 8388612, leaRipPlus "f" (-8388605)]⟩]
+#guard kindsL .nonPic [⟨.text, [movAbs "f", leaRipPlus "f" 20971524, leaRipPlus "f" (-20971517)]⟩]
   [extFn] (plt := true) == []
-#guard kindsL .nonPic [⟨.text, [movAbs "f", leaRipPlus "f" 8388613, leaRipPlus "f" (-8388606)]⟩]
+#guard kindsL .nonPic [⟨.text, [movAbs "f", leaRipPlus "f" 20971525, leaRipPlus "f" (-20971518)]⟩]
   [extFn] (plt := true) == [.addendRange "f", .addendRange "f"]
-#guard kindsL .nonPic [⟨.text, [movAbs "f"]⟩, ⟨.rodata, [Item.symAbs 4 "f" 2151677952,
-    Item.symPcRel32 "f" (-8388609), Item.symAbs 8 "f" 0x10000000000]⟩] [extFn] (plt := true) == []
-#guard kindsL .nonPic [⟨.text, [movAbs "f"]⟩, ⟨.rodata, [Item.symAbs 4 "f" 2151677953,
-    Item.symPcRel32 "f" (-8388610), Item.symAbs 8 "f" 0x10000000000]⟩] [extFn] (plt := true) ==
+#guard kindsL .nonPic [⟨.text, [movAbs "f"]⟩, ⟨.rodata, [Item.symAbs 4 "f" 2164260864,
+    Item.symPcRel32 "f" (-20971521), Item.symAbs 8 "f" 0x10000000000]⟩] [extFn] (plt := true) == []
+#guard kindsL .nonPic [⟨.text, [movAbs "f"]⟩, ⟨.rodata, [Item.symAbs 4 "f" 2164260865,
+    Item.symPcRel32 "f" (-20971522), Item.symAbs 8 "f" 0x10000000000]⟩] [extFn] (plt := true) ==
   [.addendRange "f", .addendRange "f"]
-#guard kindsL .nonPic [⟨.text, [leaRip "e"]⟩, ⟨.rodata, [Item.symPcRel32 "e" 8388609]⟩] [ext]
+#guard kindsL .nonPic [⟨.text, [leaRip "e"]⟩, ⟨.rodata, [Item.symPcRel32 "e" 20971521]⟩] [ext]
   (copy := true) == [.addendRange "e"]
-#guard kindsL .nonPic [⟨.text, [leaRipPlus "e" 8388613]⟩] [ext] (copy := true) ==
+#guard kindsL .nonPic [⟨.text, [leaRipPlus "e" 20971525]⟩] [ext] (copy := true) ==
   [.addendRange "e"]
-#guard kindsL .nonPic [⟨.text, [leaRipPlus "e" 8388612]⟩, ⟨.data, [pc64 "e"]⟩,
-    ⟨.rodata, [Item.symAbs 8 "e" 0x10000000000, Item.symPcRel32 "e" 8388608]⟩] [ext]
+#guard kindsL .nonPic [⟨.text, [leaRipPlus "e" 20971524]⟩, ⟨.data, [pc64 "e"]⟩,
+    ⟨.rodata, [Item.symAbs 8 "e" 0x10000000000, Item.symPcRel32 "e" 20971520]⟩] [ext]
   (copy := true) == []
 -- `X86Asm.print` and `encodeObject` write the imports `STT_FUNC` exactly under
 -- `Target.typedImports` (`nonPic` with `assumeCanonicalPlt`).

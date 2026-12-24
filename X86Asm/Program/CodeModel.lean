@@ -528,21 +528,6 @@ of a function's canonical PLT entry (`forcesCanonicalPlt`). -/
 def copyExempt (sec : SectionName) (r : Ref) : Bool :=
   !sec.isTls && !(sec.flags.alloc && sec.flags.write && r.field matches .abs 4 _)
 
-/-- The margin `a` of the range theorem's window (`LinkModel.SmallModel`, `X86Asm.Link.Range`)
-that the link checker takes: `2 ^ 22`. The theorem assumes the reached addresses `S` (the
-bindings, the copies, the PLT entries, the GOT slots) and the patched fields `P` lie in
-`[a, 2 ^ 31 - a)` under `nonPic`, and each fixup's addend `A` is in its kind's range
-(`RelocKind.addendRange`): `[-2 ^ 22, 2 ^ 31 + 2 ^ 22]` for `R_X86_64_32`,
-`[-2 ^ 31 - 2 ^ 22, 2 ^ 22]` for `R_X86_64_32S`, `[-2 ^ 23 - 1, 2 ^ 23]` for the 32-bit
-PC-relative kinds, `[-2 ^ 22 - 1, 2 ^ 22]` for `R_X86_64_TPOFF32`/`_DTPOFF32`; then the value
-fits the field and is the exact one. `Program.relocErrors` refuses every other addend in a
-32-bit field (`addendRange`), whatever the symbol. This `a` makes the window hold for the usual
-non-PIC layout: the psABI's small code model puts every symbol below `2 ^ 31 - 2 ^ 24` (*Code
-Models*), and GNU `ld` maps a non-PIC executable from `0x400000 = 2 ^ 22` (observed with GNU
-`ld` 2.41 and 2.46, `-no-pie`). A bound on the addend alone does not do: `S + A` must fit, so
-`movq $puts+2147483647` does not link (`ld`: "relocation truncated to fit"). -/
-def addendBound : Nat := 2 ^ 22
-
 /-- The error of the code model's rules for one reference in section `sec`, if any (see the
 module documentation): `si` describes its symbol. -/
 def modelError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo) (r : Ref) :
@@ -567,7 +552,7 @@ def modelError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInf
     -- (`copyForced`, `cpltForced`: opted in and forced, set by `Program.checkCodeModel`), not
     -- eligibility (`copy`, `cplt`, which `SymInfo.of` sets from the symbol alone). The addend
     -- of every relocation in a field of at most 32 bits, these included, is checked on the
-    -- emitted fixup (`Program.relocErrors`, `addendRange`).
+    -- emitted fixup (`Program.relocErrors`, `addendRange`, `Check.margin`).
     let relies := si.pre && (si.copyForced || si.cpltForced) && Check.copyExempt sec r
     if si.pre && si.cpltForced && r.branch && r.addend != 0 then some (.pltAddend l) else
     if si.pre && !relies then

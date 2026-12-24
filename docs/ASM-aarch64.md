@@ -1009,7 +1009,7 @@ These also apply under every code model:
   :lo12:` to `w+8` loads the strong definition's second word). A reference to a common
   symbol, which has no label, stays within the symbol (from 0 to its size, inclusive). A
   relocated reference to another name not defined here has `|A| ≤ 2^22` (`Check.addendBound`,
-  x86-64's bound). The range
+  x86-64's window floor). The range
   theorem's bounds are on the target with its addend (`RelocKind.InRange`). An `adrp` and a
   4-byte data word have an addend in
   `[-2^31, 2^31)`. That bound is the checker's policy, tighter than the tools: black box, `as`

@@ -17,11 +17,12 @@ property of the relocations actually emitted, so this file connects the two:
   encoder emits them (`Encode.encode`), and a data word's relocation (`X86.wordFixup`, by
   `wordShape`, the kind `as` emits for it);
 * `Fixup.resolvedByAs`: the fixups `as` resolves itself (a PC-relative one, without modifier, to
-  a direct label of its own section, which for an instruction must not be a global or weak
-  symbol), which leave no relocation;
+  a direct label of its own section that is not weak, and for an instruction not a global,
+  unless the instruction is a `jmp`/`jcc` `as` relaxes, `Item.relaxesTo`), which leave no
+  relocation;
 * `Program.relocErrors`: every other fixup must have a kind the code model allows for its symbol
   (`CodeModel.kindOk`), or it is reported (`ErrorKind.relocKind`), and an addend in its kind's
-  range for the margin `Check.addendBound` (`RelocKind.addendRange`; any addend in a 64-bit
+  range for the margin `Check.margin` (`RelocKind.addendRange`; any addend in a 64-bit
   field), or it is reported (`ErrorKind.addendRange`);
 * `Program.checkLink`: `checkCodeModel` and `relocErrors` (the latter only at positions the former
   does not already report). `relocErrors` also rejects an instruction with a symbolic operand
@@ -32,7 +33,7 @@ property of the relocations actually emitted, so this file connects the two:
   the fixup refers to directly is bound to a definition in the final executable, `inUnit`)
   every fixup of every item of the program that `as` does not resolve resolves without overflow
   to `S + A - P` (or `S + A`; modulo `2 ^ 64` in a 64-bit field, `RelocKind.linked`), for the
-  window of margin `Check.addendBound`: the checker's addend rule discharges the range
+  window of margin `Check.margin`: the checker's addend rule discharges the range
   theorem's addend premise, so the theorem has none, and
   `Program.instr_relocs_ok` restates it for an instruction's encoded fragment.
 
@@ -94,18 +95,40 @@ def itemFixups : Item → List Fixup
   | .kraken (.word n e) => (X86.wordFixup n e).toList
   | _ => []
 
-/-- `as` resolves the fixup itself: a PC-relative one, without modifier, to a direct label of the
-fixup's own section, other than a global or weak symbol in an instruction. -/
-def Encode.Fixup.resolvedByAs (f : Fixup) (inCode : Bool) (si : SymInfo) : Bool :=
+namespace Elf
+
+/-- The target of a branch the layout may relax (see `X86Asm.Elf.Object`), before the
+same-section condition: a `jcc`'s label, or a `jmp`'s `label + k` without a modifier. -/
+def relaxCandidate : Instr → Option (Kraken.Label × Int)
+  | .regular _ _ (.jcc _ l) _ => some (l, 0)
+  | .regular _ _ (.jmp (.rel (.sub t .after_current_instruction)) _) _ => X86.labelAddend t
+  | _ => none
+
+end Elf
+
+/-- Whether `it` is a branch `as` may relax to `l` (`Elf.relaxCandidate`: a `jcc l`, or a
+`jmp l+k`). `as` resolves such a branch to a label of its own section that is not weak itself,
+a global one included, choosing its short or near form, and leaves no relocation (GNU `as`, and
+the direct object writer, which matches it byte for byte). A `call`, or another instruction's
+PC-relative field, to a global keeps its relocation. -/
+def Item.relaxesTo (it : Item) (l : Kraken.Label) : Bool :=
+  match it with
+  | .kraken (.instr i) => (Elf.relaxCandidate i).any (·.1 == l)
+  | _ => false
+
+/-- `as` resolves the fixup of item `it` itself: a PC-relative one, without modifier, to a
+direct label of the fixup's own section that is not weak, other than a global in an instruction
+that `as` does not relax (`Item.relaxesTo`). -/
+def Encode.Fixup.resolvedByAs (f : Fixup) (it : Item) (si : SymInfo) : Bool :=
   f.kind.pcrel && f.kind.modifier?.isNone && si.here && !si.pre && !si.weak &&
-    !(inCode && si.global)
+    !(it.isInstr && si.global && !it.relaxesTo f.symbol)
 
 /-- A fixup the code model allows: `as` resolves it, or its kind is allowed for its symbol (with
 `assumeCopy`, a copyable symbol's, and with `assumePlt`, a function's that may have a canonical
 PLT entry, as for a symbol that is not remote). -/
-def Encode.Fixup.allowed (cm : CodeModel) (assumeCopy : Bool) (inCode : Bool) (si : SymInfo)
+def Encode.Fixup.allowed (cm : CodeModel) (assumeCopy : Bool) (it : Item) (si : SymInfo)
     (f : Fixup) (assumePlt : Bool := false) : Bool :=
-  f.resolvedByAs inCode si ||
+  f.resolvedByAs it si ||
     CodeModel.kindOk cm (si.pre && !(assumeCopy && si.copy) && !(assumePlt && si.cplt)) f.kind
 
 /-- An instruction with a symbolic operand that the encoder does not encode: its relocations
@@ -117,12 +140,32 @@ def unencoded (it : Item) : List ErrorKind :=
     | .error _ => ((X86.instrRefList i).head?.map fun r => .unencodedReference r.sym).toList
   | _ => []
 
-/-- The addend rule of a fixup: `as` resolves it, or its addend is in its kind's range for the
-checker's margin (`RelocKind.addendRange`, `Check.addendBound`): every 32-bit field, whatever
-its symbol (a label of the program, a copy, a canonical PLT entry, a GOT slot, a TLS offset);
-no bound in a 64-bit field. -/
-def Encode.Fixup.addendAllowed (inCode : Bool) (si : SymInfo) (f : Fixup) : Bool :=
-  f.resolvedByAs inCode si || f.kind.addendOk Check.addendBound f.addend
+namespace Check
+
+/-- The margins of the range theorem's window (`LinkModel.SmallModel`, `X86Asm.Link.Range`) that
+the link checker takes: the floor `2 ^ 22` and the top margin `2 ^ 24`, so every address the
+code reaches, and every patched field, lies in `[2 ^ 22, 2 ^ 31 - 2 ^ 24)` under `nonPic`, and
+within a window of that size elsewhere. The top is the psABI's small code model: every symbol
+below `2 ^ 31 - 2 ^ 24` (x86-64 psABI, *Code Models*); the floor is GNU `ld`'s: a non-PIC
+executable is mapped from `0x400000 = 2 ^ 22` (observed with GNU `ld` 2.41 and 2.46,
+`-no-pie`). The TLS offsets are within `2 ^ 31 - 2 ^ 24` of zero. The addend ranges follow
+(`RelocKind.addendRange`): `[-2 ^ 22, 2 ^ 31 + 2 ^ 24]` for `R_X86_64_32`,
+`[-2 ^ 31 - 2 ^ 22, 2 ^ 24]` for `R_X86_64_32S`, `[-(2 ^ 24 + 2 ^ 22) - 1, 2 ^ 24 + 2 ^ 22]`
+for the 32-bit PC-relative kinds, `[-2 ^ 24 - 1, 2 ^ 24]` for `R_X86_64_TPOFF32`/`_DTPOFF32`.
+A bound on the addend alone does not do: `S + A` must fit, so `movq $puts+2147483647` does not
+link (`ld`: "relocation truncated to fit"). -/
+def margin : Margin := ⟨2 ^ 22, 2 ^ 24⟩
+
+end Check
+
+/-- The addend rule of a fixup of item `it`: `as` resolves it, or its addend is in its kind's
+range for the checker's margins (`RelocKind.addendRange`, `Check.margin`): every 32-bit field,
+whatever its symbol (a label of the program, a copy, a canonical PLT entry, a GOT slot, a TLS
+offset); no bound in a 64-bit field. The addend is the fixup's, relative to the symbol written:
+the object writer may rebase a local label's relocation onto its section symbol, adding the
+label's offset to the ELF addend, which leaves the linked value unchanged. -/
+def Encode.Fixup.addendAllowed (it : Item) (si : SymInfo) (f : Fixup) : Bool :=
+  f.resolvedByAs it si || f.kind.addendOk Check.margin f.addend
 
 /-- The emitted relocations `cm` does not allow (`relocKind`), those whose addend is outside its
 kind's range (`addendRange`, `Fixup.addendAllowed`), and the instructions with symbolic operands
@@ -136,9 +179,9 @@ def Program.relocErrors (p : Program) (cm : CodeModel) (assumeCopy : Bool := fal
       (unencoded it).map (⟨.item si ii, ·⟩) ++
       (itemFixups it).filterMap fun f =>
         let i := SymInfo.ofEntry defs cm s.name f.symbol idx[f.symbol]?
-        if !f.allowed cm assumeCopy (Item.isInstr it) i assumePlt then
+        if !f.allowed cm assumeCopy it i assumePlt then
           some ⟨.item si ii, .relocKind f.symbol f.kind.elfName⟩
-        else if !f.addendAllowed (Item.isInstr it) i then
+        else if !f.addendAllowed it i then
           some ⟨.item si ii, .addendRange f.symbol⟩
         else none
 
@@ -193,8 +236,8 @@ theorem Program.makesEntries_of_checkLink {p : Program} {cm : CodeModel}
 theorem Program.allowed_of_relocErrors {p : Program} {cm : CodeModel} {assumeCopy assumePlt : Bool}
     (h : p.relocErrors cm assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)
     {it : Item} (hit : it ∈ s.items) {f : Fixup} (hf : f ∈ itemFixups it) :
-    f.allowed cm assumeCopy it.isInstr (p.symInfo cm s.name f.symbol) assumePlt = true ∧
-      f.addendAllowed it.isInstr (p.symInfo cm s.name f.symbol) = true := by
+    f.allowed cm assumeCopy it (p.symInfo cm s.name f.symbol) assumePlt = true ∧
+      f.addendAllowed it (p.symInfo cm s.name f.symbol) = true := by
   unfold Program.relocErrors at h
   simp only at h
   obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hs
@@ -231,7 +274,7 @@ theorem Program.encode_ok_of_checkLink {p : Program} {cm : CodeModel}
 
 /-- **Range, for the emitted relocations.** If the link checker finds nothing, every fixup of the
 program that `as` does not resolve (an encoder fixup of an instruction, or a data word's
-relocation) resolves without overflow under the small model of margin `Check.addendBound`, to its
+relocation) resolves without overflow under the small model of margin `Check.margin`, to its
 exact value in a field of at most 32 bits (`RelocKind.linked`), with no premise on its addend (the
 checker's addend rule), for a link model that agrees with
 the symbol table on which names are indirect and, when the fixup is a `direct` relocation
@@ -243,14 +286,14 @@ documentation). -/
 theorem Program.relocs_ok {p : Program} {cm : CodeModel} {iePic assumeCopy assumePlt : Bool}
     (h : p.checkLink cm iePic assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)
     {it : Item} (hit : it ∈ s.items) {f : Fixup} (hf : f ∈ itemFixups it)
-    (hres : f.resolvedByAs it.isInstr (p.symInfo cm s.name f.symbol) = false)
+    (hres : f.resolvedByAs it (p.symInfo cm s.name f.symbol) = false)
     {M : Link.LinkModel} (hag : M.Agrees cm p.symbols)
     (hunit : assumeCopy = true → f.kind.direct = true →
       CodeModel.copyName cm p.symbols f.symbol = true → M.inUnit f.symbol = true)
     (hplt : assumePlt = true → f.kind.direct = true →
       CodeModel.canonicalPltName cm p.symbols f.symbol = true → M.inUnit f.symbol = true)
-    {lo : Int} (hsm : LinkModel.SmallModel M cm lo Check.addendBound)
-    (pc : Int) (hP : f.kind.pcrel = true → InWindow lo Check.addendBound (pc + f.offset))
+    {lo : Int} (hsm : LinkModel.SmallModel M cm lo Check.margin)
+    (pc : Int) (hP : f.kind.pcrel = true → InWindow lo Check.margin (pc + f.offset))
     {S : Int} (hS : f.target M.symValue M.modValue = some S) :
     f.value M.symValue pc M.modValue =
       .ok (f.kind.linked (S + f.addend - (if f.kind.pcrel then pc + f.offset else 0))) := by
@@ -287,14 +330,14 @@ theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {iePic assumeCopy
     (h : p.checkLink cm iePic assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)
     {i : Instr} (hit : Item.kraken (.instr i) ∈ s.items) {frag : Fragment}
     (he : Encode.encode i = .ok frag) {f : Fixup} (hf : f ∈ frag.fixups)
-    (hres : f.resolvedByAs true (p.symInfo cm s.name f.symbol) = false)
+    (hres : f.resolvedByAs (.kraken (.instr i)) (p.symInfo cm s.name f.symbol) = false)
     {M : Link.LinkModel} (hag : M.Agrees cm p.symbols)
     (hunit : assumeCopy = true → f.kind.direct = true →
       CodeModel.copyName cm p.symbols f.symbol = true → M.inUnit f.symbol = true)
     (hplt : assumePlt = true → f.kind.direct = true →
       CodeModel.canonicalPltName cm p.symbols f.symbol = true → M.inUnit f.symbol = true)
-    {lo : Int} (hsm : LinkModel.SmallModel M cm lo Check.addendBound)
-    (pc : Int) (hP : f.kind.pcrel = true → InWindow lo Check.addendBound (pc + f.offset))
+    {lo : Int} (hsm : LinkModel.SmallModel M cm lo Check.margin)
+    (pc : Int) (hP : f.kind.pcrel = true → InWindow lo Check.margin (pc + f.offset))
     {S : Int} (hS : f.target M.symValue M.modValue = some S) :
     f.value M.symValue pc M.modValue =
       .ok (f.kind.linked (S + f.addend - (if f.kind.pcrel then pc + f.offset else 0))) :=

@@ -293,28 +293,34 @@
 - **Addend bounds on every 32-bit relocation** (branch `addend-bound`, issue
   kim-em/lean-verified-asm#79; `docs/ASM-x86_64.md`, "Addend bounds"). **Default behaviour
   changes:** the x86-64 link checker (`Program.relocErrors`, so `checkLink` and `X86Asm.check`)
-  now refuses every relocation in a field of at most 32 bits whose addend (the fixup's) is outside
-  its kind's range (`addendRange`), whatever the symbol: a label of the program too, as in the
-  issue's `movq $local+2147483648`, which `ld` cannot fit, and `movq $local+2^22+1`, which it
-  links only by the luck of the layout. Before, only the references relying on a copy or a
-  canonical PLT entry were bounded (`|A| ≤ 2^22` on the written addend), and `Program.relocs_ok`
-  took the addend bound as a premise. The ranges (`RelocKind.addendRange`) are the exact ones the
-  range theorem's window proves for its margin `Check.addendBound = 2^22`
-  (`RelocKind.addendRange_exact`): `R_X86_64_32` (`movl $s+A`, `.long s+A`)
-  `[-2^22, 2^31 + 2^22]`, `R_X86_64_32S` (`movq $s+A`) `[-2^31 - 2^22, 2^22]`, the 32-bit
-  PC-relative kinds `[-2^23 - 1, 2^23]`, `R_X86_64_TPOFF32`/`_DTPOFF32` `[-2^22 - 1, 2^22]`;
-  64-bit fields take any addend. So `movl $s+2^31` and large negative `movq` addends, refused
-  before for copies and canonical PLT entries, are accepted now. Theorems: `Fixup.value_ok` takes
-  the kind's range instead of `|A| ≤ a` and concludes the value modulo `2^64` in a 64-bit field
+  now refuses every relocation in a field of at most 32 bits whose addend (the modelled fixup's,
+  not necessarily the ELF record's) is outside its kind's range (`addendRange`), whatever the
+  symbol: a label of the program too, as in the issue's `movq $local+2147483648`, which `ld`
+  cannot fit, and `movq $local+2^24+1`, which it links only by the luck of the layout. Before,
+  only the references relying on a copy or a canonical PLT entry were bounded (`|A| ≤ 2^22` on
+  the written addend), and `Program.relocs_ok` took the addend bound as a premise. The ranges
+  (`RelocKind.addendRange`) are the exact ones the range theorem's window proves
+  (`RelocKind.addendRange_exact`) for its margins `Check.margin`: the window is
+  `[2^22, 2^31 - 2^24)` under `nonPic` (the psABI's small model above `ld`'s base; it was
+  `[2^22, 2^31 - 2^22)`), and TLS offsets within `2^31 - 2^24` of 0. `R_X86_64_32`
+  (`movl $s+A`, `.long s+A`) `[-2^22, 2^31 + 2^24]`, `R_X86_64_32S` (`movq $s+A`)
+  `[-2^31 - 2^22, 2^24]`, the 32-bit PC-relative kinds `[-(2^24 + 2^22) - 1, 2^24 + 2^22]`,
+  `R_X86_64_TPOFF32`/`_DTPOFF32` `[-2^24 - 1, 2^24]`; 64-bit fields take any addend. A `jmp`/`jcc`
+  to a non-weak global of its own section, which `as` relaxes and resolves, has no relocation and
+  no bound (`Item.relaxesTo`). So `movl $s+2^31` and large negative `movq` addends, refused before
+  for copies and canonical PLT entries, are accepted now. Theorems: `Fixup.value_ok` takes the
+  kind's range instead of `|A| ≤ a` and concludes the value modulo `2^64` in a 64-bit field
   (`RelocKind.linked`); `Program.relocs_ok`/`instr_relocs_ok` take the small model at
-  `Check.addendBound` and have no addend premise; `LinkModel.SmallModel` loses `addend`. The
-  per-reference rule of PR #74 (`Check.addendOk`) is gone: one rule, on the emitted fixups.
-  AArch64 is unchanged: its checker already bounds every relocated reference's addend
-  (`addendIssue`), and its range theorem takes each relocation's range as a premise, which `ld`
-  checks. Tests: `LinkTests` guards at both sides of every end; link oracle: `addendSample`
-  at every end, linked and run with every value checked, 11 `addendOver` cases one past them
-  (refused; `ld` links all but `movq $local+2^31`), and the `pltCases`/`pltSample` bounds moved
-  to the new ranges (46 cases).
+  `Check.margin` and have no addend premise; `LinkModel.SmallModel` takes two margins (`Margin`)
+  and loses `addend`. The per-reference rule of PR #74 (`Check.addendOk`) and x86-64's
+  `Check.addendBound` are gone: one rule, on the emitted fixups. AArch64 is unchanged: its
+  checker already bounds every relocated reference's addend (`addendIssue`, with its own
+  `Check.addendBound = 2^22`), and its range theorem takes each relocation's range as a premise,
+  which `ld` checks. Tests: `LinkTests` guards at both sides of every end; link oracle:
+  `addendSample` at every end (absolute, PC-relative, `TPOFF32` and `DTPOFF32`), linked and run
+  with every value checked, 15 `addendOver` cases one past them (refused; `ld` links all but
+  `movq $local+2^31`), a relaxed same-section `jmp` past the range that `as` leaves without a
+  relocation, and the `pltCases`/`pltSample` bounds moved to the new ranges (46 cases).
 - **Function addresses in non-PIC executables: canonical PLT entries** (branch `i56-cplt`,
   issue kim-em/lean-verified-asm#56, part 3; `docs/ASM-x86_64.md`, "Canonical PLT entries").
   Opt-in `Target.assumeCanonicalPlt` (CLI `--assume-canonical-plt`; `assumePlt` of

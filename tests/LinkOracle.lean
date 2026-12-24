@@ -58,11 +58,13 @@ one), and the script links each case alone under its code model and checks the l
 link (with the local-dynamic pair where one is listed), a failure, or (`may-link`) either, where
 upstream GNU `ld` 2.46 links what its Ubuntu 2.46-3ubuntu2.2 build refuses.
 
-Addend bounds (issue #79): `addendSample`, whose references to a local object are at each end of
-their kinds' addend ranges (`RelocKind.addendRange`), passes the checkers under `nonPic`; the
-script links it with `gcc -no-pie` and runs `addendHarness`, which checks every linked value. The
+Addend bounds (issue #79): `addendSample`, whose references to a local object and a thread-local
+one are at each end of their kinds' addend ranges (`RelocKind.addendRange`), passes the checkers
+under `nonPic`; the script links it with `gcc -no-pie` and runs `addendHarness`, which checks
+every linked value. The
 `addendOver` cases, one past each end, are refused (`addendRange`), and the script links each,
-checking what `ld` does: it links all but the issue's `movq $local+2147483648`.
+checking what `ld` does: it links all but the issue's `movq $local+2147483648`. The
+thread-local references (`R_X86_64_TPOFF32`, `R_X86_64_DTPOFF32`) are among both.
 
 Usage: `link-oracle DIR`.
 -/
@@ -224,14 +226,19 @@ def main (args : List String) : IO UInt32 := do
     bad := true
   IO.FS.writeFile s!"{dir}/addend-harness.c" addendHarness
   let mut amanifest := ""
-  for (name, q, diag) in addendOver do
-    unless q.check.isEmpty && (q.checkLink .nonPic).map (·.kind) == [.addendRange abObj] &&
+  for (name, q, sym, diag) in addendOver do
+    unless q.check.isEmpty && (q.checkLink .nonPic).map (·.kind) == [.addendRange sym] &&
         (X86Asm.check abTarget q).toOption.isNone do
       IO.eprintln s!"FAIL addend-case {name}: the checker does not refuse it with exactly addendRange: {(q.check ++ q.checkLink .nonPic).take 3}"
       bad := true
     ElfOut.writeProgram s!"{dir}/ab-{name}" q
     amanifest := amanifest ++ s!"{name}\t{diag}\n"
   IO.FS.writeFile s!"{dir}/addend-cases.txt" amanifest
+  unless addendJmp.check.isEmpty && (addendJmp.checkLink .nonPic).isEmpty do
+    IO.eprintln s!"FAIL addend-jmp: the checker rejects the relaxed jmp: {(addendJmp.check ++ addendJmp.checkLink .nonPic).take 3}"
+    bad := true
+  ElfOut.writeProgram s!"{dir}/ab-jmp" addendJmp
+    (allowRefusal := some "its value depends on bytes across a relaxable branch")
   -- Assembler fixtures: folded `bt` immediates (the checker's verdict here, `as`'s in the
   -- script), and the return address after a relaxed GOT call.
   for (name, q, ok, asOk) in btFixtures do

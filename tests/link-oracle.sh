@@ -238,7 +238,12 @@ while IFS=$'\t' read -r name diag; do
     grep -qF -- "$diag" "$b.ld" || note "addend case $name: ld did not report \"$diag\": $(grep -v collect2 "$b.ld" | head -1)"
   fi
 done < addend-cases.txt
-[ "$nab" -eq 11 ] || note "expected 11 addend cases, found $nab"
+[ "$nab" -eq 15 ] || note "expected 15 addend cases, found $nab"
+# A jmp to a global of its own section, past the PC-relative range, which the checker accepts:
+# as relaxes and resolves it, so ab-jmp.o has no relocation.
+if asm ab-jmp; then
+  [ -z "$(readelf -rW ab-jmp.o | grep -E '^[0-9a-f]+ ')" ] || note "ab-jmp.o has relocations: $(readelf -rW ab-jmp.o | grep -E '^[0-9a-f]+ ' | head -2)"
+fi
 # Outside the contract of --assume-canonical-plt (docs/ASM-x86_64.md, "Canonical PLT entries"):
 # lx_pl_addr's leaq, accepted because of the movq $lx_plt_fn in .text.lx_force, against a
 # -Bsymbolic libplt.so, and with --gc-sections dropping .text.lx_force. Reported, not checked.
@@ -386,6 +391,6 @@ done
 
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases ($nfail failing, $nmay of the may-link ones refused); nonpic addend sample at every bound, $nab cases past them; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases ($nfail failing, $nmay of the may-link ones refused); nonpic addend sample at every bound, $nab cases past them, a relaxed same-section jmp without relocation; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
 fi
 exit $fail
