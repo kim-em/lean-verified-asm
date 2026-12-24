@@ -904,8 +904,9 @@ def descAt (k : Nat) (s s' : String) : List AArch64Asm.Item :=
 -- box, 2.46: with no allocated reference to create it, the descriptor's and the initial-exec
 -- loads fail `ld -shared`, "relocation truncated to fit", also 2.42; a GOT load fails an
 -- assertion under every code model). Refused at each such item; local-exec, which needs no
--- entry, is accepted there, and so is initial-exec in an executable to a name the unit defines
--- (`ieExeExempt`), and the same sequences in an allocated code section are accepted.
+-- entry, is accepted there, and so is initial-exec in an executable to a name that is not
+-- preemptible there (`ieExeExempt`), and the same sequences in an allocated code section are
+-- accepted.
 def nxs (items : List AArch64Asm.Item) (alloc : Bool := false) : AArch64Asm.Section :=
   { name := .custom (if alloc then ".text.x" else ".nx") { alloc, exec := true }, items }
 #guard tlsErrs (tgt .pic) (tprog [] [nxs (desc "tv")]) ==
@@ -920,11 +921,12 @@ def nxs (items : List AArch64Asm.Item) (alloc : Bool := false) : AArch64Asm.Sect
   ok (tgtIe .pic) (tprog [] [nxs (ie "tv") true]) &&
   tlsVerdicts (tprog [] [nxs (le "tv")]) == [true, true, false]
 -- Initial-exec in an executable to a name the unit defines needs no entry: GNU ld rewrites it to
--- local-exec (`ieExeExempt`; black box, 2.42 and 2.46, any binding). To an import it does not,
--- and the access is refused at both GOT items; `tl` (local), `th` (hidden) and `twd` (weak)
--- are exempt like `tv`.
+-- local-exec (`ieExeExempt`; black box, 2.42, 2.45.1 and 2.46, any binding), and so does a hidden
+-- import (`thx`, which another regular object must define). A default-visible import (`te`) may
+-- be a shared library's, which `ld` cannot rewrite, and the access is refused at both GOT items;
+-- `tl` (local), `th` (hidden), `twd` (weak) and `thx` are exempt like `tv`.
 #guard (tlsErrs (tgt .nonPic) (tprog [] [nxs (ie "tv")])) == [] &&
-  ["tl", "th", "twd"].all (fun n => tlsVerdicts (tprog [] [nxs (ie n)]) == [true, true, false]) &&
+  ["tl", "th", "twd", "thx"].all (fun n => tlsVerdicts (tprog [] [nxs (ie n)]) == [true, true, false]) &&
   tlsVerdicts (tprog [] [nxs (ie "te")]) == [false, false, false] &&
   tlsVerdicts (tprog [] [nxs (ie "te") true]) == [true, true, false] &&
   (tlsErrs (tgt .pie) (tprog [] [nxs (ie "te")])).length == 2 &&

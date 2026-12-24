@@ -730,7 +730,8 @@ def pltAddr : X86Asm.Program :=
 one case per program: name, code model, `iePic`, the program, whether `X86Asm.check` accepts
 it, and what GNU `ld` must do with it, linked alone by the script (`-no-pie`, `-pie` with entry
 `lx_f`, or `-shared`, all `-z text`): `"link"`; `"link-dtpmod"` or `"link-nodtpmod"`, link with
-or without an `R_X86_64_DTPMOD64` (the local-dynamic GOT pair's module slot); or fail, reporting
+or without an `R_X86_64_DTPMOD64` (the local-dynamic GOT pair's module slot, which must then be
+the RIP-relative target of `lx_ld`'s `leaq`); or fail, reporting
 the listed diagnostic. An accepted case must link, with its entry where it needs one.
 
 GNU `ld` 2.46 creates GOT slots and TLS entries only for allocated sections' relocations. With

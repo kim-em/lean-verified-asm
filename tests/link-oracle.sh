@@ -246,9 +246,9 @@ if as --64 oc-pl-nt.asm -o oc-pl-nt.o && gcc -no-pie -fPIC -Wl,-z,text -o oc-pl-
 else outside "plt untyped import, untyped provider: does not link: $(head -1 oc-pl-nt.ld)"; fi
 # References from a non-allocated section (issue #154): each case alone, linked under its code
 # model, with the outcome nonalloc-cases.txt lists: link; link-dtpmod or link-nodtpmod (links,
-# with or without an R_X86_64_DTPMOD64, the local-dynamic pair's module slot); or a failure with
-# the listed ld diagnostic (an internal error when no allocated reference creates the GOT slot
-# or TLS entry). The oracle binary checked that the checker accepts exactly the linking cases.
+# with or without an R_X86_64_DTPMOD64, the local-dynamic pair's module slot, which must then be
+# what lx_ld's leaq reaches); or a failure with the listed ld diagnostic (an internal error when
+# no allocated reference creates the GOT slot or TLS entry). The oracle binary checked that the checker accepts exactly the linking cases.
 nna=0
 while IFS=$'\t' read -r name cm want; do
   nna=$((nna + 1)); b=na-$name
@@ -264,6 +264,16 @@ while IFS=$'\t' read -r name cm want; do
       link) ;;
       link-dtpmod|link-nodtpmod) [ "$got" = "$want" ] || note "nonalloc case $name: expected $want, ld gave $got" ;;
       *) note "nonalloc case $name links, but ld must report \"$want\"" ;;
+    esac
+    # The pair must be the one the local-dynamic `leaq` addresses: its RIP-relative target, as
+    # objdump resolves it, is the R_X86_64_DTPMOD64's offset.
+    case $want in
+      link-dtpmod)
+        lea=$(objdump -d --no-show-raw-insn "$out" | awk '/<lx_ld>:/ { f = 1; next } /^$/ { f = 0 }
+          f && /lea .*\(%rip\)/ { sub(/.*# */, ""); print $1; exit }')
+        mod=$(readelf -rW "$out" | awk '/R_X86_64_DTPMOD64/ { print $1; exit }')
+        [ -n "$lea" ] && [ $((16#$lea)) -eq $((16#$mod)) ] ||
+          note "nonalloc case $name: lx_ld's leaq reaches ${lea:-nothing}, the module slot is at ${mod:-nowhere}" ;;
     esac
   else
     case $want in

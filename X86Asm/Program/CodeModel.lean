@@ -330,7 +330,17 @@ GOT type it recorded when it scanned the relocations, which it does not for a no
 section, and fails (black box, 2.46: `elf64-x86-64.c:4714`; link oracle, `nonAllocCases`). A
 `@tlsld` sequence in an executable is refused by the code model already (`tlsModel`). Local-exec
 (`@tpoff`), `@dtpoff` and direct references need none. A `@PLT` branch is not counted: it needs
-a PLT entry only to reach another module's function. -/
+a PLT entry only to reach another module's function.
+
+The refusal this drives (`Check.entryError?`) is deliberately conservative: the checker refuses
+programs that may link, and never accepts one that cannot. An allocated reference of the same
+kind to the same symbol (an allocated `@gottpoff` or `@tlsgd` to it, any allocated `@tlsld`)
+makes `ld` create the entry, and the non-allocated reference then links too (black box, 2.46,
+every code model and visibility, also with `--gc-sections` dropping the allocated section and
+with `--no-relax`). Whether it does depends on the whole link, which the checker does not see:
+a linker script that discards the allocated section (`/DISCARD/`) restores the internal error,
+and for `@GOTPCREL` the outcome also depends on the instruction (`movq` or an arithmetic form)
+and on `--no-relax`. -/
 def Ref.needsEntry (cm : CodeModel) (global : Bool) (r : Ref) : Bool :=
   match r.mod with
   | some .got | some .tlsld => true

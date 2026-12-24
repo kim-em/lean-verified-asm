@@ -1161,17 +1161,22 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
 * the descriptor sequence only under `pic`, to any name but an undefined weak one: in an
   executable GNU `ld` relaxes it to initial-exec or local-exec, so the linked words are not the
   sequence's (`CodeModel.kindOk` allows the descriptor kinds only under `pic` too);
-* no initial-exec or descriptor access from a non-allocated section (`SectionName.entryIssue`, as
-  for the GOT forms): GNU `ld` makes their slots and descriptors only for allocated sections'
+* no descriptor access from a non-allocated section, nor an initial-exec one but in an
+  executable to a name that is not preemptible there (`SectionName.entryIssue`, as for the GOT
+  forms): GNU `ld` makes their slots and descriptors only for allocated sections'
   relocations, and with no allocated reference to create one, `ld -shared` fails with
   `relocation truncated to fit` (black box, 2.42 and 2.46: the descriptor fixture's `lib_tv`
   moved to a non-allocated section). Local-exec needs no entry and is accepted there, and so is
-  initial-exec in an executable to a name the unit defines, with any binding
-  (`Interface.ieExeExempt`): `ld` rewrites it to local-exec (`movz`/`movk`) without a slot
-  (black box, 2.42, 2.45.1 and 2.46, local, hidden, global and weak definitions, `-no-pie` and
-  `-pie`; to an import it fails, `relocation truncated to fit`). x86-64's `ld` rewrites only
-  symbols of local binding there, so the exemption is per architecture (the link oracle's
-  `A64TlsLinkSample.nonAllocCases`);
+  initial-exec in an executable to a name that is not preemptible there
+  (`Interface.ieExeExempt`): a definition of the unit, with any binding, or a hidden import,
+  which another regular object must define. In an executable `ld` rewrites initial-exec to
+  local-exec (`movz`/`movk`) without a slot for every name that resolves within it (black box,
+  2.42, 2.45.1 and 2.46, `-no-pie` and `-pie`: local, hidden, global and weak definitions, and
+  hidden and default-visible imports a regular object defines); to a name a shared library
+  defines it fails, `relocation truncated to fit`. A default-visible import may be either, so
+  the checker refuses it (conservative: with a regular object defining it, it links).
+  x86-64's `ld` rewrites only symbols of local binding there, so the exemption is per
+  architecture (the link oracle's `A64TlsLinkSample.nonAllocCases`);
 * initial-exec not to a name whose offset from the thread pointer the unit already shows to be
   at least `2^32` (`Interface.ieOverflowIssue`, from the note's lower bound `tprelBound`): in an
   executable `ld` rewrites the sequence to `movz`/`movk` of the low 32 bits, even with
@@ -1381,8 +1386,9 @@ name under the six targets (each code model, with and without `iePic`); the refu
 access, into every register and with every scratch register, passes `check` under exactly the
 targets its model claims (local-exec in executables, initial-exec in executables and under
 `pic` with `iePic`, the descriptor under `pic`) and is refused under the others; and that its
-clobbers name exactly the registers its instructions write. The initial-exec and descriptor
-accesses need an allocated section (`SectionName.entryIssue`, above). That each sequence computes
+clobbers name exactly the registers its instructions write. The descriptor access needs an
+allocated section, and so does the initial-exec one but in an executable to a name that is not
+preemptible there (`SectionName.entryIssue`, `Interface.ieExeExempt`, above). That each sequence computes
 the address is `AArch64Asm.Link.Tls`'s (see "The TLS lowering theorems", under "The AArch64 link
 model").
 

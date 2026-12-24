@@ -67,8 +67,9 @@ relaxation (`Layout.finalLayout`):
    one, `ABS64` under `--pie` and `--pic` only in a writable section, and under `nonPic` in a
    writable section to a name that may be a shared library's function only with
    `--assume-canonical-plt` and not to an undefined weak one), and the rules that need the layout:
-   from a non-allocated section no reference needs an entry the linker creates (a GOT form, an
-   initial-exec or descriptor access: the core's `SectionName.entryIssue`, as on x86-64); from
+   from a non-allocated section no reference needs an entry the linker creates (a GOT form, a
+   descriptor access, and an initial-exec access but in an executable to a name that is not
+   preemptible there, `ieExeExempt`: the core's `SectionName.entryIssue`, as on x86-64); from
    an allocated section no reference, a GOT form included, names a label of a non-allocated one
    (`loadIssue`; for a symbol another object defines, such as a hidden import, that its section is
    allocated is a whole-link requirement, the user's); a relocated reference to a label of this
@@ -918,14 +919,18 @@ def loadIssue (N : Names) (s : Section) (l : Kraken.Label) : Option String :=
 
 /-- Whether an access under model `m` to a name with facts `si` needs no linker-created entry
 in an executable although its model has one: initial-exec under `nonPic` or `pie` to a name
-that is not preemptible there (the unit defines it, with any binding). GNU `ld` rewrites the
-sequence to local-exec (`movz`/`movk` of the `TPREL`, as `ieOverflowIssue` says) without the GOT
-slot, so it links from a non-allocated section too (black box, 2.42 and 2.46: local, hidden,
-global and weak definitions, under `-no-pie` and `-pie`; an import, which `ld` cannot rewrite,
-fails with `relocation truncated to fit`). Unlike x86-64, where `ld` rewrites only a symbol of
-local binding (`X86Asm.Ref.needsEntry`), so the exemption is per architecture
-(`SectionName.makesEntries`). Descriptors are refused in executables already
-(`descriptorExe`). -/
+that is not preemptible there (`!si.pre`): a definition of the unit, with any binding, or a
+hidden (not weak) import, which another regular object of the link must define. In an
+executable GNU `ld` rewrites the sequence to local-exec (`movz`/`movk` of the `TPREL`, as
+`ieOverflowIssue` says) for every name that resolves within it, without the GOT slot, so it
+links from a non-allocated section too. Black box, 2.42, 2.45.1 and 2.46, `-no-pie` and `-pie`:
+local, hidden, global and weak definitions, and hidden and default-visible imports defined by
+another regular object, link; an import a shared library defines fails (`relocation truncated
+to fit`). The checker cannot tell a default-visible import's provider, so it refuses that one
+(conservative: it may link). Unlike x86-64, where `ld` rewrites only a symbol of local binding
+(`X86Asm.Ref.needsEntry`), so the exemption is per architecture (`SectionName.makesEntries`).
+Descriptors are refused in executables already (`descriptorExe`). The link oracle's
+`A64TlsLinkSample.nonAllocCases` link each kind. -/
 def ieExeExempt (cm : CodeModel) (si : SymInfo) (m : TlsModel) : Bool :=
   m == .initialExec && cm != .pic && !si.pre
 
@@ -1759,8 +1764,8 @@ def tlsErrors (t : Target) (iePic : Bool) (N : Names) (L : Layout.Layout)
       if m != .initialExec then none else
       (tprelBound N L l 0).bind fun b =>
         if b ≥ 2 ^ 32 then some (Error.reference pos s!"{txt}: {ieOverflowIssue l b}") else none
-    -- No entry needed for local-exec, nor for initial-exec in an executable to a name the unit
-    -- defines (not preemptible there), which GNU `ld` rewrites to local-exec (`ieExeExempt`).
+    -- No entry needed for local-exec, nor for initial-exec in an executable to a name that is
+    -- not preemptible there, which GNU `ld` rewrites to local-exec (`ieExeExempt`).
     let cm := cm.orElse fun _ =>
       if m == .localExec || ieExeExempt t.codeModel (N.info t.codeModel s l) m then none else
       (s.name.entryIssue s!"{if m == .initialExec then "an initial-exec" else "a TLS descriptor"} \
