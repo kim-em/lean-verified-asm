@@ -1168,8 +1168,9 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
   `relocation truncated to fit` (black box, 2.42 and 2.46: the descriptor fixture's `lib_tv`
   moved to a non-allocated section). Local-exec needs no entry and is accepted there, and so is
   initial-exec in an executable to a name that is not preemptible there
-  (`Interface.ieExeExempt`): a definition of the unit, with any binding, or a hidden import,
-  which another regular object must define. In an executable `ld` rewrites initial-exec to
+  (`Interface.ieExeExempt`): a definition of the unit, with any binding, or a non-weak import
+  with non-default visibility (hidden, protected or internal), which another regular object must
+  define. In an executable `ld` rewrites initial-exec to
   local-exec (`movz`/`movk`) without a slot for every name that resolves within it (black box,
   2.42, 2.45.1 and 2.46, `-no-pie` and `-pie`: local, hidden, global and weak definitions, and
   hidden and default-visible imports a regular object defines); to a name a shared library

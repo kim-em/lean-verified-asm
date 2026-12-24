@@ -734,7 +734,8 @@ it, and what GNU `ld` must do with it, linked alone by the script (`-no-pie`, `-
 * `"link-dtpmod"`: link, with an `R_X86_64_DTPMOD64` (the local-dynamic GOT pair's module slot)
   at the RIP-relative target of `lx_ld`'s `leaq` (an accepted case);
 * `"fail"`: fail (exit nonzero), whatever the diagnostic;
-* `"may-link"`: link, or fail reporting `in non-alloc section`.
+* `"may-link"`: link, or fail reporting `in non-alloc section`;
+* `"may-link-nodtpmod"`: the same, and when it links, with no `R_X86_64_DTPMOD64`.
 
 The refused cases' references are GOT, PLT and TLS ones. GNU `ld` 2.46-3ubuntu2.2 (Ubuntu's
 2.46 with H.J. Lu's "x86: Check invalid GOT/PLT/TLS relocations", PR ld/34444) refuses every
@@ -748,7 +749,8 @@ an executable, which it rewrites to local-exec, local-exec, `@dtpoff` words, a c
 function of the unit, and a local-dynamic sequence with the resolver a hidden function of the
 unit (`ld-local-get-addr`), which gets no TLS pair at all (no `R_X86_64_DTPMOD64`), where the same
 sequence in `.text` gets one (`ld-local-get-addr-text`). The accepted controls are direct
-references to a local object and a call to a local function. -/
+references to a local object, a call to a local function, and a `jmp` and a `jcc` to a hidden
+function of the non-allocated section itself, which `as` resolves (`jmp-hidden`). -/
 def nonAllocCases : List (String × CodeModel × Bool × X86Asm.Program × Bool × String) :=
   let obj (n : String) (b : Binding) (t : SymType := .object) (v : Visibility := .default) :
       Symbol :=
@@ -777,6 +779,13 @@ def nonAllocCases : List (String × CodeModel × Bool × X86Asm.Program × Bool 
         ((if alloc then fn "lx_ld" (seq ++ [ret]) else []) ++ fn "__tls_get_addr" [ret]),
       symbols := base ++ [fnSym "__tls_get_addr" .global .hidden] ++
         (if alloc then [{ fnSym "lx_ld" with binding := .«local» }] else []) }
+  -- A `jmp` and a `jcc` to a hidden function of the non-allocated section itself, which `as`
+  -- relaxes and resolves, leaving no relocation.
+  let jmpHere : X86Asm.Program :=
+    let j : Item := ins (.jmp (.rel (.sub (.label "lx_n") .after_current_instruction)) false)
+    { sections := secs ([j, ins (.jcc .e "lx_n")] ++ fn "lx_n" [ret]) true [],
+      symbols := base ++ [{ name := "__tls_get_addr", type := .function },
+        fnSym "lx_n" .global .hidden] }
   -- A call from the non-allocated section to a function `f` of `.text`.
   let callIn (f : String) (b : Binding) (v : Visibility := .default) : X86Asm.Program :=
     { sections := secs [callRel (.label f)] true (fn f [ret]),
@@ -800,7 +809,7 @@ def nonAllocCases : List (String × CodeModel × Bool × X86Asm.Program × Bool 
    ("ld-pic", .pic, false, prog (Emit.items (CodeModel.tlsAddr .pic false "lx_u" .rax)), false,
      "fail"),
    -- Refused, linking with upstream 2.46 only.
-   ("ld-local-get-addr", .pic, false, ldLocal false, false, "may-link"),
+   ("ld-local-get-addr", .pic, false, ldLocal false, false, "may-link-nodtpmod"),
    -- Its allocated twin, accepted, gets the pair.
    ("ld-local-get-addr-text", .pic, false, ldLocal true, true, "link-dtpmod")] ++
   -- Refused, linking with upstream 2.46 only: initial-exec and general-dynamic to a symbol of
@@ -826,7 +835,8 @@ def nonAllocCases : List (String × CodeModel × Bool × X86Asm.Program × Bool 
     [(s!"direct-{n}", cm, false,
        { prog [leaRip "lx_d"] with sections := (prog [leaRip "lx_d"]).sections ++
            [⟨.custom ".lx_nd" { alloc := false }, [Item.symPcRel32 "lx_d" 0]⟩] }, true, "link"),
-     (s!"call-local-{n}", cm, false, callIn "lx_l" .«local», true, "link")]
+     (s!"call-local-{n}", cm, false, callIn "lx_l" .«local», true, "link"),
+     (s!"jmp-hidden-{n}", cm, false, jmpHere, true, "link")]
 
 /-- The negative samples are well formed (`Program.check` finds nothing), except `gottpoff-lea`,
 which GNU `as` 2.46 refuses to assemble ("@GOTTPOFF operator cannot be used with `lea'"; 2.41

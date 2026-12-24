@@ -780,16 +780,27 @@ def allCm : List CodeModel := [.nonPic, .pie, .pic]
   nxErrs { codeModel := cm } (nxProg [Item.symModified 4 .dtpoff "u" 0, Item.symModified 8 .dtpoff "u" 0]
     (exec := false)) == [nxErr 0 "u" "dtpoff", nxErr 1 "u" "dtpoff"]
 -- A call to a global function, with `@PLT` or (to a hidden one, so that the call may be direct)
--- without (`as` makes both `R_X86_64_PLT32`), is refused; one to a local function is not.
+-- without (`as` makes both `R_X86_64_PLT32`), is refused; one to a local function is not. A `jmp`
+-- or `jcc` to the hidden global of its own section is accepted: `as` relaxes it and resolves it
+-- itself (Codex's round 4); to a weak one, or to one of another section, it is refused.
 #guard allCm.all fun cm =>
-  let fns : List Symbol := [LinkSample.fnSym "lx_g" .global .hidden, LinkSample.fnSym "lx_l" .«local»]
+  let fns : List Symbol := [LinkSample.fnSym "lx_g" .global .hidden, LinkSample.fnSym "lx_l" .«local»,
+    LinkSample.fnSym "lx_w" .weak .hidden]
   let q (items : List Item) : X86Asm.Program :=
     { nxProg (items ++ [Item.label "lx_g", Item.label ".Lend_lx_g", Item.label "lx_l",
-        Item.label ".Lend_lx_l"]) with
+        Item.label ".Lend_lx_l", Item.label "lx_w", Item.label ".Lend_lx_w"]) with
       symbols := [ext, loc, tlsE, tlsL, tlsGetAddr, extFn] ++ fns }
+  let jmp (l : String) : Item := ins (.jmp (.rel (.sub (.label l) .after_current_instruction)) false)
+  let je (l : String) : Item := ins (.jcc .e l)
   nxErrs { codeModel := cm } (q [callTo (.sym .plt "f")]) == [nxErr 0 "f" "PLT"] &&
   nxErrs { codeModel := cm } (q [callTo (.label "lx_g")]) == [nxErr 0 "lx_g" "PLT"] &&
-  nxErrs { codeModel := cm } (q [callTo (.label "lx_l")]) == []
+  nxErrs { codeModel := cm } (q [callTo (.label "lx_l")]) == [] &&
+  nxErrs { codeModel := cm } (q [jmp "lx_g", je "lx_g"]) == [] &&
+  nxErrs { codeModel := cm } (q [jmp "lx_w", je "lx_w"]) == [nxErr 0 "lx_w" "PLT", nxErr 1 "lx_w" "PLT"] &&
+  nxErrs { codeModel := cm } { nxProg [jmp "lx_g"] with
+      sections := (nxProg [jmp "lx_g"]).sections ++ [⟨.text, [Item.label "lx_g", Item.label ".Lend_lx_g"]⟩],
+      symbols := [ext, loc, tlsE, tlsL, tlsGetAddr, LinkSample.fnSym "lx_g" .global .hidden] } ==
+    [nxErr 0 "lx_g" "PLT"]
 -- Controls from the non-allocated section: direct references to a local object, `leaq`, a
 -- PC-relative word, and under `nonPic` absolute ones.
 #guard allCm.all fun cm =>
@@ -797,11 +808,21 @@ def allCm : List CodeModel := [.nonPic, .pie, .pic]
   nxErrs { codeModel := cm } (nxProg [Item.symPcRel32 "d" 0] (exec := false)) == []
 #guard nxErrs { codeModel := .nonPic } (nxProg [movAbs "d"]) == [] &&
   nxErrs { codeModel := .nonPic } (nxProg [Item.symAbs 8 "d" 0] (exec := false)) == []
--- `Ref.gotPltTls`: every modifier, and a branch to a global symbol.
-#guard [false, true].map (fun g => [none, some SymModifier.got, some .plt, some .tpoff, some .gottpoff,
+-- `Ref.gotPltTls`: every modifier, and a branch to a global symbol, but for a relaxable one to a
+-- label here that is not weak.
+#guard
+  let si (global here weak : Bool) : SymInfo := { pre := false, nullable := false, here, global, weak }
+  [false, true].map (fun g => [none, some SymModifier.got, some .plt, some .tpoff, some .gottpoff,
       some .tlsgd, some .tlsld, some .dtpoff].map fun m =>
-        ({ sym := "s", mod := m, field := .pcrel 4, inCode := true } : Ref).gotPltTls g) ==
+        ({ sym := "s", mod := m, field := .pcrel 4, inCode := true } : Ref).gotPltTls (si g true false)) ==
     [[false, true, true, true, true, true, true, true], [false, true, true, true, true, true, true, true]] &&
-  [false, true].map (fun g =>
-    ({ sym := "s", mod := none, field := .pcrel 4, inCode := true, branch := true } : Ref).gotPltTls g) ==
-    [false, true]
+  [(false, false, false, false), (true, false, false, false), (true, true, true, false),
+   (true, true, false, true), (true, false, true, false), (true, true, false, false)].map
+    (fun (g, rx, here, w) =>
+      ({ sym := "s", mod := none, field := .pcrel 4, inCode := true, branch := true, relaxable := rx } :
+        Ref).gotPltTls (si g here w)) ==
+    [false, true, false, true, true, true]
+-- `X86.instrRefList` marks a `jmp` and a `jcc` relaxable, not a `call` or a `jrcxz`.
+#guard [ins (.jmp (.rel (.sub (.label "l") .after_current_instruction)) false), ins (.jcc .e "l"),
+    callTo (.label "l"), ins (.jrcxz "l")].map (fun it => (itemRefs it).map (·.relaxable)) ==
+  [[true], [true], [false], [false]]

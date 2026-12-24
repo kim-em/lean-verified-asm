@@ -248,7 +248,8 @@ else outside "plt untyped import, untyped provider: does not link: $(head -1 oc-
 # model, with the outcome nonalloc-cases.txt lists: link; link-dtpmod (links, with an
 # R_X86_64_DTPMOD64 at the address lx_ld's leaq reaches: the local-dynamic pair's module slot);
 # fail (exits nonzero; aborting, upstream 2.46 may leave a partial output); may-link (links, or
-# fails reporting "in non-alloc section"). The diagnostics differ by version: 2.46-3ubuntu2.2 (Ubuntu's 2.46 with PR ld/34444)
+# fails reporting "in non-alloc section"); may-link-nodtpmod (the same, and when it links, with no
+# R_X86_64_DTPMOD64). The diagnostics differ by version: 2.46-3ubuntu2.2 (Ubuntu's 2.46 with PR ld/34444)
 # reports "relocation R_X86_64_... against symbol ... in non-alloc section" for every refused
 # case; upstream 2.46 an internal error (elf64-x86-64.c:3727 for a GOT load, :4714 for
 # initial-exec and general-dynamic) or "unresolvable R_X86_64_PLT32 relocation" (local-dynamic
@@ -266,6 +267,9 @@ while IFS=$'\t' read -r name cm want; do
   if "${cmd[@]}" 2> "$b.ld"; then
     case $want in
       link|may-link) ;;
+      may-link-nodtpmod)
+        ! grep -q R_X86_64_DTPMOD64 <<< "$(readelf -rW "$out")" ||
+          note "nonalloc case $name links with an R_X86_64_DTPMOD64, but the non-allocated sequence has no pair" ;;
       link-dtpmod)
         # The pair must be the one the local-dynamic leaq addresses: its RIP-relative target,
         # as objdump resolves it, is the R_X86_64_DTPMOD64's offset.
@@ -279,7 +283,7 @@ while IFS=$'\t' read -r name cm want; do
   else
     case $want in
       link|link-dtpmod) note "nonalloc case $name does not link: $(grep -v collect2 "$b.ld" | head -1)" ;;
-      may-link)
+      may-link|may-link-nodtpmod)
         nmay=$((nmay + 1))
         grep -q 'in non-alloc section' "$b.ld" ||
           note "nonalloc case $name: ld refused it, but not for the non-allocated section: $(grep -v collect2 "$b.ld" | head -1)" ;;
@@ -287,7 +291,7 @@ while IFS=$'\t' read -r name cm want; do
     esac
   fi
 done < nonalloc-cases.txt
-[ "$nna" -eq 37 ] || note "expected 37 nonalloc cases, found $nna"
+[ "$nna" -eq 40 ] || note "expected 40 nonalloc cases, found $nna"
 # PIC: a shared library, and a PIE harness linked against it that interposes its globals.
 if asm pic && gcc -shared -Wl,-z,text -o liblx.so pic.o 2> pic.ld &&
     gcc -pie -fPIE -Wl,-z,text -o pic pic-harness.c -L. -llx -Wl,-rpath,"$tmp" 2>> pic.ld; then

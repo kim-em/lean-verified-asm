@@ -920,7 +920,8 @@ def loadIssue (N : Names) (s : Section) (l : Kraken.Label) : Option String :=
 /-- Whether an access under model `m` to a name with facts `si` needs no linker-created entry
 in an executable although its model has one: initial-exec under `nonPic` or `pie` to a name
 that is not preemptible there (`!si.pre`): a definition of the unit, with any binding, or a
-hidden (not weak) import, which another regular object of the link must define. In an
+non-weak import with non-default visibility (hidden, protected or internal), which another
+regular object of the link must define. In an
 executable GNU `ld` rewrites the sequence to local-exec (`movz`/`movk` of the `TPREL`, as
 `ieOverflowIssue` says) for every name that resolves within it, without the GOT slot, so it
 links from a non-allocated section too. Black box, 2.42, 2.45.1 and 2.46, `-no-pie` and `-pie`:

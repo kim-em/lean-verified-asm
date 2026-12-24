@@ -56,9 +56,13 @@ muts=[
  ('plt-typed-target', W+'/X86Asm/Interface.lean', 't.codeModel == .nonPic && t.assumeCanonicalPlt', 'false'),
  ('plt-typed-print', W+'/VerifiedAsm/Program/Print.lean', 'if typedImports then [s!"\\t.type {n}, @function"] else []', '[]'),
  ('plt-weak', V, "s.type == .function && !Symbol.nullable s\n", "s.type == .function\n"),
- ('entry-mod', CM, '  r.mod.isSome || (r.branch && global)', '  (r.branch && global)'),
- ('entry-branch', CM, '  r.mod.isSome || (r.branch && global)', '  r.mod.isSome'),
- ('entry-branch-binding', CM, '  r.mod.isSome || (r.branch && global)', '  r.mod.isSome || r.branch'),
+ ('entry-mod', CM, '  r.mod.isSome || (r.branch && si.global && !(r.relaxable && si.here && !si.weak))', '  (r.branch && si.global && !(r.relaxable && si.here && !si.weak))'),
+ ('entry-branch', CM, '  r.mod.isSome || (r.branch && si.global && !(r.relaxable && si.here && !si.weak))', '  r.mod.isSome'),
+ ('entry-branch-binding', CM, '  r.mod.isSome || (r.branch && si.global && !(r.relaxable && si.here && !si.weak))', '  r.mod.isSome || (r.branch && !(r.relaxable && si.here && !si.weak))'),
+ ('entry-relax', CM, '  r.mod.isSome || (r.branch && si.global && !(r.relaxable && si.here && !si.weak))', '  r.mod.isSome || (r.branch && si.global)'),
+ ('entry-relax-here', CM, '  r.mod.isSome || (r.branch && si.global && !(r.relaxable && si.here && !si.weak))', '  r.mod.isSome || (r.branch && si.global && !(r.relaxable && !si.weak))'),
+ ('entry-relax-weak', CM, '  r.mod.isSome || (r.branch && si.global && !(r.relaxable && si.here && !si.weak))', '  r.mod.isSome || (r.branch && si.global && !(r.relaxable && si.here))'),
+ ('entry-relaxable-call', CM, "    | .regular _ _ (.jcc ..) _ | .regular _ _ (.jmp (.rel _) _) _ => true\n", "    | .regular _ _ (.jcc ..) _ | .regular _ _ (.jmp (.rel _) _) _ | .regular _ _ (.call (.rel _) _) _ => true\n"),
  ('got-call', CM, '  | .got => [callMem (ripRel (.sym .got sym))]', '  | .got => [callq (.sym .plt sym)]'),
 ]
 env=dict(os.environ)

@@ -190,7 +190,8 @@ diagnostic. `ld` creates GOT slots and descriptors only for allocated sections' 
 in an executable it rewrites initial-exec to local-exec for every name that resolves within the
 executable, which needs no slot: the unit's definitions with any binding, and imports another
 regular object defines. The checker exempts the names that are not preemptible there
-(`Interface.ieExeExempt`): its definitions and its hidden imports; a default-visible import may
+(`Interface.ieExeExempt`): its definitions and its non-weak imports with non-default visibility;
+a default-visible import may
 come from a shared library, where `ld` cannot rewrite it (`relocation truncated to fit`, the
 `ie-import` cases against `libtlsneg.so`). Black box, 2.42, 2.45.1 and 2.46. (Initial-exec to a local definition under `-shared` makes
 `ld` crash with a segmentation fault, so that case is not linked here; the checker refuses it.) -/

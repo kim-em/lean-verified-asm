@@ -608,11 +608,11 @@ theorem checkLink : c.program.checkLink c.target.codeModel c.target.iePic c.targ
 
 /-- **No GOT, PLT or TLS reference from a non-allocated section**: every GOT, PLT or TLS
 reference of a checked program (`Ref.gotPltTls`: a modified symbol, or a direct branch to a
-global one) is in an allocated section (`SectionName.makesEntries`), since GNU `ld` refuses
+global one that `as` does not resolve) is in an allocated section (`SectionName.makesEntries`), since GNU `ld` refuses
 those relocations elsewhere. -/
 theorem entriesAllocated {s : Section} (hs : s ∈ c.program.sections) {it : Item}
     (hit : it ∈ s.items) {r : Ref} (hr : r ∈ itemRefs it)
-    (hn : r.gotPltTls (globalName c.program.symbols r.sym) = true) :
+    (hn : r.gotPltTls (c.program.symInfo c.target.codeModel s.name r.sym) = true) :
     s.name.makesEntries = true :=
   Program.makesEntries_of_checkLink c.checkLink hs hit hr hn
 

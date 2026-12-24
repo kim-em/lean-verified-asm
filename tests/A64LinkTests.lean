@@ -921,8 +921,9 @@ def nxs (items : List AArch64Asm.Item) (alloc : Bool := false) : AArch64Asm.Sect
   ok (tgtIe .pic) (tprog [] [nxs (ie "tv") true]) &&
   tlsVerdicts (tprog [] [nxs (le "tv")]) == [true, true, false]
 -- Initial-exec in an executable to a name the unit defines needs no entry: GNU ld rewrites it to
--- local-exec (`ieExeExempt`; black box, 2.42, 2.45.1 and 2.46, any binding), and so does a hidden
--- import (`thx`, which another regular object must define). A default-visible import (`te`) may
+-- local-exec (`ieExeExempt`; black box, 2.42, 2.45.1 and 2.46, any binding), and so does a non-weak
+-- import with non-default visibility (hidden, protected or internal), such as `thx`, which another
+-- regular object must define. A default-visible import (`te`) may
 -- be a shared library's, which `ld` cannot rewrite, and the access is refused at both GOT items;
 -- `tl` (local), `th` (hidden), `twd` (weak) and `thx` are exempt like `tv`.
 #guard (tlsErrs (tgt .nonPic) (tprog [] [nxs (ie "tv")])) == [] &&

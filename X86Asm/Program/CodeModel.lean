@@ -133,8 +133,9 @@ data word (`Ref`) is classified by its field; the rules are:
   addend (`pltAddend`: `s@PLT+1` jumps into the stub). The emitters use `@PLT` only for
   `__tls_get_addr`;
 * from a non-allocated section, no GOT, PLT or TLS reference (`Ref.gotPltTls`: any modified
-  symbol, and a direct branch to a global symbol, which `as` makes `R_X86_64_PLT32`), after the
-  rules above (`entryError?`, `nonAllocEntry`; the core's `SectionName.makesEntries`): GNU `ld`
+  symbol, and a direct branch to a global symbol, which `as` makes `R_X86_64_PLT32` unless it
+  relaxes a `jcc` or `jmp` within the section), after the rules above (`entryError?`,
+  `nonAllocEntry`; the core's `SectionName.makesEntries`): GNU `ld`
   refuses those relocations there (2.46-3ubuntu2.2: `in non-alloc section`; upstream 2.46
   fails where it would need a GOT slot or TLS entry, since it creates them only for allocated
   sections' relocations). `Program.makesEntries_of_checkLink` states the rule.
@@ -318,27 +319,35 @@ structure Ref where
   /-- A `(%eip)` operand: PC-relative at a 32-bit address size, so the address is truncated
   to 32 bits. -/
   eip : Bool := false
+  /-- The target of a `jcc` or `jmp` to a label, which `as` relaxes to its short or near form and
+  resolves itself, with no relocation, when the label is of the branch's own section and not
+  weak, a global one included (`Elf.relaxCandidate`; a `call` keeps its relocation). -/
+  relaxable : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
-/-- Whether GNU `ld` resolves reference `r` through a GOT, PLT or TLS relocation, to a symbol of
-global or weak binding (`global`; local binding otherwise): any modified symbol (`@GOTPCREL`,
-`@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@tpoff`, `@dtpoff`), and a direct branch to a global
-symbol, which `as` emits as `R_X86_64_PLT32` (conservatively also one with an addend, and a
-`jrcxz`, which keep a PC-relative relocation).
+/-- Whether reference `r` to a symbol `si` describes is a GOT, PLT or TLS one for GNU `ld`: any
+modified symbol (`@GOTPCREL`, `@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@tpoff`, `@dtpoff`), and
+a direct branch to a global or weak symbol, which `as` emits as `R_X86_64_PLT32`, but for a
+`jcc` or `jmp` that `as` relaxes and resolves within its section (`Ref.relaxable`, to a label
+here that is not weak). Conservatively, a branch with an addend and a `jrcxz` to a global, which
+keep a PC-relative relocation, count too.
 
 From a non-allocated section, `ld` refuses all of them. From 2.46-3ubuntu2.2 on (H.J. Lu's "x86:
 Check invalid GOT/PLT/TLS relocations", PR ld/34444, in Ubuntu's 2.46 security update), it
 reports `relocation R_X86_64_... against symbol ... in non-alloc section` for every such
-relocation outside an allocated or debugging section. Upstream 2.46 itself creates GOT slots and
-TLS entries only for allocated sections' relocations: with none it stops with an internal error
+relocation in a section that is neither allocated nor debugging (BFD's `SEC_DEBUGGING`:
+the prefixes `.debug`, `.zdebug`, `.gnu.debuglto_.debug_`, `.gnu.linkonce.wi.`, `.line` and
+`.stab`, and `.gdb_index`). Upstream 2.46 itself creates GOT slots and TLS entries only for
+allocated sections' relocations: with none it stops with an internal error
 (`elf64-x86-64.c:3727`, `:4714`) or an assertion (`:5022`, `@tpoff` under `-shared`), and
 links the rest. The rule takes the newer `ld`'s, and is conservative for the older one: an
 initial-exec or general-dynamic access to a symbol of local binding in an executable, a
 local-exec one, a `@dtpoff` word and a `PLT32` branch to a defined function link there (link
-oracle, `nonAllocCases`). Debugging sections (`.debug_*`), where the newer `ld` allows
-`@tpoff` and `@dtpoff`, are refused too. -/
-def Ref.gotPltTls (global : Bool) (r : Ref) : Bool :=
-  r.mod.isSome || (r.branch && global)
+oracle, `nonAllocCases`). It is conservative for `.gdb_index` too, the only debugging section a
+program can name (`Check.reservedPrefixes` reserves the prefixes), where the newer `ld` allows
+`@tpoff` and `@dtpoff`. -/
+def Ref.gotPltTls (si : SymInfo) (r : Ref) : Bool :=
+  r.mod.isSome || (r.branch && si.global && !(r.relaxable && si.here && !si.weak))
 
 /-- `as` resolves a reference itself, with no relocation: a PC-relative one to a label of its
 own section, which for an instruction must not be a global or weak symbol (`as` keeps a
@@ -398,7 +407,12 @@ def instrRefList (i : Instr) : List Ref :=
     | .regular _ _ (.jrcxz l) _ =>
       [{ sym := l, mod := none, field := .pcrel 1, inCode := true, branch := true }]
     | _ => []
-  br ++ (instrConsts i).filterMap (ctxRef aw (isNarrowLea i))
+  -- `as` relaxes a `jcc` or a `jmp` to a label (`Elf.relaxCandidate`).
+  let relaxable := match i with
+    | .regular _ _ (.jcc ..) _ | .regular _ _ (.jmp (.rel _) _) _ => true
+    | _ => false
+  (br ++ (instrConsts i).filterMap (ctxRef aw (isNarrowLea i))).map fun r =>
+    if r.branch && relaxable then { r with relaxable := true } else r
 
 /-- The reference of a data word of `n` bytes, if it has one (by `wordShape`). -/
 def wordRef (n : Nat) (e : ConstExpr) : Option Ref :=
@@ -607,7 +621,7 @@ symbol): a GOT, PLT or TLS reference (`Ref.gotPltTls`) from a non-allocated sect
 (`SectionName.makesEntries`: GNU `ld` refuses those relocations there). The second field names
 the modifier, `PLT` for a direct branch. -/
 def entryError? (sec : SectionName) (si : SymInfo) (r : Ref) : Option ErrorKind :=
-  if r.gotPltTls si.global && !sec.makesEntries then
+  if r.gotPltTls si && !sec.makesEntries then
     some (.nonAllocEntry r.sym ((r.mod.map toString).getD "PLT"))
   else none
 
@@ -621,7 +635,7 @@ def refError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo)
 /-- A GOT, PLT or TLS reference the code-model rules accept is in an allocated section. -/
 theorem makesEntries_of_refError? {cm : CodeModel} {iePic : Bool} {sec : SectionName}
     {si : SymInfo} {r : Ref} (h : refError? cm iePic sec si r = none)
-    (hr : r.gotPltTls si.global = true) :
+    (hr : r.gotPltTls si = true) :
     sec.makesEntries = true := by
   unfold refError? entryError? at h
   revert h
