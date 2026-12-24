@@ -227,6 +227,15 @@ def byteTests : List (Instr × BranchSize × String × List Fixup) :=
       "66 a3 ff ff ff ff ff ff ff 7f", []),
     (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (absMem 0x1234)))), .near,
       "48 8b 04 25 34 12 00 00", []),
+    -- `moffs32`: the accumulator and an absolute address at a 32-bit address size (issue #57).
+    (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (absMem (-16))))) (aw := .W32), .near,
+      "67 48 a1 f0 ff ff ff", []),
+    (ins .W16 (.mov (.reg (.low .rax .W16)) (.regOrMem (.mem (absMem 0x1234)))) (aw := .W32),
+      .near, "67 66 a1 34 12 00 00", []),
+    (ins .W8 (.mov (.mem { absMem 0xFFFFFFFF with seg := some .gs }) (.reg (r8 .rax))) (aw := .W32),
+      .near, "65 67 a2 ff ff ff ff", []),
+    (ins .W32 (.mov (.reg (r32 .rcx)) (.regOrMem (.mem (absMem 0x1234)))) (aw := .W32), .near,
+      "67 8b 0c 25 34 12 00 00", []),
     (ins .W16 .leave, .near, "66 c9", []),
     (ins .W64 .leave, .near, "c9", []),
     -- A branch displacement given as an unanchored symbol is an absolute value.
@@ -634,6 +643,14 @@ def edgeFailures : List String :=
     ("a symbolic absolute load defaults to the small code model",
       (encode (ins .W64 (.mov (.reg (r64 .rax)) (.regOrMem (.mem (absE sym)))))).toOption.map
         (·.fixups) == some [{ offset := 4, kind := .abs32s, symbol := "sym", addend := 0 }]),
+    ("addr32 movl sym, %eax is moffs32, R_X86_64_32 after 67 A1 (issue #57)",
+      (encode (ins .W32 (.mov (.reg (r32 .rax)) (.regOrMem (.mem (absE sym)))) (aw := .W32))).toOption.map
+        (fun f => (f.bytes, f.fixups)) ==
+        some ([0x67, 0xa1, 0, 0, 0, 0], [{ offset := 2, kind := .abs32, symbol := "sym", addend := 0 }])),
+    ("addr32 movl %eax, %fs:sym+8 is moffs32 (issue #57)",
+      (encode (ins .W32 (.mov (.mem { absE (.add sym (i64 8)) with seg := some .fs }) (.reg (r32 .rax)))
+        (aw := .W32))).toOption.map (fun f => (f.bytes, f.fixups)) ==
+        some ([0x64, 0x67, 0xa3, 0, 0, 0, 0], [{ offset := 3, kind := .abs32, symbol := "sym", addend := 8 }])),
     ("a symbolic moffs address normalises to 64 bits",
       (X86Asm.Decode.normalise (fun _ => some 0x123456789) 0
         (ins .W64 (.mov (.mem (absE sym)) (.reg (r64 .rax)))) .near (movabs := true)).toOption ==

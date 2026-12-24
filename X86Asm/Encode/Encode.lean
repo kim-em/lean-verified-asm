@@ -384,8 +384,16 @@ def moffs? (aw : Width) (movabs acc : Bool) (m : Mem Value) : Option Value :=
   | .W64, none, none, v => if movabs && acc then some v else none
   | _, _, _, _ => none
 
-/-- Whether `encodeNorm` (with `movabs`) encodes `i` with a `moffs` operand, whose address is a
-full 64 bits. -/
+/-- Whether a `mov` between memory `m` and a register (`acc`: the accumulator) at address size
+`aw` takes a `moffs32` operand (`67 A0`–`A3`): the accumulator and an absolute address (neither
+base nor index) at a 32-bit address size, as GNU `as` encodes it (issue #57). Its 4-byte field
+is the displacement field `encodeMem` makes for the ModRM form (`04 25 disp32`, with
+`R_X86_64_32` for a symbol), so only the field's offset differs from that form. -/
+def moffs32 (aw : Width) (acc : Bool) (m : Mem Value) : Bool :=
+  decide (aw = .W32) && acc && m.base.isNone && m.index.isNone
+
+/-- Whether `encodeNorm` (with `movabs`) encodes `i` with a `moffs64` operand, whose address is
+a full 64 bits. -/
 def NormInstr.usesMoffs (movabs : Bool) (i : NormInstr Value) : Bool :=
   match i.mnem, i.args with
   | .mov, [.reg d, .mem m] | .mov, [.mem m, .reg d] => (moffs? i.addr movabs (isAcc d) m).isSome
@@ -537,9 +545,11 @@ def encodeBody (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
     | .reg r => if isAcc r then return plain pfx rw [opc8 w 0xA8] f
                 else withModRM pfx rw [opc8 w 0xF6] (.digit 0) (← encodeRm aw a) f
     | _ => withModRM pfx rw [opc8 w 0xF6] (.digit 0) (← encodeRm aw a) f
-  -- `mov`: `88`–`8B`, `A0`–`A3`, `B0`/`B8`+r, `C6`/`C7 /0`. The `moffs` forms `A0`–`A3`
+  -- `mov`: `88`–`8B`, `A0`–`A3`, `B0`/`B8`+r, `C6`/`C7 /0`. The `moffs64` forms `A0`–`A3`
   -- (accumulator to or from a 64-bit absolute address) are used only for constant addresses
-  -- outside the signed 32-bit range of a ModRM displacement.
+  -- outside the signed 32-bit range of a ModRM displacement (or with `movabs`); at a 32-bit
+  -- address size the accumulator and an absolute address always take `moffs32` (`67 A0`–`A3`,
+  -- the displacement field of `encodeMem`), as GNU `as` writes them.
   | .mov, [.reg d, .mem m] | .mov, [.mem m, .reg d] => do
     let load := i.args.head? matches some (.reg _)
     match moffs? aw movabs (isAcc d) m with
@@ -554,7 +564,11 @@ def encodeBody (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
                opcode := [opc8 w (if load then 0xA0 else 0xA2)], disp }
     | none =>
       let d ← gprOf w (.reg d)
-      if load then withModRM pfx rw [opc8 w 0x8A] (.ofReg d) (← encodeRm aw (.mem m))
+      if moffs32 aw (isAcc d) m then
+        let r ← encodeMem false m
+        return { pfx := { pfx with seg := m.seg }, rex := if rw then some { w := true } else none,
+                 opcode := [opc8 w (if load then 0xA0 else 0xA2)], disp := r.disp }
+      else if load then withModRM pfx rw [opc8 w 0x8A] (.ofReg d) (← encodeRm aw (.mem m))
       else withModRM pfx rw [opc8 w 0x88] (.ofReg d) (← encodeRm aw (.mem m))
   | .mov, [dst, .reg s] => do
     let s ← gprOf w (.reg s)
@@ -841,8 +855,8 @@ def encodeBody (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) 
 
 /-- Encode one canonical normalised instruction. With `movabs`, a 64-bit `mov` of an immediate to
 a register always takes the 10-byte form `REX.W B8+r imm64` (`R_X86_64_64` for a symbol, as for
-GNU `as`'s `movabsq $sym, %r`), and a `mov` between the accumulator and an absolute address
-always takes the `moffs64` form (`A0`–`A3`, `R_X86_64_64` for a symbol, as for `movabsq sym,
+GNU `as`'s `movabsq $sym, %r`), and a `mov` between the accumulator and an absolute address at
+a 64-bit address size always takes the `moffs64` form (`A0`–`A3`, `R_X86_64_64` for a symbol, as for `movabsq sym,
 %rax`), for symbols outside the small code model's signed 32-bit range; by default each takes
 the shortest form. -/
 def encodeNorm (bs : BranchSize) (i : NormInstr Value) (movabs : Bool := false) :

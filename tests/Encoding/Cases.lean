@@ -401,6 +401,16 @@ def accepted (m : Mode) : G (List Case) := do
     ins .W32 (.mov (.reg r) (.regOrMem (.mem a))) (aw := .W32)) out
   out := add ((mems32.filter (·.seg.isNone)).map fun a => ins .W64 (.lea (.low .rax .W64) a) (aw := .W32)) out
   out := add (mems32.map fun a => ins .W8 (.add (.mem a) (.imm (i64 1))) (aw := .W32)) out
+  -- The accumulator and an absolute address at a 32-bit address size: `moffs32` (`67 A0`–`A3`),
+  -- byte for byte as GNU `as` writes it (issue #57), with and without a segment override.
+  let abs32 := ([sym, symPlus 8, symPlus (-4), i64 0, i64 0x12, i64 0x1234, i64 (-16),
+      i64 (2 ^ 31 - 1), i64 (-2 ^ 31), i64 0x80000000, i64 0xFFFFFFFF].flatMap fun d =>
+    [none, some Segment.fs, some .gs].map fun s =>
+      ({ base := none, idx := none, disp := d, seg := s } : AddrExpr))
+  for w in widths do
+    out := add (abs32.flatMap fun a =>
+      [ins w (.mov (.reg (.low .rax w)) (.regOrMem (.mem a))) (aw := .W32),
+       ins w (.mov (.mem a) (.reg (.low .rax w))) (aw := .W32)]) out
   -- Extensions.
   for (sw, dw, sx) in [(Width.W8, Width.W16, true), (.W8, .W32, true), (.W8, .W64, true),
       (.W16, .W32, true), (.W16, .W64, true), (.W32, .W64, true), (.W8, .W16, false),

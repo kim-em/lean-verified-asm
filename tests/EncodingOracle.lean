@@ -231,16 +231,18 @@ def relocKindOfElf (plt : Bool) : String → Option RelocKind
   | "R_X86_64_TPOFF64" => some .tpoff64 | "R_X86_64_DTPOFF32" => some .dtpoff32
   | "R_X86_64_DTPOFF64" => some .dtpoff64 | _ => none
 
-/-- The ADX and BMI2 forms, the legacy SSE operations (packed and scalar) and conversions, and
-the FMA3 scalar forms must match GNU `as`'s bytes exactly, with no decoded-equal fallback, unless the object writer
-refuses them as a documented length difference (`asLengthDiffers`). -/
+/-- The ADX and BMI2 forms, the legacy SSE operations (packed and scalar) and conversions, the
+FMA3 scalar forms and the `moffs32` moves (`Encode.moffs32`, issue #57) must match GNU `as`'s
+bytes exactly, with no decoded-equal fallback, unless the object writer refuses them as a
+documented length difference (`asLengthDiffers`). -/
 def exactRequired (i : Instr) : Bool :=
   let family := match lower i with
-    | .ok n => match n.mnem with
-      | .adx _ | .mulx | .rorx | .shiftx _ => true
-      | .sseOp _ | .cvtsi2ss | .cvtsi2sd | .cvttss2si | .cvttsd2si => true
-      | .fma .. => true
-      | _ => false
+    | .ok n => match n.mnem, n.args with
+      | .adx _, _ | .mulx, _ | .rorx, _ | .shiftx _, _ => true
+      | .sseOp _, _ | .cvtsi2ss, _ | .cvtsi2sd, _ | .cvttss2si, _ | .cvttsd2si, _ => true
+      | .fma .., _ => true
+      | .mov, [.reg d, .mem m] | .mov, [.mem m, .reg d] => X86Asm.Encode.moffs32 n.addr (isAcc d) m
+      | _, _ => false
     | .error _ => false
   family && (X86Asm.Elf.asLengthDiffers i).isNone
 

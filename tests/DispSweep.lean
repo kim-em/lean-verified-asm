@@ -129,7 +129,7 @@ def representatives : List (String × Item × Bool) :=
    ("addr32 lea 4294967295(%eax), %ecx", lea32 .W32 (.reg .rax) 4294967295, true),
    ("addr32 lea -4294967295(%eax), %ecx", lea32 .W32 (.reg .rax) (-4294967295), false),
    ("addr32 lea -7(%eip), %ecx", lea32 .W32 .rip (-7), true),
-   ("addr32 movl 15, %eax", absEax .W32 15, false),
+   ("addr32 movl 15, %eax", absEax .W32 15, true),
    ("adcx 128(%rax), %r9", ins .W64 .W64 (.adcx (r .r9 .W64)
       (.mem { base := some (.reg .rax), idx := none, disp := .int64 128 })), true),
    ("addr32 rorx $3, 4294967295(%eax), %ecx", ins .W32 .W32 (.rorx (r .rcx .W32)

@@ -352,62 +352,89 @@ theorem mov_decode1_a0 (c : Ctx) (N : Nat) (w : Width) (load : Bool) (rest : Lis
               accOf (c.size (decide (w = Width.W8)))])).run rest := by
   cases w <;> cases load <;> rfl
 
-/-- The `moffs` forms `A0`–`A3`. -/
-theorem mov_moffs {w : Width} {lk : Bool} {d : RegW} {m : Encode.Mem Value} {disp : Field}
-    {load : Bool} {args : List (Arg Value)}
+/-- The width in bytes of a `moffs` field at address size `aw`: 4 for `moffs32`, else 8. -/
+def moffsBytes (aw : Width) : Nat := if aw = .W32 then 4 else 8
+
+/-- The `moffs` forms `A0`–`A3`: `moffs64` at a 64-bit address size, `moffs32` (`67 A0`–`A3`)
+at a 32-bit one. -/
+theorem mov_moffs {w aw : Width} {lk : Bool} {d : RegW} {m : Encode.Mem Value} {disp : Field}
+    {load : Bool} {args : List (Arg Value)} (haw : aw = .W64 ∨ aw = .W32)
     (hargs : args = if load then [.reg d, .mem m] else [.mem m, .reg d])
-    (hc : Checked ⟨.mov, w, .W64, lk, false, false, args⟩)
+    (hc : Checked ⟨.mov, w, aw, lk, false, false, args⟩)
     (hacc : isAcc d = true) (hdw : d.w = w) (hb : m.base = none) (hi : m.index = none)
-    (hconst : ∀ c, m.disp = .const c → disp = .const 8 c ∧ -2 ^ 63 ≤ c ∧ c < 2 ^ 63)
-    (hsym : m.disp.isSym = true → SymIn m.disp disp) (hsize : disp.size = 8) :
-    Inverse true ⟨.mov, w, .W64, lk, false, false, args⟩
-      { pfx := { seg := m.seg, addr32 := decide (Width.W64 = Width.W32), opsize := (sizeBits w).1,
+    (hconst : ∀ c, m.disp = .const c → disp = .const (moffsBytes aw) c ∧
+      -2 ^ (8 * moffsBytes aw - 1) ≤ c ∧ c < 2 ^ (8 * moffsBytes aw - 1))
+    (hsym : m.disp.isSym = true → SymIn m.disp disp) (hsize : disp.size = moffsBytes aw) :
+    Inverse (decide (aw = .W64)) ⟨.mov, w, aw, lk, false, false, args⟩
+      { pfx := { seg := m.seg, addr32 := decide (aw = Width.W32), opsize := (sizeBits w).1,
                  lock := lk },
         rex := if (sizeBits w).2 = true then some { w := true } else none,
         opcode := [opc8 w (if load then 0xA0 else 0xA2)], disp } := by
   have hd := isAcc_eq hacc hdw; subst hd
   obtain ⟨base, index, mdisp, seg⟩ := m
   simp only at hb hi hconst hsym; subst hb hi
+  rcases haw with rfl | rfl <;>
+    simp only [moffsBytes, reduceCtorEq, ↓reduceIte, decide_true, decide_false] at hconst hsize ⊢ <;>
   refine ⟨?_, ⟨?_, ?_⟩, ?_⟩
-  · apply decodes_of (opc8 w (if load then 0xA0 else 0xA2)) [] rfl rfl rfl
+  all_goals first
+  | (apply decodes_of (opc8 w (if load then 0xA0 else 0xA2)) [] rfl rfl rfl
       (by cases w <;> cases load <;> decide) (by cases w <;> cases load <;> decide)
-    intro dx ix hdx _ N
-    simp only [Encoding.ctx, Option.map_none, Option.toList_none, List.append_nil, Field.size_none,
-      leBytes_zero, List.nil_append, hsize]
-    simp only at hdx
-    have h1 : ∀ p : Prefixes,
-        (⟨p, if (sizeBits w).2 = true then some { w := true } else none⟩ : Ctx).w =
-          (sizeBits w).2 := by
-      intro p; simp only [Ctx.w]; cases (sizeBits w).2 <;> rfl
-    rw [mov_decode1_a0, ctx_size _ w rfl (h1 _)]
-    simp only [show decide (Width.W64 = Width.W32) = false from rfl, Bool.false_eq_true, ite_false]
-    rw [StateT.run_bind, ← List.append_nil (leBytes 8 dx), leInt_run, except_bind_ok]
-    dsimp only
-    have hv : dispVal disp dx mdisp = signed (8 * 8) dx := by
-      cases mdisp with
-      | const c =>
-        obtain ⟨rfl, h1, h2⟩ := hconst c rfl
-        rw [Field.holds_const hdx]
-        simp only [dispVal]
-        rw [signed_of_range _ (by decide) _ (by omega) (by omega)]
-      | sym => simp [dispVal, hsize]
-    subst hargs
-    refine done_fill _ hc _ sized _ _ _ ?_ rfl rfl rfl rfl rfl
-      (by cases load <;> simp [NormInstr.hasMem])
-      (by simp [sized]) (by simp) (by simp [sized]) []
-    cases load <;> simp [Arg.fill, Mem.map, hv, accOf]
-  · intro m' hm' hs
-    subst hargs
-    have : m' = ⟨none, none, mdisp, seg⟩ := by cases load <;> simpa [eq_comm] using hm'
-    subst this
-    exact ⟨hsym hs, by simp [hsize]⟩
-  · intro v hv; subst hargs; cases load <;> simp at hv
-  · simp only [Encoding.size, Encoding.head, List.length_append, Option.map_none,
+     intro dx ix hdx _ N
+     simp only [Encoding.ctx, Option.map_none, Option.toList_none, List.append_nil,
+       Field.size_none, leBytes_zero, List.nil_append, hsize]
+     simp only at hdx
+     have h1 : ∀ p : Prefixes,
+         (⟨p, if (sizeBits w).2 = true then some { w := true } else none⟩ : Ctx).w =
+           (sizeBits w).2 := by
+       intro p; simp only [Ctx.w]; cases (sizeBits w).2 <;> rfl
+     rw [mov_decode1_a0, ctx_size _ w rfl (h1 _)]
+     simp only [Bool.false_eq_true, ↓reduceIte]
+     rw [StateT.run_bind, ← List.append_nil (leBytes _ dx), leInt_run, except_bind_ok]
+     dsimp only
+     have hv : dispVal disp dx mdisp = signed (8 * disp.size) dx := by
+       cases mdisp with
+       | const c =>
+         obtain ⟨rfl, h1, h2⟩ := hconst c rfl
+         rw [Field.holds_const hdx]
+         simp only [dispVal, Field.size]
+         rw [signed_of_range _ (by decide) _ (by omega) (by omega)]
+       | sym => simp [dispVal]
+     rw [hsize] at hv
+     subst hargs
+     refine done_fill _ hc _ sized _ _ _ ?_ rfl rfl rfl rfl rfl
+       (by cases load <;> simp [NormInstr.hasMem])
+       (by simp [sized]) (by simp) (by simp [sized]) []
+     cases load <;> simp [Arg.fill, Mem.map, hv, accOf])
+  | (intro m' hm' hs
+     subst hargs
+     have : m' = ⟨none, none, mdisp, seg⟩ := by cases load <;> simpa [eq_comm] using hm'
+     subst this
+     exact ⟨hsym hs, by simp [hsize]⟩)
+  | (intro v hv; subst hargs; cases load <;> simp at hv)
+  | (simp only [Encoding.size, Encoding.head, List.length_append, Option.map_none,
       Option.toList_none, List.length_nil, Field.size_none, List.length_singleton, hsize,
       Prefixes.bytes_length]
-    generalize (sizeBits w).2 = b2
-    generalize (sizeBits w).1 = b1
-    cases b1 <;> cases b2 <;> cases lk <;> cases seg <;> simp
+     generalize (sizeBits w).2 = b2
+     generalize (sizeBits w).1 = b1
+     cases b1 <;> cases b2 <;> cases lk <;> cases seg <;> simp)
+
+/-- A `moffs32` operand's field: the displacement field of `encodeMem` for an absolute address. -/
+theorem moffs32_disp {m : Encode.Mem Value} {r : RmEnc} (hb : m.base = none)
+    (hi : m.index = none) (h : encodeMem false m = .ok r) :
+    (∀ c, m.disp = .const c → r.disp = .const 4 c ∧ -2 ^ 31 ≤ c ∧ c < 2 ^ 31) ∧
+      (m.disp.isSym → SymIn m.disp r.disp) ∧ r.disp.size = 4 := by
+  obtain ⟨base, index, disp, seg⟩ := m
+  simp only at hb hi; subst hb hi
+  replace h := encodeMem_body h
+  simp only [encodeMemBody, bind_eq_ok, pure_eq_ok] at h
+  obtain ⟨f, hf, rfl⟩ := h
+  exact disp32_ok hf
+
+theorem moffs32_true {aw : Width} {acc : Bool} {m : Encode.Mem Value}
+    (h : moffs32 aw acc m = true) :
+    aw = .W32 ∧ acc = true ∧ m.base = none ∧ m.index = none := by
+  simp only [moffs32, Bool.and_eq_true, decide_eq_true_eq, Option.isNone_iff_eq_none] at h
+  exact ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩
 
 theorem inv_mov_r_m {bs : BranchSize} {mv : Bool} {w aw : Width} {lk rp nt : Bool}
     {d : RegW} {m : Encode.Mem Value} {e : Encoding}
@@ -428,6 +455,14 @@ theorem inv_mov_r_m {bs : BranchSize} {mv : Bool} {w aw : Width} {lk rp nt : Boo
     obtain ⟨d', hd', h⟩ := bind_ok' h
     obtain ⟨hd', hdw⟩ := gprOf_ok hd'
     cases hd'
+    split at h
+    · rename_i h32
+      obtain ⟨haw, hacc, hb, hi⟩ := moffs32_true h32
+      subst haw
+      obtain ⟨r, hr, h⟩ := bind_ok' h
+      obtain rfl : _ = e := Except.ok.inj h
+      obtain ⟨hk, hs, h4⟩ := moffs32_disp hb hi hr
+      exact mov_moffs (Or.inr rfl) (load := true) rfl hc hacc hdw hb hi hk hs h4
     obtain ⟨r, hr, he⟩ := bind_ok' h
     exact mov_r_rm hc (Or.inr ⟨m, rfl⟩) hdw (encodeRm_ok hr) he (by cases w <;> decide)
       (by cases w <;> decide) (fun c N rest h1 h2 => by rw [mov_decode1_8a, ctx_size c w h1 h2])
@@ -447,16 +482,16 @@ theorem inv_mov_r_m {bs : BranchSize} {mv : Bool} {w aw : Width} {lk rp nt : Boo
         obtain ⟨disp, hdisp, h⟩ := bind_ok' h
         obtain rfl : _ = disp := Except.ok.inj hdisp
         obtain rfl : _ = e := Except.ok.inj h
-        exact mov_moffs (load := true) rfl hc hcond.1 hdw hb hi
+        exact mov_moffs (Or.inl rfl) (load := true) rfl hc hcond.1 hdw hb hi
           (fun c' hc' => by rw [hdv] at hc'; cases hc'; exact ⟨rfl, hcond.2⟩)
           (by rw [hdv]; simp [Value.isSym]) rfl
       · obtain ⟨_, h1, _⟩ := bind_ok' h; cases h1
     | sym s k a md =>
       obtain ⟨disp, hdisp, h⟩ := bind_ok' h
       obtain rfl : _ = e := Except.ok.inj h
-      exact mov_moffs (load := true) rfl hc (hvs rfl) hdw hb hi
+      exact mov_moffs (Or.inl rfl) (load := true) rfl hc (hvs rfl) hdw hb hi
         (fun c' hc' => by rw [hdv] at hc'; cases hc')
-        (fun _ => by rw [hdv]; exact symIn_symField hdisp) (symField_size hdisp (by simp))
+        (fun _ => by rw [hdv]; exact symIn_symField hdisp) (symField_size hdisp (by decide))
 
 theorem inv_mov_m_r {bs : BranchSize} {mv : Bool} {w aw : Width} {lk rp nt : Bool}
     {d : RegW} {m : Encode.Mem Value} {e : Encoding}
@@ -477,6 +512,14 @@ theorem inv_mov_m_r {bs : BranchSize} {mv : Bool} {w aw : Width} {lk rp nt : Boo
     obtain ⟨d', hd', h⟩ := bind_ok' h
     obtain ⟨hd', hdw⟩ := gprOf_ok hd'
     cases hd'
+    split at h
+    · rename_i h32
+      obtain ⟨haw, hacc, hb, hi⟩ := moffs32_true h32
+      subst haw
+      obtain ⟨r, hr, h⟩ := bind_ok' h
+      obtain rfl : _ = e := Except.ok.inj h
+      obtain ⟨hk, hs, h4⟩ := moffs32_disp hb hi hr
+      exact mov_moffs (Or.inr rfl) (load := false) rfl hc hacc hdw hb hi hk hs h4
     obtain ⟨r, hr, he⟩ := bind_ok' h
     exact mov_rm_r hc (Or.inr ⟨m, rfl⟩) hdw (encodeRm_ok hr) he (by cases w <;> decide)
       (by cases w <;> decide) (fun c N rest h1 h2 => by rw [mov_decode1_88, ctx_size c w h1 h2])
@@ -496,16 +539,16 @@ theorem inv_mov_m_r {bs : BranchSize} {mv : Bool} {w aw : Width} {lk rp nt : Boo
         obtain ⟨disp, hdisp, h⟩ := bind_ok' h
         obtain rfl : _ = disp := Except.ok.inj hdisp
         obtain rfl : _ = e := Except.ok.inj h
-        exact mov_moffs (load := false) rfl hc hcond.1 hdw hb hi
+        exact mov_moffs (Or.inl rfl) (load := false) rfl hc hcond.1 hdw hb hi
           (fun c' hc' => by rw [hdv] at hc'; cases hc'; exact ⟨rfl, hcond.2⟩)
           (by rw [hdv]; simp [Value.isSym]) rfl
       · obtain ⟨_, h1, _⟩ := bind_ok' h; cases h1
     | sym s k a md =>
       obtain ⟨disp, hdisp, h⟩ := bind_ok' h
       obtain rfl : _ = e := Except.ok.inj h
-      exact mov_moffs (load := false) rfl hc (hvs rfl) hdw hb hi
+      exact mov_moffs (Or.inl rfl) (load := false) rfl hc (hvs rfl) hdw hb hi
         (fun c' hc' => by rw [hdv] at hc'; cases hc')
-        (fun _ => by rw [hdv]; exact symIn_symField hdisp) (symField_size hdisp (by simp))
+        (fun _ => by rw [hdv]; exact symIn_symField hdisp) (symField_size hdisp (by decide))
 
 theorem mov_decode1_b (c : Ctx) (N : Nat) (last : UInt8) (bw : Bool)
     (hl : last = 0xB0 ∧ bw = true ∨ last = 0xB8 ∧ bw = false)
