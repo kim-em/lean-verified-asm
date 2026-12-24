@@ -188,9 +188,10 @@ The CFI comes from the same numbers:
   AArch64's `FnPart.ok` where x86-64 has the same reason for them) and refuses, with the reason,
   a body that would make its unwind rows wrong. By what each instruction writes
   (`Writes.ofInstr`: destination registers; `%rsp` for `push`, `pop`, `leave` and `ret`; none of
-  the checked registers for a `call`, whose callee keeps them; nothing for a move of a register
-  to itself at 8, 16 or 64 bits, such as `movq %r, %r` or `movb %bh, %bh`, but a write for
-  `movl %ebx, %ebx`, which clears the upper half), a code part:
+  the checked registers for a `call`, whose callee keeps them; nothing for a move or exchange
+  of a register with itself at 8, 16 or 64 bits, such as `movq %r, %r`, `movb %bh, %bh` or
+  `xchgq %rsp, %rsp`, but a write for `movl %ebx, %ebx` or `xchgl %ebx, %ebx`, which clear the
+  upper half), a code part:
   - writes `%rsp` only in a dynamic frame. Without a frame pointer `%rsp` is the CFA's base, and
     in every static frame the epilogue's `addq` (or, realigned, the slots and the canary) needs
     `%rsp` where the prologue left it. A dynamic frame's CFA is `%rbp + 16`, its slots and
@@ -348,8 +349,11 @@ reserves for callees. `hd` requires `frameBytes + e < 2^64`.
   the body names (Kraken's `usedLabels`, which leaves out the operands under a relocation
   modifier, such as `g@PLT` and `x@GOTPCREL`, that the symbol resolver supplies), including the
   plain call targets and data addresses (`call g`, `leaq x(%rip)`) that the check allows, while
-  the check closes only the direct branches and the dispatch targets (`FnPart.ok_instr`,
-  `ok_dispatch`).
+  the check closes only the named jumps (direct branches and jumps through a name's GOT slot)
+  and the dispatch targets, and those only in a frame with teardown (`FnPart.ok_instr`,
+  `ok_dispatch`): in a frame with nothing to tear down a named jump may leave as a tail call, to
+  an ABI-compatible entry (the caller's obligation), and only a named jump to a `.L` label is
+  kept to the entry or the body.
   x86-64 has no theorem about the unwind rows themselves (no row model, unlike AArch64's
   `fnRows`): its CFI theorems are positional (`enterCfi_le`, `leaveCfi_le`, the core's
   `Fragment.cfi_le`), so the check's CFI guarantee is `FnPart.ok_cfi`.

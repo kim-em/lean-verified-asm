@@ -52,7 +52,8 @@ AArch64's `AArch64Asm.Frame.FnPart.ok` where x86-64 has the same reason for them
 unwind rows it emits stay right at every instruction of the body and at each epilogue. By what
 each instruction writes (`Writes.ofInstr`: destination registers, and `%rsp` for `push`, `pop`,
 `leave` and `ret`; a `call` writes none of the registers checked, the callee keeping them; a move
-of a register to itself at 8, 16 or 64 bits writes nothing), a code or dispatch part:
+or exchange of a register with itself at 8, 16 or 64 bits writes nothing), a code or dispatch
+part:
 * writes `%rsp` only in a dynamic frame (`FrameConfig.dynamic`): without a frame pointer `%rsp`
   is the CFA's base, and in every static frame the epilogue's `addq` (or, realigned, the slots
   and the canary) assumes the body left it where the prologue did; a dynamic frame's CFA is
@@ -831,14 +832,21 @@ def Writes.selfMove {w : Width} : RegOrMem w → Operand w → Bool
   | .reg r, .regOrMem (.reg r') => r == r' && w != .W32
   | _, _ => false
 
+/-- An exchange of a register with itself at 8, 16 or 64 bits (`xchgq %rsp, %rsp`,
+`xchgw %bx, %bx`, `xchgb %bh, %bh`), which leaves every register and the flags as they are, as
+`selfMove`; at 32 bits (`xchgl %ebx, %ebx`) it clears the upper half, so it is a write. -/
+def Writes.selfXchg {w : Width} : RegOrMem w → Reg w → Bool
+  | .reg r, r' => r == r' && w != .W32
+  | _, _ => false
+
 /-- **The general-purpose registers an operation writes**: its destination register, if any, and
 the registers it writes implicitly (`%rsp` for `push`, `pop` and `ret`, `%rsp` and `%rbp` for
 `leave`, the accumulator and data registers of the multiplications and divisions, the string
 operations' pointers and count, `cmpxchg`'s accumulator). A `call` counts as writing nothing:
 the callee returns with `%rsp` as before the call and the callee-saved registers kept (System
-V), which is its contract, not this function's, and a move of a register to itself at 8, 16
-or 64 bits (`selfMove`) writes nothing. Memory and the flags are not counted. Every
-operation is listed, so that a new Kraken operation must be classified here. -/
+V), which is its contract, not this function's, and a move or exchange of a register with
+itself at 8, 16 or 64 bits (`selfMove`, `selfXchg`) writes nothing. Memory and the flags are
+not counted. Every operation is listed, so that a new Kraken operation must be classified here. -/
 def Writes.ofOp {w : Width} : Operation w → List Reg64
   | .mov d s => if Writes.selfMove d s then [] else Writes.dst d
   | .movsx d _ | .movzx d _ | .setcc _ d => Writes.dst d
@@ -862,7 +870,8 @@ def Writes.ofOp {w : Width} : Operation w → List Reg64
   | .shld d _ _ | .shrd d _ _ => Writes.dst d
   | .bswap r | .tzcnt r _ | .lzcnt r _ | .bsf r _ | .bsr r _ | .popcnt r _ => [Writes.reg r]
   | .bts d _ | .btr d _ | .btc d _ => Writes.dst d
-  | .xchg d s | .xadd d s => Writes.dst d ++ [Writes.reg s]
+  | .xchg d s => if Writes.selfXchg d s then [] else Writes.dst d ++ [Writes.reg s]
+  | .xadd d s => Writes.dst d ++ [Writes.reg s]
   | .cmpxchg d _ => Writes.dst d ++ [.rax]
   | .cmpxchg16b _ => [.rax, .rdx]
   | .rorx r _ _ | .shlx r _ _ | .shrx r _ _ | .sarx r _ _ => [Writes.reg r]

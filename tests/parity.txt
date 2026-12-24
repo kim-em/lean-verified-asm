@@ -634,7 +634,7 @@ type@aarch64 [Kraken.PACFunction] (bti : Jump.Bti) (jt dflt : Kraken.Label) (cas
 == Jump.tablePart
 x86_64   X86Asm.Jump.Table
 aarch64  AArch64Asm.Jump.Table
-differs: x86-64's `Form` and `Cet` against AArch64's `Bti` (see `Jump.table`); x86-64's `Jump.table` cannot fail, AArch64's is checked (`table?`), so its part is an `Except`
+differs: x86-64's `Form` and `Cet` against AArch64's `Bti` (see `Jump.table`); x86-64's `Jump.table` cannot fail, AArch64's is checked (`table?`), so its part is an `Except`; AArch64's refuses a table base `jt` that is not a `.L` label (`AArch64Asm.Jump.problem?`), which x86-64's does not check, so shared switch lowering should give a `.L` base
 type@x86_64 (form : Jump.Form) (cet : Jump.Cet) (jt : Kraken.Label) (cases : List Kraken.Label) (r : Jump.Regs) : Frame.FnPart
 type@aarch64 [Kraken.PACFunction] (bti : Jump.Bti) (jt : Kraken.Label) (cases : List Kraken.Label) (r : Jump.Regs) : Except String Frame.FnPart
 

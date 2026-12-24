@@ -622,9 +622,12 @@ def tablePart (form : Form) (cet : Cet) (jt : Kraken.Label) (cases : List Kraken
   .dispatch (table form cet jt cases r).toFragment cases
 
 /-- **`Jump.tableChecked` as a frame body part** (see `tablePart`; `checked_runs` is its
-obligation). `dflt`, reached by a `jae`, must be a `.L` label of the body too, as every direct
-branch's target. With no cases every index takes the default edge, so the part is a code part
-`jmp dflt`, with no indirect jump (and no table to emit). -/
+obligation). `dflt`, reached by a `jae`, is not a declared target of the dispatch but a named
+branch's target, so it follows `Frame.function`'s rule for those: a `.L` label of the body,
+unless the frame has nothing to tear down, where it may also leave the function as a tail call
+(to an ABI-compatible entry, the caller's obligation). With no cases every index takes the
+default edge, so the part is a code part `jmp dflt`, with no indirect jump (and no table to
+emit). -/
 def tableCheckedPart (form : Form) (cet : Cet) (jt dflt : Kraken.Label)
     (cases : List Kraken.Label) (r : Regs) : Frame.FnPart :=
   if cases.isEmpty then

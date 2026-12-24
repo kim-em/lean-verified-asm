@@ -450,6 +450,13 @@ def frameTests : TestM Unit := do
     "a write to %rbx"
   refused "a 32-bit self-move of %esp" st [code ⸨prog| movl %esp, %esp ⸩] "a write to %rsp"
   refused "a move of %bl to %bh" st [code ⸨prog| movb %bl, %bh ⸩] "a write to %rbx"
+  accepted "a 64-bit self-exchange of %rsp" st [code ⸨prog| xchgq %rsp, %rsp ⸩]
+  accepted "a 16-bit self-exchange of an unsaved %bx" st [code ⸨prog| xchgw %bx, %bx ⸩]
+  accepted "an 8-bit self-exchange of %bh" st [code ⸨prog| xchgb %bh, %bh ⸩]
+  refused "a 32-bit self-exchange (clears the upper half)" st [code ⸨prog| xchgl %ebx, %ebx ⸩]
+    "a write to %rbx"
+  refused "a 32-bit self-exchange of %esp" st [code ⸨prog| xchgl %esp, %esp ⸩] "a write to %rsp"
+  refused "an exchange of %rax and %rbx" st [code ⸨prog| xchgq %rax, %rbx ⸩] "a write to %rbx"
   accepted "branches to the body's labels" st [code ⸨prog|
       jne .Lb
       jmp .La
@@ -574,6 +581,12 @@ def frameTests : TestM Unit := do
     (isOk (function bare ".Lpriv" [code ⸨prog| jmp .Lpriv ⸩]))
   check "function refuses: a jump to a private entry with teardown"
     (!isOk (function st ".Lpriv" [code ⸨prog| jmp .Lpriv ⸩]))
+  -- A checked table's default is a named branch's target, not a declared one: with nothing to
+  -- tear down it may leave the function; with teardown it must be a label of the body.
+  accepted "an empty checked table with an outside default, nothing to tear down" bare
+    [Jump.tableCheckedPart .rel .off ".LT" "g" [] jr]
+  refused "an empty checked table with an outside default" st
+    [Jump.tableCheckedPart .rel .off ".LT" "g" [] jr] "g is not a .L local label"
   -- `dynAlloc`'s internal labels are `.L` labels whatever the prefix, and distinct prefixes
   -- (`scratch`, `.Lscratch`) keep distinct labels (`localPrefix_injective`).
   match withChecked dyn (dynAlloc · (.reg .r10) .r11 "scratch"),

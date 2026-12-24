@@ -2843,17 +2843,19 @@ this library at `076f3f98` (the milestone-13 split):
     by it (`FnPart.Target.ofOperand`).
   - New: `FnPart.okWith` (for `functionWith`'s options) and `ok` (the default options; now a
     shared row of `tests/parity.txt`), `FnPart.check`, `keeps`, `nothingToTearDown`,
-    `Writes.ofInstr`, `Target` (with `jumpTarget?`, `callTarget?`), and the proved guarantees `FnPart.ok_of_functionWith`, `ok_of_function`,
-    `ok_frag`, `ok_code`, `ok_instr` (each rule, direct calls included), `ok_dispatch` and
-    `ok_cfi`.
+    `Writes.ofInstr`, `Target` (with `jumpTarget?`, `callTarget?`), and the proved guarantees
+    `FnPart.ok_of_functionWith`, `ok_of_function`, `ok_frag`, `ok_code`, `ok_instr` (each
+    rule, direct calls included), `ok_dispatch` and `ok_cfi`.
   - No proved statement changes: the check does not discharge `function_correct`'s (or
     `function_correct_dyn`'s and `function_correct_dyn_sp`'s) body premises, which are about a
     body program, not `Frame.function`'s items, and are semantic (`FrameInv` kept) or cover
     every layout label the body names (plain call targets and data addresses included), while
-    the check closes only direct branches and dispatch targets.
+    the check closes only named jumps and dispatch targets, and those only in a frame with
+    teardown (with nothing to tear down a named jump may leave as a tail call).
   - One generated body was refused, wrongly: the frames generator's directed `movq %rbx, %rbx`
     (for the peephole pass) in a frame that does not save `%rbx`, which changes nothing, so a
-    move of a register to itself at 8, 16 or 64 bits counts as no write (`Writes.selfMove`).
+    move or exchange of a register with itself at 8, 16 or 64 bits counts as no write
+    (`Writes.selfMove`, `selfXchg`).
     The hardening generator's switch functions use `Jump.tableCheckedPart`; the frames
     generator's failure message now gives `Frame.function`'s reason.
   - Tests: `tests/Tests.lean` (each refused case and the accepted ones), `tests/ModuleUse.lean`.
