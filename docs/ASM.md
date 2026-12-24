@@ -796,7 +796,11 @@ target). `Machine.run_left`/`run_right` add the addresses of the induced layouts
 
 * `VerifiedAsm.Fragment A C` (`VerifiedAsm/Fragment.lean`): Kraken directives, CFI directives
   attached to directive indices, and clobbers; `++`, `cfiAt`, `cfiBuckets` and `items` (the
-  assembler items, CFI interleaved). Omitted clobbers are `{}`, a convenience for record
+  assembler items, CFI interleaved). A CFI entry `(k, c)` is emitted just before directive `k`,
+  or after the last one when `k` is the length, and is never past the end (`cfi_le`): `++`
+  would move such an entry before one of the next fragment's directives, so it cannot be built,
+  and `items` emits every entry. `++` keeps each entry at its own position
+  (`Fragment.cfiAt_append`). Omitted clobbers are `{}`, a convenience for record
   clobber types whose fields default to nothing (both current ones); the `Machine` interface
   has no empty clobber set of its own.
 * `VerifiedAsm.Verified M G`: a fragment over `M.A` and `M.Clob` with a precondition and a

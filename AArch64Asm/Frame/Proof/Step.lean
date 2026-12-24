@@ -1077,8 +1077,7 @@ theorem leaveProg_eq_snoc {init : List Step} {last : Step} (h : g.epilogue = ini
 /-- The epilogue and its return, whether or not it is the last. -/
 theorem epilogueFrag_prog (last : Bool) :
     (g.epilogueFrag last).prog = g.leaveProg ++ retProg g.pacRet := by
-  unfold epilogueFrag
-  split <;> rfl
+  cases last <;> rfl
 
 end Geometry
 

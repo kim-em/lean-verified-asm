@@ -190,6 +190,18 @@ example : (match X86Asm.Varargs.StartOps.check ⟨.rsp, 0⟩ ⟨.rsp, 8⟩ ⟨.r
     | .error _ => (0, [])) = (6, [.rax]) := by decide
 -- `VerifiedAsm.Fragment`'s append, and the core's `Verified.seq` and `Linked.seq`, at x86-64.
 example (f g : X86Asm.Fragment) : (f ++ g).prog = f.prog ++ g.prog := rfl
+-- Issue #207: a CFI entry past a fragment's end cannot be built (`Fragment.cfi_le`). The
+-- reproducer, one directive with `.cfi_def_cfa_offset 64` at 2, would have been emitted before
+-- the second directive of the fragment `++` appended to it.
+example : ¬∃ f : X86Asm.Fragment, f.prog.length = 1 ∧ (2, .defCfaOffset 64) ∈ f.cfi := by
+  rintro ⟨f, hp, hc⟩
+  have := f.cfi_le _ hc
+  simp [hp] at this
+-- So past `a`'s end, `a ++ b` has `b`'s CFI alone (`Fragment.cfiAt_append`).
+example (a b : X86Asm.Fragment) {k : Nat} (hk : a.prog.length < k) :
+    (a ++ b).cfiAt k = b.cfiAt (k - a.prog.length) := by
+  rw [VerifiedAsm.Fragment.cfiAt_append, a.cfiAt_eq_nil hk, List.nil_append,
+    ite_eq_left (Nat.le_of_lt hk)]
 example (a b : X86Asm.Verified Unit) (h : a.Chains b) :
     (VerifiedAsm.Verified.seq a b h).prog = a.prog ++ b.prog := rfl
 example (a b : X86Asm.Linked Unit) (hft : a.FallsThrough) (h : a.Chains b) :

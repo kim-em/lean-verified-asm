@@ -23,7 +23,9 @@ interpreter of the block-invariants tests is shared too (`tests/CfiRows.lean`).
   predicate reads only `d` and `d.disjoint c`, then `Clobbers.frame` preserves it across `c`.
 - `Fragment` is a Kraken program plus CFI directives (each attached to an instruction index)
   and its declared clobbers: `X86Asm.Fragment` is the core's `VerifiedAsm.Fragment x86_64
-  Clobbers`. `++` appends and shifts the CFI indices; `items` gives the assembler items. `items`
+  Clobbers`. `++` appends and shifts the CFI indices; `items` gives the assembler items. A CFI index is at
+  most the fragment's length (`Fragment.cfi_le`), so `++` cannot move an entry onto the next
+  fragment's code, and `items` emits every entry. `items`
   buckets the CFI by instruction index in one pass (`cfiBuckets`), so it is linear in the
   fragment's size; a 64 MiB frame (16384 probe steps) takes milliseconds.
 - `Verified G` is a `Fragment` with a precondition and a postcondition, both parameterised by

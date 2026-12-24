@@ -71,11 +71,11 @@ theorem items_eq (f : Fragment) : f.items =
 
 theorem mem_buckets {α : Type} (l : List (Nat × α)) (n : Nat) {k : Nat} {c : α}
     (h : c ∈ ((l.foldl (init := Array.replicate n ([] : List α)) fun b (k, c) =>
-      if k < n then b.modify k (c :: ·) else b).map List.reverse)[k]?.getD []) : (k, c) ∈ l := by
+      b.modify k (c :: ·)).map List.reverse)[k]?.getD []) : (k, c) ∈ l := by
   suffices H : ∀ (l₀ : List (Nat × α)) (b : Array (List α)),
       (∀ j c, c ∈ b[j]?.getD [] → (j, c) ∈ l) → (∀ e ∈ l₀, e ∈ l) →
       ∀ j c, c ∈ (l₀.foldl (init := b) fun b (k, c) =>
-        if k < n then b.modify k (c :: ·) else b)[j]?.getD [] → (j, c) ∈ l by
+        b.modify k (c :: ·))[j]?.getD [] → (j, c) ∈ l by
     have h0 : ∀ j (c : α), c ∈ (Array.replicate n ([] : List α))[j]?.getD [] → (j, c) ∈ l := by
       intro j c hc
       rw [Array.getElem?_replicate] at hc
@@ -84,7 +84,7 @@ theorem mem_buckets {α : Type} (l : List (Nat × α)) (n : Nat) {k : Nat} {c : 
     rw [Array.getElem?_map] at h
     revert h
     cases (l.foldl (init := Array.replicate n ([] : List α)) fun b (k, c) =>
-      if k < n then b.modify k (c :: ·) else b)[k]? <;> simp
+      b.modify k (c :: ·))[k]? <;> simp
   intro l₀
   induction l₀ with
   | nil => intro b hb _; exact hb
@@ -95,19 +95,17 @@ theorem mem_buckets {α : Type} (l : List (Nat × α)) (n : Nat) {k : Nat} {c : 
     intro j c hc
     obtain ⟨k', c'⟩ := e
     dsimp only at hc
+    rw [Array.getElem?_modify] at hc
     split at hc
-    · rw [Array.getElem?_modify] at hc
-      split at hc
-      · rename_i hkj
-        subst hkj
-        cases hbk : b[k']? with
-        | none => simp [hbk] at hc
-        | some x =>
-          simp only [hbk, Option.map_some, Option.getD_some, List.mem_cons] at hc
-          rcases hc with rfl | hc
-          · exact hl _ List.mem_cons_self
-          · exact hb k' c (by simp [hbk, hc])
-      · exact hb j c hc
+    · rename_i hkj
+      subst hkj
+      cases hbk : b[k']? with
+      | none => simp [hbk] at hc
+      | some x =>
+        simp only [hbk, Option.map_some, Option.getD_some, List.mem_cons] at hc
+        rcases hc with rfl | hc
+        · exact hl _ List.mem_cons_self
+        · exact hb k' c (by simp [hbk, hc])
     · exact hb j c hc
 
 theorem mem_cfiBuckets {f : Fragment} {k : Nat} {c : CfiDirective}
@@ -226,17 +224,17 @@ theorem items_split {f : Fragment} {C P : Code} {r : Directive} (hp : f.prog = C
 /-- **A bucket of notes**: the CFI directives at `k`, in order. -/
 theorem buckets_get {α : Type} (l : List (Nat × α)) (n k : Nat) (hk : k < n) :
     ((l.foldl (init := Array.replicate n ([] : List α)) fun b (k, c) =>
-      if k < n then b.modify k (c :: ·) else b).map List.reverse)[k]?.getD [] =
+      b.modify k (c :: ·)).map List.reverse)[k]?.getD [] =
       (l.filter (·.1 == k)).map (·.2) := by
   suffices H : ∀ (l₀ : List (Nat × α)) (b : Array (List α)), b.size = n →
-      (l₀.foldl (init := b) fun b (k, c) => if k < n then b.modify k (c :: ·) else b).size = n ∧
+      (l₀.foldl (init := b) fun b (k, c) => b.modify k (c :: ·)).size = n ∧
       (l₀.foldl (init := b) fun b (k, c) =>
-        if k < n then b.modify k (c :: ·) else b)[k]?.getD [] =
+        b.modify k (c :: ·))[k]?.getD [] =
         ((l₀.filter (·.1 == k)).map (·.2)).reverse ++ b[k]?.getD [] by
     obtain ⟨h1, h2⟩ := H l (Array.replicate n []) (by simp)
     revert h1 h2
     generalize (l.foldl (init := Array.replicate n ([] : List α)) fun b (k, c) =>
-      if k < n then b.modify k (c :: ·) else b) = B
+      b.modify k (c :: ·)) = B
     intro h1 h2
     have h0 : (Array.replicate n ([] : List α))[k]?.getD [] = [] := by
       simp [hk]
@@ -253,23 +251,18 @@ theorem buckets_get {α : Type} (l : List (Nat × α)) (n k : Nat) (hk : k < n) 
     intro b hb
     obtain ⟨k', c⟩ := e
     rw [List.foldl_cons]
-    have hb' : (if k' < n then b.modify k' (c :: ·) else b).size = n := by
-      split <;> simp [hb]
+    have hb' : (b.modify k' (c :: ·)).size = n := by simp [hb]
     obtain ⟨h1, h2⟩ := ih _ hb'
     refine ⟨h1, ?_⟩
     rw [h2]
-    have hk' : (if k' < n then b.modify k' (c :: ·) else b)[k]?.getD [] =
+    have hk' : (b.modify k' (c :: ·))[k]?.getD [] =
         if k' = k then c :: b[k]?.getD [] else b[k]?.getD [] := by
+      rw [Array.getElem?_modify]
       split
-      · rw [Array.getElem?_modify]
-        split
-        · rename_i he; subst he
-          rw [Array.getElem?_eq_getElem (by omega)]
-          simp
-        · simp
-      · rename_i hn
-        have : k' ≠ k := by omega
-        simp [this]
+      · rename_i he; subst he
+        rw [Array.getElem?_eq_getElem (by omega)]
+        simp
+      · simp
     rw [hk']
     by_cases e : k' = k
     · subst e; simp

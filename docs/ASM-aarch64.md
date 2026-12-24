@@ -4489,7 +4489,10 @@ syntactic obligations (`FnPart.ok`):
   attaches `R_AARCH64_TLSDESC_CALL` to the instruction after `.tlsdesccall`. A fragment's
   markers mark its own directives by construction (`Fragment.tlsdescCalls_lt`: `k` is below
   its length, as `Frame.concat`'s are too), and `++` keeps each on its directive
-  (`Fragment.marks_append`), so a marker cannot come to mark another part's instruction;
+  (`Fragment.marks_append`), so a marker cannot come to mark another part's instruction. Its
+  CFI entries are at its own positions in the same way (`Fragment.cfi_le`: `k` is at most its
+  length), so `++` and `Frame.concat` do not move one before another part's directive
+  (`Fragment.cfiAt_append`);
 * in a leaf configuration, no call (`isCall`: `bl`, `blr` and the TLS descriptor call), so no
   `CodeModel.call` sequence either;
 * a direct call `bl` targets exactly a label (no addend, literal or `.`-relative displacement)

@@ -387,6 +387,42 @@ theorem concat_tls_aux (l : List Fragment) (a : Array Directive)
       simp only at this ⊢
       omega
 
+theorem concat_cfi_aux (l : List Fragment) (a : Array Directive)
+    (b : Array (Nat × VerifiedAsm.CfiDirective)) (t : Array (Nat × Kraken.Label))
+    (c : Array XReg) (d : Clobbers) (hb : ∀ e ∈ b.toList, e.1 ≤ a.size) :
+    let r := List.foldl
+      (fun b a =>
+        (List.foldl Array.push b.fst a.prog,
+          List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.fst a.cfi,
+          List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.snd.fst
+            a.tlsdescCalls,
+          List.foldl Array.push b.snd.snd.snd.fst a.clobbers.xregs,
+          b.snd.snd.snd.snd ∪ { a.clobbers with xregs := [] }))
+      (a, b, t, c, d) l
+    ∀ e ∈ r.2.1.toList, e.1 ≤ r.1.size := by
+  induction l generalizing a b t c d with
+  | nil => exact hb
+  | cons f l ih =>
+    simp only [List.foldl_cons]
+    apply ih
+    intro e he
+    rw [foldl_push_map_toList, List.mem_append, List.mem_map] at he
+    have hs : (f.prog.foldl Array.push a).size = a.size + f.prog.length := by
+      rw [← Array.length_toList, foldl_push_toList]; simp
+    rw [hs]
+    rcases he with he | ⟨⟨k, x⟩, hk, rfl⟩
+    · exact Nat.le_add_right_of_le (hb e he)
+    · have := f.cfi_le _ hk
+      simp only at this ⊢
+      omega
+
+/-- `concatArrays`' CFI entries are at its positions. -/
+theorem concatArrays_le (l : List Fragment) :
+    ∀ e ∈ (concatArrays l).2.1.toList, e.1 ≤ (concatArrays l).1.toList.length := by
+  unfold concatArrays
+  simp only [Id.run, List.forIn_pure_yield_eq_foldl, Array.length_toList]
+  exact concat_cfi_aux l #[] #[] #[] #[] {} (by simp)
+
 /-- `concatArrays`' markers mark its directives. -/
 theorem concatArrays_lt (l : List Fragment) :
     ∀ m ∈ (concatArrays l).2.2.1.toList, m.1 < (concatArrays l).1.toList.length := by
@@ -394,12 +430,13 @@ theorem concatArrays_lt (l : List Fragment) :
   simp only [Id.run, List.forIn_pure_yield_eq_foldl, Array.length_toList]
   exact concat_tls_aux l #[] #[] #[] #[] {} (by simp)
 
-/-- Fragments one after another, in one pass (`concatArrays`). Its markers mark its directives
-(`concatArrays_lt`), as `++`'s do. -/
+/-- Fragments one after another, in one pass (`concatArrays`). Its CFI entries are at its
+positions (`concatArrays_le`) and its markers mark its directives (`concatArrays_lt`), as `++`'s
+do. -/
 def concat (l : List Fragment) : Fragment :=
   let r := concatArrays l
-  { prog := r.1.toList, cfi := r.2.1.toList, tlsdescCalls := r.2.2.1.toList,
-    tlsdescCalls_lt := concatArrays_lt l, clobbers := { r.2.2.2.2 with xregs := r.2.2.2.1.toList } }
+  { prog := r.1.toList, cfi := r.2.1.toList, cfi_le := concatArrays_le l,
+    tlsdescCalls := r.2.2.1.toList, tlsdescCalls_lt := concatArrays_lt l, clobbers := { r.2.2.2.2 with xregs := r.2.2.2.1.toList } }
 
 
 theorem concat_aux (l : List Fragment) (a : Array Directive)
@@ -613,6 +650,9 @@ What it writes: `x30`, by `autiasp`. -/
 def retFrag (p : Option PacRet) : Fragment :=
   { prog := retProg p,
     cfi := if p = some .adjacent then [(1, .negateRaState)] else [],
+    cfi_le := by cases p with
+      | none => simp
+      | some q => cases q <;> simp [retProg],
     clobbers := if p = some .adjacent then { xregs := [.X30] } else {} }
 
 /-- **The signing with its CFI**: from the instruction after `paciasp` the return address is
@@ -620,6 +660,7 @@ signed (`.cfi_negate_ra_state`, AADWARF64's `RA_SIGN_STATE`). What it writes: `x
 def signFrag (p : Option PacRet) : Fragment :=
   { prog := signProg p,
     cfi := if p.isSome then [(1, .negateRaState)] else [],
+    cfi_le := by cases p <;> simp [signProg],
     clobbers := if p.isSome then { xregs := [.X30] } else {} }
 
 namespace Geometry
@@ -628,10 +669,13 @@ variable (g : AArch64Asm.Frame.Geometry)
 
 /-- The prologue fragment of the geometry, `lbl` its probe loop's label. -/
 def enter (lbl : Kraken.Label := defaultProbeLabel) : Fragment :=
-  { prog := g.enterProg lbl, cfi := g.enterCfi lbl, clobbers := g.enterClobbers }
+  { prog := g.enterProg lbl, cfi := g.enterCfi lbl, cfi_le := (g.enterFrag lbl).cfi_le,
+    clobbers := g.enterClobbers }
 
 /-- The epilogue fragment of the geometry, without the `ret`. -/
-def leave : Fragment := { prog := g.leaveProg, cfi := g.leaveCfi, clobbers := g.leaveClobbers }
+def leave : Fragment :=
+  { prog := g.leaveProg, cfi := g.leaveCfi, cfi_le := g.leaveFrag.cfi_le,
+    clobbers := g.leaveClobbers }
 
 /-- The epilogue and the return (`retFrag`); unless `last`, bracketed by
 `.cfi_remember_state` and `.cfi_restore_state`, which also restore the return address's signing
@@ -639,7 +683,7 @@ state. -/
 def epilogueFrag (last : Bool := true) : Fragment :=
   let f := g.leave ++ retFrag g.pacRet
   if last then f
-  else { f with cfi := (0, .rememberState) :: f.cfi ++ [(f.prog.length, .restoreState)] }
+  else f.bracketState
 
 end Geometry
 
