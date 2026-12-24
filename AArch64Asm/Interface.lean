@@ -927,8 +927,9 @@ links from a non-allocated section too. Black box, 2.42, 2.45.1 and 2.46, `-no-p
 local, hidden, global and weak definitions, and hidden and default-visible imports defined by
 another regular object, link; an import a shared library defines fails (`relocation truncated
 to fit`). The checker cannot tell a default-visible import's provider, so it refuses that one
-(conservative: it may link). Unlike x86-64, where `ld` rewrites only a symbol of local binding
-(`X86Asm.Ref.needsEntry`), so the exemption is per architecture (`SectionName.makesEntries`).
+(conservative: it may link). x86-64's `ld` refuses every TLS relocation from a non-allocated
+section (2.46-3ubuntu2.2; `X86Asm.Ref.gotPltTls`), so the exemption is per architecture
+(`SectionName.makesEntries`).
 Descriptors are refused in executables already (`descriptorExe`). The link oracle's
 `A64TlsLinkSample.nonAllocCases` link each kind. -/
 def ieExeExempt (cm : CodeModel) (si : SymInfo) (m : TlsModel) : Bool :=

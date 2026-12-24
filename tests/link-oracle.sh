@@ -245,11 +245,16 @@ if as --64 oc-pl-nt.asm -o oc-pl-nt.o && gcc -no-pie -fPIC -Wl,-z,text -o oc-pl-
   outside "plt untyped import, untyped provider: lx_plt_fn $(canon oc-pl-nt lx_plt_fn), copy relocations $(readelf -rW oc-pl-nt | grep -c 'R_X86_64_COPY.*lx_plt_fn'), lx_pl_addr() == the library's &lx_plt_fn: $(./oc-pl-nt 2>&1 | head -1)"
 else outside "plt untyped import, untyped provider: does not link: $(head -1 oc-pl-nt.ld)"; fi
 # References from a non-allocated section (issue #154): each case alone, linked under its code
-# model, with the outcome nonalloc-cases.txt lists: link; link-dtpmod or link-nodtpmod (links,
-# with or without an R_X86_64_DTPMOD64, the local-dynamic pair's module slot, which must then be
-# what lx_ld's leaq reaches); or a failure with the listed ld diagnostic (an internal error when
-# no allocated reference creates the GOT slot or TLS entry). The oracle binary checked that the checker accepts exactly the linking cases.
-nna=0
+# model, with the outcome nonalloc-cases.txt lists: link; link-dtpmod (links, with an
+# R_X86_64_DTPMOD64 at the address lx_ld's leaq reaches: the local-dynamic pair's module slot);
+# fail (exits nonzero; aborting, upstream 2.46 may leave a partial output); may-link (links, or
+# fails reporting "in non-alloc section"). The diagnostics differ by version: 2.46-3ubuntu2.2 (Ubuntu's 2.46 with PR ld/34444)
+# reports "relocation R_X86_64_... against symbol ... in non-alloc section" for every refused
+# case; upstream 2.46 an internal error (elf64-x86-64.c:3727 for a GOT load, :4714 for
+# initial-exec and general-dynamic) or "unresolvable R_X86_64_PLT32 relocation" (local-dynamic
+# against libc's __tls_get_addr), and links the may-link cases. The oracle binary checked that
+# the checker accepts exactly the link and link-dtpmod cases.
+nna=0; nfail=0; nmay=0
 while IFS=$'\t' read -r name cm want; do
   nna=$((nna + 1)); b=na-$name
   asm "$b" || continue
@@ -259,30 +264,30 @@ while IFS=$'\t' read -r name cm want; do
     pic) out=$b.so; cmd=(gcc -shared -Wl,-z,text -o "$b.so" "$b.o") ;;
   esac
   if "${cmd[@]}" 2> "$b.ld"; then
-    if grep -q R_X86_64_DTPMOD64 <<< "$(readelf -rW "$out")"; then got=link-dtpmod; else got=link-nodtpmod; fi
     case $want in
-      link) ;;
-      link-dtpmod|link-nodtpmod) [ "$got" = "$want" ] || note "nonalloc case $name: expected $want, ld gave $got" ;;
-      *) note "nonalloc case $name links, but ld must report \"$want\"" ;;
-    esac
-    # The pair must be the one the local-dynamic `leaq` addresses: its RIP-relative target, as
-    # objdump resolves it, is the R_X86_64_DTPMOD64's offset.
-    case $want in
+      link|may-link) ;;
       link-dtpmod)
+        # The pair must be the one the local-dynamic leaq addresses: its RIP-relative target,
+        # as objdump resolves it, is the R_X86_64_DTPMOD64's offset.
         lea=$(objdump -d --no-show-raw-insn "$out" | awk '/<lx_ld>:/ { f = 1; next } /^$/ { f = 0 }
           f && /lea .*\(%rip\)/ { sub(/.*# */, ""); print $1; exit }')
         mod=$(readelf -rW "$out" | awk '/R_X86_64_DTPMOD64/ { print $1; exit }')
-        [ -n "$lea" ] && [ $((16#$lea)) -eq $((16#$mod)) ] ||
+        [ -n "$lea" ] && [ -n "$mod" ] && [ $((16#$lea)) -eq $((16#$mod)) ] ||
           note "nonalloc case $name: lx_ld's leaq reaches ${lea:-nothing}, the module slot is at ${mod:-nowhere}" ;;
+      *) note "nonalloc case $name links, but ld must refuse it" ;;
     esac
   else
     case $want in
-      link*) note "nonalloc case $name does not link: $(grep -v collect2 "$b.ld" | head -1)" ;;
-      *) grep -qF -- "$want" "$b.ld" || note "nonalloc case $name: ld did not report \"$want\": $(grep -v collect2 "$b.ld" | head -1)" ;;
+      link|link-dtpmod) note "nonalloc case $name does not link: $(grep -v collect2 "$b.ld" | head -1)" ;;
+      may-link)
+        nmay=$((nmay + 1))
+        grep -q 'in non-alloc section' "$b.ld" ||
+          note "nonalloc case $name: ld refused it, but not for the non-allocated section: $(grep -v collect2 "$b.ld" | head -1)" ;;
+      *) nfail=$((nfail + 1)) ;;
     esac
   fi
 done < nonalloc-cases.txt
-[ "$nna" -eq 31 ] || note "expected 31 nonalloc cases, found $nna"
+[ "$nna" -eq 37 ] || note "expected 37 nonalloc cases, found $nna"
 # PIC: a shared library, and a PIE harness linked against it that interposes its globals.
 if asm pic && gcc -shared -Wl,-z,text -o liblx.so pic.o 2> pic.ld &&
     gcc -pie -fPIE -Wl,-z,text -o pic pic-harness.c -L. -llx -Wl,-rpath,"$tmp" 2>> pic.ld; then
@@ -359,6 +364,6 @@ done
 
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases ($nfail failing, $nmay of the may-link ones refused); $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
 fi
 exit $fail

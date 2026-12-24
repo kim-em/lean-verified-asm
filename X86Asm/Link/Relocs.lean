@@ -152,15 +152,14 @@ theorem Program.relocErrors_of_checkLink {p : Program} {cm : CodeModel}
   rw [List.filter_eq_nil_iff] at h2
   exact List.eq_nil_iff_forall_not_mem.mpr fun x hx => by simpa using h2 x hx
 
-/-- **No linker-created entry from a non-allocated section.** If the link checker finds
-nothing, every reference of the program that needs a GOT slot or TLS entry under its code model
-(`Ref.needsEntry`, given whether its symbol is global or weak, `globalName`: `@GOTPCREL`,
-`@tlsld`, and `@gottpoff` and `@tlsgd` but in an executable to a symbol of local binding) is in
-an allocated section (`SectionName.makesEntries`). -/
+/-- **No GOT, PLT or TLS reference from a non-allocated section.** If the link checker finds
+nothing, every GOT, PLT or TLS reference of the program (`Ref.gotPltTls`, given whether its
+symbol is global or weak, `globalName`: a modified symbol, or a direct branch to a global one)
+is in an allocated section (`SectionName.makesEntries`). -/
 theorem Program.makesEntries_of_checkLink {p : Program} {cm : CodeModel}
     {iePic assumeCopy assumePlt : Bool} (h : p.checkLink cm iePic assumeCopy assumePlt = [])
     {s : Section} (hs : s ∈ p.sections) {it : Item} (hit : it ∈ s.items) {r : Ref}
-    (hr : r ∈ itemRefs it) (hn : r.needsEntry cm (globalName p.symbols r.sym) = true) :
+    (hr : r ∈ itemRefs it) (hn : r.gotPltTls (globalName p.symbols r.sym) = true) :
     s.name.makesEntries = true := by
   simp only [Program.checkLink, List.append_eq_nil_iff] at h
   replace h := h.1

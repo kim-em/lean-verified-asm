@@ -132,12 +132,12 @@ data word (`Ref`) is classified by its field; the rules are:
   symbol (`nullableDirect`: `ld` resolves it to the image base for a hidden one); and without
   addend (`pltAddend`: `s@PLT+1` jumps into the stub). The emitters use `@PLT` only for
   `__tls_get_addr`;
-* from a non-allocated section, no reference that needs an entry the linker creates
-  (`Ref.needsEntry`: `@GOTPCREL` and `@tlsld`; `@gottpoff` and `@tlsgd` but under `nonPic` and
-  `pie` to a symbol of local binding, which `ld` rewrites to local-exec), after the rules above
-  (`entryError?`, `nonAllocEntry`): GNU `ld` creates GOT slots and TLS entries only for
-  allocated sections' relocations (the core's `SectionName.makesEntries`), and with none stops
-  with an internal error. `Program.makesEntries_of_checkLink` states the rule.
+* from a non-allocated section, no GOT, PLT or TLS reference (`Ref.gotPltTls`: any modified
+  symbol, and a direct branch to a global symbol, which `as` makes `R_X86_64_PLT32`), after the
+  rules above (`entryError?`, `nonAllocEntry`; the core's `SectionName.makesEntries`): GNU `ld`
+  refuses those relocations there (2.46-3ubuntu2.2: `in non-alloc section`; upstream 2.46
+  fails where it would need a GOT slot or TLS entry, since it creates them only for allocated
+  sections' relocations). `Program.makesEntries_of_checkLink` states the rule.
 
 `@GOTPCREL` is allowed everywhere else. The rules are about references as written; the relocations
 actually emitted are checked against the same code model by `Program.checkLink`
@@ -320,36 +320,25 @@ structure Ref where
   eip : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
-/-- Whether a reference under code model `cm` to a symbol of global or weak binding (`global`;
-local binding otherwise) needs an entry the linker creates when it is the only reference: a GOT
-slot (`@GOTPCREL`), an initial-exec slot (`@gottpoff`), or a general- or local-dynamic GOT pair
-(`@tlsgd`, `@tlsld`). In an executable (`nonPic`, `pie`) GNU `ld` rewrites an initial-exec load
-or a general-dynamic sequence against a symbol of local binding to local-exec, which needs no
-entry; against a global one, hidden or defined here included, it decides the rewrite from the
-GOT type it recorded when it scanned the relocations, which it does not for a non-allocated
-section, and fails (black box, 2.46: `elf64-x86-64.c:4714`; link oracle, `nonAllocCases`). A
-`@tlsld` sequence in an executable is refused by the code model already (`tlsModel`). Local-exec
-(`@tpoff`), `@dtpoff` and direct references need none. A `@PLT` branch is not counted: it needs
-a PLT entry only to reach another module's function.
+/-- Whether GNU `ld` resolves reference `r` through a GOT, PLT or TLS relocation, to a symbol of
+global or weak binding (`global`; local binding otherwise): any modified symbol (`@GOTPCREL`,
+`@PLT`, `@gottpoff`, `@tlsgd`, `@tlsld`, `@tpoff`, `@dtpoff`), and a direct branch to a global
+symbol, which `as` emits as `R_X86_64_PLT32` (conservatively also one with an addend, and a
+`jrcxz`, which keep a PC-relative relocation).
 
-The refusal this drives (`Check.entryError?`) is deliberately conservative: it refuses programs
-that may link, and it accepts no non-allocated reference that `ld` needs an entry for but cannot
-create (other link failures are not its concern, a `call f@PLT` to a shared library's function
-from a non-allocated section among them). An allocated reference to the same symbol can enable
-the non-allocated one: an allocated `@gottpoff` or `@tlsgd` to it (any allocated `@tlsld`, for
-local-dynamic) makes `ld` keep the entry, or in an executable records the type that lets it
-rewrite both to local-exec without one, a hidden global included (black box, 2.46, every code
-model and visibility, also with `--gc-sections` dropping the allocated section and with
-`--no-relax`). Whether it does depends on the whole link, which the checker does not see: a
-linker script that discards the allocated section (`/DISCARD/`) restores the internal error.
-For `@GOTPCREL`, an allocated load can relax away and leave no slot, so the outcome also
-depends on the instruction (`movq` or an arithmetic form) and on `--no-relax`: two `movq` loads
-to a hidden symbol, one in each section, still fail under `-pie`. -/
-def Ref.needsEntry (cm : CodeModel) (global : Bool) (r : Ref) : Bool :=
-  match r.mod with
-  | some .got | some .tlsld => true
-  | some .gottpoff | some .tlsgd => cm == .pic || global
-  | _ => false
+From a non-allocated section, `ld` refuses all of them. From 2.46-3ubuntu2.2 on (H.J. Lu's "x86:
+Check invalid GOT/PLT/TLS relocations", PR ld/34444, in Ubuntu's 2.46 security update), it
+reports `relocation R_X86_64_... against symbol ... in non-alloc section` for every such
+relocation outside an allocated or debugging section. Upstream 2.46 itself creates GOT slots and
+TLS entries only for allocated sections' relocations: with none it stops with an internal error
+(`elf64-x86-64.c:3727`, `:4714`) or an assertion (`:5022`, `@tpoff` under `-shared`), and
+links the rest. The rule takes the newer `ld`'s, and is conservative for the older one: an
+initial-exec or general-dynamic access to a symbol of local binding in an executable, a
+local-exec one, a `@dtpoff` word and a `PLT32` branch to a defined function link there (link
+oracle, `nonAllocCases`). Debugging sections (`.debug_*`), where the newer `ld` allows
+`@tpoff` and `@dtpoff`, are refused too. -/
+def Ref.gotPltTls (global : Bool) (r : Ref) : Bool :=
+  r.mod.isSome || (r.branch && global)
 
 /-- `as` resolves a reference itself, with no relocation: a PC-relative one to a label of its
 own section, which for an instruction must not be a global or weak symbol (`as` keeps a
@@ -613,14 +602,13 @@ def modelError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInf
     else if r.addend != 0 then some (.pltAddend l) else none
   | some .got => none
 
-/-- The entry rule's error for one reference in section `sec` under `cm`, if any (`si`
-describes its symbol): a reference that needs a linker-created entry (`Ref.needsEntry`) from a
-non-allocated section (`SectionName.makesEntries`: GNU `ld` creates the entry only for allocated
-sections' relocations, and with none fails with an internal error). -/
-def entryError? (cm : CodeModel) (sec : SectionName) (si : SymInfo) (r : Ref) :
-    Option ErrorKind :=
-  if r.needsEntry cm si.global && !sec.makesEntries then
-    some (.nonAllocEntry r.sym ((r.mod.map toString).getD ""))
+/-- The entry rule's error for one reference in section `sec`, if any (`si` describes its
+symbol): a GOT, PLT or TLS reference (`Ref.gotPltTls`) from a non-allocated section
+(`SectionName.makesEntries`: GNU `ld` refuses those relocations there). The second field names
+the modifier, `PLT` for a direct branch. -/
+def entryError? (sec : SectionName) (si : SymInfo) (r : Ref) : Option ErrorKind :=
+  if r.gotPltTls si.global && !sec.makesEntries then
+    some (.nonAllocEntry r.sym ((r.mod.map toString).getD "PLT"))
   else none
 
 /-- The code-model error of one reference in section `sec`, if any (see the module
@@ -628,13 +616,12 @@ documentation): `si` describes its symbol. The code model's rules first (`modelE
 the entry rule (`entryError?`). -/
 def refError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInfo) (r : Ref) :
     Option ErrorKind :=
-  (modelError? cm iePic sec si r).orElse fun _ => entryError? cm sec si r
+  (modelError? cm iePic sec si r).orElse fun _ => entryError? sec si r
 
-/-- A reference the code-model rules accept that needs a linker-created entry is in an allocated
-section. -/
+/-- A GOT, PLT or TLS reference the code-model rules accept is in an allocated section. -/
 theorem makesEntries_of_refError? {cm : CodeModel} {iePic : Bool} {sec : SectionName}
     {si : SymInfo} {r : Ref} (h : refError? cm iePic sec si r = none)
-    (hr : r.needsEntry cm si.global = true) :
+    (hr : r.gotPltTls si.global = true) :
     sec.makesEntries = true := by
   unfold refError? entryError? at h
   revert h

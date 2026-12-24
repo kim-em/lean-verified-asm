@@ -2697,41 +2697,37 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
-- **No linker-created entry from a non-allocated section, on x86-64 too (issue #154).** Breaking
-  for programs the checker accepted: `X86Asm.check` (and `Program.checkLink`) now refuses a
-  reference from a non-allocated section that needs a GOT slot or TLS entry under its code model
-  (`Ref.needsEntry cm global`: `@GOTPCREL` and `@tlsld`, and `@gottpoff` and `@tlsgd` but in an
-  executable to a symbol of local binding, which GNU `ld` rewrites to local-exec), with the new
-  `ErrorKind.nonAllocEntry` (CLI exit 4). GNU `ld` 2.46 creates those entries only for
-  allocated sections' relocations and with none stops with an internal error under `-shared`,
-  `-pie` and `-no-pie`. Local-exec, `@dtpoff` words and direct references stay accepted. The
-  section rule is the core's, shared with AArch64: `VerifiedAsm.SectionName.makesEntries` and
-  `SectionName.entryIssue`, which replaces `AArch64Asm.Interface.entryIssue` (now
-  `s.name.entryIssue`; the message is unchanged). Which references need an entry is per
-  architecture, as `ld` is: AArch64 now accepts initial-exec in an executable to a name that is
-  not preemptible there, a definition of the unit with any binding or a hidden import
-  (`Interface.ieExeExempt`; `ld` 2.42, 2.45.1 and 2.46 rewrite it to local-exec for every name
-  that resolves within the executable, so a default-visible import a regular object defines,
-  which the checker refuses, links too), where x86-64's `ld`, for a non-allocated reference
-  alone, rewrites only local-binding symbols. The x86-64 refusal is deliberately conservative:
-  an allocated reference to the same symbol can enable the non-allocated one, by preserving a
-  slot or, for `@gottpoff` and `@tlsgd` in an executable, by enabling the local-exec rewrite
-  without one. It need not: a linker script that discards it (which the checker cannot see)
-  restores the failure, and an allocated `movq f@GOTPCREL(%rip)` can relax away and leave no
-  slot (two such loads to a hidden symbol, one in each section, fail under `-pie`).
-  `X86Asm.Check.refError?` is now the code model's rules (`modelError?`, the former body) followed by the entry rule
-  (`entryError? cm sec si r`). Proved: `Check.makesEntries_of_refError?`,
-  `Program.makesEntries_of_checkLink` and `CheckedProgram.entriesAllocated` (every reference of
-  a checked program that needs an entry under its code model, given its symbol's binding
-  `globalName`, is in an allocated section). Tested: `tests/LinkTests.lean` and
-  `tests/A64LinkTests.lean` (each refused combination, the controls and their allocated twins),
-  six mutations in `tests/link-mutations.py`, the CLI fixture `invalid/nonalloc_got.json`, and
-  both link oracles: x86-64's `nonAllocCases` (31 programs linked alone: the accepted ones link,
-  the refused ones fail with `ld`'s diagnostic, and a local-dynamic sequence with a locally
-  bound resolver links without an `R_X86_64_DTPMOD64`) and AArch64's
-  `A64TlsLinkSample.nonAllocCases` (18 programs).
-  Not covered (a follow-up): a `call f@PLT` from a non-allocated section to a shared library's
-  function also fails `ld` ("unresolvable `R_X86_64_PLT32` relocation"), and is still accepted.
+- **No GOT, PLT or TLS reference from a non-allocated section on x86-64, and no
+  linker-created entry on either architecture (issue #154).** Breaking for programs the checker
+  accepted: `X86Asm.check` (and `Program.checkLink`) now refuses every GOT, PLT and TLS reference
+  from a non-allocated section (`Ref.gotPltTls global`: any modified symbol, and a direct branch
+  to a global symbol, which `as` emits as `R_X86_64_PLT32`), with the new
+  `ErrorKind.nonAllocEntry` (CLI exit 4). GNU `ld` 2.46-3ubuntu2.2, the hosted runner's (Ubuntu's
+  2.46 with PR ld/34444, "x86: Check invalid GOT/PLT/TLS relocations"), refuses each such
+  relocation outside allocated and debugging sections (`relocation ... in non-alloc section`);
+  upstream 2.46 creates GOT slots and TLS entries only for allocated sections' relocations,
+  stops with an internal error where it needs one, and links the rest (initial-exec and
+  general-dynamic to a local-binding symbol in an executable, local-exec, `@dtpoff` words, a call
+  to a function of the link), for which the refusal is conservative. Direct references stay
+  accepted. The section rule is the core's, shared with AArch64:
+  `VerifiedAsm.SectionName.makesEntries` and `SectionName.entryIssue`, which replaces
+  `AArch64Asm.Interface.entryIssue` (now `s.name.entryIssue`; the message is unchanged). What is
+  refused is per architecture, as `ld` is: AArch64 now accepts initial-exec in an executable to a
+  name that is not preemptible there, a definition of the unit with any binding or a hidden
+  import (`Interface.ieExeExempt`; `ld` 2.42, 2.45.1 and 2.46 rewrite it to local-exec for every
+  name that resolves within the executable, so a default-visible import a regular object
+  defines, which the checker refuses, links too). `X86Asm.Check.refError?` is now the code
+  model's rules (`modelError?`, the former body) followed by the entry rule
+  (`entryError? sec si r`). Proved: `Check.makesEntries_of_refError?`,
+  `Program.makesEntries_of_checkLink` and `CheckedProgram.entriesAllocated` (every GOT, PLT or
+  TLS reference of a checked program, given its symbol's binding `globalName`, is in an
+  allocated section). Tested: `tests/LinkTests.lean` and `tests/A64LinkTests.lean` (each refused
+  combination, the controls and their allocated twins), three mutations in
+  `tests/link-mutations.py`, the CLI fixture `invalid/nonalloc_got.json`, and both link oracles:
+  x86-64's `nonAllocCases` (37 programs linked alone: the accepted ones link, 16 refused ones fail
+  with every `ld`, and 13 link with upstream 2.46 and fail with 2.46-3ubuntu2.2, each run locally
+  against both builds) and AArch64's `A64TlsLinkSample.nonAllocCases` (18 programs, linked with
+  `--no-as-needed`, so every executable is dynamic under Ubuntu's `--as-needed` gcc too).
 
 - **The property note is generic, and `.cfi_negate_ra_state` (milestone 21, step 21.1).**
   Breaking, with no compatibility path; x86-64's output is byte-identical (every `tests/json`

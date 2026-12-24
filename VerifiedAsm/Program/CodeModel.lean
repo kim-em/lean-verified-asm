@@ -252,16 +252,16 @@ an `@gottpoff` load and a general-dynamic sequence (`:4714`); on AArch64 a GOT l
 fails an assertion under every code model, and the initial-exec and descriptor loads fail
 `ld -shared` (`relocation truncated to fit`, also 2.42). Both checkers refuse every such
 reference (x86-64: `ErrorKind.nonAllocEntry`, from `Check.entryError?`; AArch64:
-`SectionName.entryIssue`'s message, from its `Interface`'s reference and TLS rules). Which
-references need an entry is the architecture's, as `ld`'s rewrites are: in an executable,
-x86-64's `ld` rewrites initial-exec and general-dynamic to local-exec for a symbol of local
-binding only (`X86Asm.Ref.needsEntry`), AArch64's initial-exec for every name that resolves
-within the executable, of which the checker exempts the ones not preemptible there
-(`AArch64Asm.Interface.ieExeExempt`), and those rewrites need no entry. A
-non-allocated section is never loaded, so its code never runs, and the theorems cover allocated
-sections only (AArch64's `Fixup.Loaded`); the refusal is conservative when
-another reference would create the entry. References that need no entry (direct ones, local-exec,
-`@dtpoff` words) stay allowed there. -/
+`SectionName.entryIssue`'s message, from its `Interface`'s reference and TLS rules). What each
+refuses is the architecture's, as `ld` is. x86-64's `ld` from 2.46-3ubuntu2.2 on (Ubuntu's 2.46
+with PR ld/34444) refuses every GOT, PLT and TLS relocation from a non-allocated,
+non-debugging section, local-exec and `@dtpoff` included, and the x86-64 checker refuses all of
+them (`X86Asm.Ref.gotPltTls`). AArch64's `ld` rewrites initial-exec in an executable to
+local-exec, with no entry, for every name that resolves within it, of which the checker exempts
+the ones not preemptible there (`AArch64Asm.Interface.ieExeExempt`); local-exec and direct
+references stay allowed there. A non-allocated section is never loaded, so its code never runs,
+and the theorems cover allocated sections only (AArch64's `Fixup.Loaded`); the refusal is
+conservative when another reference would create the entry. -/
 def SectionName.makesEntries (sec : SectionName) : Bool := sec.flags.alloc
 
 /-- The reason a reference from section `sec` that needs a linker-created entry is refused

@@ -48,8 +48,8 @@ nothing, so no other program can become one); `print` writes it as GNU `as` sour
    emitted relocations; `Target.iePic` allows initial-exec TLS in shared libraries, and
    `Target.assumeCopyRelocs` direct references to copyable data under `nonPic`, and
    `Target.assumeCanonicalPlt` direct references to the addresses of extern functions; from a
-   non-allocated section, no reference that needs a GOT slot or TLS entry under the code model:
-   `CheckedProgram.entriesAllocated`, `SectionName.makesEntries`);
+   non-allocated section, no GOT, PLT or TLS reference: `CheckedProgram.entriesAllocated`,
+   `SectionName.makesEntries`);
 5. under `Target.cet`, the landing-pad check `Program.checkLandingPads` for `cetLandingPads`;
 6. under `Target.stackProtector`, the stack-protector shape check `Hardening.protectorIssues`:
    every `ret` is guarded by a canary check that branches to a call of `__stack_chk_fail`
@@ -606,14 +606,13 @@ theorem checkLink : c.program.checkLink c.target.codeModel c.target.iePic c.targ
     c.target.assumeCanonicalPlt = [] :=
   c.parts.2.2.2.1
 
-/-- **No linker-created entry from a non-allocated section**: every reference of a checked
-program that needs a GOT slot or TLS entry under its code model (`Ref.needsEntry`: `@GOTPCREL`,
-`@tlsld`, and `@gottpoff` and `@tlsgd` but in an executable to a symbol of local binding, which
-GNU `ld` rewrites to local-exec) is in an allocated section, since `ld` creates those entries
-only for allocated sections' relocations (`SectionName.makesEntries`). -/
+/-- **No GOT, PLT or TLS reference from a non-allocated section**: every GOT, PLT or TLS
+reference of a checked program (`Ref.gotPltTls`: a modified symbol, or a direct branch to a
+global one) is in an allocated section (`SectionName.makesEntries`), since GNU `ld` refuses
+those relocations elsewhere. -/
 theorem entriesAllocated {s : Section} (hs : s ∈ c.program.sections) {it : Item}
     (hit : it ∈ s.items) {r : Ref} (hr : r ∈ itemRefs it)
-    (hn : r.needsEntry c.target.codeModel (globalName c.program.symbols r.sym) = true) :
+    (hn : r.gotPltTls (globalName c.program.symbols r.sym) = true) :
     s.name.makesEntries = true :=
   Program.makesEntries_of_checkLink c.checkLink hs hit hr hn
 

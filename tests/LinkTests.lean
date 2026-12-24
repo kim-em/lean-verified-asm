@@ -704,15 +704,14 @@ def leaRipPlus (l : String) (k : Int64) : Item :=
       (X86Asm.objOptions c).typedImports
   | .error _ => false
 
-/-! ## No linker-created entry from a non-allocated section (issue #154)
+/-! ## No GOT, PLT or TLS reference from a non-allocated section (issue #154)
 
-GNU `ld` creates GOT slots and TLS entries only for allocated sections' relocations
-(`SectionName.makesEntries`); with none, a reference from a non-allocated section that needs one
-stops `ld` with an internal error (2.46, under `-shared`, `-pie` and `-no-pie`). `X86Asm.check`
-refuses each (`nonAllocEntry`, `Check.entryError?`), after the code model's own rules, but for
-initial-exec and general-dynamic to a symbol of local binding in an executable, which `ld`
-rewrites to local-exec; local-exec, `@dtpoff` words and direct references stay accepted. The link
-oracle links the accepted ones (`LinkSample.nonAllocCases`, `tests/link-oracle.sh`). -/
+GNU `ld` refuses GOT, PLT and TLS relocations from a non-allocated section
+(`SectionName.makesEntries`): 2.46-3ubuntu2.2 with `in non-alloc section` for each, upstream 2.46
+with an internal error where it would need a GOT slot or TLS entry, which it creates only for
+allocated sections' relocations. `X86Asm.check` refuses each (`nonAllocEntry`,
+`Check.entryError?`, `Ref.gotPltTls`), after the code model's own rules; direct references stay
+accepted. The link oracle links each case (`LinkSample.nonAllocCases`, `tests/link-oracle.sh`). -/
 
 def nxSec (items : List Item) (alloc : Bool := false) (exec : Bool := true) : Section :=
   ⟨.custom (if alloc then ".text.nx" else ".lx_nx") { alloc, exec }, items⟩
@@ -744,14 +743,16 @@ def allCm : List CodeModel := [.nonPic, .pie, .pic]
   [nxErr 0 "t" "gottpoff"]
 -- General-dynamic, under every code model (the emitters use it under `pic` only, but the
 -- checker accepts the sequence in an allocated section under each), and local-dynamic under
--- `pic` (outside `pic` the code model refuses it already: `tlsModel`).
+-- `pic` (outside `pic` the code model refuses it already: `tlsModel`), each with its
+-- `__tls_get_addr@PLT` call and the local-dynamic `@dtpoff`.
 #guard allCm.all fun cm =>
   nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr .pic true "t" .rax))) ==
-    [nxErr 1 "t" "tlsgd"]
+    [nxErr 1 "t" "tlsgd", nxErr 3 "__tls_get_addr" "PLT"]
 #guard nxErrs { codeModel := .pic } (nxProg (Emit.items (CodeModel.tlsAddr .pic false "u" .rax))) ==
-  [nxErr 0 "u" "tlsld"]
+  [nxErr 0 "u" "tlsld", nxErr 1 "__tls_get_addr" "PLT", nxErr 2 "u" "dtpoff"]
 #guard nxErrs { codeModel := .pie } (nxProg (Emit.items (CodeModel.tlsAddr .pic false "u" .rax))) ==
-  ["sections[2].items[0]: tlsModel \"u\" \"tlsld\"", "sections[2].items[2]: tlsModel \"u\" \"dtpoff\""]
+  ["sections[2].items[0]: tlsModel \"u\" \"tlsld\"", nxErr 1 "__tls_get_addr" "PLT",
+   "sections[2].items[2]: tlsModel \"u\" \"dtpoff\""]
 -- The code model's rules come first: initial-exec under `pic` without `iePic` is `tlsModel`.
 #guard nxErrs { codeModel := .pic } (nxProg (Emit.items (CodeModel.tlsAddr .pie true "t" .rax))) ==
   ["sections[2].items[0]: tlsModel \"t\" \"gottpoff\""]
@@ -764,41 +765,43 @@ def allCm : List CodeModel := [.nonPic, .pie, .pic]
 #guard nxErrs { codeModel := .pic, iePic := true }
     (nxProg (Emit.items (CodeModel.tlsAddr .pic true "t" .rax (iePic := true))) true) == [] &&
   nxErrs { codeModel := .pic } (nxProg (Emit.items (CodeModel.tlsAddr .pic false "u" .rax)) true) == []
--- Controls from the non-allocated section: local-exec in executables, `@dtpoff` words (in a
--- non-executable section, as `@dtpoff` data must be), and direct references to a local object:
--- `leaq`, a PC-relative word, and under `nonPic` absolute ones.
+-- Local-exec in executables, `@dtpoff` words (in a non-executable section, as `@dtpoff` data
+-- must be), and initial-exec and general-dynamic to a symbol of local binding (`u`), which
+-- upstream 2.46 links in an executable (it rewrites them to local-exec) and 2.46-3ubuntu2.2
+-- refuses, are refused under every code model the code model allows them in.
 #guard [CodeModel.nonPic, .pie].all fun cm =>
-  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr cm false "u" .rax))) == []
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr cm false "u" .rax))) ==
+    [nxErr 1 "u" "tpoff"] &&
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr .pie true "u" .rax))) ==
+    [nxErr 0 "u" "gottpoff"] &&
+  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr .pic true "u" .rax))) ==
+    [nxErr 1 "u" "tlsgd", nxErr 3 "__tls_get_addr" "PLT"]
 #guard allCm.all fun cm =>
   nxErrs { codeModel := cm } (nxProg [Item.symModified 4 .dtpoff "u" 0, Item.symModified 8 .dtpoff "u" 0]
-    (exec := false)) == [] &&
+    (exec := false)) == [nxErr 0 "u" "dtpoff", nxErr 1 "u" "dtpoff"]
+-- A call to a global function, with `@PLT` or (to a hidden one, so that the call may be direct)
+-- without (`as` makes both `R_X86_64_PLT32`), is refused; one to a local function is not.
+#guard allCm.all fun cm =>
+  let fns : List Symbol := [LinkSample.fnSym "lx_g" .global .hidden, LinkSample.fnSym "lx_l" .«local»]
+  let q (items : List Item) : X86Asm.Program :=
+    { nxProg (items ++ [Item.label "lx_g", Item.label ".Lend_lx_g", Item.label "lx_l",
+        Item.label ".Lend_lx_l"]) with
+      symbols := [ext, loc, tlsE, tlsL, tlsGetAddr, extFn] ++ fns }
+  nxErrs { codeModel := cm } (q [callTo (.sym .plt "f")]) == [nxErr 0 "f" "PLT"] &&
+  nxErrs { codeModel := cm } (q [callTo (.label "lx_g")]) == [nxErr 0 "lx_g" "PLT"] &&
+  nxErrs { codeModel := cm } (q [callTo (.label "lx_l")]) == []
+-- Controls from the non-allocated section: direct references to a local object, `leaq`, a
+-- PC-relative word, and under `nonPic` absolute ones.
+#guard allCm.all fun cm =>
   nxErrs { codeModel := cm } (nxProg [leaRip "d"]) == [] &&
   nxErrs { codeModel := cm } (nxProg [Item.symPcRel32 "d" 0] (exec := false)) == []
 #guard nxErrs { codeModel := .nonPic } (nxProg [movAbs "d"]) == [] &&
   nxErrs { codeModel := .nonPic } (nxProg [Item.symAbs 8 "d" 0] (exec := false)) == []
--- Initial-exec and general-dynamic to a symbol of local binding (`u`) in an executable: GNU
--- `ld` rewrites them to local-exec, which needs no entry (Codex's round 1), so they are
--- accepted there; under `pic` they stay refused.
-#guard [CodeModel.nonPic, .pie].all fun cm =>
-  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr .pie true "u" .rax))) == [] &&
-  nxErrs { codeModel := cm } (nxProg (Emit.items (CodeModel.tlsAddr .pic true "u" .rax))) == []
-#guard nxErrs { codeModel := .pic, iePic := true }
-    (nxProg (Emit.items (CodeModel.tlsAddr .pie true "u" .rax))) == [nxErr 0 "u" "gottpoff"] &&
-  nxErrs { codeModel := .pic } (nxProg (Emit.items (CodeModel.tlsAddr .pic true "u" .rax))) ==
-    [nxErr 1 "u" "tlsgd"]
--- A hidden global is not local binding: refused in an executable too.
-#guard [CodeModel.nonPic, .pie].all fun cm =>
-  nxErrs { codeModel := cm } { nxProg (Emit.items (CodeModel.tlsAddr .pie true "u" .rax)) with
-      symbols := [ext, loc, tlsE, { tlsL with binding := .global, visibility := .hidden },
-        tlsGetAddr] } == [nxErr 0 "u" "gottpoff"]
--- `Ref.needsEntry`: `@GOTPCREL` and `@tlsld` always, `@gottpoff` and `@tlsgd` but in an
--- executable to a symbol of local binding.
-#guard [(CodeModel.nonPic, false), (.pie, false), (.pic, false), (.nonPic, true), (.pic, true)].map
-    (fun (cm, g) => [none, some SymModifier.got, some .plt, some .tpoff, some .gottpoff, some .tlsgd,
-      some .tlsld, some .dtpoff].map fun m =>
-        ({ sym := "s", mod := m, field := .pcrel 4, inCode := true } : Ref).needsEntry cm g) ==
-  [[false, true, false, false, false, false, true, false],
-   [false, true, false, false, false, false, true, false],
-   [false, true, false, false, true, true, true, false],
-   [false, true, false, false, true, true, true, false],
-   [false, true, false, false, true, true, true, false]]
+-- `Ref.gotPltTls`: every modifier, and a branch to a global symbol.
+#guard [false, true].map (fun g => [none, some SymModifier.got, some .plt, some .tpoff, some .gottpoff,
+      some .tlsgd, some .tlsld, some .dtpoff].map fun m =>
+        ({ sym := "s", mod := m, field := .pcrel 4, inCode := true } : Ref).gotPltTls g) ==
+    [[false, true, true, true, true, true, true, true], [false, true, true, true, true, true, true, true]] &&
+  [false, true].map (fun g =>
+    ({ sym := "s", mod := none, field := .pcrel 4, inCode := true, branch := true } : Ref).gotPltTls g) ==
+    [false, true]

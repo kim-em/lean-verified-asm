@@ -1006,7 +1006,9 @@ modefl nopie
 [ "$npctl" -eq 17 ] || note "$npctl of the 17 pair controls passed"
 
 # References from a non-allocated section (issue #154; nonalloc-cases.txt: NAME, MODE, OUTCOME):
-# each linked alone (with libtlsneg.so, which defines lx_d; MODE nopie-def and pie-def also with
+# each linked alone (with libtlsneg.so, which defines lx_d, kept with --no-as-needed so that every
+# executable is dynamic: Ubuntu's gcc passes --as-needed, which drops the library when nothing
+# refers to it, and then a -no-pie link is a static image; MODE nopie-def and pie-def also with
 # na-def.o, a regular object defining lx_w): "link", "link-refused" (links, though the checker
 # refuses it: a conservative refusal), or a failure with the listed ld diagnostic. The oracle
 # binary checked that the checker accepts exactly the "link" cases.
@@ -1017,8 +1019,8 @@ while IFS=$'\t' read -r name mode want; do
   asm "$b" || continue
   def=(); case $mode in *-def) def=(na-def.o); mode=${mode%-def} ;; esac
   case $mode in
-    nopie) out=$b; k=exec; cmd=(cc -no-pie -nostartfiles -Wl,-z,text -Wl,-e,lx_f -o "$b" "$b.o" "${def[@]}" -L. -ltlsneg) ;;
-    pie) out=$b; k=pie; cmd=(cc -pie -nostartfiles -Wl,-z,text -Wl,-e,lx_f -o "$b" "$b.o" "${def[@]}" -L. -ltlsneg) ;;
+    nopie) out=$b; k=exec; cmd=(cc -no-pie -nostartfiles -Wl,-z,text -Wl,-e,lx_f -o "$b" "$b.o" "${def[@]}" -L. -Wl,--no-as-needed -ltlsneg) ;;
+    pie) out=$b; k=pie; cmd=(cc -pie -nostartfiles -Wl,-z,text -Wl,-e,lx_f -o "$b" "$b.o" "${def[@]}" -L. -Wl,--no-as-needed -ltlsneg) ;;
     shared) out=$b.so; k=shared; cmd=(cc -shared -Wl,-z,text -o "$b.so" "$b.o") ;;
     *) note "nonalloc case $name: unknown link mode $mode"; continue ;;
   esac
