@@ -361,7 +361,7 @@ def refusedFn (cfg : FrameConfig) (parts : Except String (List FnPart)) : Bool :
   return [.dynAlloc (.reg .X0) .X1 ".La" 4 { a with clobbers := { a.clobbers with xregs := [] } }]
 #guard refusedFn dyn do
   let m ← mark dyn 0
-  return [.mark 0 { m with cfi := [(0, .rememberState)] }]
+  return [.mark 0 { m with cfi := [(0, .rememberState)], cfi_le := by simp }]
 #guard refusedFn { dyn with slots := dyn.slots ++ [{ size := 8 }] } do
   let m ← mark { dyn with slots := dyn.slots ++ [{ size := 8 }] } 2
   return [.mark 0 m]

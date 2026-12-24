@@ -752,6 +752,9 @@ def prependInstr (f : AArch64Asm.Fragment) (d : Directive) : AArch64Asm.Fragment
   { f with
     prog := d :: f.prog
     cfi := f.cfi.map fun (k, x) => (k + 1, x)
+    cfi_le e he := by
+      obtain ⟨⟨k, x⟩, hk, rfl⟩ := List.mem_map.mp he
+      simpa using f.cfi_le _ hk
     tlsdescCalls := f.tlsdescCalls.map fun (k, l) => (k + 1, l)
     tlsdescCalls_lt m hm := by
       obtain ⟨⟨k, l⟩, hk, rfl⟩ := List.mem_map.mp hm
@@ -776,7 +779,11 @@ def negatives : G (List (String × Bool)) := do
     let bodyRow := endRow cie en
     let sb ← bodyRandomise g ctx wins s1
     let mutCfi (f : AArch64Asm.Fragment) (h : CfiDirective → CfiDirective) : AArch64Asm.Fragment :=
-      { f with cfi := f.cfi.map fun (k, d) => (k, h d) }
+      { f with
+        cfi := f.cfi.map fun (k, d) => (k, h d)
+        cfi_le e he := by
+          obtain ⟨⟨k, d⟩, hk, rfl⟩ := List.mem_map.mp he
+          simpa using f.cfi_le _ hk }
     -- a wrong .cfi_offset
     hits := hits.push !(checkEnter c ctx wins s0 (mutCfi en fun
       | .offset r o => if r == 19 then .offset r (o - 8) else .offset r o
@@ -790,7 +797,12 @@ def negatives : G (List (String × Bool)) := do
     -- writing only x16, which it clobbers anyway): the x21 restoration check must report it
     let (noX21, k) := dropReload .X21 (epilogue c).prog
     hits := hits.push (k == 1 && (checkEpi c ctx wins bodyRow sb
-      { epilogue c with prog := noX21, tlsdescCalls := [], tlsdescCalls_lt := by simp }).contains
+      { epilogue c with
+        prog := noX21
+        cfi := (epilogue c).cfi.filter (·.1 ≤ noX21.length)
+        cfi_le e he := by simpa using (List.mem_filter.mp he).2
+        tlsdescCalls := []
+        tlsdescCalls_lt := by simp }).contains
         "x21 is not restored")
     -- an adjustment leaving sp misaligned without accessing memory
     let mis := allocProg 8 ++ deallocProg 8
@@ -843,6 +855,12 @@ def negatives : G (List (String × Bool)) := do
       { ev with
         prog := ev.prog ++ [strSp .X30 k, addImm (xs .X30) (xs .X30) 4, ldrSp .X30 k, strSp .X7 k]
         cfi := ev.cfi ++ [(n + 1, .offset 30 (-8)), (n + 3, .restore 30)]
+        cfi_le e he := by
+          simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at he
+          rcases he with he | rfl | rfl
+          · exact ev.cfi_le_of_le (by simp) e he
+          · simp [n]
+          · simp [n]
         tlsdescCalls_lt := ev.tlsdescCalls_lt_of_le (by simp) }
     hits := hits.push !(checkEnter cv ctx wins s0 spill).1.isEmpty
     -- an epilogue not declaring a register it reloads
@@ -1228,25 +1246,34 @@ def negatives : List Negative := [
     if a.n = 0 then none else some { f with clobbers := undeclared f.clobbers a.data.1 },
   setNeg "NZCV changed" ["nzcv"] fun a f =>
     if a.n = 0 then none
-    else some { f with prog := f.prog ++ [cmpX0], tlsdescCalls_lt := f.tlsdescCalls_lt_of_le (by simp) },
+    else some { f with
+      prog := f.prog ++ [cmpX0]
+      cfi_le := f.cfi_le_of_le (by simp)
+      tlsdescCalls_lt := f.tlsdescCalls_lt_of_le (by simp) },
   setNeg "NZCV changed and declared clobbered" ["nzcv", "nzcv-decl"] fun a f =>
     if a.n = 0 then none
     else some { f with
       prog := f.prog ++ [cmpX0]
       clobbers := { f.clobbers with nzcv := true }
+      cfi_le := f.cfi_le_of_le (by simp)
       tlsdescCalls_lt := f.tlsdescCalls_lt_of_le (by simp) },
   setNeg "exclusive monitor opened" ["excl"] fun a f =>
     if a.n = 0 then none
-    else some { f with prog := f.prog ++ [clrex], tlsdescCalls_lt := f.tlsdescCalls_lt_of_le (by simp) },
+    else some { f with
+      prog := f.prog ++ [clrex]
+      cfi_le := f.cfi_le_of_le (by simp)
+      tlsdescCalls_lt := f.tlsdescCalls_lt_of_le (by simp) },
   copyNeg "exclusive monitor opened and declared clobbered" ["excl", "excl-decl"] fun a f =>
     if a.n = 0 then none
     else some { f with
       prog := f.prog ++ [clrex]
       clobbers := { f.clobbers with excl := true }
+      cfi_le := f.cfi_le_of_le (by simp)
       tlsdescCalls_lt := f.tlsdescCalls_lt_of_le (by simp) },
   copyNeg "UNKNOWN byte stored to" ["unknown"] fun a f =>
     if a.n = 0 then none else some { f with
       prog := f.prog ++ storeUnknown a.data.1
+      cfi_le := f.cfi_le_of_le (by simp)
       tlsdescCalls_lt := f.tlsdescCalls_lt_of_le (by simp) },
   setNeg "UNKNOWN bytes declared clobbered" ["unknown-decl"] fun a f =>
     if a.n = 0 then none else some { f with clobbers := { f.clobbers with unknown := true } },
@@ -1255,11 +1282,13 @@ def negatives : List Negative := [
     else some { f with
       prog := f.prog ++ [bumpSp]
       clobbers := { f.clobbers with sp := true }
+      cfi_le := f.cfi_le_of_le (by simp)
       tlsdescCalls_lt := f.tlsdescCalls_lt_of_le (by simp) },
   copyNeg "guard byte past the destination rewritten with its own value" ["write"] fun a f =>
     if a.useLoop then
       some { f with
         prog := f.prog ++ rewriteGuard a.addrRegs.2 a.data.1 (a.n % a.loopSz.bytes)
+        cfi_le := f.cfi_le_of_le (by simp)
         tlsdescCalls_lt := f.tlsdescCalls_lt_of_le (by simp) }
     else none,
   -- the fill register (never the destination base here) off by one during the stores
@@ -1268,6 +1297,7 @@ def negatives : List Negative := [
       some { f with
         prog := Frame.addImm (Frame.xs r) (Frame.xs r) 1 :: f.prog ++
           [Frame.subImm (Frame.xs r) (Frame.xs r) 1]
+        cfi_le := f.cfi_le_of_le (by simp; omega)
         tlsdescCalls := []
         tlsdescCalls_lt := by simp }
     | _ => none]

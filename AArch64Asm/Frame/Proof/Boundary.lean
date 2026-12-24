@@ -1010,7 +1010,8 @@ theorem noNegate_epilogueFrag (g : Geometry) (h : g.pacRet ≠ some .adjacent) (
   split
   · exact hf
   · intro p hp
-    simp only [List.mem_cons, List.mem_append, List.not_mem_nil, or_false] at hp
+    simp only [VerifiedAsm.Fragment.bracketState_cfi, List.mem_cons, List.mem_append, List.not_mem_nil,
+      or_false] at hp
     rcases hp with (rfl | hp) | rfl
     · nofun
     · exact hf p hp
@@ -1062,28 +1063,26 @@ theorem rowsScan_unsigned {bk : Nat → List CfiDirective}
     · exact rowsScan_unsigned hbk m (k + 1) h' x hx
 
 /-- The buckets' loop adds only the CFI's directives. -/
-theorem cfiBuckets_aux (n : Nat) : ∀ (l : List (Nat × CfiDirective))
+theorem cfiBuckets_aux : ∀ (l : List (Nat × CfiDirective))
     (b : Array (List CfiDirective)),
     (∀ k : Nat, ∀ d ∈ b[k]?.getD [], d ≠ CfiDirective.negateRaState) →
     (∀ p ∈ l, p.2 ≠ CfiDirective.negateRaState) →
     ∀ k : Nat, ∀ d ∈ (l.foldl (fun (b : Array (List CfiDirective)) (x : Nat × CfiDirective) =>
-      if x.1 < n then b.modify x.1 (x.2 :: ·) else b) b)[k]?.getD [], d ≠ CfiDirective.negateRaState
+      b.modify x.1 (x.2 :: ·)) b)[k]?.getD [], d ≠ CfiDirective.negateRaState
   | [], _, hb, _ => hb
   | p :: l, b, hb, hl => by
     simp only [List.foldl_cons]
-    refine cfiBuckets_aux n l _ ?_ fun q hq => hl q (List.mem_cons_of_mem _ hq)
+    refine cfiBuckets_aux l _ ?_ fun q hq => hl q (List.mem_cons_of_mem _ hq)
     intro k d hd
+    rw [Array.getElem?_modify] at hd
     split at hd
-    · rw [Array.getElem?_modify] at hd
-      split at hd
-      · cases hbk : b[k]? with
-        | none => simp [hbk] at hd
-        | some xs =>
-          simp only [hbk, Option.map_some, Option.getD_some, List.mem_cons] at hd
-          rcases hd with rfl | hd
-          · exact hl p (List.mem_cons_self ..)
-          · exact hb k d (by simp [hbk, hd])
-      · exact hb k d hd
+    · cases hbk : b[k]? with
+      | none => simp [hbk] at hd
+      | some xs =>
+        simp only [hbk, Option.map_some, Option.getD_some, List.mem_cons] at hd
+        rcases hd with rfl | hd
+        · exact hl p (List.mem_cons_self ..)
+        · exact hb k d (by simp [hbk, hd])
     · exact hb k d hd
 
 /-- A bucket, reversed, has its members. -/
@@ -1098,7 +1097,7 @@ theorem cfiBuckets_noNegate {f : Fragment} (h : NoNegate f) (k : Nat) :
   intro d hd
   unfold VerifiedAsm.Fragment.cfiBuckets at hd
   simp only [Array.getElem?_map] at hd
-  refine cfiBuckets_aux (f.prog.length + 1) f.cfi _ (fun k d hd => ?_) h k d
+  refine cfiBuckets_aux f.cfi _ (fun k d hd => ?_) h k d
     (mem_getD_map_reverse hd)
   rw [Array.getElem?_replicate] at hd
   split at hd <;> simp at hd

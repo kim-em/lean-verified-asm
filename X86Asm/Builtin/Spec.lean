@@ -443,6 +443,7 @@ def _root_.X86Asm.Verified.seqTerminal {G : Type} (a : Verified G) (t : Terminal
         t.pre (layoutRight l) g s') : Terminal G where
   prog := a.prog ++ t.prog
   cfi := (a.toFragment ++ t.toFragment).cfi
+  cfi_le := (a.toFragment ++ t.toFragment).cfi_le
   tlsdescCalls := (a.toFragment ++ t.toFragment).tlsdescCalls
   tlsdescCalls_lt := (a.toFragment ++ t.toFragment).tlsdescCalls_lt
   clobbers := a.clobbers ∪ t.clobbers

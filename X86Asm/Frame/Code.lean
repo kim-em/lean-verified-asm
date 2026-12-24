@@ -213,17 +213,153 @@ def FrameConfig.checked (cfg : FrameConfig) : Except String CheckedFrameConfig :
   | .ok _ => .ok ⟨cfg, by simp [FrameConfig.valid, h]⟩
   | .error e => .error e
 
+/-! ## The CFI is at the code's positions -/
+
+namespace FrameConfig
+variable (cfg : FrameConfig)
+
+theorem length_pushesProg : ∀ rs : List CalleeSaved, (pushesProg rs).length = rs.length
+  | [] => rfl
+  | r :: rs => by
+    simp only [pushesProg, List.length_append, length_pushesProg rs, List.length_cons]
+    rw [show (pushInstr r).length = 1 from rfl]
+    omega
+
+theorem length_popsProg : ∀ rs : List CalleeSaved, (popsProg rs).length = rs.length
+  | [] => rfl
+  | r :: rs => by
+    simp only [popsProg, List.length_append, length_popsProg rs, List.length_cons]
+    rw [show (popInstr r).length = 1 from rfl]
+
+theorem length_probedAlloc (n : Nat) : (probedAlloc n).length =
+    2 * (n / probeInterval) + if n % probeInterval = 0 then 0 else 1 := by
+  unfold probedAlloc
+  rw [List.length_append, List.length_flatten, List.map_replicate, List.sum_replicate_nat,
+    show probeStep.length = 2 from rfl]
+  split
+  · simp only [List.length_nil]; omega
+  · rw [show (subRsp (n % probeInterval)).length = 1 from rfl]; omega
+
+theorem length_fpProg : cfg.fpProg.length = if cfg.fp then 2 else 0 := by
+  unfold fpProg; split <;> rfl
+
+theorem length_realignProg : cfg.realignProg.length = if cfg.realign then 2 else 0 := by
+  unfold realignProg; split <;> rfl
+
+theorem length_allocProg : cfg.allocProg.length =
+    if cfg.allocates then
+      if cfg.frameSize < probeInterval then 1 else (probedAlloc cfg.frameSize).length
+    else 0 := by
+  unfold allocProg
+  split
+  · split
+    · rfl
+    · rfl
+  · rfl
+
+theorem length_enterProg : cfg.enterProg.length =
+    cfg.fpProg.length + cfg.pushes.length + cfg.realignProg.length + cfg.allocProg.length := by
+  simp only [enterProg, List.length_append, length_pushesProg]
+  omega
+
+theorem length_leaveProg : cfg.leaveProg.length =
+    cfg.deallocProg.length + cfg.pushes.length + if cfg.fp then 1 else 0 := by
+  simp only [leaveProg, fpRestoreProg, List.length_append, length_popsProg]
+  split <;> rfl
+
+/-- The prologue's CFI is at its positions, so `Frame.enter` is a fragment: the frame pointer's
+three entries are at its two directives, each push's entries after the push, and without a
+frame pointer the allocation's `.cfi_def_cfa_offset` entries after its `subq`s: the `i`th page
+of a probed allocation after its `subq`, `2 i + 1` directives in, the remainder's after the
+last. -/
+theorem enterCfi_le : ∀ e ∈ cfg.enterCfi, e.1 ≤ cfg.enterProg.length := by
+  intro e he
+  rw [length_enterProg]
+  simp only [enterCfi, length_fpProg, List.mem_append, List.mem_flatMap] at he
+  rcases he with (he | ⟨⟨r, j⟩, hj, he⟩) | he
+  · split at he
+    · rename_i hf
+      rw [length_fpProg, ite_eq_left hf]
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+      rcases he with rfl | rfl | rfl <;> (simp only; omega)
+    · simp at he
+  · have hj := (List.mem_zipIdx hj).2.1
+    simp only [Nat.zero_add] at hj
+    rw [length_fpProg]
+    rcases he with he | he
+    · split at he
+      · simp at he
+      · simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+        subst he; simp only; split <;> omega
+    · simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+      subst he; simp only; split <;> omega
+  · split at he
+    · simp at he
+    · rename_i hc
+      have hf' : ¬cfg.fp = true := fun h => hc (by simp [h])
+      have ha : cfg.allocates = true := by
+        cases h : cfg.allocates
+        · exact absurd (by simp [h]) hc
+        · rfl
+      rw [length_fpProg, ite_eq_right hf', length_allocProg, ite_eq_left ha]
+      simp only [hf', Bool.false_eq_true, ↓reduceIte] at he
+      split at he
+      · rename_i hlt
+        rw [ite_eq_left hlt]
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+        subst he; simp only; omega
+      · rename_i hlt
+        rw [ite_eq_right hlt, length_probedAlloc]
+        simp only [List.mem_append, List.mem_map, List.mem_range] at he
+        rcases he with ⟨i, hi, rfl⟩ | he
+        · simp only; split <;> omega
+        · split at he
+          · simp at he
+          · rename_i hm
+            rw [ite_eq_right hm]
+            simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+            subst he; simp only; omega
+
+/-- The epilogue's CFI is at its positions, so `Frame.leave` is a fragment. -/
+theorem leaveCfi_le : ∀ e ∈ cfg.leaveCfi, e.1 ≤ cfg.leaveProg.length := by
+  intro e he
+  rw [length_leaveProg]
+  simp only [leaveCfi, List.mem_append, List.mem_flatMap] at he
+  rcases he with (he | ⟨⟨r, j⟩, hj, he⟩) | he
+  · split at he
+    · simp at he
+    · simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+      subst he; simp only; omega
+  · have hj := (List.mem_zipIdx hj).2.1
+    simp only [Nat.zero_add, List.length_reverse] at hj
+    rcases he with he | he
+    · split at he
+      · simp at he
+      · simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+        subst he; simp only; omega
+    · simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+      subst he; simp only; omega
+  · split at he
+    · rename_i hf
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+      rcases he with rfl | rfl <;> simp [hf]
+    · simp at he
+
+end FrameConfig
+
 /-- The prologue fragment. It takes a checked configuration, so it is never emitted for one
 `FrameConfig.check` rejects (immediates out of range, alignments above a page). -/
 def enter (c : CheckedFrameConfig) : Fragment where
   prog := c.cfg.enterProg
   cfi := c.cfg.enterCfi
+  cfi_le := c.cfg.enterCfi_le
   clobbers := c.cfg.enterClobbers
 
 /-- The epilogue fragment, without the `ret` (for a checked configuration). -/
 def leave (c : CheckedFrameConfig) : Fragment where
   prog := c.cfg.leaveProg
   cfi := c.cfg.leaveCfi
+  cfi_le := c.cfg.leaveCfi_le
   clobbers := c.cfg.leaveClobbers
 
 /-- The epilogue and `ret`. Unless it is the function's last, the unwind state is saved before
@@ -231,7 +367,7 @@ it and restored after it, so the code that follows it unwinds as the body does. 
 def epilogue (c : CheckedFrameConfig) (last : Bool := true) : Fragment :=
   let f := leave c ++ { prog := retInstr }
   if last then f
-  else { f with cfi := (0, .rememberState) :: f.cfi ++ [(f.prog.length, .restoreState)] }
+  else f.bracketState
 
 /-! ## The dynamic area
 
@@ -514,6 +650,8 @@ structure Acc where
   vecs : Array RegMm := #[]
   flags : Bool := false
   df : Bool := false
+  /-- As `Fragment.cfi_le`. -/
+  cfi_le : ∀ e ∈ cfi.toList, e.1 ≤ prog.size := by simp
   /-- As `Fragment.tlsdescCalls_lt`. -/
   tlsdescCalls_lt : ∀ m ∈ tlsdescCalls.toList, m.1 < prog.size := by simp
 
@@ -532,7 +670,7 @@ directives before it. `a` is taken apart first, and the folds capture only the n
 each array is pushed to while it is the only reference to it (a shared one would be copied whole
 on its first push, making `expand` quadratic). -/
 def push (a : Acc) (f : Fragment) : Acc :=
-  let ⟨prog, cfi, calls, gprs, vecs, flags, df, h⟩ := a
+  let ⟨prog, cfi, calls, gprs, vecs, flags, df, hc, h⟩ := a
   let n := prog.size
   { prog := f.prog.foldl Array.push prog
     cfi := f.cfi.foldl (fun c x => c.push (x.1 + n, x.2)) cfi
@@ -541,6 +679,16 @@ def push (a : Acc) (f : Fragment) : Acc :=
     vecs := f.clobbers.vecs.foldl Array.push vecs
     flags := flags || f.clobbers.flags
     df := df || f.clobbers.df
+    cfi_le e he := by
+      rw [toList_foldl_push, List.mem_append, List.mem_map] at he
+      have hs : (f.prog.foldl Array.push prog).size = prog.size + f.prog.length := by
+        rw [← Array.length_toList]; simp
+      rw [hs]
+      rcases he with he | ⟨⟨k, c⟩, hk, rfl⟩
+      · exact Nat.le_add_right_of_le (hc e he)
+      · have := f.cfi_le _ hk
+        simp only at this ⊢
+        omega
     tlsdescCalls_lt m hm := by
       rw [toList_foldl_push, List.mem_append, List.mem_map] at hm
       have hs : (f.prog.foldl Array.push prog).size = prog.size + f.prog.length := by
@@ -556,6 +704,7 @@ def push (a : Acc) (f : Fragment) : Acc :=
 def toFragment (a : Acc) : Fragment where
   prog := a.prog.toList
   cfi := a.cfi.toList
+  cfi_le e he := by simpa using a.cfi_le e he
   tlsdescCalls := a.tlsdescCalls.toList
   tlsdescCalls_lt m hm := by simpa using a.tlsdescCalls_lt m hm
   clobbers := ⟨a.gprs.toList, a.vecs.toList, a.flags, a.df⟩

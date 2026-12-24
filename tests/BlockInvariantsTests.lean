@@ -556,6 +556,9 @@ def zeroDistance : G (List String) := do
     -- Without the `je` that skips the probes, the run must fail.
     let noJe := { f with
       prog := f.prog.filter fun x => !(x matches .instr (.regular _ _ (.jcc .e _) _))
+      cfi := f.cfi.filter (·.1 ≤ (f.prog.filter fun x =>
+        !(x matches .instr (.regular _ _ (.jcc .e _) _))).length)
+      cfi_le e he := by simpa using (List.mem_filter.mp he).2
       tlsdescCalls := []
       tlsdescCalls_lt := by simp }
     if noJe.prog.length == f.prog.length || (checkDyn ctx row m noJe 0 4 0 .rax).isEmpty then
@@ -582,7 +585,11 @@ def negatives : G (List (String × Bool)) := do
       let s1 := (checkEnter cfg ctx m0 en).2.getD m0.s
       let m := m0.set (← bodyRandomise cfg s1)
       let mutCfi (g : CfiDirective → CfiDirective) : Fragment :=
-        { en with cfi := en.cfi.map fun (k, d) => (k, g d) }
+        { en with
+          cfi := en.cfi.map fun (k, d) => (k, g d)
+          cfi_le e he := by
+            obtain ⟨⟨k, d⟩, hk, rfl⟩ := List.mem_map.mp he
+            simpa using en.cfi_le _ hk }
       -- a wrong .cfi_def_cfa_offset
       hits := hits.push !(checkEnter cfg ctx m0 (mutCfi fun
         | .defCfaOffset o => .defCfaOffset (o + 8) | d => d)).1.isEmpty
@@ -630,14 +637,20 @@ def negatives : G (List (String × Bool)) := do
         hits := hits.push !(checkDyn ctx bodyRow md
           { good with
             prog := dynAllocProg a.dynSize 4 O ".Lbi_d" ++ dynResult O a.dst
+            cfi := good.cfi.filter
+              (·.1 ≤ (dynAllocProg a.dynSize 4 O ".Lbi_d" ++ dynResult O a.dst).length)
+            cfi_le e he := by simpa using (List.mem_filter.mp he).2
             tlsdescCalls := []
             tlsdescCalls_lt := by simp } a.size a.k O a.dst).isEmpty
         hits := hits.push !(checkDyn ctx bodyRow md
           (good ++ { prog := ⸨prog| movq %r11, 8(%rsp) ⸩ }) a.size a.k O a.dst).isEmpty
         hits := hits.push !(checkDyn ctx bodyRow md
-          { good with cfi := [(0, .defCfaRegister dwarfRsp)] } a.size a.k O a.dst).isEmpty
+          { good with cfi := [(0, .defCfaRegister dwarfRsp)], cfi_le := by simp } a.size a.k O a.dst).isEmpty
         hits := hits.push !(checkDyn ctx bodyRow md
-          { good with cfi := [(2, .defCfaOffset 24), (good.prog.length, .defCfaOffset 16)] }
+          { good with
+            cfi := [(2, .defCfaOffset 24), (good.prog.length, .defCfaOffset 16)].filter
+              (·.1 ≤ good.prog.length)
+            cfi_le e he := by simpa using (List.mem_filter.mp he).2 }
           a.size a.k O a.dst).isEmpty
     found := if found.isEmpty then hits else (found.zip hits).map fun (x, y) => x || y
   let names := ["dyn: wrong .cfi_def_cfa_offset", "dyn: wrong .cfi_offset", "dyn: undeclared flags",

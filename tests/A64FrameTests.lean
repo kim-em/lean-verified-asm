@@ -1213,11 +1213,18 @@ def publicFrags (cfg : FrameConfig) : List AArch64Asm.Fragment :=
 
 -- The checks catch a wrong row: a prologue whose `.cfi_offset` is off by 8, one without its
 -- `.cfi_def_cfa`, and an epilogue without a `.cfi_restore`.
+-- A mutation with an entry past the fragment's end cannot be built (`Fragment.cfi_le`), so it
+-- is rejected, as the checker rejected such an entry before the bound existed.
 def mutate (f : AArch64Asm.Fragment) (m : List (Nat × CfiDirective) → List (Nat × CfiDirective)) :
-    AArch64Asm.Fragment := { f with cfi := m f.cfi }
+    Option AArch64Asm.Fragment :=
+  if h : ∀ e ∈ m f.cfi, e.1 ≤ f.prog.length then some { f with cfi := m f.cfi, cfi_le := h }
+  else none
 def enterWith (cfg : FrameConfig) (m : List (Nat × CfiDirective) → List (Nat × CfiDirective)) :
-    Bool := (runChecked aCie (mutate (Frame.enter (ck cfg)) m) {}) matches .ok _
+    Bool := match mutate (Frame.enter (ck cfg)) m with
+  | some f => ((runChecked aCie f {}) matches .ok _)
+  | none => false
 #guard enterWith twoFp id
+#guard !enterWith twoFp (· ++ [(1000, .defCfaOffset 64)])
 #guard !enterWith twoFp (·.map fun | (k, .offset 19 o) => (k, .offset 19 (o + 8)) | e => e)
 #guard !enterWith twoFp (·.filter fun | (_, .defCfa ..) => false | _ => true)
 #guard !enterWith realVa (·.filter fun | (_, .defCfa ..) => false | _ => true)
@@ -1227,7 +1234,8 @@ def leaveWith (cfg : FrameConfig) (m : List (Nat × CfiDirective) → List (Nat 
     Bool := Id.run do
   let .ok (s, row) := runChecked aCie (Frame.enter (ck cfg)) {} | return false
   let b := (s.set .X19 .junk).set .X30 .junk
-  return (runChecked row (mutate (Frame.epilogue (ck cfg)) m) b) matches .ok _
+  let some f := mutate (Frame.epilogue (ck cfg)) m | return false
+  return (runChecked row f b) matches .ok _
 #guard leaveWith twoFp id
 #guard !leaveWith twoFp (·.filter fun | (_, .restore 19) => false | _ => true)
 #guard !leaveWith twoFp (·.filter fun | (_, .restore 30) => false | _ => true)
@@ -1285,7 +1293,26 @@ def fpCopy : Frame.FnPart := .code fpCopyFrag
     .restoreState, .adjustCfaOffset 0].all fun d =>
   refused callerLocal [.code { prog := [nop], cfi := [(0, d)] }]
 -- The same body without the CFI is accepted.
-#guard !refused callerLocal [.code { fpCopyFrag with cfi := [] }]
+#guard !refused callerLocal [.code { fpCopyFrag with cfi := [], cfi_le := by simp }]
+
+/-! ### CFI past a part's end -/
+
+-- A CFI entry past the end of a part cannot be built (`Fragment.cfi_le`): `++` or `Frame.concat`
+-- would put it before one of the next part's directives (issue #207: `[nop]` with
+-- `.cfi_def_cfa_offset 64` at 2, then `[nop, nop]`, emitted it before the second part's second
+-- `nop`). An entry at the end is meaningful: it is emitted after the last directive.
+example : ¬∃ f : AArch64Asm.Fragment, f.prog = [nop] ∧ f.cfi = [(2, .defCfaOffset 64)] := by
+  rintro ⟨f, hp, hc⟩
+  have := f.cfi_le (2, .defCfaOffset 64) (by simp [hc])
+  simp [hp] at this
+-- `++` keeps each entry at its own position (`Fragment.cfiAt_append`), as `Frame.concat` does.
+example (a b : AArch64Asm.Fragment) (k : Nat) : (a ++ b).cfiAt k =
+    a.cfiAt k ++ if a.prog.length ≤ k then b.cfiAt (k - a.prog.length) else [] :=
+  VerifiedAsm.Fragment.cfiAt_append a b k
+def endCfiA : AArch64Asm.Fragment := { prog := [nop], cfi := [(1, .defCfaOffset 64)] }
+def endCfiB : AArch64Asm.Fragment := { prog := [nop, nop] }
+#guard (endCfiA ++ endCfiB).cfi == [(1, .defCfaOffset 64)] &&
+  (Frame.concat [endCfiA, endCfiB]).cfi == [(1, .defCfaOffset 64)]
 
 /-! ### TLS-descriptor call markers -/
 
