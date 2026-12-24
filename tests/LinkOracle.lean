@@ -58,6 +58,12 @@ one), and the script links each case alone under its code model and checks the l
 link (with the local-dynamic pair where one is listed), a failure, or (`may-link`) either, where
 upstream GNU `ld` 2.46 links what its Ubuntu 2.46-3ubuntu2.2 build refuses.
 
+Addend bounds (issue #79): `addendSample`, whose references to a local object are at each end of
+their kinds' addend ranges (`RelocKind.addendRange`), passes the checkers under `nonPic`; the
+script links it with `gcc -no-pie` and runs `addendHarness`, which checks every linked value. The
+`addendOver` cases, one past each end, are refused (`addendRange`), and the script links each,
+checking what `ld` does: it links all but the issue's `movq $local+2147483648`.
+
 Usage: `link-oracle DIR`.
 -/
 
@@ -202,6 +208,30 @@ def main (args : List String) : IO UInt32 := do
     ElfOut.writeProgram s!"{dir}/na-{name}" q
     namanifest := namanifest ++ s!"{name}\t{cmName cm}\t{outcome}\n"
   IO.FS.writeFile s!"{dir}/nonalloc-cases.txt" namanifest
+  -- Addend bounds (issue #79): the sample at every end of the addend ranges is accepted (the
+  -- script links it and checks every value); one past each end is refused (`addendRange`), and
+  -- the script links those too, against what `addend-cases.txt` says `ld` does.
+  let ab := addendSample
+  let abTarget : Target := { codeModel := .nonPic }
+  let abErrs := ab.check ++ ab.checkLink .nonPic
+  unless abErrs.isEmpty do
+    IO.eprintln s!"FAIL addend: the sample has checker errors: {abErrs.take 5}"
+    bad := true
+  match X86Asm.check abTarget (← peepholeChecked abTarget ab) with
+  | .ok c => ElfOut.writeChecked s!"{dir}/addend" c
+  | .error es =>
+    IO.eprintln s!"FAIL addend: check rejects the sample: {es.toList.take 3 |>.map toString}"
+    bad := true
+  IO.FS.writeFile s!"{dir}/addend-harness.c" addendHarness
+  let mut amanifest := ""
+  for (name, q, diag) in addendOver do
+    unless q.check.isEmpty && (q.checkLink .nonPic).map (·.kind) == [.addendRange abObj] &&
+        (X86Asm.check abTarget q).toOption.isNone do
+      IO.eprintln s!"FAIL addend-case {name}: the checker does not refuse it with exactly addendRange: {(q.check ++ q.checkLink .nonPic).take 3}"
+      bad := true
+    ElfOut.writeProgram s!"{dir}/ab-{name}" q
+    amanifest := amanifest ++ s!"{name}\t{diag}\n"
+  IO.FS.writeFile s!"{dir}/addend-cases.txt" amanifest
   -- Assembler fixtures: folded `bt` immediates (the checker's verdict here, `as`'s in the
   -- script), and the return address after a relaxed GOT call.
   for (name, q, ok, asOk) in btFixtures do

@@ -267,10 +267,10 @@ field. -/
   | replaceableFolded (l : String)
   /-- A `sym@PLT` branch with a nonzero addend: it would jump into the PLT stub. -/
   | pltAddend (l : String)
-  /-- A direct reference that relies on a copy relocation or a canonical PLT entry, in a field
-  of at most 32 bits, with an addend beyond the range theorem's bound (the x86-64 checker's
-  `Check.addendBound`, `2 ^ 22`): the relocation need not fit (`ld`: "relocation truncated to
-  fit"). -/
+  /-- A relocation in a field of at most 32 bits whose addend is outside its kind's range, the
+  exact one the range theorem's window proves (x86-64's `RelocKind.addendRange`, for the margin
+  `Check.addendBound`, `2 ^ 22`): the value need not fit (`ld`: "relocation truncated to fit"),
+  or fits only by the luck of the layout. -/
   | addendRange (l : String)
   /-- A reference `as` folds (a label difference, or a PC-relative reference to a label of its
   own section) involving a label in a mergeable (`SHF_MERGE`) section: `ld` may merge or move

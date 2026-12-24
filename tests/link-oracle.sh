@@ -219,7 +219,26 @@ while IFS=$'\t' read -r name want word diag; do
   fi
   [ "$got" = "$want" ] || { note "plt case $name: expected $want, ld gave $got"; head -3 "$b.ld"; }
 done < plt-cases.txt
-[ "$npc" -eq 42 ] || note "expected 42 plt cases, found $npc"
+[ "$npc" -eq 46 ] || note "expected 46 plt cases, found $npc"
+# Addend bounds (issue #79): the sample at each end of the addend ranges, linked and run (the
+# harness checks every value); one past each end, which the checker refuses, linked with a trivial
+# main: ld links all but the cases addend-cases.txt lists with a diagnostic, which it must report.
+nab=0
+if asm addend && gcc -no-pie -fno-pie -o addend addend-harness.c addend.o 2> addend.ld; then
+  run ./addend
+else note "linking addend failed"; head -5 addend.ld; fi
+while IFS=$'\t' read -r name diag; do
+  nab=$((nab + 1)); b=ab-$name
+  asm "$b" || continue
+  if gcc -no-pie -o "$b" cc-main.c "$b.o" 2> "$b.ld"; then
+    [ -z "$diag" ] || note "addend case $name: ld links it, expected \"$diag\""
+  elif [ -z "$diag" ]; then
+    note "addend case $name: ld refuses it: $(grep -v collect2 "$b.ld" | head -1)"
+  else
+    grep -qF -- "$diag" "$b.ld" || note "addend case $name: ld did not report \"$diag\": $(grep -v collect2 "$b.ld" | head -1)"
+  fi
+done < addend-cases.txt
+[ "$nab" -eq 11 ] || note "expected 11 addend cases, found $nab"
 # Outside the contract of --assume-canonical-plt (docs/ASM-x86_64.md, "Canonical PLT entries"):
 # lx_pl_addr's leaq, accepted because of the movq $lx_plt_fn in .text.lx_force, against a
 # -Bsymbolic libplt.so, and with --gc-sections dropping .text.lx_force. Reported, not checked.
@@ -367,6 +386,6 @@ done
 
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases ($nfail failing, $nmay of the may-link ones refused); $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases ($nfail failing, $nmay of the may-link ones refused); nonpic addend sample at every bound, $nab cases past them; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
 fi
 exit $fail

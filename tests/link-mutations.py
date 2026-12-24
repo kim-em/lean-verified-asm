@@ -7,6 +7,8 @@
 # mutations and build failures both fail the script. Restores every file.
 # LinkTests must not import X86Asm.Link.Lowering (nor Chain, CallOut, Tls), whose rfl and
 # correctness proofs pin the emitted sequences: an emitter mutation would then be a build failure.
+# The addend rule (`Program.relocErrors`, `RelocKind.addendRange` in X86Asm/Link) is not mutated
+# here: `Program.relocs_ok` relies on it, so a mutation is a build failure; its margin is.
 # Usage: tests/link-mutations.py (from anywhere in the repository).
 import os, re, subprocess, sys
 W=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -33,9 +35,7 @@ muts=[
  ('copy-check', CM, 'let relies := si.pre && (si.copyForced || si.cpltForced) && Check.copyExempt sec r', 'let relies := false'),
  ('copy-evidence', CM, 'let relies := si.pre && (si.copyForced || si.cpltForced)', 'let relies := si.pre && (si.copy || si.cpltForced)'),
  ('plt-evidence', CM, 'let relies := si.pre && (si.copyForced || si.cpltForced)', 'let relies := si.pre && (si.copyForced || si.cplt)'),
- ('addend-range', CM, 'if relies && r.field.bytes ≤ 4 && !addendOk r then some (.addendRange l) else\n', ''),
- ('addend-bound', CM, 'def addendBound : Nat := 2 ^ 22', 'def addendBound : Nat := 2 ^ 31 - 1'),
- ('addend-pc-margin', CM, 'then 16 else 0) ≤ addendBound', 'then 0 else 0) ≤ addendBound'),
+ ('addend-bound', CM, 'def addendBound : Nat := 2 ^ 22', 'def addendBound : Nat := 2 ^ 23'),
  ('word-addend', CM, 'field := .abs n false, inCode := false, addend := a }', 'field := .abs n false, inCode := false }'),
  ('copy-forced', CM, 'copyForced := assumeCopy && i.copy && forced.contains l && !viaPlt.contains l,', 'copyForced := assumeCopy && i.copy && !viaPlt.contains l,'),
  ('copy-plt', CM, 'copyForced := assumeCopy && i.copy && forced.contains l && !viaPlt.contains l,', 'copyForced := assumeCopy && i.copy && forced.contains l,'),

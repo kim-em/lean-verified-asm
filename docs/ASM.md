@@ -634,8 +634,10 @@ always with the target's small address-size model. It is one option per program.
 small model's bounds are the target's: on x86-64, code and data within ±2 GiB, and under `nonPic`
 in the low 2 GiB; on AArch64, SYSVABI64's, with text spanning at most 2 GiB and text, data and the
 GOT together at most 4 GiB, and each relocation's own bound (PLAN.md, "Program structure", the
-code-models item). AArch64's range theorem takes each relocation's own bound as a premise, with no
-window imposed. Of the link as a whole it takes the model's well-formedness and agreement with the
+code-models item). x86-64's range theorem derives every 32-bit relocation's bound from one window,
+addend included, and the checker refuses an addend outside its kind's range, whatever the symbol
+(`ASM-x86_64.md`, "Addend bounds"). AArch64's range theorem takes each relocation's own bound as a
+premise, with no window imposed. Of the link as a whole it takes the model's well-formedness and agreement with the
 symbol table (`M.Wf`, `M.Agrees`) and the small model, whose only content is the GOT slots'
 alignment (`LinkModel.SmallModel`); for its page kinds, a 4 GiB window at a page boundary holding
 both the place and the target, addend included, is a sufficient condition. AArch64's code-model

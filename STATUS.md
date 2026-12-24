@@ -290,6 +290,31 @@
     and neutral items: 2338 code sections byte-identical to 2.46's; sizes only with 2.41), the
     data oracle's `a…` programs (skipped with an older `as`), and the CLI fixtures (paddings of
     at most 11 bytes, the same in both). No maximum skip.
+- **Addend bounds on every 32-bit relocation** (branch `addend-bound`, issue
+  kim-em/lean-verified-asm#79; `docs/ASM-x86_64.md`, "Addend bounds"). **Default behaviour
+  changes:** the x86-64 link checker (`Program.relocErrors`, so `checkLink` and `X86Asm.check`)
+  now refuses every relocation in a field of at most 32 bits whose addend (the fixup's) is outside
+  its kind's range (`addendRange`), whatever the symbol: a label of the program too, as in the
+  issue's `movq $local+2147483648`, which `ld` cannot fit, and `movq $local+2^22+1`, which it
+  links only by the luck of the layout. Before, only the references relying on a copy or a
+  canonical PLT entry were bounded (`|A| ≤ 2^22` on the written addend), and `Program.relocs_ok`
+  took the addend bound as a premise. The ranges (`RelocKind.addendRange`) are the exact ones the
+  range theorem's window proves for its margin `Check.addendBound = 2^22`
+  (`RelocKind.addendRange_exact`): `R_X86_64_32` (`movl $s+A`, `.long s+A`)
+  `[-2^22, 2^31 + 2^22]`, `R_X86_64_32S` (`movq $s+A`) `[-2^31 - 2^22, 2^22]`, the 32-bit
+  PC-relative kinds `[-2^23 - 1, 2^23]`, `R_X86_64_TPOFF32`/`_DTPOFF32` `[-2^22 - 1, 2^22]`;
+  64-bit fields take any addend. So `movl $s+2^31` and large negative `movq` addends, refused
+  before for copies and canonical PLT entries, are accepted now. Theorems: `Fixup.value_ok` takes
+  the kind's range instead of `|A| ≤ a` and concludes the value modulo `2^64` in a 64-bit field
+  (`RelocKind.linked`); `Program.relocs_ok`/`instr_relocs_ok` take the small model at
+  `Check.addendBound` and have no addend premise; `LinkModel.SmallModel` loses `addend`. The
+  per-reference rule of PR #74 (`Check.addendOk`) is gone: one rule, on the emitted fixups.
+  AArch64 is unchanged: its checker already bounds every relocated reference's addend
+  (`addendIssue`), and its range theorem takes each relocation's range as a premise, which `ld`
+  checks. Tests: `LinkTests` guards at both sides of every end; link oracle: `addendSample`
+  at every end, linked and run with every value checked, 11 `addendOver` cases one past them
+  (refused; `ld` links all but `movq $local+2^31`), and the `pltCases`/`pltSample` bounds moved
+  to the new ranges (46 cases).
 - **Function addresses in non-PIC executables: canonical PLT entries** (branch `i56-cplt`,
   issue kim-em/lean-verified-asm#56, part 3; `docs/ASM-x86_64.md`, "Canonical PLT entries").
   Opt-in `Target.assumeCanonicalPlt` (CLI `--assume-canonical-plt`; `assumePlt` of
@@ -301,9 +326,8 @@
   its address in every module (psABI, *Function Addresses*); under the flag the undefined
   functions are written `STT_FUNC` (`PrintOptions.typedImports`), which `ld` needs to make the
   entry against a provider exporting the function untyped, and branches with an addend are
-  refused (`pltAddend`), and so are addends beyond the range theorem's bound `2 ^ 22`
-  (`Check.addendBound`) in 32-bit fields of references that rely on a canonical entry or a copy
-  (`addendRange`); the per-reference rule relies only on
+  refused (`pltAddend`), and so are addends outside their kinds' ranges in 32-bit fields
+  (`addendRange`, now for every relocation: issue #79, above); the per-reference rule relies only on
   the evidence fields `SymInfo.copyForced`/`cpltForced`, which only `checkCodeModel` sets. A lone
   `leaq f(%rip)` stays
   refused: GNU `ld` 2.41 and 2.46 resolve it to a PLT entry the shared libraries do not see.

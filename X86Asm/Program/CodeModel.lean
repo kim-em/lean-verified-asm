@@ -528,23 +528,20 @@ of a function's canonical PLT entry (`forcesCanonicalPlt`). -/
 def copyExempt (sec : SectionName) (r : Ref) : Bool :=
   !sec.isTls && !(sec.flags.alloc && sec.flags.write && r.field matches .abs 4 _)
 
-/-- The addend bound of the references that rely on a copy relocation or a canonical PLT entry,
-in fields of at most 32 bits: the range theorem's `a` (`LinkModel.SmallModel`,
-`X86Asm.Link.Range`), `2 ^ 22`. The theorem assumes the reached addresses `S` (the copy, the PLT
-entry) and the patched fields `P` lie in `[a, 2 ^ 31 - a)` under `nonPic`, and the fixup's addend
-`|A| ≤ a`; then `S + A` fits `R_X86_64_32` and `_32S`, and `S + A - P` fits `R_X86_64_PC32`.
-This `a` makes the window hold for the usual non-PIC layout: the psABI's small code model puts
-every symbol below `2 ^ 31 - 2 ^ 24` (*Code Models*), and GNU `ld` maps a non-PIC executable
-from `0x400000 = 2 ^ 22` (observed with GNU `ld` 2.41 and 2.46, `-no-pie`), so the PLT and the
-copies lie above `2 ^ 22`. A bound on the addend alone does not do: `S + A` must fit, so
+/-- The margin `a` of the range theorem's window (`LinkModel.SmallModel`, `X86Asm.Link.Range`)
+that the link checker takes: `2 ^ 22`. The theorem assumes the reached addresses `S` (the
+bindings, the copies, the PLT entries, the GOT slots) and the patched fields `P` lie in
+`[a, 2 ^ 31 - a)` under `nonPic`, and each fixup's addend `A` is in its kind's range
+(`RelocKind.addendRange`): `[-2 ^ 22, 2 ^ 31 + 2 ^ 22]` for `R_X86_64_32`,
+`[-2 ^ 31 - 2 ^ 22, 2 ^ 22]` for `R_X86_64_32S`, `[-2 ^ 23 - 1, 2 ^ 23]` for the 32-bit
+PC-relative kinds, `[-2 ^ 22 - 1, 2 ^ 22]` for `R_X86_64_TPOFF32`/`_DTPOFF32`; then the value
+fits the field and is the exact one. `Program.relocErrors` refuses every other addend in a
+32-bit field (`addendRange`), whatever the symbol. This `a` makes the window hold for the usual
+non-PIC layout: the psABI's small code model puts every symbol below `2 ^ 31 - 2 ^ 24` (*Code
+Models*), and GNU `ld` maps a non-PIC executable from `0x400000 = 2 ^ 22` (observed with GNU
+`ld` 2.41 and 2.46, `-no-pie`). A bound on the addend alone does not do: `S + A` must fit, so
 `movq $puts+2147483647` does not link (`ld`: "relocation truncated to fit"). -/
 def addendBound : Nat := 2 ^ 22
-
-/-- Whether the addend of `r`, as its fixup's, is within `addendBound`. For a PC-relative field
-of an instruction the fixup's addend is `A` less the distance from the field to the end of the
-instruction (below 16 bytes), so `|A| + 16 ≤ 2 ^ 22`; otherwise `|A| ≤ 2 ^ 22`. -/
-def addendOk (r : Ref) : Bool :=
-  r.addend.natAbs + (if r.inCode && r.field matches .pcrel _ then 16 else 0) ≤ addendBound
 
 /-- The error of the code model's rules for one reference in section `sec`, if any (see the
 module documentation): `si` describes its symbol. -/
@@ -568,13 +565,11 @@ def modelError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInf
     -- (`call f+1`) would jump into the PLT stub, not into the function (`ld` resolves it to
     -- `f@plt+1`), as for `@PLT` (`pltAddend`). Only the evidence fields count
     -- (`copyForced`, `cpltForced`: opted in and forced, set by `Program.checkCodeModel`), not
-    -- eligibility (`copy`, `cplt`, which `SymInfo.of` sets from the symbol alone). Such a
-    -- reference in a field of at most 32 bits must have an addend within the range theorem's
-    -- bound (`addendOk`: `|A| ≤ 2 ^ 22`, as the fixup's), or `ld` need not fit it
-    -- (`addendRange`).
+    -- eligibility (`copy`, `cplt`, which `SymInfo.of` sets from the symbol alone). The addend
+    -- of every relocation in a field of at most 32 bits, these included, is checked on the
+    -- emitted fixup (`Program.relocErrors`, `addendRange`).
     let relies := si.pre && (si.copyForced || si.cpltForced) && Check.copyExempt sec r
     if si.pre && si.cpltForced && r.branch && r.addend != 0 then some (.pltAddend l) else
-    if relies && r.field.bytes ≤ 4 && !addendOk r then some (.addendRange l) else
     if si.pre && !relies then
       if dynWord then none
       else some (if si.nullable then .nullableDirect l else .preemptibleDirect l)
