@@ -528,8 +528,8 @@ entry's), and data words `.quad n` and `.quad n - .` in `.data` (`lx_pl_ptrs`, `
 `.quad n`, `.long n` and `.long n - .` in `.rodata` (`lx_pl_roq`, `lx_pl_rol`, `lx_pl_rel`); and
 calls of `lx_plt_fn`, which returns `0x4242`: `lx_pl_call` (`call lx_plt_fn`), `lx_pl_callplt`
 (`call lx_plt_fn@PLT`) and `lx_pl_callptr` (through `movq $lx_plt_fn, %rax`); and at the
-ends of the addend ranges (`RelocKind.addendRange` for the margins `Check.margin`, `2 ^ 22` and
-`2 ^ 24`), `lx_pl_bnd_abs` (`movq $lx_plt_fn+2^24`), `lx_pl_bnd_abs32` (`movl $lx_plt_fn-2^22`),
+ends of the addend ranges (`RelocKind.addendRange` for the layout bounds `Check.layout`, under
+`nonPic`), `lx_pl_bnd_abs` (`movq $lx_plt_fn+2^24`), `lx_pl_bnd_abs32` (`movl $lx_plt_fn-2^22`),
 `lx_pl_bnd_lea_hi` and `_lo` (`leaq lx_plt_fn+(2^24+2^22+4)(%rip)`,
 `leaq lx_plt_fn-(2^24+2^22-3)(%rip)`: fixup addends `2^24+2^22` and `-(2^24+2^22)-1`), and
 `.long lx_plt_fn+2^31+2^24`, `.long lx_plt_fn-(2^24+2^22)-1 - .` in `.rodata` (`lx_pl_bnd`). `addendSample` covers every end. -/
@@ -694,8 +694,8 @@ def pltCases : List (String × X86Asm.Program × Bool × String × String) :=
    ("rodata-quad-addend", alone .rodata (Item.symAbs 8 f 8), true, "canonical", ""),
    ("call-addend-forced", prog [movAbs f, callRel (.add (.label f) (.int64 1))] [], false,
      "canonical", ""),
-   -- At each end of the addend ranges (`RelocKind.addendRange` for the margin
-   -- `Check.margin`, `2 ^ 22` and `2 ^ 24`: `R_X86_64_32S` `[-2^31 - 2^22, 2^24]`, `R_X86_64_32`
+   -- At each end of the addend ranges (`RelocKind.addendRange` for the layout bounds
+   -- `Check.layout`, under `nonPic`: `R_X86_64_32S` `[-2^31 - 2^22, 2^24]`, `R_X86_64_32`
    -- `[-2^22, 2^31 + 2^24]`, `R_X86_64_PC32` `[-(2^24 + 2^22) - 1, 2^24 + 2^22]` on the fixup's
    -- addend, `A - 4`
    -- for `leaq`) and one past it: `ld` links both at its default layout (the checker's bound is
@@ -862,13 +862,14 @@ def abTpoff (k : Int64) : List Item :=
 /-- `.long t@dtpoff+k`. -/
 def abDtpoff (k : Int64) : Item := Item.symModified 4 .dtpoff abTls k
 
-/-- The references of `addendSample`, each at one end of its kind's addend range
-(`RelocKind.addendRange` for the margins `Check.margin`, `2 ^ 22` and `2 ^ 24`): name, code
-(returning the value in `%rax`) and the C expression of the value it must give, with `o` the
-object's address. `R_X86_64_32S` (`movq $o+A`): `[-2^31 - 2^22, 2^24]`; `R_X86_64_32`
-(`movl $o+A`, `.long o+A`): `[-2^22, 2^31 + 2^24]`; `R_X86_64_PC32` (`leaq o+A(%rip)`, fixup
-addend `A - 4`; `.long o+A - .`): `[-(2^24 + 2^22) - 1, 2^24 + 2^22]`; `R_X86_64_TPOFF32`
-(`leaq t@tpoff+A(%rax)`) and `_DTPOFF32` (`.long t@dtpoff+A`): `[-2^24 - 1, 2^24]`. -/
+/-- The references of `addendSample`, each at one end of its kind's addend range under
+`nonPic` (`RelocKind.addendRange` for the layout bounds `Check.layout`): name, code (returning
+the value in `%rax`) and the C expression of the value it must give, with `o` the object's
+address. `R_X86_64_32S` (`movq $o+A`): `[-2^31 - 2^22, 2^24]`; `R_X86_64_32` (`movl $o+A`,
+`.long o+A`): `[-2^22, 2^31 + 2^24]`; `R_X86_64_PC32` (`leaq o+A(%rip)`, fixup addend `A - 4`;
+`.long o+A - .`): `[-(2^24 + 2^22) - 1, 2^24 + 2^22]`; `R_X86_64_TPOFF32`
+(`leaq t@tpoff+A(%rax)`): `[-2^22, 2^31 - 1]`; `_DTPOFF32` (`.long t@dtpoff+A`):
+`[-2^31, 2^22 - 1]`. -/
 def addendFns : List (String × List Item × String) :=
   [("lx_ab_s_hi", [abMovq 16777216], "o + 16777216L"),
    ("lx_ab_s_lo", [abMovq (-2151677952)], "o - 2151677952L"),
@@ -876,8 +877,8 @@ def addendFns : List (String × List Item × String) :=
    ("lx_ab_z_lo", [abMovl (-4194304)], "o - 4194304L"),
    ("lx_ab_pc_hi", [abLea 20971524], "o + 20971524L"),
    ("lx_ab_pc_lo", [abLea (-20971517)], "o - 20971517L"),
-   ("lx_ab_tp_hi", abTpoff 16777216, "(long)&lx_ab_t + 16777216L"),
-   ("lx_ab_tp_lo", abTpoff (-16777217), "(long)&lx_ab_t - 16777217L"),
+   ("lx_ab_tp_hi", abTpoff 2147483647, "(long)&lx_ab_t + 2147483647L"),
+   ("lx_ab_tp_lo", abTpoff (-4194304), "(long)&lx_ab_t - 4194304L"),
    ("lx_ab_addr", [leaRip abObj], "o")]
 
 def addendSymbols : List Symbol :=
@@ -891,7 +892,7 @@ def addendSymbols : List Symbol :=
 /-- `addendSample` (issue #79): a `nonPic` program whose references to a local object and a
 thread-local one are at each end of their addend ranges (`addendFns`), and the data words
 `.long o+2^31+2^24`, `.long o-2^22`, `.long o+2^24+2^22 - .`, `.long o-(2^24+2^22)-1 - .`
-(`lx_ab_w`), `.long t@dtpoff`, `.long t@dtpoff+2^24`, `.long t@dtpoff-2^24-1` (`lx_ab_d`) and
+(`lx_ab_w`), `.long t@dtpoff`, `.long t@dtpoff+2^22-1`, `.long t@dtpoff-2^31` (`lx_ab_d`) and
 `.quad o+2^40` (`lx_ab_q`, a 64-bit field: any addend). The checkers accept it, and
 `addendHarness` checks every linked value. -/
 def addendSample : X86Asm.Program :=
@@ -900,8 +901,8 @@ def addendSample : X86Asm.Program :=
       ⟨.tdata, [Item.align 3 .explicit, Item.label abTls, Item.int 8 0x5678]⟩,
       ⟨.rodata, [Item.align 2 .explicit, Item.label "lx_ab_w", Item.symAbs 4 abObj 2164260864,
         Item.symAbs 4 abObj (-4194304), Item.symPcRel32 abObj 20971520,
-        Item.symPcRel32 abObj (-20971521), Item.align 2 .explicit, Item.label "lx_ab_d", abDtpoff 0, abDtpoff 16777216,
-        abDtpoff (-16777217), Item.align 3 .explicit, Item.label "lx_ab_q",
+        Item.symPcRel32 abObj (-20971521), Item.align 2 .explicit, Item.label "lx_ab_d", abDtpoff 0, abDtpoff 4194303,
+        abDtpoff (-2147483648), Item.align 3 .explicit, Item.label "lx_ab_q",
         Item.symAbs 8 abObj 0x10000000000]⟩],
     symbols := addendSymbols }
 
@@ -920,8 +921,8 @@ def addendHarness : String :=
   check "(long)lx_ab_w[0] == o + 2164260864L" ++ check "(long)lx_ab_w[1] == o - 4194304L" ++
   check "(long)&lx_ab_w[2] + (int)lx_ab_w[2] == o + 20971520L" ++
   check "(long)&lx_ab_w[3] + (int)lx_ab_w[3] == o - 20971521L" ++
-  check "(long)lx_ab_d[1] - lx_ab_d[0] == 16777216L" ++
-  check "(long)lx_ab_d[2] - lx_ab_d[0] == -16777217L" ++
+  check "(long)lx_ab_d[1] - lx_ab_d[0] == 4194303L" ++
+  check "(long)lx_ab_d[2] - lx_ab_d[0] == -2147483648L" ++
   check "lx_ab_q == o + 0x10000000000L" ++
   "  return bad;\n}\n"
 
@@ -937,9 +938,10 @@ def addendJmp : X86Asm.Program :=
 
 /-- One reference just past one end of its addend range, as a program: name, program, the
 symbol the checker names and, if `ld` must refuse it, its diagnostic. The checkers refuse each
-(`addendRange`); `ld` links all but `s-2g` (the issue's `movq $local+2147483648`) at its default
-layout, where the object is far from the window's edges: the bound is the range theorem's, not
-`ld`'s limit at one layout. -/
+(`addendRange`); `ld` links all but `s-2g` (the issue's `movq $local+2147483648`) and
+`dtp-under` (the module offset is 0) at its default layout, where the object is far from the
+image's edges: the bound is the range theorem's, not `ld`'s limit at one layout. `addendFar`
+shows `ld`'s limit at the layouts where the premises are tight. -/
 def addendOver : List (String × X86Asm.Program × String × String) :=
   let prog (text : List Item) (rodata : List Item := []) : X86Asm.Program :=
     { sections := [⟨.text, fn "lx_ab_f" (text ++ [ret])⟩,
@@ -959,10 +961,68 @@ def addendOver : List (String × X86Asm.Program × String × String) :=
    ("long-under", prog [] [Item.symAbs 4 abObj (-4194305)], abObj, ""),
    ("rel-over", prog [] [Item.symPcRel32 abObj 20971521], abObj, ""),
    ("rel-under", prog [] [Item.symPcRel32 abObj (-20971522)], abObj, ""),
-   ("tp-over", prog (abTpoff 16777217), abTls, ""),
-   ("tp-under", prog (abTpoff (-16777218)), abTls, ""),
-   ("dtp-over", prog [] [abDtpoff 16777217], abTls, ""),
-   ("dtp-under", prog [] [abDtpoff (-16777218)], abTls, "")]
+   ("tp-over", prog (abTpoff 2147483648), abTls, ""),
+   ("tp-under", prog (abTpoff (-4194305)), abTls, ""),
+   ("dtp-over", prog [] [abDtpoff 4194304], abTls, ""),
+   ("dtp-under", prog [] [abDtpoff (-2147483649)], abTls,
+     "relocation truncated to fit: R_X86_64_DTPOFF32 against symbol `lx_ab_t'")]
+
+/-- The size of the TLS block of the `addendFar` TLS cases: the largest the TLS contract of
+`Check.layout` allows, `2 ^ 31 - 2 ^ 22`. -/
+def farTls : Nat := 2 ^ 31 - 2 ^ 22
+
+/-- The size of the `.bss` padding of the `addendFar` PC-relative cases: it puts the object
+about `0x7ed02000` bytes past the referring instruction's end, within the psABI's `pie`/`pic`
+limit `2 ^ 31 - 2 ^ 24 - 1` (the script checks the linked distance). -/
+def farPad : Nat := 0x7ed00000
+
+/-- The extreme layouts the range theorem's premises allow, which `ld` links, with references
+at and one past the ends of the addend ranges there: name, program, code model, the symbol the
+checker names if it must refuse the case, and `ld`'s diagnostic if it must refuse it (`""`: it
+links). Never run.
+
+* TLS (`nonPic`): `lx_ab_big`, a `.tbss` object of `farTls` bytes, so that its static TLS offset
+  is `-farTls`, and `lx_ab_end` at the end of the block, module offset `farTls` (Codex's examples,
+  `TPOFF32 = -0x7f800000` and `DTPOFF32 = 0x7f800000`, lie within). `ld` links
+  `leaq lx_ab_big@tpoff-2^22(%rax)` and `.long lx_ab_end@dtpoff+2^22-1`, and refuses one past
+  them, as the checker does.
+* PC-relative (`pie`, `pic`): `leaq lx_ab_far+A(%rip)` with `lx_ab_far` after `farPad` bytes of
+  `.bss`. `ld` links `A = 2^24`, and refuses `A = 2^24+2^22+4` (Codex's example, which the
+  `nonPic` range would allow), as the checker does. -/
+def addendFar : List (String × X86Asm.Program × CodeModel × String × String) :=
+  let tls (text : List Item) (rodata : List Item) : X86Asm.Program :=
+    { sections := [⟨.text, fn "lx_ab_f" (text ++ [ret])⟩,
+        ⟨.tbss, [Item.align 3 .explicit, Item.label "lx_ab_big", Item.zero farTls,
+          Item.label "lx_ab_end"]⟩,
+        ⟨.rodata, Item.align 2 .explicit :: rodata⟩],
+      symbols := [
+        { name := "lx_ab_big", type := .tlsObject, definition := some (.atLabel (.bytes farTls) 3) },
+        { name := "lx_ab_end", binding := .«local», type := .tlsObject,
+          definition := some (.atLabel (.bytes 0)) },
+        fnSym "lx_ab_f"] }
+  let tp (k : Int64) : List Item :=
+    [ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem Emit.fsZero))),
+     ins (.lea (.low .rax .W64) (Emit.regAt .rax (.add (.sym .tpoff "lx_ab_big") (.int64 k))))]
+  let dtp (k : Int64) : Item := Item.symModified 4 .dtpoff "lx_ab_end" k
+  let far (k : Int64) : X86Asm.Program :=
+    { sections := [⟨.text, fn "lx_ab_f" [ins (.lea (.low .rax .W64)
+          (Emit.ripRel (.add (.label "lx_ab_far") (.int64 k)))), ret]⟩,
+        ⟨.bss, [Item.zero farPad, Item.align 3 .explicit, Item.label "lx_ab_far", Item.zero 8]⟩],
+      symbols := [
+        { name := "lx_ab_far", binding := .«local», type := .object,
+          definition := some (.atLabel (.bytes 8) 3) },
+        fnSym "lx_ab_f"] }
+  let trunc (k : String) : String := s!"relocation truncated to fit: {k}"
+  [("tp-big", tls (tp 0) [], .nonPic, "", ""),
+   ("tp-big-min", tls (tp (-4194304)) [], .nonPic, "", ""),
+   ("tp-big-under", tls (tp (-4194305)) [], .nonPic, "lx_ab_big", trunc "R_X86_64_TPOFF32"),
+   ("dtp-end", tls [] [dtp 0], .nonPic, "", ""),
+   ("dtp-end-max", tls [] [dtp 4194303], .nonPic, "", ""),
+   ("dtp-end-over", tls [] [dtp 4194304], .nonPic, "lx_ab_end", trunc "R_X86_64_DTPOFF32"),
+   ("pc-far-pie-max", far 16777216, .pie, "", ""),
+   ("pc-far-pie-over", far 20971524, .pie, "lx_ab_far", trunc "R_X86_64_PC32"),
+   ("pc-far-pic-max", far 16777216, .pic, "", ""),
+   ("pc-far-pic-over", far 20971524, .pic, "lx_ab_far", trunc "R_X86_64_PC32")]
 
 /-- The negative samples are well formed (`Program.check` finds nothing), except `gottpoff-lea`,
 which GNU `as` 2.46 refuses to assemble ("@GOTTPOFF operator cannot be used with `lea'"; 2.41

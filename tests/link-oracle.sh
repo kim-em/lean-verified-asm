@@ -239,11 +239,42 @@ while IFS=$'\t' read -r name diag; do
   fi
 done < addend-cases.txt
 [ "$nab" -eq 15 ] || note "expected 15 addend cases, found $nab"
+# The extreme layouts the range theorem's premises allow (addend-far.txt, `addendFar`): a TLS
+# block of 2^31 - 2^22 bytes, and an object about 0x7ed02000 bytes past the pie/pic instruction
+# that refers to it. ld links the cases at the bounds and refuses one past them with the
+# diagnostic listed, as the checker does; the PC-relative cases' distance from the instruction's
+# end (lx_ab_f's leaq, 7 bytes) must be within the psABI's limit, 2^31 - 2^24 - 1, and far enough
+# that one past the bound overflows. Linked, never run.
+nfar=0
+while IFS=$'\t' read -r name mode diag; do
+  nfar=$((nfar + 1)); b=af-$name; out=$b
+  asm "$b" || continue
+  case $mode in
+    nonpic) gcc -no-pie -fno-pie -o "$out" cc-main.c "$b.o" 2> "$b.ld" ;;
+    pie) gcc -pie -o "$out" cc-main.c "$b.o" 2> "$b.ld" ;;
+    *) out=$b.so; gcc -shared -o "$out" "$b.o" 2> "$b.ld" ;;
+  esac
+  st=$?
+  if [ -n "$diag" ]; then
+    if [ $st -eq 0 ]; then note "addend far case $name: ld links it, expected \"$diag\""
+    else grep -qF -- "$diag" "$b.ld" || note "addend far case $name: ld did not report \"$diag\": $(grep -v collect2 "$b.ld" | head -2 | tr '\n' ' ')"; fi
+  elif [ $st -ne 0 ]; then
+    note "addend far case $name: ld refuses it: $(grep -v collect2 "$b.ld" | head -2 | tr '\n' ' ')"
+  elif [ "$mode" != nonpic ]; then
+    f=$(nm "$out" | awk '$3 == "lx_ab_f" { print $1 }'); x=$(nm "$out" | awk '$3 == "lx_ab_far" { print $1 }')
+    d=$(( 16#${x:-0} - 16#${f:-0} - 7 ))
+    [ $d -le $((0x7effffff)) ] && [ $d -ge $((0x7ec00000)) ] ||
+      note "addend far case $name: the object is $(printf '%#x' $d) bytes past the instruction's end"
+  fi
+done < addend-far.txt
+[ "$nfar" -eq 10 ] || note "expected 10 addend far cases, found $nfar"
 # A jmp to a global of its own section, past the PC-relative range, which the checker accepts:
-# as relaxes and resolves it, so ab-jmp.o has no relocation.
-if asm ab-jmp; then
+# as relaxes and resolves it, so its object has no relocation. The object writer refuses the
+# fixture (`.lxa.refused`), so it is always assembled with `as`, in either emit mode.
+grep -qs "depends on bytes across a relaxable branch" ab-jmp.lxa.refused || note "ab-jmp: the object writer does not refuse it"
+if LC_ALL=C as --64 --fatal-warnings ab-jmp.s -o ab-jmp.o 2> ab-jmp.err; then
   [ -z "$(readelf -rW ab-jmp.o | grep -E '^[0-9a-f]+ ')" ] || note "ab-jmp.o has relocations: $(readelf -rW ab-jmp.o | grep -E '^[0-9a-f]+ ' | head -2)"
-fi
+else note "as rejects ab-jmp.s"; head -5 ab-jmp.err; fi
 # Outside the contract of --assume-canonical-plt (docs/ASM-x86_64.md, "Canonical PLT entries"):
 # lx_pl_addr's leaq, accepted because of the movq $lx_plt_fn in .text.lx_force, against a
 # -Bsymbolic libplt.so, and with --gc-sections dropping .text.lx_force. Reported, not checked.
@@ -391,6 +422,6 @@ done
 
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases ($nfail failing, $nmay of the may-link ones refused); nonpic addend sample at every bound, $nab cases past them, a relaxed same-section jmp without relocation; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases ($nfail failing, $nmay of the may-link ones refused); nonpic addend sample at every bound, $nab cases past them, $nfar cases at the extreme layouts the premises allow, a relaxed same-section jmp without relocation; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
 fi
 exit $fail

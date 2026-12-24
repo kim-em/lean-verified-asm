@@ -299,27 +299,36 @@
   cannot fit, and `movq $local+2^24+1`, which it links only by the luck of the layout. Before,
   only the references relying on a copy or a canonical PLT entry were bounded (`|A| ≤ 2^22` on
   the written addend), and `Program.relocs_ok` took the addend bound as a premise. The ranges
-  (`RelocKind.addendRange`) are the exact ones the range theorem's window proves
-  (`RelocKind.addendRange_exact`) for its margins `Check.margin`: the window is
-  `[2^22, 2^31 - 2^24)` under `nonPic` (the psABI's small model above `ld`'s base; it was
-  `[2^22, 2^31 - 2^22)`), and TLS offsets within `2^31 - 2^24` of 0. `R_X86_64_32`
+  (`RelocKind.addendRange`) are the exact ones the range theorem's premises prove
+  (`RelocKind.addendRange_exact`) for its layout bounds `Check.layout`, one premise per image and
+  one for TLS: under `nonPic` the image `[2^22, 2^31 - 2^24)` (the psABI's small model above
+  `ld`'s base; it was `[2^22, 2^31 - 2^22)`); under `pie`/`pic` every symbol within
+  `2^31 - 2^24 - 1` of each referring instruction's end (the psABI's small PIC model; it was a
+  window of `2^31 - 2^23` bytes); a TLS block of at most `2^31 - 2^22` bytes (a link contract;
+  `ld` makes static TLS offsets at most 0 and module offsets at least 0). `R_X86_64_32`
   (`movl $s+A`, `.long s+A`) `[-2^22, 2^31 + 2^24]`, `R_X86_64_32S` (`movq $s+A`)
-  `[-2^31 - 2^22, 2^24]`, the 32-bit PC-relative kinds `[-(2^24 + 2^22) - 1, 2^24 + 2^22]`,
-  `R_X86_64_TPOFF32`/`_DTPOFF32` `[-2^24 - 1, 2^24]`; 64-bit fields take any addend. A `jmp`/`jcc`
+  `[-2^31 - 2^22, 2^24]`, the 32-bit PC-relative kinds `[-(2^24 + 2^22) - 1, 2^24 + 2^22]` on the
+  fixup's addend under `nonPic` and `[-2^24 - 1, 2^24]` on the written one under `pie`/`pic`
+  (the fixup's plus `itemGap`), `R_X86_64_TPOFF32` `[-2^22, 2^31 - 1]`, `_DTPOFF32`
+  `[-2^31, 2^22 - 1]`; 64-bit fields take any addend. A `jmp`/`jcc`
   to a non-weak global of its own section, which `as` relaxes and resolves, has no relocation and
   no bound (`Item.relaxesTo`). So `movl $s+2^31` and large negative `movq` addends, refused before
   for copies and canonical PLT entries, are accepted now. Theorems: `Fixup.value_ok` takes the
   kind's range instead of `|A| ≤ a` and concludes the value modulo `2^64` in a 64-bit field
-  (`RelocKind.linked`); `Program.relocs_ok`/`instr_relocs_ok` take the small model at
-  `Check.margin` and have no addend premise; `LinkModel.SmallModel` takes two margins (`Margin`)
-  and loses `addend`. The per-reference rule of PR #74 (`Check.addendOk`) and x86-64's
+  (`RelocKind.linked`), and takes the site premise `LinkModel.SiteOk` at the instruction's gap;
+  `Program.relocs_ok`/`instr_relocs_ok` take the small model at `Check.layout` and have no addend
+  premise; `LinkModel.SmallModel` takes the bounds (`Layout`) and loses `addend`, `canonical` and
+  `bindAny`. The per-reference rule of PR #74 (`Check.addendOk`) and x86-64's
   `Check.addendBound` are gone: one rule, on the emitted fixups. AArch64 is unchanged: its
   checker already bounds every relocated reference's addend (`addendIssue`, with its own
   `Check.addendBound = 2^22`), and its range theorem takes each relocation's range as a premise,
   which `ld` checks. Tests: `LinkTests` guards at both sides of every end; link oracle:
   `addendSample` at every end (absolute, PC-relative, `TPOFF32` and `DTPOFF32`), linked and run
   with every value checked, 15 `addendOver` cases one past them (refused; `ld` links all but
-  `movq $local+2^31`), a relaxed same-section `jmp` past the range that `as` leaves without a
+  `movq $local+2^31` and a module offset below `-2^31`), 10 `addendFar` cases at the extreme
+  layouts the premises allow (a TLS block of `2^31 - 2^22` bytes, an object about `0x7ed02000`
+  bytes from a `pie`/`pic` instruction: `ld` links each bound and refuses one past it, as the
+  checker does), a relaxed same-section `jmp` past the range that `as` leaves without a
   relocation, and the `pltCases`/`pltSample` bounds moved to the new ranges (46 cases).
 - **Function addresses in non-PIC executables: canonical PLT entries** (branch `i56-cplt`,
   issue kim-em/lean-verified-asm#56, part 3; `docs/ASM-x86_64.md`, "Canonical PLT entries").

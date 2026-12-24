@@ -8,8 +8,9 @@
 # LinkTests must not import X86Asm.Link.Lowering (nor Chain, CallOut, Tls), whose rfl and
 # correctness proofs pin the emitted sequences: an emitter mutation would then be a build failure.
 # The addend rule (`Program.relocErrors`, `RelocKind.addendRange` in X86Asm/Link) is not mutated
-# here: `Program.relocs_ok` relies on it, so a mutation is a build failure; its margins and the
-# relaxed-branch exemption are.
+# here: `Program.relocs_ok` relies on it, so a mutation is a build failure; its layout bounds
+# (`Check.layout`) and the relaxed-branch exemption are. `itemGap` is pinned by
+# `Program.instr_relocs_ok`, which states the gap as the encoded instruction's end.
 # Usage: tests/link-mutations.py (from anywhere in the repository).
 import os, re, subprocess, sys
 W=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -36,7 +37,9 @@ muts=[
  ('copy-check', CM, 'let relies := si.pre && (si.copyForced || si.cpltForced) && Check.copyExempt sec r', 'let relies := false'),
  ('copy-evidence', CM, 'let relies := si.pre && (si.copyForced || si.cpltForced)', 'let relies := si.pre && (si.copy || si.cpltForced)'),
  ('plt-evidence', CM, 'let relies := si.pre && (si.copyForced || si.cpltForced)', 'let relies := si.pre && (si.copyForced || si.cplt)'),
- ('addend-margin', W+'/X86Asm/Link/Relocs.lean', 'def margin : Margin := ⟨2 ^ 22, 2 ^ 24⟩', 'def margin : Margin := ⟨2 ^ 22, 2 ^ 25⟩'),
+ ('addend-top', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 25, 2 ^ 24, 2 ^ 22⟩'),
+ ('addend-reach', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 25, 2 ^ 22⟩'),
+ ('addend-tls', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 23⟩'),
  ('relax-global', W+'/X86Asm/Link/Relocs.lean', '!(it.isInstr && si.global && !it.relaxesTo f.symbol)', '!(it.isInstr && si.global)'),
  ('word-addend', CM, 'field := .abs n false, inCode := false, addend := a }', 'field := .abs n false, inCode := false }'),
  ('copy-forced', CM, 'copyForced := assumeCopy && i.copy && forced.contains l && !viaPlt.contains l,', 'copyForced := assumeCopy && i.copy && !viaPlt.contains l,'),

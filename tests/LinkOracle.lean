@@ -63,8 +63,12 @@ one are at each end of their kinds' addend ranges (`RelocKind.addendRange`), pas
 under `nonPic`; the script links it with `gcc -no-pie` and runs `addendHarness`, which checks
 every linked value. The
 `addendOver` cases, one past each end, are refused (`addendRange`), and the script links each,
-checking what `ld` does: it links all but the issue's `movq $local+2147483648`. The
-thread-local references (`R_X86_64_TPOFF32`, `R_X86_64_DTPOFF32`) are among both.
+checking what `ld` does: it links all but the issue's `movq $local+2147483648` and a module
+offset below `-2^31`. The thread-local references (`R_X86_64_TPOFF32`, `R_X86_64_DTPOFF32`)
+are among both. The `addendFar` cases sit at the extreme layouts the premises allow (a TLS block
+of `2^31 - 2^22` bytes; under `pie` and `pic` an object about `0x7ed02000` bytes from the
+instruction): the checker accepts those at the bounds and refuses one past them, and the script
+checks that `ld` links the former and refuses the latter.
 
 Usage: `link-oracle DIR`.
 -/
@@ -234,6 +238,18 @@ def main (args : List String) : IO UInt32 := do
     ElfOut.writeProgram s!"{dir}/ab-{name}" q
     amanifest := amanifest ++ s!"{name}\t{diag}\n"
   IO.FS.writeFile s!"{dir}/addend-cases.txt" amanifest
+  -- At the extreme layouts the premises allow (`addendFar`): the checker accepts the cases at
+  -- the bounds and refuses one past them, as `ld` does there (the script links each).
+  let mut fmanifest := ""
+  for (name, q, cm, sym, diag) in addendFar do
+    let want : List ErrorKind := if sym.isEmpty then [] else [.addendRange sym]
+    unless q.check.isEmpty && (q.checkLink cm).map (·.kind) == want do
+      IO.eprintln s!"FAIL addend-far {name}: the checker does not {if sym.isEmpty then "accept it" else "refuse it with exactly addendRange"}: {(q.check ++ q.checkLink cm).take 3}"
+      bad := true
+    ElfOut.writeProgram s!"{dir}/af-{name}" q
+    let mode := match cm with | .nonPic => "nonpic" | .pie => "pie" | .pic => "pic"
+    fmanifest := fmanifest ++ s!"{name}\t{mode}\t{diag}\n"
+  IO.FS.writeFile s!"{dir}/addend-far.txt" fmanifest
   unless addendJmp.check.isEmpty && (addendJmp.checkLink .nonPic).isEmpty do
     IO.eprintln s!"FAIL addend-jmp: the checker rejects the relaxed jmp: {(addendJmp.check ++ addendJmp.checkLink .nonPic).take 3}"
     bad := true

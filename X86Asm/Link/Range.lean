@@ -20,33 +20,41 @@ its modifier's value, and an overflow error when the result does not fit the fie
   kinds; the 32-bit absolute kinds (`R_X86_64_32`, `_32S`) only under `nonPic` and, like
   `R_X86_64_PC32`/`_PC64` (together the `RelocKind.direct` kinds), only for a symbol that is not
   remote;
-* `LinkModel.SmallModel`: the small-model assumption, with margins `m` (`Margin`). The addresses
-  the code reaches directly (the bindings of names that are not remote, PLT entries, GOT slots,
-  the patched fields) lie in one window `[lo + low, lo + 2 ^ 31 - high)`, starting at `low` under
-  `nonPic` (`lo = 0`: the image from `low` up, every address below `2 ^ 31 - high`); the TLS
-  offsets are within `2 ^ 31 - high` of zero; a remote name's binding (another module, or 0) may
-  be anywhere in the canonical address space. An `inUnit` name's binding (a static definition,
-  or a copy) is in the unit, so in the window. In particular a small-model executable may call a
-  function of a DSO mapped far away: only its PLT entry need be near. The link checker takes
-  `Check.margin`: `low = 2 ^ 22` (GNU `ld`'s non-PIC base) and `high = 2 ^ 24` (the psABI's
-  small model: every symbol below `2 ^ 31 - 2 ^ 24`);
-* `RelocKind.addendRange m`: for each kind of a field of at most 32 bits, the exact addends `A`
-  (the fixup's) for which every `S` (and `P`) the window allows gives a value that fits: for
-  `R_X86_64_32` (`S + A` in `[0, 2 ^ 32)`, `S` in `[low, 2 ^ 31 - high)`)
-  `[-low, 2 ^ 31 + high]`; for `R_X86_64_32S` (`S + A` in `[-2 ^ 31, 2 ^ 31)`)
-  `[-2 ^ 31 - low, high]`; for the 32-bit PC-relative kinds (`S - P` within
-  `2 ^ 31 - low - high - 1` of 0) `[-(low + high) - 1, low + high]`; for
-  `R_X86_64_TPOFF32`/`_DTPOFF32` (`|S| ≤ 2 ^ 31 - high - 1`) `[-high - 1, high]`. The ranges
-  are exact: just past either end, some `S` (and `P`) of the window overflows the field
-  (`addendRange_exact`). A 64-bit field takes any addend: the linker's value is `S + A - P`
-  modulo `2 ^ 64` (`RelocKind.linked`);
-* `Fixup.value_ok`: then every fixup of a `kindOk` kind whose addend is in its kind's range
-  resolves, without overflow, to its exact value (modulo `2 ^ 64` in a 64-bit field).
+* `LinkModel.SmallModel` and `LinkModel.SiteOk`: the small-model assumption, for layout bounds
+  `L` (`Layout`), one premise for each code model's image and one for TLS, each the statement of
+  the ABI or of `ld` it models. The addresses the code reaches directly (`LinkModel.Reached`: the
+  bindings of names that are not remote, PLT entries, GOT slots) are, under `nonPic`, in the
+  image `[floor, 2 ^ 31 - top)`, and so is each patched PC-relative field; under `pie` and
+  `pic` the image may be anywhere, and each is within `2 ^ 31 - reach - 1` of each PC-relative
+  reference's anchor (the end of its instruction, `g` bytes past the field; a data word's
+  field). A static TLS offset is in `[-(2 ^ 31 - tls), 0]` and a module offset in
+  `[0, 2 ^ 31 - tls]`. A remote name's binding (another module, or 0) may be anywhere. An
+  `inUnit` name's binding (a static definition, or a copy) is in the unit, so reached. In
+  particular a small-model executable may call a function of a DSO mapped far away: only its PLT
+  entry need be near. The link checker takes `Check.layout`: `floor = 2 ^ 22` (GNU `ld`'s non-PIC
+  base), `top = reach = 2 ^ 24` (the psABI's small models: every symbol below `2 ^ 31 - 2 ^ 24`,
+  and within `2 ^ 31 - 2 ^ 24 - 1` of every instruction's end) and `tls = 2 ^ 22` (a link
+  contract: the TLS block holds at most `2 ^ 31 - 2 ^ 22` bytes);
+* `RelocKind.addendRange L cm g`: for each kind of a field of at most 32 bits, the exact addends
+  `A` (the fixup's) for which every value the premises allow gives a value that fits: for
+  `R_X86_64_32` (`S + A` in `[0, 2 ^ 32)`, `S` in the image) `[-floor, 2 ^ 31 + top]`; for
+  `R_X86_64_32S` (`S + A` in `[-2 ^ 31, 2 ^ 31)`) `[-2 ^ 31 - floor, top]`; for the 32-bit
+  PC-relative kinds (`pcRange`), under `nonPic` (`S - P` within `2 ^ 31 - floor - top - 1` of 0)
+  `[-(floor + top) - 1, floor + top]`, and under `pie` and `pic` (`S - P` is `g` plus a distance
+  within `2 ^ 31 - reach - 1` of 0) `[-reach - 1 - g, reach - g]`, that is `[-reach - 1, reach]`
+  on the addend as written; for `R_X86_64_TPOFF32` `[-tls, 2 ^ 31 - 1]`, and for `_DTPOFF32`
+  `[-2 ^ 31, tls - 1]`. The ranges are exact: just past either end, some value the premises
+  allow overflows the field (`addendRange_exact`). A 64-bit field takes any addend: the
+  linker's value is `S + A - P` modulo `2 ^ 64` (`RelocKind.linked`);
+* `Fixup.value_ok`: then every fixup of a `kindOk` kind, at a site the model allows, whose
+  addend is in its kind's range resolves, without overflow, to its exact value (modulo `2 ^ 64`
+  in a 64-bit field).
 
 `X86Asm.Link.Relocs` connects this to the program: the link checker reports every emitted
 relocation (the encoder's fixups, and the data words') that is not `kindOk`, or whose addend is
-outside its kind's range for the checker's margins (`Check.margin`), so a checked
-program's relocations are representable (`Program.relocs_ok`), with no premise on the addends.
+outside its kind's range for the checker's bounds (`Check.layout`) and its gap (`itemGap`), so
+a checked program's relocations are representable (`Program.relocs_ok`), with no premise on the
+addends.
 -/
 
 @[expose] public section
@@ -100,100 +108,151 @@ theorem CodeModel.kindOk_of_not_direct (cm : CodeModel) (pre : Bool) {k : RelocK
 
 /-! ## The small model -/
 
-/-- The margins of the small model's window `[lo + low, lo + 2 ^ 31 - high)`: under `nonPic`
-(`lo = 0`) `low` is the lowest address of the image, and `high` how far below `2 ^ 31` every
-address the code reaches stays. -/
-structure Margin where
-  low : Nat
-  high : Nat
+/-- The bounds of the small model's layout, one for each premise, each the statement of the
+ABI or of `ld` it models (see the module documentation and `Check.layout`):
+
+* `floor`, `top`: under `nonPic` every address the code reaches, and every patched field, lies
+  in `[floor, 2 ^ 31 - top)` (the image, from `ld`'s base up, below the psABI's small-model
+  limit);
+* `reach`: under `pie` and `pic` the image may be anywhere, and every address the code reaches
+  is within `2 ^ 31 - reach - 1` of each PC-relative reference's anchor (the end of its
+  instruction; the field, for a data word): the psABI's distance limit;
+* `tls`: a static TLS offset (`@tpoff`, below the thread pointer) is in `[-(2 ^ 31 - tls), 0]`
+  and a module offset (`@dtpoff`, from the start of the module's TLS block) in
+  `[0, 2 ^ 31 - tls]`: the TLS block holds at most `2 ^ 31 - tls` bytes. -/
+structure Layout where
+  floor : Nat
+  top : Nat
+  reach : Nat
+  tls : Nat
   deriving DecidableEq, Repr
 
-/-- `x` lies in the window `[lo + m.low, lo + 2 ^ 31 - m.high)`. -/
-def InWindow (lo : Int) (m : Margin) (x : Int) : Prop := lo + m.low ≤ x ∧ x + m.high < lo + 2 ^ 31
+/-- `x` lies in the `nonPic` image `[floor, 2 ^ 31 - top)`. -/
+def InImage (L : Layout) (x : Int) : Prop := L.floor ≤ x ∧ x + L.top < 2 ^ 31
 
-/-- The small-model assumption for `M` under `cm`, with window start `lo` and margins `m`
-(see the module documentation). -/
-structure LinkModel.SmallModel (M : Link.LinkModel) (cm : CodeModel) (lo : Int) (m : Margin) :
-    Prop where
-  low : cm = .nonPic → lo = 0
-  /-- The window is well inside the 64-bit address space (as user space always is). -/
-  canonical : -2 ^ 62 ≤ lo ∧ lo ≤ 2 ^ 62
-  /-- The binding of a name that is not remote (its local definition, or for an `inUnit` name
-  the unit's definition or copy) is in the window; -/
-  bind : ∀ l x, M.remote l = false → M.bind l = some x → InWindow lo m x.toInt
-  /-- a remote one's may be anywhere in the canonical address space (another module, or 0 for
-  an undefined weak name). -/
-  bindAny : ∀ l x, M.bind l = some x → x.toInt.natAbs ≤ 2 ^ 62
-  /-- The PLT entries (or local call targets) are in the window. -/
-  plt : ∀ l x, M.plt l = some x → InWindow lo m x.toInt
-  got : ∀ l x, M.got l = some x → InWindow lo m x.toInt
-  gottpoff : ∀ l x, M.gottpoff l = some x → InWindow lo m x.toInt
-  tlsgd : ∀ l x, M.tlsgd l = some x → InWindow lo m x.toInt
-  tlsld : ∀ l x, M.tlsld l = some x → InWindow lo m x.toInt
-  /-- The thread-pointer and module offsets are within `2 ^ 31 - high` of zero. -/
-  tpoff : ∀ l x, M.tpoff l = some x → x.toInt.natAbs + m.high < 2 ^ 31
-  dtpoff : ∀ l x, M.dtpoff l = some x → x.toInt.natAbs + m.high < 2 ^ 31
+/-- A distance `d` within the `pie`/`pic` limit, `|d| ≤ 2 ^ 31 - reach - 1`. -/
+def Near (L : Layout) (d : Int) : Prop := d.natAbs + L.reach < 2 ^ 31
+
+/-- The addresses the code reaches directly: the bindings of names that are not remote (local
+definitions, and for an `inUnit` name the unit's definition or copy) and the values of the
+PC-relative modifiers (PLT entries or local call targets, GOT slots, the TLS GOT slots). A remote
+name's binding (another module, or 0 for an undefined weak name) may be anywhere. -/
+def LinkModel.Reached (M : Link.LinkModel) (x : Int) : Prop :=
+  (∃ l, M.remote l = false ∧ M.symValue l = some x) ∨
+    ∃ md l, md.pcRelative = true ∧ M.modValue md l = some x
+
+/-- The premise on the site of a PC-relative fixup whose field is at `P` and whose anchor is
+`g` bytes past it (`P + g`: the end of its instruction; `g = 0` for a data word, anchored at its
+field): under `nonPic` the field is in the image (`InImage`); under `pie` and `pic` every
+address the code reaches is near the anchor (`Near`). -/
+def LinkModel.SiteOk (M : Link.LinkModel) (cm : CodeModel) (L : Layout) (P : Int) (g : Nat) :
+    Prop :=
+  if cm = .nonPic then InImage L P else ∀ x, LinkModel.Reached M x → Near L (x - (P + g))
+
+/-- The small-model assumption for `M` under `cm`, for the layout bounds `L` (see the module
+documentation); the premise on each PC-relative fixup's site is `LinkModel.SiteOk`. -/
+structure LinkModel.SmallModel (M : Link.LinkModel) (cm : CodeModel) (L : Layout) : Prop where
+  /-- Under `nonPic`, every address the code reaches is in the image. -/
+  image : cm = .nonPic → ∀ x, LinkModel.Reached M x → InImage L x
+  /-- The static TLS offsets are in `[-(2 ^ 31 - tls), 0]`, -/
+  tpoff : ∀ l x, M.tpoff l = some x → -(2 ^ 31 - L.tls : Int) ≤ x.toInt ∧ x.toInt ≤ 0
+  /-- and the module offsets in `[0, 2 ^ 31 - tls]`. -/
+  dtpoff : ∀ l x, M.dtpoff l = some x → 0 ≤ x.toInt ∧ x.toInt + L.tls ≤ 2 ^ 31
 
 /-! ## The addend ranges -/
 
-/-- The addends (the fixup's `A`) of a fixup of kind `k` for which the window of margins `m`
-(`LinkModel.SmallModel`) proves that the value fits the field: for each 32-bit kind the code
-model allows, every `S` (and `P`) of the window gives `S + A` (or `S + A - P`) in the field's
-range, and the range is exact (`addendRange_exact`). `none` for a 64-bit kind, which takes any
-addend (the linker computes modulo `2 ^ 64`), and for the 8- and 16-bit kinds, which the code
-model never allows (`CodeModel.kindOk`). See the module documentation. -/
-def Encode.RelocKind.addendRange (m : Margin) : RelocKind → Option (Int × Int)
-  -- `S` in `[low, 2 ^ 31 - high)` (`nonPic`, the only model allowing the absolute kinds).
-  | .abs32 => some (-m.low, 2 ^ 31 + m.high)
-  | .abs32s => some (-2 ^ 31 - m.low, m.high)
-  -- `S - P` within `2 ^ 31 - low - high - 1` of 0.
+/-- The fixup addends of the 32-bit PC-relative kinds for which the value fits: under `nonPic`,
+`S - P` is a difference of two addresses of the image; under `pie` and `pic`, `S - P` is the
+distance from the anchor, plus `g`. -/
+def pcRange (L : Layout) (cm : CodeModel) (g : Nat) : Int × Int :=
+  if cm = .nonPic then (-(L.floor + L.top : Int) - 1, L.floor + L.top)
+  else (-(L.reach : Int) - 1 - g, L.reach - g)
+
+/-- The addends (the fixup's `A`) of a fixup of kind `k`, at a site whose anchor is `g` bytes
+past its field, for which the layout bounds `L` under `cm` (`LinkModel.SmallModel`,
+`LinkModel.SiteOk`) prove that the value fits the field: for each 32-bit kind the code model
+allows, every value the layout allows gives `S + A` (or `S + A - P`) in the field's range, and
+the range is exact (`addendRange_exact`). `none` for a 64-bit kind, which takes any addend (the
+linker computes modulo `2 ^ 64`), and for the 8- and 16-bit kinds, which the code model never
+allows (`CodeModel.kindOk`). See the module documentation. -/
+def Encode.RelocKind.addendRange (L : Layout) (cm : CodeModel) (g : Nat) :
+    RelocKind → Option (Int × Int)
+  -- `S` in `[floor, 2 ^ 31 - top)` (`nonPic`, the only model allowing the absolute kinds).
+  | .abs32 => some (-L.floor, 2 ^ 31 + L.top)
+  | .abs32s => some (-2 ^ 31 - L.floor, L.top)
   | .pc32 | .gotpcrel | .gotpcrelx | .rexGotpcrelx | .plt32 | .gottpoff | .tlsgd | .tlsld =>
-    some (-(m.low + m.high : Int) - 1, m.low + m.high)
-  -- `|S| ≤ 2 ^ 31 - high - 1`.
-  | .tpoff32 | .dtpoff32 => some (-m.high - 1, m.high)
+    some (pcRange L cm g)
+  -- `S` in `[-(2 ^ 31 - tls), 0]`, and in `[0, 2 ^ 31 - tls]`.
+  | .tpoff32 => some (-L.tls, 2 ^ 31 - 1)
+  | .dtpoff32 => some (-2 ^ 31, L.tls - 1)
   | .abs8 | .abs16 | .pc8 | .pc16 | .abs64 | .pc64 | .tpoff64 | .dtpoff64 => none
 
-/-- Whether the addend `A` of a fixup of kind `k` is in its range for margins `m`
-(`RelocKind.addendRange`; any addend for a kind without one). -/
-def Encode.RelocKind.addendOk (m : Margin) (k : RelocKind) (A : Int) : Bool :=
-  match k.addendRange m with
+/-- Whether the addend `A` of a fixup of kind `k` whose anchor is `g` bytes past its field is
+in its range (`RelocKind.addendRange`; any addend for a kind without one). -/
+def Encode.RelocKind.addendOk (L : Layout) (cm : CodeModel) (g : Nat) (k : RelocKind)
+    (A : Int) : Bool :=
+  match k.addendRange L cm g with
   | some (lo, hi) => decide (lo ≤ A ∧ A ≤ hi)
   | none => true
 
-/-- The values `S` (or `S - P`) the window of margins `m` allows a fixup of kind `k` (as in
-`Fixup.value_ok`, with `lo = 0`, which does not change a difference): for the absolute kinds
-`S` in the window; for the PC-relative ones a difference of two addresses of the window; for
-the TLS offsets `|S| + high < 2 ^ 31`. -/
-def Encode.RelocKind.WindowValue (m : Margin) (k : RelocKind) (d : Int) : Prop :=
+/-- The values `S` (or `S - P`) the layout bounds `L` allow a fixup of kind `k` under `cm`, at a
+site whose anchor is `g` bytes past its field (as in `Fixup.value_ok`): for the absolute kinds
+`S` in the image; for the PC-relative ones a difference of two addresses of the image under
+`nonPic`, and otherwise a distance within the limit, plus `g`; for the TLS offsets their
+intervals. -/
+def Encode.RelocKind.WindowValue (L : Layout) (cm : CodeModel) (g : Nat) (k : RelocKind)
+    (d : Int) : Prop :=
   match k with
-  | .abs32 | .abs32s => InWindow 0 m d
+  | .abs32 | .abs32s => InImage L d
   | .pc32 | .gotpcrel | .gotpcrelx | .rexGotpcrelx | .plt32 | .gottpoff | .tlsgd | .tlsld =>
-    ∃ S P, InWindow 0 m S ∧ InWindow 0 m P ∧ d = S - P
-  | .tpoff32 | .dtpoff32 => d.natAbs + m.high < 2 ^ 31
+    if cm = .nonPic then ∃ S P, InImage L S ∧ InImage L P ∧ d = S - P
+    else ∃ x, Near L x ∧ d = x + g
+  | .tpoff32 => -(2 ^ 31 - L.tls : Int) ≤ d ∧ d ≤ 0
+  | .dtpoff32 => 0 ≤ d ∧ d + L.tls ≤ 2 ^ 31
   | _ => False
 
-/-- **The addend ranges are exact.** For a window that is not empty (`low + high < 2 ^ 30`
-say), just past either end of a kind's addend range some value the window allows overflows the
-field: the checker's ranges (for `Check.margin`) are the widest the range argument proves. -/
-theorem Encode.RelocKind.addendRange_exact {m : Margin} (hm : m.low + m.high < 2 ^ 30)
-    {k : RelocKind} {lo hi : Int} (h : k.addendRange m = some (lo, hi)) :
+/-- **The addend ranges are exact.** For bounds that leave each premise room
+(`floor + top < 2 ^ 30`, `reach < 2 ^ 30`, `tls < 2 ^ 30`), just past either end of a kind's
+addend range some value the layout allows overflows the field: the checker's ranges (for
+`Check.layout`) are the widest the range argument proves. -/
+theorem Encode.RelocKind.addendRange_exact {L : Layout} (hb : L.floor + L.top < 2 ^ 30)
+    (hr : L.reach < 2 ^ 30) (ht : L.tls < 2 ^ 30) {cm : CodeModel} {g : Nat}
+    {k : RelocKind} {lo hi : Int} (h : k.addendRange L cm g = some (lo, hi)) :
     ∃ flo fhi, k.range = some (flo, fhi) ∧
-      (∃ d, k.WindowValue m d ∧ ¬(flo ≤ d + (hi + 1) ∧ d + (hi + 1) ≤ fhi)) ∧
-      (∃ d, k.WindowValue m d ∧ ¬(flo ≤ d + (lo - 1) ∧ d + (lo - 1) ≤ fhi)) := by
-  obtain ⟨a, b⟩ := m
-  have w : ∀ x : Int, InWindow 0 ⟨a, b⟩ x ↔ a ≤ x ∧ x + b < 2 ^ 31 := fun x => by
-    simp only [InWindow]; omega
-  dsimp only at hm
+      (∃ d, k.WindowValue L cm g d ∧ ¬(flo ≤ d + (hi + 1) ∧ d + (hi + 1) ≤ fhi)) ∧
+      (∃ d, k.WindowValue L cm g d ∧ ¬(flo ≤ d + (lo - 1) ∧ d + (lo - 1) ≤ fhi)) := by
+  obtain ⟨a, b, r, t⟩ := L
+  have w : ∀ x : Int, InImage ⟨a, b, r, t⟩ x ↔ a ≤ x ∧ x + b < 2 ^ 31 := fun x => by
+    simp only [InImage]
+  have n : ∀ x : Int, Near ⟨a, b, r, t⟩ x ↔ x.natAbs + r < 2 ^ 31 := fun x => by
+    simp only [Near]
+  dsimp only at hb hr ht
   cases k <;> simp only [RelocKind.addendRange, reduceCtorEq, Option.some.injEq,
-    Prod.mk.injEq] at h <;> obtain ⟨rfl, rfl⟩ := h <;> refine ⟨_, _, rfl, ?_, ?_⟩ <;>
-    simp only [RelocKind.WindowValue, w]
-  case abs32.refine_1 | abs32s.refine_1 => exact ⟨2 ^ 31 - b - 1, by omega, by omega⟩
-  case abs32.refine_2 | abs32s.refine_2 => exact ⟨a, by omega, by omega⟩
-  case tpoff32.refine_1 | dtpoff32.refine_1 => exact ⟨2 ^ 31 - b - 1, by omega, by omega⟩
-  case tpoff32.refine_2 | dtpoff32.refine_2 => exact ⟨-(2 ^ 31 - b - 1), by omega, by omega⟩
-  all_goals first
-    | exact ⟨2 ^ 31 - b - 1 - a, ⟨2 ^ 31 - b - 1, a, by omega, by omega, by omega⟩, by omega⟩
-    | exact ⟨a - (2 ^ 31 - b - 1), ⟨a, 2 ^ 31 - b - 1, by omega, by omega, by omega⟩, by omega⟩
+    Prod.mk.injEq] at h
+  case abs32 | abs32s =>
+    obtain ⟨rfl, rfl⟩ := h
+    refine ⟨_, _, rfl, ⟨2 ^ 31 - b - 1, ?_, ?_⟩, ⟨a, ?_, ?_⟩⟩ <;>
+      (try simp only [RelocKind.WindowValue, w]) <;> omega
+  case tpoff32 =>
+    obtain ⟨rfl, rfl⟩ := h
+    refine ⟨_, _, rfl, ⟨0, ?_, ?_⟩, ⟨-(2 ^ 31 - t), ?_, ?_⟩⟩ <;>
+      (try simp only [RelocKind.WindowValue]) <;> omega
+  case dtpoff32 =>
+    obtain ⟨rfl, rfl⟩ := h
+    refine ⟨_, _, rfl, ⟨2 ^ 31 - t, ?_, ?_⟩, ⟨0, ?_, ?_⟩⟩ <;>
+      (try simp only [RelocKind.WindowValue]) <;> omega
+  all_goals
+    refine ⟨_, _, rfl, ?_⟩
+    simp only [RelocKind.WindowValue, pcRange] at h ⊢
+    by_cases hc : cm = .nonPic
+    · simp only [hc, ↓reduceIte, Prod.mk.injEq, w] at h ⊢
+      obtain ⟨rfl, rfl⟩ := h
+      exact ⟨⟨2 ^ 31 - b - 1 - a, ⟨2 ^ 31 - b - 1, a, by omega, by omega, by omega⟩, by omega⟩,
+        ⟨a - (2 ^ 31 - b - 1), ⟨a, 2 ^ 31 - b - 1, by omega, by omega, by omega⟩, by omega⟩⟩
+    · simp only [hc, ↓reduceIte, Prod.mk.injEq, n] at h ⊢
+      obtain ⟨rfl, rfl⟩ := h
+      exact ⟨⟨2 ^ 31 - r - 1 + g, ⟨2 ^ 31 - r - 1, by omega, by omega⟩, by omega⟩,
+        ⟨-(2 ^ 31 - r - 1) + g, ⟨-(2 ^ 31 - r - 1), by omega, by omega⟩, by omega⟩⟩
 
 /-- The value the linker writes for a fixup of kind `k` whose `S + A - P` (or `S + A`) is `x`:
 `x` itself in a field of at most 32 bits (where the addend range makes it fit), `x` modulo
@@ -227,53 +286,44 @@ theorem Fixup.value_eq {L : Kraken.Label → Option Int} {pc : Int} {f : Fixup}
 
 end Encode
 
-theorem symValue_window {M : Link.LinkModel} {cm : CodeModel} {lo : Int} {m : Margin}
-    (hsm : LinkModel.SmallModel M cm lo m) {l : Kraken.Label} (hl : M.remote l = false) {S : Int}
-    (h : M.symValue l = some S) : InWindow lo m S := by
-  simp only [Link.LinkModel.symValue, Option.map_eq_some_iff] at h
-  obtain ⟨x, hx, rfl⟩ := h; exact hsm.bind _ _ hl hx
-
-theorem symValue_canonical {M : Link.LinkModel} {cm : CodeModel} {lo : Int} {m : Margin}
-    (hsm : LinkModel.SmallModel M cm lo m) {l : Kraken.Label} {S : Int}
-    (h : M.symValue l = some S) : S.natAbs ≤ 2 ^ 62 := by
-  simp only [Link.LinkModel.symValue, Option.map_eq_some_iff] at h
-  obtain ⟨x, hx, rfl⟩ := h; exact hsm.bindAny _ _ hx
-
-/-- The PC-relative modifiers' values (GOT slots, PLT targets) are in the window. -/
-theorem modValue_window {M : Link.LinkModel} {cm : CodeModel} {lo : Int} {m : Margin}
-    (hsm : LinkModel.SmallModel M cm lo m) {md : SymModifier} (hm : md.pcRelative = true)
-    {l : Kraken.Label} {S : Int} (h : M.modValue md l = some S) : InWindow lo m S := by
-  cases md <;> simp only [SymModifier.pcRelative, Bool.false_eq_true] at hm <;>
-    simp only [Link.LinkModel.modValue, Option.map_eq_some_iff] at h <;>
-    obtain ⟨x, hx, rfl⟩ := h
-  · exact hsm.got _ _ hx
-  · exact hsm.plt _ _ hx
-  · exact hsm.gottpoff _ _ hx
-  · exact hsm.tlsgd _ _ hx
-  · exact hsm.tlsld _ _ hx
-
-/-- The TLS offsets are small. -/
-theorem modValue_small {M : Link.LinkModel} {cm : CodeModel} {lo : Int} {m : Margin}
-    (hsm : LinkModel.SmallModel M cm lo m) {md : SymModifier} (hm : md.pcRelative = false)
-    {l : Kraken.Label} {S : Int} (h : M.modValue md l = some S) : S.natAbs + m.high < 2 ^ 31 := by
-  cases md <;> simp only [SymModifier.pcRelative, Bool.true_eq_false] at hm <;>
+/-- The TLS offsets are in their intervals. -/
+theorem modValue_tls {M : Link.LinkModel} {cm : CodeModel} {L : Layout}
+    (hsm : LinkModel.SmallModel M cm L) {l : Kraken.Label} {S : Int} :
+    (M.modValue .tpoff l = some S → -(2 ^ 31 - L.tls : Int) ≤ S ∧ S ≤ 0) ∧
+      (M.modValue .dtpoff l = some S → 0 ≤ S ∧ S + L.tls ≤ 2 ^ 31) := by
+  constructor <;> intro h <;>
     simp only [Link.LinkModel.modValue, Option.map_eq_some_iff] at h <;>
     obtain ⟨x, hx, rfl⟩ := h
   · exact hsm.tpoff _ _ hx
   · exact hsm.dtpoff _ _ hx
 
+/-- A PC-relative fixup's value fits a 32-bit field when its target is reached, its site is as
+the small model says (`LinkModel.SiteOk`), and its addend is in `pcRange`. -/
+theorem pc_fits {M : Link.LinkModel} {cm : CodeModel} {L : Layout}
+    (hsm : LinkModel.SmallModel M cm L) {S P A : Int} {g : Nat} (hS : LinkModel.Reached M S)
+    (hP : LinkModel.SiteOk M cm L P g)
+    (hA : (pcRange L cm g).1 ≤ A ∧ A ≤ (pcRange L cm g).2) :
+    -2 ^ 31 ≤ S + A - P ∧ S + A - P ≤ 2 ^ 31 - 1 := by
+  unfold LinkModel.SiteOk at hP; unfold pcRange at hA
+  by_cases hc : cm = .nonPic
+  · simp only [hc, ↓reduceIte] at hP hA
+    have := hsm.image hc S hS; unfold InImage at this hP; omega
+  · simp only [hc, ↓reduceIte] at hP hA
+    have := hP S hS; unfold Near at this; omega
+
 theorem signed_signed (x : Int) : signed 64 (signed 64 x) = signed 64 x := Int.bmod_bmod
 
 open Encode in
-/-- **Range.** Under the small model, a fixup of a kind the code model allows, whose addend is in
-its kind's range (`RelocKind.addendOk`), resolves without overflow: `S + A - P` (or `S + A`) is
-its exact value in a field of at most 32 bits, and its value modulo `2 ^ 64` in a 64-bit one
-(`RelocKind.linked`), whatever the addend. -/
-theorem Fixup.value_ok {M : Link.LinkModel} {cm : CodeModel} {lo : Int} {m : Margin}
-    (hsm : LinkModel.SmallModel M cm lo m) (f : Fixup)
+/-- **Range.** Under the small model, a fixup of a kind the code model allows, at a site the
+model allows (`LinkModel.SiteOk`, for a PC-relative one, whose anchor is `g` bytes past its
+field), whose addend is in its kind's range (`RelocKind.addendOk`), resolves without overflow:
+`S + A - P` (or `S + A`) is its exact value in a field of at most 32 bits, and its value modulo
+`2 ^ 64` in a 64-bit one (`RelocKind.linked`), whatever the addend. -/
+theorem Fixup.value_ok {M : Link.LinkModel} {cm : CodeModel} {L : Layout}
+    (hsm : LinkModel.SmallModel M cm L) (f : Fixup)
     (hk : CodeModel.kindOk cm (M.remote f.symbol) f.kind = true)
-    (pc : Int) (hP : f.kind.pcrel = true → InWindow lo m (pc + f.offset))
-    (hA : f.kind.addendOk m f.addend = true) {S : Int}
+    (pc : Int) (g : Nat) (hP : f.kind.pcrel = true → LinkModel.SiteOk M cm L (pc + f.offset) g)
+    (hA : f.kind.addendOk L cm g f.addend = true) {S : Int}
     (hS : f.target M.symValue M.modValue = some S) :
     f.value M.symValue pc M.modValue =
       .ok (f.kind.linked (S + f.addend - (if f.kind.pcrel then pc + f.offset else 0))) := by
@@ -281,7 +331,6 @@ theorem Fixup.value_ok {M : Link.LinkModel} {cm : CodeModel} {lo : Int} {m : Mar
   obtain ⟨offset, kind, symbol, addend⟩ := f
   simp only [Fixup.target] at hS
   dsimp only at hk hP hA hS ⊢
-  have hlo := hsm.canonical
   cases kind <;> simp only [CodeModel.kindOk, Bool.false_eq_true] at hk <;>
     simp only [RelocKind.addendOk, RelocKind.addendRange, decide_eq_true_eq] at hA <;>
     dsimp only [RelocKind.range, RelocKind.pcrel, RelocKind.modifier?, RelocKind.linked] at hP hS ⊢ <;>
@@ -289,22 +338,25 @@ theorem Fixup.value_ok {M : Link.LinkModel} {cm : CodeModel} {lo : Int} {m : Mar
       Option.isSome_none] at hP ⊢
   case abs32 =>
     simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hk
-    have := symValue_window hsm hk.2 hS; have h0 := hsm.low hk.1; unfold InWindow at this
+    have := hsm.image hk.1 S (Or.inl ⟨symbol, hk.2, hS⟩); unfold InImage at this
     rw [Int.emod_eq_of_lt (by omega) (by omega), ite_eq_left ⟨by omega, by omega⟩]
   case abs32s =>
     simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hk
-    have := symValue_window hsm hk.2 hS; have h0 := hsm.low hk.1; unfold InWindow at this
+    have := hsm.image hk.1 S (Or.inl ⟨symbol, hk.2, hS⟩); unfold InImage at this
     rw [signed_eq_of_small (by omega) (by omega), ite_eq_left ⟨by omega, by omega⟩]
   case abs64 | pc64 | tpoff64 | dtpoff64 => rw [signed_signed]
   case pc32 =>
     simp only [Bool.not_eq_true'] at hk
-    have := symValue_window hsm hk hS; unfold InWindow at this hP
+    have := pc_fits hsm (Or.inl ⟨symbol, hk, hS⟩) hP hA
     rw [signed_eq_of_small (by omega) (by omega), ite_eq_left ⟨by omega, by omega⟩]
-  case tpoff32 | dtpoff32 =>
-    have := modValue_small hsm rfl hS
+  case tpoff32 =>
+    have := (modValue_tls hsm).1 hS
+    rw [signed_eq_of_small (by omega) (by omega), ite_eq_left ⟨by omega, by omega⟩]
+  case dtpoff32 =>
+    have := (modValue_tls hsm).2 hS
     rw [signed_eq_of_small (by omega) (by omega), ite_eq_left ⟨by omega, by omega⟩]
   all_goals
-    have := modValue_window hsm rfl hS; unfold InWindow at this hP
+    have := pc_fits hsm (Or.inr ⟨_, _, rfl, hS⟩) hP hA
     rw [signed_eq_of_small (by omega) (by omega), ite_eq_left ⟨by omega, by omega⟩]
 
 end X86Asm

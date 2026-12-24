@@ -552,7 +552,7 @@ def modelError? (cm : CodeModel) (iePic : Bool) (sec : SectionName) (si : SymInf
     -- (`copyForced`, `cpltForced`: opted in and forced, set by `Program.checkCodeModel`), not
     -- eligibility (`copy`, `cplt`, which `SymInfo.of` sets from the symbol alone). The addend
     -- of every relocation in a field of at most 32 bits, these included, is checked on the
-    -- emitted fixup (`Program.relocErrors`, `addendRange`, `Check.margin`).
+    -- emitted fixup (`Program.relocErrors`, `addendRange`, `Check.layout`).
     let relies := si.pre && (si.copyForced || si.cpltForced) && Check.copyExempt sec r
     if si.pre && si.cpltForced && r.branch && r.addend != 0 then some (.pltAddend l) else
     if si.pre && !relies then
