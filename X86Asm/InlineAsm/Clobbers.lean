@@ -85,14 +85,18 @@ and memory that changes must be in its write set.
 
 **The assembler assumption.** The layout (`itemStarts?`) is the one the object writer and GNU
 `as` give the items: each context-free item (`lengthContextFree`) has its encoder length, and
-nothing comes between items. That holds for the object writer, and for `as` with its default
-options, but not under options that make `as` insert padding, prefixes or instructions the
-source does not contain (`-malign-branch-boundary=`, `-malign-branch=`,
-`-malign-branch-prefix-size=`, `-mbranches-within-32B-boundaries`, `-mlfence-after-load=`,
-`-mlfence-before-indirect-branch=`, `-mlfence-before-ret=`): there, padding depends on the
-block's offset in its section, so a `jmp .+k` may reach another item than the layout says.
-The check cannot see the assembler's command line, so this is part of its contract: a block it
-accepts is correct when assembled by the object writer or by `as` without those options. Inside
+nothing comes between items. That holds for the object writer, and for `as` making its default
+x86-64 encoding choices, and is part of the check's contract, since the check cannot see the
+assembler's command line: a block it accepts is correct when assembled by the object writer, or
+by `as` with only options that leave every encoding as by default (`--64`, `-o`,
+`--fatal-warnings`, `-v`, `--version`, `-L`, `-g`, `--gdwarf-N`, `--debug-prefix-map`, and
+the like, which change only the output's file, symbols or debug information). Any other option
+may change the layout, and the contract excludes it: `-O*` (`-O1` shortens `movq $0, %rax` from
+seven bytes to five), `-malign-branch*` and `-mbranches-within-32B-boundaries` (padding that
+depends on the block's offset in its section), `-mlfence-*` (inserted instructions), and every
+option that changes instruction selection or size. GCC passes `as` only `--64` and
+`--gdwarf-5` for `-g`, never `-O`; `tests/inline-asm/run.py` allows only the default-preserving
+options in this repository's own `as` invocations. Inside
 a template nothing else can add padding: `parseTemplate` refuses every directive (`.align`,
 `.p2align`, `.nops`, `.fill`, …) and label; among items given directly, an alignment leaves the
 layout unknown (`itemSize?`), as does Kraken's `nopalign` pseudo-instruction (which the encoder
@@ -1031,9 +1035,10 @@ refuses it. With `implicitCc`, the flags count as clobbered whether or not `"cc"
 as GCC treats every asm statement on x86 (GCC manual, "Extended Asm", "Clobbers and Scratch
 Registers"); the default is the strict reading, under which a flag write needs `"cc"`. Either
 way a status flag read that is not set on every path to it is refused (`flagsInput`). The jump
-targets and the flag analysis assume the block is assembled by the object writer or by GNU `as`
-without options that insert implicit padding or prefixes (see "The assembler assumption" in the
-module documentation). -/
+targets and the flag analysis assume the block is assembled by the object writer, or by GNU `as`
+with only options that keep its default x86-64 encoding choices: no `-O*`, branch-alignment,
+`lfence` or other option that changes instruction selection or size (see "The assembler
+assumption" in the module documentation). -/
 def checkClobbers (items : Array Item) (outputs : List Output) (clobbers : List String)
     (implicitCc : Bool := false) : Except ClobberCheckError Unit := do
   let cl ← clobbers.mapM fun c => match Clobber.ofName? c with

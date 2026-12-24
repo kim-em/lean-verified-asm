@@ -34,8 +34,8 @@ import Lean.Data.Json
   out-of-range jump) are skipped; every instruction must complete at least one run, except
   `ud2` and `hlt`. Instructions naming a label are not run (the synthetic layout defines none;
   Kraken panics on an unresolved label). Every shift and rotate by `%cl` of `extra` is also run
-  at each count of `countBoundaries` (`countTests`), so the zero count and the width boundaries
-  are covered deterministically.
+  at every masked count and some it masks (`countSweep`, `countTests`), so each count, the zero
+  count and the width boundaries included, is covered deterministically.
 -/
 
 namespace InlineAsmTests
@@ -540,6 +540,17 @@ def clobberTests : T Unit := do
     [.branchIntoInstruction])
   check "jump with nopalign" (issues (i.push (.kraken (.instr
     (.regular .W64 .W64 (.nopalign 16 none) false)))) [] [] |>.contains .branchIntoInstruction)
+  -- A near jump to an in-block read: `{disp32} jmp .+133` is five bytes and lands on `sete`,
+  -- past 128 `nop`s, so `sete` reads the flags on entry.
+  let near := String.intercalate "; "
+    (["{disp32} jmp .+133"] ++ List.replicate 128 "nop" ++ ["sete %al"])
+  check "near jump to a read" (implicitIssues (← items! near) [.gpr .rax] [] ==
+    [.flagsInput [.zf]])
+  -- After `testl`, the same jump skips an `imull` (which makes `ZF` undefined) and 125 `nop`s.
+  let near := String.intercalate "; "
+    (["testl %eax, %eax", "{disp32} jmp .+133", "imull %ecx, %ecx"] ++ List.replicate 125 "nop" ++
+      ["sete %al"])
+  check "near jump over an undefining" (implicitIssues (← items! near) [.gpr .rax, .gpr .rcx] [] == [])
   -- Many branches to unknown targets share one meet.
   let many := String.intercalate "; "
     (["testl %eax, %eax"] ++ List.replicate 3000 "jne foo" ++ ["sete %al"])
@@ -858,13 +869,15 @@ def semanticTests : T Unit := do
       check s!"semantics: {shown}" (ran > 0 || exempt) "never completed a step"
   check "semantics: instruction count" (count > 200) s!"{count}"
 
-/-- The masked-count boundaries of shifts and rotates by `%cl`: zero, one, each width's
-neighbours, and counts the hardware masks (to 5 bits, 6 for 64-bit operands). -/
-def countBoundaries : List UInt64 :=
-  [0, 1, 2, 7, 8, 9, 15, 16, 17, 18, 31, 32, 33, 63, 64, 65, 255]
+/-- The counts in `%cl` a shift or rotate of operand width `w` is run at: every masked count (0
+to 31, 0 to 63 for 64-bit operands), and counts the hardware masks to them (32, 33, 63 to 65,
+127, 128, 255). -/
+def countSweep (w : Width) : List UInt64 :=
+  ((List.range (if w == .W64 then 64 else 32)).map (·.toUInt64)) ++
+    [32, 33, 63, 64, 65, 127, 128, 255]
 
 /-- Every shift and rotate by `%cl` of `extra`, memory forms included, run deterministically at
-each count of `countBoundaries` (in `%cl`, the rest of `%rcx` random) from 4 random states each,
+each count of `countSweep` (in `%cl`, the rest of `%rcx` random) from 4 random states each,
 with `%rdi` and `%rsi` inside the filled window so that memory forms complete: every run must
 complete, and `stepProblems` and `flagProblems` find nothing (so the zero-count preservation and
 the width boundaries of `flagUse`, `staysDefined` included, are run for every form). -/
@@ -878,7 +891,8 @@ def countTests : T Unit := do
       | .ok items => pure items
       | .error e => check s!"count boundaries: {t}" false s!"refused: {e}"; continue
     let #[.kraken (.instr i)] := items | check s!"count boundaries: {t}" false "not one instruction"; continue
-    for c in countBoundaries do
+    let w := match i with | .regular _ w _ _ => w | .avx .. => .W64
+    for c in countSweep w do
       for _ in [0:4] do
         let ((s, other, h), seed') := (do return (← randState, ← randFlags, ← rand)).run seed
         seed := seed'
