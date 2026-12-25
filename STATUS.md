@@ -343,12 +343,18 @@
   `op` (59 schemas for 136 operations, 5 to 7 guards): 10,000 `NOP`s validate in 2.1 s, from
   14.7 s. `a64Const` and x86-64's `const` have fewer keywords per level, no `allOf`, and their
   operands under one `if` on the operator and the exact length, so a malformed array is
-  refused before its operands are validated; a chain of binary operators fails no condition.
-  4000 levels of `add` validate in 1.9 s on CPython 3.12 (from 6.1 s) and 0.21 s on 3.14 (from
-  1.19 s). `deep_nesting` counts the keywords applied, their nesting and the failing conditions
-  per level against a minimal recursive schema's, the same on every Python and `jsonschema`
-  version, instead of timing them. `tests/json/run.py` needs `jsonschema` 4.0 or later
-  (checked at start-up; tested with 4.0.1, 4.17.3 and 4.26.0). The decoder's `fixed` takes the
+  refused before its operands are validated, and without formatting it into an error message
+  before its operator is recognised (an array or object operator is refused by `propertyNames`
+  and `const`, whose messages do not format it); a chain of binary operators fails no
+  condition. 4000 levels of `add` validate in 1.8 s on CPython 3.12 (from 6.1 s) and 0.20 s on
+  3.14 (from 1.19 s). `deep_nesting` counts the keywords applied, their nesting, the failing
+  conditions and the expressions formatted per level against a minimal recursive schema's, the
+  same on every Python and `jsonschema` version, instead of timing them, and tries every way of
+  refusing an array (2653 on the two targets) with a deep expression at each position. Constant
+  objects have negative fixtures on both targets (`const_obj_*.json`: empty, a modifier or a
+  symbol alone, label and symbol, all three, an extra key). `tests/json/run.py` needs
+  `jsonschema` 4.0 or later (checked at start-up; tested with 4.0.1, 4.17.3 and 4.26.0, on
+  CPython 3.11, 3.12 and 3.14). The decoder's `fixed` takes the
   operands' decoder as a function, as `sized` does, and the shared field decoders (`cond`,
   `key`, `order`, `atomicOp`) are functions too, so no operand is decoded before the key
   check. x86-64's schema still checks no register width and has the flat `allOf` (1.8 ms per

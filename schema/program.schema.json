@@ -339,11 +339,18 @@
           "sym"
         ]
       },
-      "minItems": 3,
-      "maxItems": 3,
       "if": {
         "prefixItems": [
           {
+            "propertyNames": false,
+            "prefixItems": [
+              {
+                "const": "an operator",
+                "not": {
+                  "const": "an operator"
+                }
+              }
+            ],
             "enum": [
               "add",
               "sub"
@@ -365,16 +372,63 @@
         ]
       },
       "else": {
-        "prefixItems": [
-          {
-            "enum": [
-              "add",
-              "sub"
-            ]
-          }
-        ],
-        "minItems": 3,
-        "maxItems": 3
+        "if": {
+          "prefixItems": [
+            {
+              "propertyNames": false,
+              "prefixItems": [
+                {
+                  "const": "an operator",
+                  "not": {
+                    "const": "an operator"
+                  }
+                }
+              ],
+              "enum": [
+                "add",
+                "sub"
+              ]
+            }
+          ]
+        },
+        "then": {
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "else": {
+          "prefixItems": [
+            {
+              "if": {
+                "propertyNames": false,
+                "prefixItems": [
+                  {
+                    "const": "an operator",
+                    "not": {
+                      "const": "an operator"
+                    }
+                  }
+                ]
+              },
+              "then": {
+                "enum": [
+                  "add",
+                  "sub"
+                ]
+              },
+              "else": {
+                "propertyNames": false,
+                "prefixItems": [
+                  {
+                    "const": "an operator",
+                    "not": {
+                      "const": "an operator"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
       }
     },
     "addr": {
@@ -9179,12 +9233,19 @@
           "sym"
         ]
       },
-      "minItems": 2,
-      "maxItems": 3,
       "if": {
         "if": {
           "prefixItems": [
             {
+              "propertyNames": false,
+              "prefixItems": [
+                {
+                  "const": "an operator",
+                  "not": {
+                    "const": "an operator"
+                  }
+                }
+              ],
               "enum": [
                 "add",
                 "sub"
@@ -9199,6 +9260,15 @@
         "else": {
           "prefixItems": [
             {
+              "propertyNames": false,
+              "prefixItems": [
+                {
+                  "const": "an operator",
+                  "not": {
+                    "const": "an operator"
+                  }
+                }
+              ],
               "enum": [
                 "pg_hi21",
                 "lo12",
@@ -9225,29 +9295,81 @@
         "if": {
           "prefixItems": [
             {
+              "propertyNames": false,
+              "prefixItems": [
+                {
+                  "const": "an operator",
+                  "not": {
+                    "const": "an operator"
+                  }
+                }
+              ],
               "enum": [
                 "add",
-                "sub"
-              ]
-            }
-          ]
-        },
-        "then": {
-          "minItems": 3,
-          "maxItems": 3
-        },
-        "else": {
-          "prefixItems": [
-            {
-              "enum": [
+                "sub",
                 "pg_hi21",
                 "lo12",
                 "hi12"
               ]
             }
-          ],
-          "minItems": 2,
-          "maxItems": 2
+          ]
+        },
+        "then": {
+          "if": {
+            "prefixItems": [
+              {
+                "enum": [
+                  "add",
+                  "sub"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "else": {
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "else": {
+          "prefixItems": [
+            {
+              "if": {
+                "propertyNames": false,
+                "prefixItems": [
+                  {
+                    "const": "an operator",
+                    "not": {
+                      "const": "an operator"
+                    }
+                  }
+                ]
+              },
+              "then": {
+                "enum": [
+                  "add",
+                  "sub",
+                  "pg_hi21",
+                  "lo12",
+                  "hi12"
+                ]
+              },
+              "else": {
+                "propertyNames": false,
+                "prefixItems": [
+                  {
+                    "const": "an operator",
+                    "not": {
+                      "const": "an operator"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
         }
       }
     },

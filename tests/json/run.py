@@ -53,7 +53,8 @@
    `tests/aarch64/e2e/` must be valid against the schema too (`tests/aarch64/e2e.sh` runs them).
 5. Deep nesting: validating a constant does a constant amount of work per level, within a
    small factor of a minimal recursive schema's (counted, not timed), for both targets, and a
-   malformed array is refused before its operands are validated (`deep_nesting`).
+   malformed array, in every way the decoder refuses one, is refused before its operands are
+   validated and without formatting them before its operator is recognised (`deep_nesting`).
 6. Output failures: writing to `/dev/full` (the flush fails; also with `--emit=obj`) and past a file-size limit with
    `SIGXFSZ` ignored (the write fails) exit 5. (With the default disposition the limit kills
    the process with `SIGXFSZ`; that is not tested.)
@@ -75,7 +76,7 @@ accepts an integral decimal (`3.0`, `30e-1`) as the Lean decoder does.
 
 Needs Python's `jsonschema` 4.0 or later (the first with draft 2020-12; `JSONSCHEMA_MIN`, checked
 at start-up); tested with 4.0.1, 4.17.3 (the last before `referencing`) and 4.26.0, on CPython
-3.12 and 3.14.
+3.11, 3.12 and 3.14.
 
 Usage: tests/json/run.py [--no-native | --no-exec]
   (from anywhere; needs `lake build lean-verified-asm json-gen` first)
@@ -590,29 +591,29 @@ def deep_nesting(v):
     time proportional to their number, and a failing condition (an `if` that does not hold, a
     failed alternative) closes its generators by raising one in each. `counted(cls)` is the
     validator class `cls` with every keyword counted: how many are applied, how deeply their
-    generators nest, how many errors they create (on a valid program, each is a failing
-    condition), and how many of those are on an array holding an array or object (the message
-    formats that array, the rest of the expression: a `oneOf`, or a condition on the array's
-    length, does it at every level, which is quadratic). For a program whose constant nests
-    `DEPTHS` levels deep (unary and binary AArch64 operators, both mixed, and x86-64's `add`),
-    and that constant alone against `reference`:
+    generators nest and how many errors they create (on a valid program, each is a failing
+    condition); and the test's expressions are `Deep` arrays, which count how often an error
+    message formats one (all of it: a `oneOf`, or a failing condition on an array's length,
+    doing so at every level is quadratic, and on CPython 3.11 a deep enough one raises
+    `RecursionError`). For a program whose constant nests `DEPTHS` levels deep (unary and
+    binary AArch64 operators, both mixed, and x86-64's `add`), and that constant alone against
+    `reference`:
     - the applications, the nesting and the errors grow by the same amount from each depth to
       the next (a constant per level);
     - per level, the nesting is at most `NEST` times `reference`'s, and the applications at most
       `CALLS` times;
-    - a valid program creates no error on such an array, and at most one per level: one where
-      the operator is unary, none where it is binary (a chain of `add`s, the deep form real
-      programs write, then validates in linear time on CPython 3.14).
-    Counted with `jsonschema` 4.0.1, 4.17.3 and 4.26.0 (the same on each, and on CPython 3.12
-    and 3.14), per level: `reference`
-    applies 6 to 9 keywords and nests 2; the schema applies 3.5 to 4.1 times as many, nested 1.5
-    times as deep, with a failing condition for a unary operator only; the schema before #70
-    applied 3.8 to 5 times as many, nested twice as deep, which `NEST` refuses, with a failing
-    condition for a binary operator too. A malformed array whose operand nests `DEPTHS[-1]`
-    levels deep (an unknown operator, a unary or binary operator with the other's arity, or a
-    binary operator with an operand too many) must be refused with as many applications as with
-    the operand 0: the operands are validated only once the operator and the exact length are
-    known good."""
+    - no error message formats the expression, and there is at most one error per level: one
+      where the operator is unary, none where it is binary (a chain of `add`s, the deep form
+      real programs write, then validates in linear time on CPython 3.14).
+    Counted with `jsonschema` 4.0.1, 4.17.3 and 4.26.0 (the same on each, and on CPython 3.11,
+    3.12 and 3.14), per level: `reference` applies 6 to 9 keywords and nests 2; the schema
+    applies 3.7 to 3.9 times as many, nested 1.5 times as deep, with a failing condition for a
+    unary operator only; the schema before #70 applied 3.8 to 5 times as many, nested twice as
+    deep, which `NEST` refuses, with a failing condition for a binary operator too.
+
+    Then every way of refusing an array is tried, with a deep expression at each position
+    (below): each must be refused without validating its operands, and without formatting the
+    expression before the operator is recognised."""
     DEPTHS, NEST, CALLS = [100, 200, 300], 1.75, 6.0
     sys.setrecursionlimit(max(sys.getrecursionlimit(), 100000))
     reference = {"$ref": "#/$defs/e", "$defs": {"e": {
@@ -630,9 +631,6 @@ def deep_nesting(v):
                         # A new error (its keyword not yet recorded by `iter_errors`).
                         if repr(e.validator) == "<unset>":
                             count["errors"] += 1
-                            if isinstance(instance, list) and \
-                                    any(isinstance(x, (list, dict)) for x in instance):
-                                count["formats"] += 1
                         yield e
                 finally:
                     count["depth"] -= 1
@@ -642,9 +640,24 @@ def deep_nesting(v):
     cls = counted(type(v))
     schema_v, reference_v = cls(v.schema), cls(reference)
 
-    def measure(validator, doc):
-        count.update(calls=0, depth=0, nest=0, errors=0, formats=0)
-        ok = validator.is_valid(doc)
+    class Deep(list):
+        """An array of the tests' constants, counting how often an error message formats one
+        (not counting those it holds)."""
+        def __repr__(self):
+            if count["formatting"]:
+                return list.__repr__(self)
+            count["formats"] += 1
+            count["formatting"] = True
+            try:
+                return list.__repr__(self)
+            finally:
+                count["formatting"] = False
+
+    def measure(validator, doc, full=False):
+        """Whether `doc` is valid (with every error collected, if `full`), with the keywords
+        applied, their nesting, the errors created and the arrays formatted."""
+        count.update(calls=0, depth=0, nest=0, errors=0, formats=0, formatting=False)
+        ok = not list(validator.iter_errors(doc)) if full else validator.is_valid(doc)
         return ok, count["calls"], count["nest"], count["errors"], count["formats"]
 
     def prog(target, instr):
@@ -660,13 +673,16 @@ def deep_nesting(v):
         return prog("aarch64", {"op": "B", "target": e})
 
     def x86(e):
-        return prog("x86_64", {"op": "jmp", "size": 64, "target": {"rel": e}})
+        # A `word`, not a jump's `rel`: the jump target's `oneOf` formats the target (its
+        # register alternative's `enum` fails), once per operand, whatever the depth.
+        return {"format": "lean-verified-asm", "version": 1, "target": "x86_64",
+                "sections": [{"name": ".data", "items": [{"word": {"size": 8, "value": e}}]}]}
     rows = []
     for name, step, levels, errors, wrap in [
-            ("aarch64 lo12", lambda e: ["lo12", e], 1, 1, a64),
-            ("aarch64 add", lambda e: ["add", e, 1], 1, 0, a64),
-            ("aarch64 mixed", lambda e: ["sub", 4, ["hi12", e]], 2, 1, a64),
-            ("x86_64 add", lambda e: ["add", e, 1], 1, 0, x86)]:
+            ("aarch64 lo12", lambda e: Deep(["lo12", e]), 1, 1, a64),
+            ("aarch64 add", lambda e: Deep(["add", e, 1]), 1, 0, a64),
+            ("aarch64 mixed", lambda e: Deep(["sub", 4, Deep(["hi12", e])]), 2, 1, a64),
+            ("x86_64 add", lambda e: Deep(["add", e, 1]), 1, 0, x86)]:
         got = []
         for depth in DEPTHS:
             e = chain(depth // levels, step)
@@ -677,8 +693,8 @@ def deep_nesting(v):
                      f"{'the schema' if not ok else 'the reference schema'} refuses it")
                 break
             if formats:
-                fail(f"deep nesting ({name}, {depth} levels): {formats} error(s) formatting "
-                     f"a nested array")
+                fail(f"deep nesting ({name}, {depth} levels): {formats} error message(s) "
+                     f"formatting the expression")
             got.append((calls, nest, ref_calls, ref_nest, errs))
         else:
             steps = [tuple(b - a for a, b in zip(x, y)) for x, y in zip(got, got[1:])]
@@ -698,25 +714,94 @@ def deep_nesting(v):
             rows.append(f"{name} {calls:g}/{nest:g}/{errs:g} ({ref_calls:g}/{ref_nest:g})")
     print(f"json: deep nesting, keyword applications/nesting/errors per level (the reference "
           f"schema's): {', '.join(rows)}")
-    # A valid operand of each target, `DEPTHS[-1]` levels deep.
-    deep = {a64: chain(DEPTHS[-1], lambda e: ["lo12", e]),
-            x86: chain(DEPTHS[-1], lambda e: ["add", e, 1])}
-    for name, outer, wrap in [
-            ("an unknown operator", lambda e: ["frob", e], a64),
-            ("a unary operator with two operands", lambda e: ["lo12", e, 1], a64),
-            ("a binary operator with one operand", lambda e: ["add", e], a64),
-            ("a binary operator with three operands", lambda e: ["add", e, 1, 2], a64),
-            ("x86-64, an unknown operator", lambda e: ["frob", e, 1], x86),
-            ("x86-64, one operand", lambda e: ["add", e], x86),
-            ("x86-64, three operands", lambda e: ["add", e, 1, 2], x86)]:
-        ok, calls, _, _, _ = measure(schema_v, wrap(outer(deep[wrap])))
-        ok0, calls0, _, _, _ = measure(schema_v, wrap(outer(0)))
-        if ok or ok0:
-            fail(f"deep nesting: {name} passes the schema")
-        elif calls != calls0:
-            fail(f"deep nesting: {name} is refused after validating its operands "
-                 f"({calls} keyword applications, {calls0} with the operand 0)")
+    # Every way the decoder (`decConst`) refuses an array: it accepts exactly `[op, a, b]` with
+    # `op` a binary operator and `[op, a]` with `op` a unary one (AArch64's), whose operands it
+    # accepts. Otherwise there is no operator (`[]`); the operator is not a string (a scalar, or
+    # an array or object, nested or not); it is an unknown string (on x86-64, AArch64's unary
+    # operators too); it is known, with another number of operands (too few, the other class's
+    # arity, too many); or the array is well formed and an operand is refused. `pre` are arrays
+    # refused before their operator is recognised, `post` after (the operator known, the length
+    # wrong), each with an expression `e` in turn at each operand position (and in the operator,
+    # if an array or object), and `nested` puts each of them at each operand position of a
+    # well-formed array (its other operand 0). With `e` nesting `DEPTHS[-1]` levels deep, each is
+    # refused with as many keyword applications as with `e` 0 (no operand of a refused array is
+    # validated), formatting no array holding `e` (`pre`), or at most two (`post`: the length
+    # errors of `shape` and `arity`), with every error of every alternative collected, as a
+    # `oneOf` does (`iter_errors`), and for `pre` under a recursion limit too low to format `e`.
+    # Last, a well-formed array with an operand that no constant is, the other operand `e`, is
+    # refused without formatting.
+    bad_ops = [3, -1, 1.5, True, None, {}, [], {"label": "l"}, ["lo12", 0], "frob", "ADD",
+               "an operator", "before_current_instruction"]
+    bad_operands = ["x", 1.5, True, None, {}, {"sym": "s"}, {"label": "l", "sym": "s"}]
 
+    def holes(op, n):
+        """`[op]` and `n` operands, `e` at each position in turn and 0 elsewhere."""
+        if n == 0:
+            return [lambda e: [op]]
+        return [lambda e, i=i: [op] + [e if j == i else 0 for j in range(n)]
+                for i in range(n)]
+
+    def stack_depth():
+        f, n = sys._getframe(), 0
+        while f:
+            f, n = f.f_back, n + 1
+        return n
+    cases = 0
+    for target, name, binary, unary in [
+            ("aarch64", "a64Const", ["add", "sub"], ["pg_hi21", "lo12", "hi12"]),
+            ("x86_64", "const", ["add", "sub"], [])]:
+        const_v = cls({"$ref": f"#/$defs/{name}", "$defs": v.schema["$defs"]})
+        step = (lambda e: Deep(["lo12", e])) if unary else (lambda e: Deep(["add", e, 1]))
+        e_one, e_deep = chain(1, step), chain(DEPTHS[-1], step)
+        arity = {op: 2 if op in binary else 1 for op in binary + unary}
+        pre = [lambda e: []] + [
+            f for op in bad_ops + [u for u in ["pg_hi21", "lo12", "hi12"] if u not in unary]
+            for n in range(5) for f in holes(op, n)] + [
+            lambda e: [e], lambda e: [e, 0], lambda e: [e, 0, 0], lambda e: [["add", e], 0, 0],
+            lambda e: [{"k": e}, 0]]
+        post = [f for op in binary for n in (0, 1, 3, 4) for f in holes(op, n)] + \
+               [f for op in unary for n in (0, 2, 3, 4) for f in holes(op, n)]
+        outer = [g for op in arity for g in holes(op, arity[op])]
+        forms = [("refused before its operator is recognised", f, 0, True) for f in pre] + \
+                [("refused after its operator is recognised", f, 2, False) for f in post]
+        forms += [(f"{what}, as an operand", lambda e, f=f, g=g: g(f(e)), formats, low)
+                  for what, f, formats, low in forms for g in outer]
+        for what, form, formats, low in forms:
+            cases += 1
+            shallow = json.dumps(form("e"))
+            ok0, calls0, _, _, _ = measure(const_v, form(e_one), full=True)
+            ok, calls, _, _, got = measure(const_v, form(e_deep), full=True)
+            if ok0 or ok or measure(const_v, form(e_deep))[0]:
+                fail(f"deep nesting ({target}): {shallow} passes the schema")
+            elif calls != calls0:
+                fail(f"deep nesting ({target}): {shallow} ({what}) is refused after "
+                     f"validating its operands ({calls} keyword applications with a deep "
+                     f"operand, {calls0} with one level)")
+            elif got > formats:
+                fail(f"deep nesting ({target}): {shallow} ({what}) formats an array "
+                     f"holding its deep operand {got} time(s) (limit {formats})")
+            elif low:
+                limit = sys.getrecursionlimit()
+                sys.setrecursionlimit(stack_depth() + DEPTHS[-1] // 2)
+                try:
+                    measure(const_v, form(e_deep), full=True)
+                except RecursionError:
+                    fail(f"deep nesting ({target}): {shallow} ({what}) recurses "
+                         f"into its deep operand")
+                finally:
+                    sys.setrecursionlimit(limit)
+        for op, n in arity.items():
+            for bad in bad_operands:
+                for i in range(n):
+                    cases += 1
+                    doc = [op] + [bad if j == i else e_deep for j in range(n)]
+                    ok, _, _, _, got = measure(const_v, doc, full=True)
+                    if ok or got:
+                        fail(f"deep nesting ({target}): [{json.dumps(op)}, ...] with the operand "
+                             f"{json.dumps(bad)} at {i + 1} is "
+                             f"{'accepted' if ok else 'formatted'}")
+    print(f"json: deep nesting, {cases} malformed constants refused without validating or "
+          f"formatting their deep operands")
 
 def register_probes(v, path):
     """The schema's `aarch64` branch refuses exactly the register names the decoder refuses

@@ -2567,19 +2567,30 @@ operations with the same fields share one schema, and `a64Instr` finds an instru
 binary search on `op` (`if` it is one of the first half's, `then` those, `else` the rest), so
 an instruction meets one guard per level of the search, not one per operation. A constant
 expression's schema (`a64Const`, and x86-64's `const`, built the same way) has no `oneOf`: one
-schema per JSON type, with one `if` on the operator and the length (for a unary operator, two
-items; for a binary one, three; the condition fails only for a unary operator), whose `then`
-validates the operands, so each operand is validated once, no failed alternative formats the rest of the expression into an error message,
-and a malformed array is refused before its operands are validated (`jsonschema` collects every
-error of a `oneOf`'s alternatives, so an operand schema outside the `if` would validate them).
-Python's `jsonschema` is itself super-linear in the nesting depth (it nests a generator per
-keyword and level, and CPython runs a generator in time proportional to how many it is nested
-in), so `tests/json/run.py` counts work rather than timing it: per level, the keywords applied
-and the depth of their nesting must be constant and within a small factor of a minimal
-recursive schema's, a valid expression may fail at most one condition per level (none for a
-binary operator: a failing condition raises exceptions, which CPython 3.14 too handles in time
-proportional to the nesting), no error may format a nested array, and a malformed array with a
-deep operand must take as many keyword applications as one with the operand 0.
+schema per JSON type, and for an array three steps, each in the `else` of the one before. `If`
+the array is well formed (a known operator, then exactly its arity: two items for a unary
+operator, three for a binary one; the condition fails only for a unary operator), `then` the
+operands are validated, once each; otherwise, `if` the operator is known, `then` the length is
+refused; otherwise the operator is. `jsonschema` formats the instance into the message of almost
+every failing keyword (`const`'s formats the constant, and the object keywords' a key), and
+collects every error of a `oneOf`'s alternatives, so the order of keywords alone would not keep
+an error from formatting the rest of the expression: the operator is checked first in each
+condition (which stops at its first error), and an array or object in the operator's place is
+refused by `propertyNames` and `const` alone. So no failed alternative or condition formats the
+expression on a valid program, and a malformed array is refused without validating its
+operands, and without formatting it before the operator is recognised. Python's `jsonschema` is
+itself super-linear in the nesting depth (it nests a generator per keyword and level, and
+CPython runs a generator in time proportional to how many it is nested in), so
+`tests/json/run.py` counts work rather than timing it: per level, the keywords applied and the
+depth of their nesting must be constant and within a small factor of a minimal recursive
+schema's, a valid expression may fail at most one condition per level (none for a binary
+operator: a failing condition raises exceptions, which CPython 3.14 too handles in time
+proportional to the nesting), and no error message may format it. Then every way the decoder
+refuses an array (no operator; an operator that is not a string, or an unknown one; a known one
+with any other number of operands; a refused operand), with a deep expression at each position
+in turn and inside each operand position of a well-formed array, must be refused with as many
+keyword applications as with a one-level expression, formatting nothing before the operator is
+recognised (and staying within a recursion limit too low to format it), at most twice after.
 
 ## Testing on AArch64
 

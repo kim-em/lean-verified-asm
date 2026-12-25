@@ -1,0 +1,4 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "x86_64",
+  "sections": [{"name": ".data", "items": [{"word": {"size": 8, "value": {"sym": "f"}}}]}]
+}

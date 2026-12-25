@@ -61,28 +61,51 @@ def const_schema(description, modifiers, self_ref, unary):
         "additionalProperties": False, "minProperties": 1, "maxProperties": 2,
         "dependentRequired": {"sym": ["modifier"], "modifier": ["sym"]}}
     binary = ["add", "sub"]
-    # The operands are validated only in the `then` of an `if` whose condition (`shape`) is that
-    # the operator is known and the length is exactly its arity: `jsonschema` applies the alternatives
-    # of a `oneOf` (as `a64Item`'s) by collecting every error, so an operand schema beside the
-    # operator check would be applied, recursively, to the operands of an array whose operator
-    # is unknown. With unary operators, `shape` asks `if` the operator is binary (`then` three
-    # items, `else` a unary operator and two items). The condition is on the operator alone, as
-    # a failing condition's error message (discarded, but formatted) holds the instance it fails
-    # on, and a condition on the array, such as its length, would format the whole rest of the
-    # expression at every level of a valid one. It fails for a unary operator, and a failing
-    # condition costs `jsonschema` an exception raised inside the generators it is nested in,
-    # in time proportional to their number on CPython 3.12 and 3.14 alike: a chain of `add`s,
-    # the deep form real programs write, raises none. A malformed array fails `shape` again in
-    # `else`, with its error.
-    binary_shape = {"prefixItems": [{"enum": binary}], "minItems": 3, "maxItems": 3}
+    # An array is checked in three steps, each only once the one before holds, so that no error
+    # formats the array, or a nested operator, before its operator is recognised (`jsonschema`
+    # formats the instance into the message of every failing keyword but `const` and the
+    # object-key keywords: `minItems`, `maxItems`, `items`, `enum`, `type`, a `false` schema),
+    # and the operands are validated only once the operator and the exact length are right:
+    # 1. `if` the array is a well-formed operation (`shape`: a known operator and exactly its
+    #    arity), `then` its operands are validated, the only recursion;
+    # 2. otherwise, `if` the operator is known (or the array is empty), `then` the length is
+    #    checked against the operator's arity (`arity`), whose error formats the array once;
+    # 3. otherwise the operator alone is refused (`operator`), formatting it only if it is not
+    #    an array or object.
+    # `jsonschema` applies every alternative of a `oneOf` (as `a64Item`'s) to the end, collecting
+    # every error, so the order of keywords is not enough: each step must be in the `then` or
+    # `else` of the one before. Only a condition (`if`) is applied lazily, stopping at its first
+    # error: in `shape`, the operator's check precedes the length's, and in each check of the
+    # operator `flat` precedes the `enum`, so a condition fails without formatting the array or
+    # its operator before the operator is recognised.
+    # `flat` holds of every value but a non-empty array or object, which it refuses without
+    # formatting it: `propertyNames` refuses any key, formatting the key only, and `never`,
+    # applied to an array's first item, refuses any value, by `const` (whose error formats the
+    # constant) or, for the constant itself, by `not` (formatting that constant). Step 3 refuses
+    # an array or object operator by `flat` alone, and anything else by the `enum`.
+    # `shape` asks `if` the operator is binary (`then` three items, `else` a unary operator and
+    # two): it fails for a unary operator, and a failing condition costs `jsonschema` an
+    # exception raised inside the generators it is nested in, in time proportional to their
+    # number on CPython 3.12 and 3.14 alike; a chain of `add`s, the deep form real programs
+    # write, raises none.
+    never = {"const": "an operator", "not": {"const": "an operator"}}
+    flat = {"propertyNames": False, "prefixItems": [never]}
+    known = lambda names: {**flat, "enum": names}
+    operator = {"if": flat, "then": {"enum": binary + unary}, "else": flat}
     if unary:
-        shape = {"if": {"prefixItems": [{"enum": binary}]}, "then": {"minItems": 3, "maxItems": 3},
-                 "else": {"prefixItems": [{"enum": unary}], "minItems": 2, "maxItems": 2}}
+        shape = {"if": {"prefixItems": [known(binary)]},
+                 "then": {"minItems": 3, "maxItems": 3},
+                 "else": {"prefixItems": [known(unary)], "minItems": 2, "maxItems": 2}}
+        arity = {"if": {"prefixItems": [{"enum": binary}]},
+                 "then": {"minItems": 3, "maxItems": 3},
+                 "else": {"minItems": 2, "maxItems": 2}}
     else:
-        shape = binary_shape
-    s.update({"minItems": 2 if unary else 3, "maxItems": 3,
-              "if": shape, "then": {"prefixItems": [True, ref(self_ref), ref(self_ref)]},
-              "else": shape})
+        shape = {"prefixItems": [known(binary)], "minItems": 3, "maxItems": 3}
+        arity = {"minItems": 3, "maxItems": 3}
+    s.update({"if": shape,
+              "then": {"prefixItems": [True, ref(self_ref), ref(self_ref)]},
+              "else": {"if": {"prefixItems": [known(binary + unary)]}, "then": arity,
+                       "else": {"prefixItems": [operator]}}})
     return s
 
 
