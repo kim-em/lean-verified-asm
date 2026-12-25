@@ -73,7 +73,7 @@ the unit's instructions 4-aligned, and the linked ones get it from `A64Layout`.
 Sequences the linker
 relaxes (GNU `ld` rewrites initial-exec and the descriptor call in an executable) are not
 these words: `AArch64Asm.Link.TlsRelax` proves, symbolically, that from the same state the
-rewritten initial-exec pair ends in the kept one's end state, and the rewritten descriptor in a
+rewritten initial-exec pair ends in the kept one's end state when the GOT slot and the rewrite's immediates supply the same offset, and the rewritten descriptor in a
 state that meets the register part of the call's contract (`DescRegRet`).
 -/
 

@@ -719,10 +719,11 @@ def pastSeq : List (List AArch64Asm.Item) :=
 #guard pastSeq.all (fun q => tlsVerdicts (tprog q) == [true, true, false] && (seqsOf (tprog q)).length == 1) &&
   [descR .X0 .X0 .X0 .X0, descR .X9 .X0 .X8 .X0].all fun q =>
     tlsVerdicts (tprog q) == [false, false, true] && (seqsOf (tprog q)).length == 1
--- What `ld` would rewrite wrongly, each refused under every code model (and with `iePic`) with
--- only the sequence rule's errors (issue #156's negative controls): an instruction other than an
--- `mrs` between the `adrp` and the `ldr` (one reading the page, one writing `xA`, and a `nop`),
--- two `mrs` between them, and an instruction inside the descriptor's four (between the `ldr` and
+-- What the sequence rule refuses, each under every code model (and with `iePic`) with only the
+-- sequence rule's errors (issue #156's negative controls): an instruction other than an `mrs`
+-- between the `adrp` and the `ldr` (one reading the page and one writing `xA`, which `ld` would
+-- rewrite wrongly, and a `nop`, harmless, refused conservatively: 2.42 and 2.46 write
+-- `movz; nop; movk`, Codex's round 6), two `mrs` between them (conservative too), and an instruction inside the descriptor's four (between the `ldr` and
 -- the `add`, and between the `add` and the `blr`). `ld` rewrites each instruction on its own, so
 -- an instruction between them sees the rewritten one's state (black box, 2.46: the `ldr` into
 -- another register than its `adrp`'s links under `-no-pie` to `movz x0; movk x1`, which faults).
@@ -1091,6 +1092,19 @@ def seqLabel (q : List AArch64Asm.Item) : List AArch64Asm.Item := Item.label ".L
 #guard tlsVerdicts (tprog (ins (.B (A64ProgramTests.plus ".Lq" 8)) :: seqLabel (ie "tv"))) == [true, true, false] &&
   tlsVerdicts (tprog (ins (.B (A64ProgramTests.plus ".Lq" 16)) :: seqLabel (desc "tv"))) == [false, false, true] &&
   tlsVerdicts (tprog (ins (.B (A64ProgramTests.plus ".Lq" 12)) :: seqLabel (desc "tv"))) == [false, false, false]
+-- Entry at an interposed `mrs` (Codex's round 6): `adrp x0; mrs x1; ldr x0` is one sequence of
+-- three, so a branch or `adr` to its `mrs` is refused with the entry rule's error (the `adrp`, or
+-- `ld`'s `movz`, would not have set `x0`); one just past the three, to the fused `ldr`, keeps the
+-- verdicts (the positive control).
+def ieMid : List AArch64Asm.Item := [adrpIe .X0, mrsR .X1, ldrIe .X0, ldrFused]
+#guard (seqsOf (tprog (seqLabel ieMid))).map (·.items.length) == [3] &&
+  tlsVerdicts (tprog (seqLabel ieMid)) == [true, true, false] &&
+  tlsVerdicts (tprog (ins (.B (A64ProgramTests.plus ".Lq" 4)) :: seqLabel ieMid)) == [false, false, false] &&
+  tlsVerdicts (tprog (ins (.ADR .X5 (A64ProgramTests.plus ".Lq" 4)) :: seqLabel ieMid)) == [false, false, false] &&
+  tlsVerdicts (tprog (ins (.B (A64ProgramTests.plus ".Lq" 12)) :: seqLabel ieMid)) == [true, true, false] &&
+  tlsVerdicts (tprog (ins (.ADR .X5 (A64ProgramTests.plus ".Lq" 12)) :: seqLabel ieMid)) == [true, true, false]
+#guard tlsErrs (tgt .nonPic) (tprog (ins (.B (A64ProgramTests.plus ".Lq" 4)) :: seqLabel ieMid)) ==
+  ["sections[0].items[3]: b (.Lq + 4): goes inside a TLS access sequence, past its first instruction (GNU ld rewrites the sequence as a whole, and its first instruction sets the registers the rest read): branch to its start"]
 -- The same for a same-section `adr` (Codex's round 12): to the sequence's start, accepted; to its
 -- second instruction, refused. `x5` is outside every sequence's registers.
 #guard ["ie", "le", "desc"].all fun m =>

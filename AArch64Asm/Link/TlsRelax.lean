@@ -13,19 +13,20 @@ The checker's initial-exec and descriptor sequences (`AArch64.initialExecAt`,
 `AArch64.descriptorAt`) are exactly the instructions GNU `ld` may rewrite; the `mrs` of the
 thread pointer and the code using the offset are ordinary code (issue #156). What the checker
 relies on is each rewrite's end state: from the same state, the rewritten initial-exec pair ends
-in the state the kept one does, and the rewritten descriptor in a state that meets the register
+in the state the kept one does, when the GOT slot and the rewrite's immediates supply the same offset, and the rewritten descriptor in a state that meets the register
 part of the call's contract. This module proves those end states, symbolically, of the
 instructions `ld` writes (`elfNN_aarch64_tls_relax`, the same in binutils 2.42 and 2.46), with
 the immediates it computes from the offset `TPREL(S)`; that `ld` writes these words is the black-box assumption the link
 oracle and the QEMU runs check (`tests/json/cases.json`, `tests/aarch64/cli.sh`).
 
 **Initial-exec** (`adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]`, with at most one
-`mrs xT, tpidr_el0`, `xT` not `xA`, between). Kept, the pair loads the slot, which holds
-`TPREL(S)` (`ieKept_at`, `ieKeptMrs_at`); relaxed to local-exec in an executable,
+`mrs xT, tpidr_el0`, `xT` not `xA`, between). Kept, the pair loads the slot's contents `o`
+(`TPREL(S)` when the slot holds it, assumed: `ieKept_at`, `ieKeptMrs_at`); relaxed to local-exec in an executable,
 `movz xA, #:tprel_g1:s, lsl #16; movk xA, #:tprel_g0_nc:s` (`ieRelaxed_at`, `ieRelaxedMrs_at`)
-writes the same register, for an offset below `2 ^ 32`. The four theorems take the same
-continuation: from a state `s` at the pair's first instruction, the run reaches the instruction
-after the pair with `TPREL(S)` in `xA`, the thread pointer in `xT` when the `mrs` is between, and
+writes the offset `o` its immediates encode into the same register, for `o` below `2 ^ 32`. For
+the same `o`, which two links need not give, the four theorems take the same continuation: from a
+state `s` at the pair's first instruction, the run reaches the instruction after the pair with
+`o` in `xA`, the thread pointer in `xT` when the `mrs` is between, and
 every other register, the flags and memory as in `s`. That is a guarantee at the sequence's end
 only. Each theorem is about one program under one resolver: it says nothing about how the code
 after the pair behaves in another link, where addresses, layout and relocated values differ by
@@ -43,8 +44,9 @@ thread pointer, the rest as `tlsDescClobbers` allows, memory unchanged), and com
 continuation from there that the caller proves separately. That is what code after the `blr`
 relying only on the call's register convention needs. `descRelaxed_ret` is a fragment-level
 fact about the written image: from the entry state its sequence reaches (`descriptorOut_at`,
-which needs the filled descriptor), the rewritten end state is a return `LinkModel.TlsDescRet`
-allows. It does not carry a continuation proved with `generalDynamic_runs`, which runs the
+which needs the filled descriptor), the candidate state `descEnd`, the full offset in `x0`, is a
+return `LinkModel.TlsDescRet` allows. That it is the state a rewrite actually ends in is
+`descLe_at`'s (the offset below `2 ^ 32`) or `descIe_at`'s (the GOT slot) premises' to give. It does not carry a continuation proved with `generalDynamic_runs`, which runs the
 written image, over to the rewritten one: that continuation's memory premises name the
 descriptor, which the rewritten image lacks.
 -/
@@ -243,10 +245,12 @@ the return address. -/
 def descEnd (s : MachineData) (o ret : Int64) : MachineState :=
   ⟨{ s with regs := s.regs.setXReg .X0 o.toBitVec }, ret⟩
 
-/-- **The rewritten end state is a return the call's contract allows.** From a state ready for
-the call (`TlsDescReady`) in the thread `th`, with the symbol at `a` there, the state either
-rewrite leaves (`descLe_at`, `descIe_at`: `x0` the offset `a − TP`, everything else as before,
-at the return address) is one `TlsDescRet` allows, in the same thread, from the entry state the
+/-- **A candidate end state the call's contract allows.** From a state ready for the call
+(`TlsDescReady`) in the thread `th`, with the symbol at `a` there, the state `descEnd` with the
+full offset `a − TP` in `x0`, everything else as before, at the return address, is one
+`TlsDescRet` allows. It is the state a rewrite ends in only under `descLe_at`'s premise (the
+offset below `2 ^ 32`; above it the local-exec rewrite writes the low 32 bits) or `descIe_at`'s
+(the GOT slot holding the offset). It is allowed in the same thread, from the entry state the
 written sequence reaches (`descriptorOut_at`: `x1` the resolver function, `x0` the descriptor,
 `x30` the return address). -/
 theorem descRelaxed_ret {M : LinkModel} {th : ThreadTls} {l : Kraken.Label}

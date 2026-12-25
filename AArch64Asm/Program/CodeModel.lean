@@ -396,7 +396,7 @@ image it runs in, from the state the sequence leaves.
   `Interface.tprelOverflowIssue` and the platform assumption cover), the thread pointer in `xT`
   when the `mrs` is between, and every other register, the flags and memory as before it: from
   the same state, the kept and the rewritten pair reach the same end state, at the instruction
-  after the pair. `AArch64Asm.Link.TlsRelax` proves this symbolically (`ieKept_at`,
+  after the pair, when the GOT slot and the rewrite's immediates supply the same offset (two links may assign different offsets). `AArch64Asm.Link.TlsRelax` proves this symbolically (`ieKept_at`,
   `ieKeptMrs_at`, `ieRelaxed_at`, `ieRelaxedMrs_at`; for the kept pair, the slot's lookup and its
   contents assumed).
 * the descriptor, in an executable (to local-exec for a name that resolves within it, otherwise
@@ -406,8 +406,11 @@ image it runs in, from the state the sequence leaves.
   four end with `TPREL(S)` in `x0` (to local-exec, for an offset below `2 ^ 32`, which
   `Interface.tprelOverflowIssue` and the platform assumption cover) and everything else as before
   them, `x1`, `x30` and NZCV included: a state that meets the register part of the call's contract
-  (`x0` the offset; only `x0`, `x1`, `x30`, NZCV, the exclusive monitor and the UNKNOWN bytes may
-  differ, `tlsDescClobbers`), with memory unchanged. So a proof of the code after the `blr`, made
+  (`x0` the offset; besides it only `x1`, `x30`, NZCV and the exclusive monitor may differ,
+  `tlsDescClobbers`), with memory, known and UNKNOWN, unchanged (`DescRegRet`). That memory
+  preservation is the rewrite's, not the call's: a resolver call `ld` keeps may also change its
+  stack allowance and the loader's memory within `Lp` (`LinkModel.TlsDescRet`), so a proof of the
+  code after a kept call may not assume memory unchanged. So a proof of the code after the `blr`, made
   for the rewritten program and relying only on the call's register convention (a continuation
   that holds at every state `DescRegRet` allows), composes with the rewrite at the return address (`Link.descLe_runs`,
   `Link.descIe_runs`, run symbolically over the rewritten instructions, the thread pointer in

@@ -64,7 +64,7 @@ object writer and the peephole pass (22). See "What is not there yet".
 | `AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`, `AArch64Asm.Link.Relocs` | the link model over the core's `LinkCore`; `CodeModel.kindOk`, `LinkModel.SmallModel` and the range theorem; the emitted relocations, the link check's relocation rules and the range theorem for a program (see "The AArch64 link model") |
 | `AArch64Asm.Link.Lowering`, `AArch64Asm.StepLemmas` | the lowering theorems of the emitted sequences, and the stepping lemmas they share with the feasibility proofs (see "The lowering theorems") |
 | `AArch64Asm.Link.Tls` | the TLS lowering theorems: the static accesses as linked fragments, the descriptor call at its call boundary, and both on the linked image (see "The TLS lowering theorems") |
-| `AArch64Asm.Link.TlsRelax` | what GNU `ld`'s TLS relaxations leave, symbolically: from the same state, the rewritten initial-exec pair ends in the kept one's end state, and the rewritten descriptor in a state that meets the register part of the call's contract (`DescRegRet`; see "Thread-local access") |
+| `AArch64Asm.Link.TlsRelax` | what GNU `ld`'s TLS relaxations leave, symbolically: from the same state, the rewritten initial-exec pair ends in the kept one's end state when the GOT slot and the immediates supply the same offset, and the rewritten descriptor in a state that meets the register part of the call's contract (`DescRegRet`; see "Thread-local access") |
 | `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result` | the stepping lemmas with symbolic registers and offsets; runs that keep `sp`, lifted to the aligned machine; `Result`, `AtBrk` and `Terminal` (see "Building blocks on AArch64") |
 | `AArch64Asm.Atomic.Cell`, `AArch64Asm.Atomic.Retry`, `AArch64Asm.Atomic.Loop`, `AArch64Asm.Atomic.WideStep`, `AArch64Asm.Atomic.Wide` | the atomic blocks' cells, the exclusive retry loops' proof technique, the narrow retry loops' `Progressing` contracts, and the 16-byte blocks' pair-level step equations and contracts (see "Atomic proofs") |
 | `AArch64Asm.Atomic.Bytes`, `AArch64Asm.Atomic.Checked` | the atomic blocks' contracts on their bytes: on any link unit whose image matches, and on a checked program's section (see "The blocks' bytes") |
@@ -1147,7 +1147,7 @@ resolves there, becomes `movz xA, #:tprel_g1:s, lsl #16; movk xA, #:tprel_g0_nc:
 its own register; the descriptor, in an executable (to local-exec or initial-exec) or under
 `-shared` for a name with an initial-exec slot (to initial-exec), becomes `movz x0; movk x0; nop;
 nop` or `adrp x0, :gottprel:s; ldr x0, [x0, :gottprel_lo12:s]; nop; nop`. The rewritten
-initial-exec pair ends in the state the kept one does from the same start (`TPREL(S)` in `xA`, the thread pointer in
+initial-exec pair ends in the state the kept one does from the same start, when the GOT slot and the rewrite's immediates supply the same offset (`TPREL(S)` in `xA`, the thread pointer in
 `xT` when the `mrs` is between, all else unchanged),
 and the rewritten descriptor in a state that meets the register part of the call's contract
 (`TPREL(S)` in `x0`; `x1`, `x30` and NZCV, which the resolver may change, unchanged; memory
@@ -1155,19 +1155,27 @@ unchanged), for a final offset below `2^32` when rewritten to `movz`/`movk` (a p
 checker refuses an offset it shows to be at least `2^32`, for both, `Interface.tprelOverflowIssue`,
 and otherwise it is the user's assumption, below). These are guarantees at
 the sequence's end only (`AArch64Asm.Link.TlsRelax`, symbolically, each in one program): from the
-same state, the kept and rewritten initial-exec pairs reach the same end state, and a proof of
+same state, the kept and rewritten initial-exec pairs reach the same end state when the GOT slot and the rewrite's immediates supply the same offset, and a proof of
 the code after the `blr`, made for the rewritten program and relying only on the call's register
 convention, composes with the rewrite at the return address. They do not say that the code after
 a sequence behaves alike in two links, whose addresses, layout and relocated values differ by
 design. The checker refuses direct
 branches and `adr`s of the unit into a sequence; that no computed branch, and no transfer from
 separately linked code, enters one past its first instruction is the caller's assumption.
-Between the `blr` and the use, the call's register convention
-(`tlsDescClobbers`) allows only `x0`, `x1`, `x30`, the flags, the exclusive monitor and UNKNOWN
-bytes to change, so GCC's `ldp x29, x30` reload and its CFI are ordinary code. The checker still refuses what `ld` would
-mis-rewrite: an `ldr` whose destination or base is not the `adrp`'s register, any instruction
-other than one `mrs` into another register between the pair, an `mrs` into `xA` there, and
-anything but comments between the descriptor's four instructions.
+Between the `blr` and the use, a resolver call that `ld` keeps may change `x0`, `x1`, `x30`, the
+flags and the exclusive monitor (`tlsDescClobbers`), and in memory its stack allowance and the
+loader's memory within `Lp` (`TlsDescRet`), and preserves every other register, so GCC's
+`ldp x29, x30` reload and its CFI are ordinary code. The rewritten descriptor changes less: it
+leaves memory, known and UNKNOWN, as it was (`DescRegRet`). That is the rewrite's guarantee, not
+the call's, so a proof of the code after a kept call may not assume memory unchanged. The checker still refuses what `ld` would
+mis-rewrite: an `ldr` whose destination or base is not the `adrp`'s register (the `movk` would
+not complete the `movz`), and an `mrs` into `xA` between the pair (it would overwrite the
+`movz`'s half). Beyond that the rule is conservative: it refuses any instruction other than one
+`mrs` into another register between the pair, and anything but comments between the
+descriptor's four instructions, whether or not the instruction is harmful. One that reads or
+writes the sequence's registers would see or clobber a half-built value, but a `nop`, for one,
+is harmless (2.42 and 2.46 write `movz; nop; movk`, and the value is right); the checker does
+not tell them apart.
 
 Both local-exec relocations carry the same symbol and addend (the error names both). Each item of
 a sequence the rules refuse gets the error, and every TLS item outside a sequence gets `not in
@@ -1691,8 +1699,8 @@ other words, so their images do not meet it, and they are not covered here;
 `AArch64Asm.Link.TlsRelax` runs the rewritten instructions symbolically, as `Frame.CodeAt` over
 the rewritten directives under a given resolver; it does not relate an image's bytes, layout or
 relocated values to them, as `ImageMatch` does for the written sequences, and that bridge is a
-follow-up. `ieKept_at`, `ieKeptMrs_at`, `ieRelaxed_at` and `ieRelaxedMrs_at` take the same
-continuation (the offset `o` in `xA`, for the kept pair the GOT slot's contents, assumed, and
+follow-up. `ieKept_at`, `ieKeptMrs_at`, `ieRelaxed_at` and `ieRelaxedMrs_at` take, for the same
+`o`, the same continuation (the offset `o` in `xA`, for the kept pair the GOT slot's contents, assumed, and
 for the rewrite the value its immediates encode, below `2 ^ 32`; the thread pointer in `xT` when
 the `mrs` is between; everything else as before), a guarantee at the pair's end in one program, not about the code
 after it in another link; `descLe_runs` and `descIe_runs` are guarantees at the descriptor
@@ -1703,8 +1711,9 @@ call's contract holds (`DescRegRet`: `x0` the offset, `tpidr_el0` the thread poi
 known and UNKNOWN, unchanged), and compose with a continuation from there that the caller proves
 separately: a fused `mrs; ldr` tail's run, with its own premise owning the TLS object's bytes, is
 that continuation's, not theirs. `descRelaxed_ret` is fragment-level: from the entry state
-the written sequence reaches (which needs the filled descriptor), the rewritten end state is a
-return `TlsDescRet` allows. A continuation proved with `generalDynamic_runs` is a run of the
+the written sequence reaches (which needs the filled descriptor), the candidate state with the
+full offset in `x0` is a return `TlsDescRet` allows; it is a rewrite's actual end state only under
+`descLe_at`'s premise (the offset below `2 ^ 32`) or `descIe_at`'s (the GOT slot). A continuation proved with `generalDynamic_runs` is a run of the
 written image, and is not carried over to the rewritten one.
 
 **Platform assumption: the loader's memory on glibc.** `Lp` is a set of bytes, not of blocks. It

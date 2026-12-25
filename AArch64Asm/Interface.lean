@@ -1385,7 +1385,7 @@ does for the jump-table dispatches: GNU `ld` rewrites the initial-exec and descr
 instruction by instruction, so inside one the state is not the written sequence's, and the
 local-exec one's registers are set by its first instruction. A branch to the instruction after
 a sequence (the `mrs` or the use of the result) is ordinary: there, from the same start, the
-rewritten initial-exec pair's state is the kept one's, and the rewritten descriptor's meets the
+rewritten initial-exec pair's state is the kept one's (for the same offset), and the rewritten descriptor's meets the
 register part of the call's contract (`Link.TlsRelax`, symbolically). -/
 def tlsEntryErrors (p : Program) (L : Layout.Layout) : List Error :=
   -- Every byte from the second instruction's start to the sequence's end (an `adr` addresses

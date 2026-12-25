@@ -1170,7 +1170,8 @@ models are:
   code, except one `mrs` between the initial-exec `adrp` and `ldr`, which
   the sequence includes: it must write another register, and nothing may
   branch to it. The rewritten instructions are proved, symbolically, to
-  end, from the same start, in the same state, or, for the descriptor, one that meets the
+  end, from the same start, in the same state when the GOT slot and the
+  rewrite supply the same offset, or, for the descriptor, one that meets the
   resolver's register contract; relating them to the linked image's bytes
   is a follow-up. The rewrites to local-exec in an executable (IE→LE and
   TLSDESC→LE) keep only the offset's low 32 bits: the final link's offset

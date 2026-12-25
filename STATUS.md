@@ -2779,7 +2779,8 @@ this library at `076f3f98` (the milestone-13 split):
   `Emit.tlsSeqLen` items (2 for initial-exec, 4 for the descriptor) rather than all; the new
   `AArch64.tlsAddrSeq_rest` says the rest holds no TLS operator. `AArch64.addReg?` is gone.
   Proved (`AArch64Asm.Link.TlsRelax`, symbolically): `ld`'s initial-exec rewrite (`movz`/`movk xA`) ends in
-  the kept pair's state from the same start (the kept slot's contents assumed), with or without the `mrs` between; its descriptor rewrites (to
+  the kept pair's state from the same start when the slot and the immediates supply the same
+  offset (the kept slot's contents assumed), with or without the `mrs` between; its descriptor rewrites (to
   local-exec or initial-exec), run symbolically from static premises, the thread pointer in
   `tpidr_el0` and, for initial-exec, the GOT slot assumed (`descLe_runs`, `descIe_runs`),
   establish at the call's return boundary a state where the register part of the call's
@@ -2787,7 +2788,8 @@ this library at `076f3f98` (the milestone-13 split):
   continuation; these are guarantees at the sequence's end in one program, not claims that
   the code after it behaves alike in two links; relating the rewritten code to an image's
   bytes, as `ImageMatch` does for the written sequences, is a follow-up; `descRelaxed_ret` is the fragment-level fact that the
-  rewritten end state is a `TlsDescRet` return from the written image's entry state. Tested:
+  candidate end state, the full offset in `x0`, is a `TlsDescRet` return from the written image's
+  entry state (a rewrite's actual end state only under `descLe_at`'s or `descIe_at`'s premises). Tested:
   `tests/A64LinkTests.lean` (the fused forms, GCC's `-O2` descriptor form, branches into the
   ordinary code, the mis-rewritten negative controls, the descriptor's `2 ^ 32` bound), the CLI
   fixtures `tls_initial_exec_fused.json`, `tls_descriptor_fused.json` (`-shared`, kept),
