@@ -547,10 +547,9 @@ See "Code models on AArch64" for the rules.
 * A GOT form, from an allocated section, to a symbol of a non-allocated one. The slot holds the
   symbol's offset in its section, which is not a loaded address.
 * A GOT form from a non-allocated section (`SectionName.entryIssue`, the core's rule, which the
-  x86-64 checker shares: `ErrorKind.nonAllocEntry`). GNU `ld` creates GOT slots,
-  initial-exec slots and TLS descriptors only for allocated sections' relocations
-  (`_bfd_elf_link_check_relocs` skips the others), so the reference has a slot only if an
-  allocated reference of the link creates it. Black box, 2.46: with none, `ld` fails an assertion
+  x86-64 checker shares: `ErrorKind.nonAllocEntry`). A reference from a
+  non-allocated section gets no GOT slot, initial-exec slot or TLS descriptor of its own from
+  GNU `ld`. Black box, 2.46: with no allocated reference that needs the same entry, `ld` fails an assertion
   under `-shared`, `-pie` and `-no-pie`. Code in a non-allocated section is never loaded, so it
   never runs, and the theorems cover allocated sections only (`Fixup.Loaded`); the refusal is
   conservative when another reference creates the slot. The same rule refuses initial-exec and
