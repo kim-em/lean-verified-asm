@@ -14,7 +14,8 @@ Writes every generated sample program of `JsonTests.samples` as `DIR/<name>.json
 AArch64 program `DIR/a64-all-instrs.json` (`A64JsonTests.allProgram`, every constructor of
 Kraken's AArch64 `Operation`), which `run.py` validates against the schema, and
 `DIR/a64-register-probes.json` (`A64JsonTests.registerProbesJson`), whose schema verdicts
-`run.py` compares with the decoder's. Neither is in `index.json`, whose programs the x86-64
+`run.py` compares with the decoder's, as it does those of `DIR/x86-register-probes.json`
+(`JsonTests.registerProbesJson`). Neither is in `index.json`, whose programs the x86-64
 harnesses run through the CLI (`scripts/golden.sh`, `tests/comment-probe.sh`): the CLI does not
 run AArch64 programs yet.
 -/
@@ -36,5 +37,7 @@ def main (args : List String) : IO UInt32 := do
   IO.FS.writeFile (System.FilePath.mk dir / "a64-all-instrs.json") text
   IO.FS.writeFile (System.FilePath.mk dir / "a64-register-probes.json")
     (A64JsonTests.registerProbesJson.compress ++ "\n")
+  IO.FS.writeFile (System.FilePath.mk dir / "x86-register-probes.json")
+    (JsonTests.registerProbesJson.compress ++ "\n")
   IO.FS.writeFile (System.FilePath.mk dir / "index.json") ((Json.arr index).pretty ++ "\n")
   return 0

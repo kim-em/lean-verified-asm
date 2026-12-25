@@ -70,7 +70,7 @@
   {"file": "invalid/const_obj_label_sym.json", "schema": false, "exit": 3, "stderr": "sections[0].items[0].word.value: unknown field \"sym\""},
   {"file": "invalid/const_obj_all.json", "schema": false, "exit": 3, "stderr": "sections[0].items[0].word.value: unknown field \"modifier\""},
   {"file": "invalid/const_obj_extra.json", "schema": false, "exit": 3, "stderr": "sections[0].items[0].word.value: unknown field \"x\""},
-  {"file": "invalid/register_width.json", "schema": true, "exit": 3, "stderr": "instr(mov).dst: \"rax\" is not a 32-bit general-purpose register"},
+  {"file": "invalid/register_width.json", "schema": false, "exit": 3, "stderr": "instr(mov).dst: \"rax\" is not a 32-bit general-purpose register"},
   {"file": "invalid/int_too_big.json", "schema": false, "exit": 3, "stderr": "300 does not fit in 1 bytes"},
   {"file": "invalid/undefined_label.json", "schema": true, "exit": 4, "stderr": "sections[0].items[1]: undefinedReference \".Lnowhere\""},
   {"file": "invalid/undefined_label.json", "schema": true, "exit": 4, "stderr": "undefinedReference \".Lnowhere\"\n", "line": "lean-verified-asm: 1 error(s); no output written"},

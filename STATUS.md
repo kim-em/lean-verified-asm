@@ -380,8 +380,38 @@
   4.17.3 and 4.26.0, on CPython 3.11, 3.12 and 3.14). The decoder's `fixed` takes the operands'
   decoder as a function, as `sized` does, and the shared field decoders (`cond`, `key`, `order`,
   `atomicOp`) are functions too, so no operand is decoded before the key check. x86-64's schema
-  still checks no register width, has the flat `allOf` (1.8 ms per instruction), and formats a
-  deep array or object given for a scalar (its `oneOf`s and `enum`s; #231).
+  then still checked no register width, had the flat `allOf` (1.8 ms per instruction), and
+  formatted a deep array or object given for a scalar (its `oneOf`s and `enum`s): see the next
+  entry (#231).
+- **x86-64 schema: register widths and validation cost** (branch `x86-schema`, issue #231;
+  docs/ASM.md, "The schema"; docs/ASM-x86_64.md, "The schema's `x86_64` branch"): the whole
+  schema is now generated, both targets by the same helpers under one cost contract
+  (`scripts/gen-schema.py`, renamed from `gen-a64-schema.py`; the shared definitions written
+  once, with no `a64…` copies). x86-64's `instr` checks every register's width as the decoder
+  does, against `size`, `srcSize`, `dstSize` or `vsize` (`reg8`…`reg64`, `rm…`, `operand…`,
+  `vreg128`…`vreg512`, `vrm…`), so `invalid/register_width.json` now fails the schema too. Its
+  174 operations share 43 schemas, found by a binary search on `op` (at most 8 guards, budget
+  10): 10,000 `nop`s validate in 1.9 s, from 18.7 s. Every `oneOf` (item, target, operand,
+  section name, definition) is conditions and every `enum`, `const` and `type` is guarded, as
+  on AArch64. The register probes are shared Lean code (`tests/JsonProbes.lean`), with each
+  target's register names and width fields: `x86-register-probes.json` has 177101 probes (24761
+  decode), each operand field of each seed with every class of register name, and every width
+  field changed, with the registers of the old width renamed or not; the seeds have every
+  operand form the decoder accepts in every field of every operation at each width
+  (`JsonTests.missingForms`, now checked by `lake test`). The schema before this change
+  disagreed with the decoder on 24530 of them (and took 403 s over them, against 72 s).
+  AArch64's probes, built the same way (one class per operand field rather than per
+  instruction structure), are 13137, from 29224; mutations of the schema (an index register
+  held to 64 bits, an address's `extend` required, a move-wide's `shift` required) are still
+  caught, as are x86-64 ones (`rax` among the 32-bit registers, `ah` missing, `movsx`'s source
+  at `size`, `imul`'s `dst` not nullable, a scalar operand at `vsize`, `rip` missing as a base,
+  32-bit index registers). The AArch64 verdicts are unchanged (510825 mutated items and 20832
+  headers compared with the schema before); of 650579 mutated x86-64 items, the schema now refuses
+  7506 more, each one a register-width error of the decoder, and accepts none it refused. `container_fields` covers x86-64 programs (13024
+  substitutions; AArch64 8480), seeded by the probes' scalar positions at each width;
+  `dispatch_guards` covers `instr` with `all-instrs.json`; `deep_nesting` validates x86-64's
+  `add` chains in a jump's `rel` as well as in a data word, and its wide forms in an x86-64
+  program, not `const` alone.
 - **Relative CFI directives and comment items** (branch `cfi-comment`, issue #33; on top of
   13.3):
   - **`CfiDirective.adjustCfaOffset delta` and `relOffset reg off`** (`.cfi_adjust_cfa_offset`,
