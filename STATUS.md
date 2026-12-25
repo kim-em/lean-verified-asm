@@ -218,10 +218,12 @@
   make the proof tractable the stateful passes are now folds of one step function each
   (`Check.scan`, compiled tail-recursively by `@[csimp]`); the errors, their order and their
   positions are unchanged. A new pass in `Program.check` breaks the proof of
-  `check_eq_nil_iff` until `WellFormed` gains a field for it. Alignment of labels is stated
-  through `Program.labelAligns`, with `Program.le_labelAligns` for the usual "aligned, then
-  alignment-keeping items, then the label" argument; merge-section contents through the
-  checker's own `Check.mergeContentsOk`.
+  `check_eq_nil_iff` until `WellFormed` gains a field for it. The three conditions that are
+  computations in the checker are stated structurally and proved equal to it: merge-section
+  contents over the fragment's bytes (`MergeOk`, `mergeContentsOk_iff`), the alignment at a label
+  over the items before it (`LabelAligned`, `labelAligned_iff`), and section size bounds with a
+  per-item bound (`Item.sizeBound`, `itemBound_eq_sizeBound`). Instruction forms are still
+  stated as `Arch.instrIssues i = []`; a per-architecture form predicate is a follow-up.
 
 - **Inline-asm templates** (branch `inline-asm-48`, issue #48; `docs/ASM-x86_64.md`, "Inline
   assembly"). `X86Asm.InlineAsm.parseTemplate template clobbers features` (pure and total)

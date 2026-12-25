@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm
+import VerifiedAsm.Program.WellFormed
 import Encoding.Unit
 import CallTests
 import A64AbiTsvTests
@@ -376,8 +377,29 @@ def frameTests : TestM Unit := do
 
 end Frames
 
+section DeepCheck
+open X86Asm VerifiedAsm
+
+/-- The structural checker on one fragment of at least 300000 labels, each a local label before
+an instruction: `Program.check` accepts it and `Program.WellFormed` is decided for it, compiled
+(`lake exe tests`). The count is read at run time, as in `frameTests`, so that the compiler
+cannot evaluate the checks as closed terms. The count is not enough to overflow a recursion per
+label: compiled `main` runs on a large stack (`lean_run_main`), and a label collection that
+recursed once per label (`fragmentLabels` without its `@[csimp]` loop) overflowed at 30 million
+labels and not at 10 million (checked by hand; the check then needs about 14 GB), too large for
+a unit test. -/
+def deepCheckTests : TestM Unit := do
+  let n := max 300000 (((← IO.getEnv "LXA_TEST_LABELS").bind String.toNat?).getD 0)
+  let items := (List.range n).flatMap fun k =>
+    [(Item.label s!".Ld{k}" : Item), .kraken (.instr (Instr.regular .W64 .W64 .ret false))]
+  let p : X86Asm.Program := { sections := [⟨.text, items⟩], symbols := [] }
+  check "check: one fragment of many labels" p.check.isEmpty s!"{p.check.length} errors"
+  check "WellFormed: one fragment of many labels" (decide p.WellFormed)
+
+end DeepCheck
+
 def main : IO UInt32 := do
-  let ((), failures) ← (cliTests *> encodingTests *> frameTests).run #[]
+  let ((), failures) ← (cliTests *> encodingTests *> frameTests *> deepCheckTests).run #[]
   let ((), callFailures) ← CallTests.run.run #[]
   let ((), abiFailures) ← A64AbiTsvTests.run.run #[]
   let ((), builtinFailures) ← BuiltinTests.run_.run #[]

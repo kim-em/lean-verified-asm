@@ -511,13 +511,14 @@ satisfies:
   when `entsize > 0`, `entsize < 2^31` (`as` warns at `2^31` and silently writes `1` for larger
   values), `strings` only with `merge`, `merge` not with `exec` (alignment padding must be
   zero), `nobits` neither with `exec` nor with `merge` (`invalidSectionFlags`).
-* **Mergeable sections** (`mergeContents`): only bytes, zero fill, labels and alignments that
-  divide the entry size; each fragment, counting the zero padding of its alignments, is a whole
+* **Mergeable sections** (`mergeContents`): only bytes, zero fill, labels, comments, `.comm`
+  items and alignments that divide the entry size; each fragment, counting the zero padding of its alignments, is a whole
   number of entries; labels are at entry boundaries; in string sections a non-empty fragment
   ends with an all-zero entry. (Otherwise `as` pads silently or the linker merges across
   entries.) The check tracks only the length of the trailing zero run, so it costs nothing per
   zero byte.
-* **Items.** `@nobits` sections hold only zero fill, alignment and labels (`itemInNobits`).
+* **Items.** `@nobits` sections hold only zero fill, alignment, labels, comments and `.comm`
+  items (`itemInNobits`).
   Instructions only in code sections (`instrOutsideCode`); `.loc` only in allocated code
   sections (`locOutsideCode`), and consumed there: `as` attaches a pending `.loc` to the next
   instruction in program order, across section switches, so that instruction is in an allocated
@@ -591,9 +592,12 @@ satisfies:
   here (`localUndefined`) and have default visibility (`localVisibility`). A symbol defined at
   a label: the label exists (`missingLabel`); its type matches its section — `function` in a
   non-TLS code section, `tlsObject` exactly in TLS sections (`typeSectionMismatch`); its
-  alignment is at most `2^16` and is established before the label (`symbolMisaligned`); a
-  `bytes n` size has `n < 2^64` (`sizeTooLarge`); an `untilLabel e` size names a label defined
-  later in the same section (`badSizeLabel`). A common symbol has no label (`commonHasLabel`), is
+  alignment is at most `2^16` and is established before the label: by an alignment item of at
+  least that alignment in the same fragment with only labels, `.loc`, CFI, comments, `.comm`
+  items, empty zero fill and other alignment items in between (`symbolMisaligned`); a
+  `bytes n` size has `n < 2^64` (`sizeTooLarge`); an `untilLabel e` size names the symbol's own
+  label (size 0) or a label defined after it, in program order, in a section of the same name
+  and flags (`badSizeLabel`). A common symbol has no label (`commonHasLabel`), is
   not weak (`weakCommon`), has type `object` (`commonNotObject`), a size below `2^64`, or
   `2^63` if local (it is then allocated in `.bss`, whose size `as` reads as signed;
   `sizeTooLarge`), and an alignment that is a power of two of at most `2^16`

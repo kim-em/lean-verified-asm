@@ -21,10 +21,11 @@ checker. Every condition is decidable; most are per section, per item or per sym
 rest say that names are distinct (`List.Nodup`), that two labels are in one section, or that
 one label comes after another (`List.Sublist`). Three conditions are state machines, as the
 rules they check are: the CFI directives of each fragment (`cfiRun`, a small automaton that
-tracks only what the rules need), the line rows (`locFollowed`: each `.loc` is followed by an
-instruction before the next `.loc`) and the alignment established at each label
-(`Program.labelAligns`). The contents of mergeable sections are stated by the checker's own
-`Check.mergeContentsOk`, which is about the section's bytes and not about other items.
+tracks only what the rules need) and the line rows (`locFollowed`: each `.loc` is followed by an
+instruction before the next `.loc`). The contents of mergeable sections are stated over the
+fragment's bytes (`mergeBytes`, `MergeOk`), the alignment established at a label over the items
+before it (`LabelAligned`), and section size bounds with a per-item bound (`Item.sizeBound`);
+each is proved to agree with the checker's own computation.
 
 Conditions about another part of the program are stated with the program's label definitions
 (`Program.labels`) and its symbol table, not with the checker's tables. The symbol and
@@ -75,7 +76,8 @@ def labelAlignsFrom : Nat → List (Item A) → List (String × Nat)
     | _ => labelAlignsFrom (alignAfter a it) its
 
 /-- Every label of the program, with the alignment established just before it in its fragment
-(`labelAlignsFrom`). -/
+(`labelAlignsFrom`), as the checker computes it. The specification states alignment with
+`LabelAligned` instead (`labelAligned_iff`). -/
 def Program.labelAligns (p : Program A) : List (String × Nat) :=
   p.sections.flatMap fun s => labelAlignsFrom 0 s.items
 
@@ -179,16 +181,235 @@ def cfiRun (A : Arch) : Option Cfi.State → List (Item A) → Option (Option Cf
   | st, .cfi c :: its => (cfiAccept A st c).bind fun st' => cfiRun A st' its
   | st, _ :: its => cfiRun A st its
 
+/-! ### Mergeable sections -/
+
+/-- The bytes an item puts in a fragment of a mergeable section at offset `off`: its data, its
+zero fill, or the zero padding of an alignment (of at most `2 ^ maxLog2Align`; a larger one is
+refused, `MergeItemOk`). Labels, comments and `.comm` items put none, and other items are
+refused. -/
+def mergeItemBytes (off : Nat) : Item A → List UInt8
+  | .kraken (.byteArray b) => b.data.toList
+  | .zero n => List.replicate n 0
+  | .align k _ =>
+    if k ≤ maxLog2Align then List.replicate ((2 ^ k - off % 2 ^ k) % 2 ^ k) 0 else []
+  | _ => []
+
+/-- The bytes of a fragment of a mergeable section. -/
+def mergeBytes (its : List (Item A)) : List UInt8 :=
+  its.foldl (fun bs it => bs ++ mergeItemBytes bs.length it) []
+
+/-- The items a mergeable section with entry size `e` may hold: data bytes, zero fill, labels,
+comments, `.comm` items, and alignments of at most `2 ^ maxLog2Align` that divide `e`. -/
+def MergeItemOk (e : Nat) : Item A → Prop
+  | .kraken (.byteArray _) | .zero _ | .kraken (.label _) | .comment _ | .comm _ => True
+  | .align k _ => k ≤ maxLog2Align ∧ e % 2 ^ k = 0
+  | _ => False
+
+instance (e : Nat) (it : Item A) : Decidable (MergeItemOk e it) := by
+  cases it with
+  | kraken d => cases d <;> unfold MergeItemOk <;> infer_instance
+  | _ => unfold MergeItemOk; infer_instance
+
+/-- **The contents of a fragment of a mergeable section are whole entries** (entry size
+`s.flags.entsize`): only the items `MergeItemOk` allows, every label at an entry boundary, the
+bytes a whole number of entries, and in a string section (`strings`) non-empty bytes ending with
+an all-zero entry. -/
+structure MergeOk (s : SectionName) (its : List (Item A)) : Prop where
+  items : ∀ it ∈ its, MergeItemOk s.flags.entsize it
+  labels : ∀ i (h : i < its.length), its[i].label?.isSome = true →
+    (mergeBytes (its.take i)).length % s.flags.entsize = 0
+  whole : (mergeBytes its).length % s.flags.entsize = 0
+  strings : s.flags.strings = true → mergeBytes its ≠ [] →
+    List.replicate s.flags.entsize 0 <:+ mergeBytes its
+
+/-- The length of the trailing run of zero bytes. -/
+def trailingZeros (bs : List UInt8) : Nat := (bs.reverse.takeWhile (· == 0)).length
+
+theorem trailingZeros_append (b c : List UInt8) :
+    trailingZeros (b ++ c) =
+      if trailingZeros c = c.length then trailingZeros b + c.length else trailingZeros c := by
+  simp only [trailingZeros, List.reverse_append, List.takeWhile_append, List.length_reverse]
+  split <;> simp [*, Nat.add_comm]
+
+theorem trailingZeros_replicate (n : Nat) : trailingZeros (List.replicate n 0) = n := by
+  simp [trailingZeros]
+
+theorem replicate_prefix_iff (a : UInt8) :
+    ∀ (e : Nat) (m : List UInt8), List.replicate e a <+: m ↔ e ≤ (m.takeWhile (· == a)).length
+  | 0, m => by simp
+  | e + 1, [] => by simp
+  | e + 1, x :: m => by
+    rw [List.replicate_succ, List.cons_prefix_cons, replicate_prefix_iff a e m, List.takeWhile_cons]
+    by_cases h : x = a
+    · subst h; simp
+    · have : (x == a) = false := by simpa using h
+      simp [this, Ne.symm h]
+
+theorem replicate_suffix_iff (e : Nat) (m : List UInt8) :
+    List.replicate e 0 <:+ m ↔ e ≤ trailingZeros m := by
+  rw [← List.reverse_prefix, List.reverse_replicate, replicate_prefix_iff]; rfl
+
+theorem mergeBytes_append_singleton (xs : List (Item A)) (x : Item A) :
+    mergeBytes (xs ++ [x]) = mergeBytes xs ++ mergeItemBytes (mergeBytes xs).length x := by
+  simp [mergeBytes, List.foldl_append]
+
+theorem snoc_induction {α : Type} {P : List α → Prop} (nil : P [])
+    (snoc : ∀ xs x, P xs → P (xs ++ [x])) (l : List α) : P l := by
+  rw [← List.reverse_reverse l]
+  induction l.reverse with
+  | nil => exact nil
+  | cons x r ih => rw [List.reverse_cons]; exact snoc _ x ih
+
+theorem forall_snoc_iff {α : Type} (xs : List α) (x : α) (P : α → List α → Prop) :
+    (∀ i (h : i < (xs ++ [x]).length), P (xs ++ [x])[i] ((xs ++ [x]).take i)) ↔
+      (∀ i (h : i < xs.length), P xs[i] (xs.take i)) ∧ P x xs := by
+  constructor
+  · intro H
+    refine ⟨fun i h => ?_, ?_⟩
+    · have := H i (by simp; omega)
+      rwa [List.getElem_append_left h, List.take_append_of_le_length (Nat.le_of_lt h)] at this
+    · have := H xs.length (by simp)
+      simpa using this
+  · rintro ⟨H1, H2⟩ i h
+    by_cases hi : i < xs.length
+    · rw [List.getElem_append_left hi, List.take_append_of_le_length (Nat.le_of_lt hi)]
+      exact H1 i hi
+    · have : i = xs.length := by simp at h; omega
+      subst this
+      simpa using H2
+
+/-- What the merge scan computes. -/
+theorem mergeScan_spec (e : Nat) (its : List (Item A)) :
+    let r := its.foldl (mergeStep e) {}
+    r.off = (mergeBytes its).length ∧ r.zeros = trailingZeros (mergeBytes its) ∧
+      (r.ok = true ↔ (∀ it ∈ its, MergeItemOk e it) ∧
+        ∀ i (h : i < its.length), its[i].label?.isSome = true →
+          (mergeBytes (its.take i)).length % e = 0) := by
+  induction its using snoc_induction with
+  | nil => simp [mergeBytes, trailingZeros]
+  | snoc xs x ih =>
+    obtain ⟨hoff, hz, hok⟩ := ih
+    simp only [List.foldl_append, List.foldl_cons, List.foldl_nil, mergeBytes_append_singleton,
+      List.mem_append, List.mem_singleton]
+    rw [forall_snoc_iff xs x (fun it pre => it.label?.isSome = true →
+      (mergeBytes pre).length % e = 0)]
+    generalize xs.foldl (mergeStep e) {} = r at hoff hz hok
+    have hall : (∀ it, it ∈ xs ∨ it = x → MergeItemOk e it) ↔
+        (∀ it ∈ xs, MergeItemOk e it) ∧ MergeItemOk e x := by
+      constructor
+      · intro h; exact ⟨fun it hi => h it (.inl hi), h x (.inr rfl)⟩
+      · rintro ⟨h1, h2⟩ it (hi | rfl)
+        · exact h1 it hi
+        · exact h2
+    rw [hall]
+    cases x with
+    | kraken d =>
+      cases d with
+      | byteArray b =>
+        refine ⟨?_, ?_, ?_⟩
+        · simp [mergeStep, mergeItemBytes, hoff]
+        · simp only [mergeStep, mergeItemBytes, trailingZeros_append, hz]
+          have hs : b.data.size = b.size := rfl
+          simp only [trailingZeros, beq_iff_eq, Array.length_toList, hs]
+          split <;> rename_i h <;> simp [h]
+        · simp [mergeStep, MergeItemOk, Item.label?, hok]
+      | label l =>
+        refine ⟨?_, ?_, ?_⟩
+        · simp only [mergeStep]; split <;> simp [mergeItemBytes, hoff]
+        · simp only [mergeStep]; split <;> simp [mergeItemBytes, hz]
+        · simp only [mergeStep]
+          split
+          · rename_i h
+            simp only [Bool.false_eq_true, false_iff, not_and]
+            intro _ _ hl
+            simp [Item.label?, ← hoff] at hl
+            simp_all
+          · rename_i h
+            simp only [MergeItemOk, Item.label?, Option.isSome_some, forall_const, and_true, hok]
+            simp only [bne_iff_ne, ne_eq, Decidable.not_not] at h
+            rw [← hoff]
+            simp [h]
+      | _ =>
+        refine ⟨?_, ?_, ?_⟩ <;> simp [mergeStep, mergeItemBytes, MergeItemOk, hoff, hz]
+    | zero n =>
+      refine ⟨?_, ?_, ?_⟩
+      · simp [mergeStep, mergeItemBytes, hoff]
+      · simp [mergeStep, mergeItemBytes, trailingZeros_append, trailingZeros_replicate, hz]
+      · simp [mergeStep, MergeItemOk, Item.label?, hok]
+    | align k f =>
+      by_cases hk : k ≤ maxLog2Align
+      · have hk' : ¬ k > maxLog2Align := by omega
+        refine ⟨?_, ?_, ?_⟩
+        · simp [mergeStep, mergeItemBytes, hk, hk', hoff]
+        · simp [mergeStep, mergeItemBytes, hk, hk', trailingZeros_append, trailingZeros_replicate,
+            hz, hoff]
+        · simp only [mergeStep, MergeItemOk, Item.label?, hk, hk', ite_false, hok, Bool.and_eq_true,
+            beq_iff_eq, Option.isSome_none, Bool.false_eq_true, false_implies,
+            and_true, true_and]
+          constructor
+          · rintro ⟨⟨h1, h2⟩, h3⟩; exact ⟨⟨h1, h3⟩, h2⟩
+          · rintro ⟨⟨h1, h3⟩, h2⟩; exact ⟨⟨h1, h2⟩, h3⟩
+      · have hk' : k > maxLog2Align := by omega
+        refine ⟨?_, ?_, ?_⟩
+        · simp [mergeStep, mergeItemBytes, hk, hk', hoff]
+        · simp [mergeStep, mergeItemBytes, hk, hk', hz]
+        · simp [mergeStep, MergeItemOk, hk']
+          intro _ h; omega
+    | comment t =>
+      refine ⟨?_, ?_, ?_⟩ <;> simp [mergeStep, mergeItemBytes, MergeItemOk, Item.label?, hoff, hz, hok]
+    | comm l =>
+      refine ⟨?_, ?_, ?_⟩ <;> simp [mergeStep, mergeItemBytes, MergeItemOk, Item.label?, hoff, hz, hok]
+    | loc => refine ⟨?_, ?_, ?_⟩ <;> simp [mergeStep, mergeItemBytes, MergeItemOk, hoff, hz]
+    | cfi => refine ⟨?_, ?_, ?_⟩ <;> simp [mergeStep, mergeItemBytes, MergeItemOk, hoff, hz]
+
+theorem mergeContentsOk_iff (s : SectionName) (its : List (Item A)) (he : 0 < s.flags.entsize) :
+    mergeContentsOk s its = true ↔ MergeOk s its := by
+  obtain ⟨hoff, hz, hok⟩ := mergeScan_spec s.flags.entsize its
+  have he' : (s.flags.entsize == 0) = false := by simp; omega
+  simp only [mergeContentsOk, he', Bool.false_or, Bool.and_eq_true, Bool.or_eq_true,
+    Bool.not_eq_true', beq_iff_eq, decide_eq_true_eq, hoff, hz, hok]
+  constructor
+  · rintro ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
+    refine ⟨h1, h2, h3, fun hs hne => ?_⟩
+    rcases h4 with (h | h) | h
+    · simp [hs] at h
+    · exact absurd (List.length_eq_zero_iff.mp h) hne
+    · exact (replicate_suffix_iff _ _).mpr h
+  · rintro ⟨h1, h2, h3, h4⟩
+    refine ⟨⟨⟨h1, h2⟩, h3⟩, ?_⟩
+    cases hs : s.flags.strings
+    · exact .inl (.inl rfl)
+    · by_cases hne : mergeBytes its = []
+      · exact .inl (.inr (by simp [hne]))
+      · exact .inr ((replicate_suffix_iff _ _).mp (h4 hs hne))
+
+/-- `mergeContentsOk` decides `MergeOk` when the entry size is positive; it accepts every
+fragment when it is zero (which `flagsOk` refuses with `merge`). -/
+theorem mergeContentsOk_iff' (s : SectionName) (its : List (Item A)) :
+    mergeContentsOk s its = true ↔ (0 < s.flags.entsize → MergeOk s its) := by
+  by_cases he : s.flags.entsize = 0
+  · simp [mergeContentsOk, he]
+  · rw [mergeContentsOk_iff s its (by omega)]
+    exact ⟨fun h _ => h, fun h => h (by omega)⟩
+
+instance (s : SectionName) (its : List (Item A)) : Decidable (MergeOk s its) :=
+  if he : 0 < s.flags.entsize then decidable_of_iff _ (mergeContentsOk_iff s its he)
+  else decidable_of_iff (_ ∧ _ ∧ _ ∧ _)
+    ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩⟩
+
 /-- **The item pass on one fragment** (`Check.sectionItemErrors`): the contents of a mergeable
-section are whole entries (`Check.mergeContentsOk`); every item is as `ItemOk` requires; and the
-CFI directives are accepted (`cfiRun`), ending outside a procedure. -/
+section with a positive entry size are whole entries (`MergeOk`); every item is as `ItemOk`
+requires; and the CFI directives are accepted (`cfiRun`), ending outside a procedure. -/
 structure FragmentOk (A : Arch) (nfiles : Nat) (s : Section A) : Prop where
-  merge : s.name.flags.merge = true → mergeContentsOk s.name s.items = true
+  merge : s.name.flags.merge = true → 0 < s.name.flags.entsize → MergeOk s.name s.items
   items : ∀ it ∈ s.items, ItemOk A nfiles s.name it
   cfi : cfiRun A none s.items = some none
 
 instance (nfiles : Nat) (s : Section A) : Decidable (FragmentOk A nfiles s) :=
-  decidable_of_iff (_ ∧ _ ∧ _) ⟨fun ⟨a, b, c⟩ => ⟨a, b, c⟩, fun ⟨a, b, c⟩ => ⟨a, b, c⟩⟩
+  decidable_of_iff ((s.name.flags.merge = true → mergeContentsOk s.name s.items = true) ∧
+      (∀ it ∈ s.items, ItemOk A nfiles s.name it) ∧ cfiRun A none s.items = some none)
+    (by simp only [mergeContentsOk_iff']
+        exact ⟨fun ⟨a, b, c⟩ => ⟨a, b, c⟩, fun ⟨a, b, c⟩ => ⟨a, b, c⟩⟩)
 
 /-! ## Labels -/
 
@@ -203,6 +424,38 @@ instance (p : Program A) : Decidable (LabelsOk p) :=
   decidable_of_iff (_ ∧ _) ⟨fun ⟨a, b⟩ => ⟨a, b⟩, fun ⟨a, b⟩ => ⟨a, b⟩⟩
 
 /-! ## Symbols -/
+
+/-- The items that keep the alignment established before them: labels, `.loc`, CFI, comments,
+`.comm` items, empty zero fill and alignment items. -/
+def Item.keepsAlign : Item A → Bool
+  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ | .zero 0 | .align .. => true
+  | _ => false
+
+/-- An alignment item of at least `2 ^ k`. -/
+def Item.AlignsTo (k : Nat) : Item A → Prop
+  | .align j _ => k ≤ j
+  | _ => False
+
+instance (k : Nat) (it : Item A) : Decidable (it.AlignsTo k) := by
+  cases it <;> unfold Item.AlignsTo <;> infer_instance
+
+/-- The items `pre` establish an alignment of `2 ^ k` at their end: `k = 0`, or an alignment
+item of at least `2 ^ k` is among the alignment-keeping items (`Item.keepsAlign`) that end
+`pre`. -/
+def AlignedAfter (k : Nat) (pre : List (Item A)) : Prop :=
+  k = 0 ∨ ∃ it ∈ pre.reverse.takeWhile Item.keepsAlign, it.AlignsTo k
+
+instance (k : Nat) (pre : List (Item A)) : Decidable (AlignedAfter k pre) := by
+  unfold AlignedAfter; infer_instance
+
+/-- A label `n` of `p` is aligned to `2 ^ k`: it is the item `i` of a fragment whose items before
+it establish that alignment (`AlignedAfter`). -/
+def LabelAligned (p : Program A) (n : String) (k : Nat) : Prop :=
+  ∃ s ∈ p.sections, ∃ i, i < s.items.length ∧ (s.items[i]?.bind Item.label?) = some n ∧
+    AlignedAfter k (s.items.take i)
+
+instance (p : Program A) (n : String) (k : Nat) : Decidable (LabelAligned p n k) := by
+  unfold LabelAligned; infer_instance
 
 /-- The size of the symbol `n` defined at a label of section `sec` is acceptable: below `2 ^ 64`
 bytes, or up to a label `e` that is `n` or defined after it in a section of the same name and
@@ -224,7 +477,7 @@ its definition:
   `2 ^ 64` otherwise, an alignment that is a power of two of at most `2 ^ maxLog2Align` bytes;
 * at a label: the label is defined, in a section its type allows (`Check.symbolTypeOk`), the
   alignment `2 ^ k` has `k ≤ maxLog2Align` and is established before the label
-  (`Program.labelAligns`), and the size is acceptable (`SizeOk`). -/
+  (`LabelAligned`), and the size is acceptable (`SizeOk`). -/
 def SymbolOk (p : Program A) (s : Symbol) : Prop :=
   validName s.name = true ∧ s.name ∉ reservedNames ∧ isLocalLabel s.name = false ∧
   s.name ∉ symbolSectionNames p ∧ (s.binding = .local → s.visibility = .default) ∧
@@ -236,7 +489,7 @@ def SymbolOk (p : Program A) (s : Symbol) : Prop :=
       align ≤ 2 ^ maxLog2Align
   | some (.atLabel size k) =>
     ∃ x ∈ p.labels, x.1 = s.name ∧ symbolTypeOk s.type x.2 = true ∧ k ≤ maxLog2Align ∧
-      (∃ y ∈ p.labelAligns, y.1 = s.name ∧ k ≤ y.2) ∧ SizeOk p s.name x.2 size
+      LabelAligned p s.name k ∧ SizeOk p s.name x.2 size
 
 instance (p : Program A) (s : Symbol) : Decidable (SymbolOk p s) := by
   unfold SymbolOk
@@ -310,10 +563,29 @@ def WordFits (n bound : Nat) : Prop := 8 ≤ n ∨ bound < 2 ^ (8 * n - 1)
 instance (n bound : Nat) : Decidable (WordFits n bound) := by
   unfold WordFits; infer_instance
 
-/-- The bound on the size of the sections named `name`, over all their fragments
-(`Check.itemBound`). -/
+/-- An upper bound on the bytes an item occupies: `Arch.maxInstrSize` for an instruction,
+`2 ^ k - 1` for an alignment (of at most `2 ^ maxLog2Align`; a larger one is refused, and counts
+0), the exact size of data and zero fill, and 0 for the rest. -/
+def Item.sizeBound (A : Arch) : Item A → Nat
+  | .kraken (.instr _) => A.maxInstrSize
+  | .kraken (.byteArray b) => b.size
+  | .kraken (.word w _) => w
+  | .zero n => n
+  | .align k _ => if k ≤ maxLog2Align then 2 ^ k - 1 else 0
+  | _ => 0
+
+/-- The checker's bound is `Item.sizeBound`. -/
+theorem itemBound_eq_sizeBound : itemBound A = Item.sizeBound A := by
+  funext it
+  cases it with
+  | kraken d => cases d <;> rfl
+  | _ => rfl
+
+/-- The bound on the size of the sections named `name`: the sum of `Item.sizeBound` over the
+items of all their fragments. -/
 def Program.sectionBound (p : Program A) (name : String) : Nat :=
-  ((p.sections.filter (·.name.name == name)).map fun s => (s.items.map (itemBound A)).sum).sum
+  ((p.sections.filter (·.name.name == name)).map fun s =>
+    (s.items.map (Item.sizeBound A)).sum).sum
 
 /-- What the reference pass requires of an instruction `i` in section `sec`: every name it
 refers to is acceptable (`RefOk`) and printable in an instruction (`Check.instrNameError`); its
@@ -1015,7 +1287,7 @@ theorem sectionItemErrors_eq_nil (nfiles : Nat) (s : Section A) (si : Nat) :
       [(⟨.section si, .mergeContents s.name.name⟩ : CheckError)] else []) = []) ↔
       (s.name.flags.merge = true → mergeContentsOk s.name s.items = true) := by
     cases s.name.flags.merge <;> cases mergeContentsOk s.name s.items <;> simp
-  rw [hmerge]
+  rw [hmerge, mergeContentsOk_iff']
   split
   · rename_i ii heq
     simp only [reduceCtorEq, and_false, false_iff]
@@ -1088,6 +1360,78 @@ theorem mem_labels_iff (p : Program A) (l : String) (sec : SectionName) :
     exact ⟨d, h, rfl⟩
   · rintro ⟨d, h, rfl⟩
     exact ⟨(l, d), h, rfl⟩
+
+/-- The alignment established after some items, from `a`. -/
+def alignAfterAll (a : Nat) (xs : List (Item A)) : Nat := xs.foldl alignAfter a
+
+theorem le_alignAfterAll_iff (k : Nat) (pre : List (Item A)) :
+    k ≤ alignAfterAll 0 pre ↔ AlignedAfter k pre := by
+  rw [alignAfterAll, List.foldl_eq_foldr_reverse, AlignedAfter]
+  generalize pre.reverse = r
+  induction r with
+  | nil => simp
+  | cons x r ih =>
+    rw [List.foldr_cons, List.takeWhile_cons]
+    generalize List.foldr (fun x y => alignAfter y x) 0 r = v at ih ⊢
+    cases x with
+    | kraken d =>
+      cases d <;> simp [alignAfter, Item.keepsAlign, Item.AlignsTo, ih]
+    | zero n =>
+      cases n <;> simp [alignAfter, Item.keepsAlign, Item.AlignsTo, ih]
+    | align j f =>
+      simp only [alignAfter, Item.keepsAlign, ite_true, List.mem_cons, exists_eq_or_imp]
+      rw [or_left_comm, ← ih]
+      simp only [Item.AlignsTo]
+      omega
+    | _ => simp [alignAfter, Item.keepsAlign, Item.AlignsTo, ih]
+
+theorem mem_labelAlignsFrom (l : String) (a : Nat) :
+    ∀ (b : Nat) (its : List (Item A)), (l, a) ∈ labelAlignsFrom b its ↔
+      ∃ i, i < its.length ∧ (its[i]?.bind Item.label?) = some l ∧ a = alignAfterAll b (its.take i)
+  | b, [] => by simp [labelAlignsFrom]
+  | b, it :: its => by
+    have ih := mem_labelAlignsFrom l a (alignAfter b it) its
+    have hsplit : (∃ i, i < (it :: its).length ∧ ((it :: its)[i]?.bind Item.label?) = some l ∧
+          a = alignAfterAll b ((it :: its).take i)) ↔
+        (it.label? = some l ∧ a = b) ∨ ∃ i, i < its.length ∧ (its[i]?.bind Item.label?) = some l ∧
+          a = alignAfterAll (alignAfter b it) (its.take i) := by
+      constructor
+      · rintro ⟨i, hi, hl, ha⟩
+        cases i with
+        | zero => exact .inl ⟨by simpa using hl, by simpa [alignAfterAll] using ha⟩
+        | succ i =>
+          exact .inr ⟨i, by simpa using hi, by simpa using hl, by simpa [alignAfterAll] using ha⟩
+      · rintro (⟨hl, ha⟩ | ⟨i, hi, hl, ha⟩)
+        · exact ⟨0, by simp, by simpa using hl, by simpa [alignAfterAll] using ha⟩
+        · exact ⟨i + 1, by simpa using hi, by simpa using hl, by simpa [alignAfterAll] using ha⟩
+    rw [hsplit, ← ih]
+    cases it with
+    | kraken d =>
+      cases d with
+      | label l' =>
+        simp only [labelAlignsFrom, List.mem_cons, Prod.mk.injEq, Item.label?, Option.some.injEq,
+          alignAfter]
+        constructor
+        · rintro (⟨rfl, rfl⟩ | h)
+          · exact .inl ⟨rfl, rfl⟩
+          · exact .inr h
+        · rintro (⟨rfl, rfl⟩ | h)
+          · exact .inl ⟨rfl, rfl⟩
+          · exact .inr h
+      | _ => simp [labelAlignsFrom, Item.label?]
+    | _ => simp [labelAlignsFrom, Item.label?]
+
+/-- `LabelAligned` is the checker's alignment (`Program.labelAligns`). -/
+theorem labelAligned_iff (p : Program A) (n : String) (k : Nat) :
+    LabelAligned p n k ↔ ∃ y ∈ p.labelAligns, y.1 = n ∧ k ≤ y.2 := by
+  simp only [LabelAligned, Program.labelAligns, List.mem_flatMap]
+  constructor
+  · rintro ⟨s, hs, i, hi, hl, ha⟩
+    exact ⟨(n, alignAfterAll 0 (s.items.take i)), ⟨s, hs, (mem_labelAlignsFrom _ _ 0 _).mpr
+      ⟨i, hi, hl, rfl⟩⟩, rfl, (le_alignAfterAll_iff _ _).mpr ha⟩
+  · rintro ⟨⟨l, a⟩, ⟨s, hs, hm⟩, rfl, hk⟩
+    obtain ⟨i, hi, hl, rfl⟩ := (mem_labelAlignsFrom _ _ 0 _).mp hm
+    exact ⟨s, hs, i, hi, hl, (le_alignAfterAll_iff _ _).mp hk⟩
 
 theorem mem_labelAligns_iff (p : Program A) (l : String) (a : Nat) :
     (l, a) ∈ p.labelAligns ↔ ∃ d, (l, d) ∈ labelRecords p ∧ d.align = a := by
@@ -1263,7 +1607,7 @@ theorem symbolOk_iff {p : Program A} (h : p.labelNames.Nodup) (pos : Pos) (s : S
     SymbolOk p s ↔ SymNameOk (symbolSectionNames p) s ∧
       definitionErrors (labelDefs p).1 pos s = [] := by
   unfold SymbolOk SymNameOk
-  simp only [and_assoc]
+  simp only [and_assoc, labelAligned_iff]
   refine and_congr_right fun _ => and_congr_right fun _ => and_congr_right fun _ =>
     and_congr_right fun _ => and_congr_right fun _ => ?_
   have hnd : ((labelRecords p).map (·.1)).Nodup := by rw [labelRecords_names]; exact h
@@ -1627,7 +1971,7 @@ theorem sectionBounds_getD_aux (n : String) :
 theorem sectionBounds_getD (p : Program A) (n : String) :
     (sectionBounds p).getD n 0 = p.sectionBound n := by
   rw [sectionBounds, sectionBounds_getD_aux]
-  simp [Program.sectionBound]
+  simp [Program.sectionBound, itemBound_eq_sizeBound]
 
 /-- The tables of the reference pass. -/
 abbrev refTables (p : Program A) : RefTables :=
@@ -1849,51 +2193,6 @@ theorem referenceErrors_eq_nil_iff :
       (h s (List.mem_of_getElem? hsi) it (List.mem_of_getElem? hii))
 
 end
-
-/-! ## Alignment at labels -/
-
-/-- The alignment established after some items, from `a`. -/
-def alignAfterAll (a : Nat) (xs : List (Item A)) : Nat := xs.foldl alignAfter a
-
-theorem labelAlignsFrom_append :
-    ∀ (a : Nat) (xs ys : List (Item A)),
-      labelAlignsFrom a (xs ++ ys) = labelAlignsFrom a xs ++ labelAlignsFrom (alignAfterAll a xs) ys
-  | _, [], _ => rfl
-  | a, it :: xs, ys => by
-    cases it with
-    | kraken d =>
-      cases d <;> simp [labelAlignsFrom, alignAfterAll, labelAlignsFrom_append _ xs ys]
-    | _ => simp [labelAlignsFrom, alignAfterAll, labelAlignsFrom_append _ xs ys]
-
-theorem le_alignAfterAll {xs : List (Item A)} (h : ∀ it ∈ xs, ∀ a, a ≤ alignAfter a it) :
-    ∀ a, a ≤ alignAfterAll a xs := by
-  induction xs with
-  | nil => intro a; exact Nat.le_refl _
-  | cons it xs ih =>
-    intro a
-    exact Nat.le_trans (h it List.mem_cons_self a)
-      (ih (fun it' hit' => h it' (List.mem_cons_of_mem _ hit')) _)
-
-/-- **An alignment item establishes the alignment of a label after it**: when the items between
-them keep the alignment (labels, `.loc`, CFI, comments, `.comm` items, empty zero fill, other
-alignment items: `alignAfter` does not lower it), the label's entry in `Program.labelAligns` is
-at least the alignment item's. -/
-theorem Program.le_labelAligns {p : Program A} {s : Section A} (hs : s ∈ p.sections)
-    {pre mid post : List (Item A)} {j : Nat} {fill : AlignFill} {n : String}
-    (hi : s.items = pre ++ .align j fill :: (mid ++ .kraken (.label n) :: post))
-    (hmid : ∀ it ∈ mid, ∀ a, a ≤ alignAfter a it) :
-    ∃ y ∈ p.labelAligns, y.1 = n ∧ j ≤ y.2 := by
-  have hj : j ≤ alignAfterAll (alignAfter (alignAfterAll 0 pre) (Item.align j fill : Item A)) mid :=
-    Nat.le_trans (Nat.le_max_right _ _) (le_alignAfterAll hmid _)
-  refine ⟨(n, alignAfterAll (alignAfter (alignAfterAll 0 pre) (Item.align j fill : Item A)) mid),
-    ?_, rfl, hj⟩
-  simp only [Program.labelAligns, List.mem_flatMap]
-  refine ⟨s, hs, ?_⟩
-  rw [hi, labelAlignsFrom_append]
-  simp only [labelAlignsFrom, List.mem_append]
-  right
-  rw [labelAlignsFrom_append]
-  simp [labelAlignsFrom, alignAfter]
 
 /-! ## The specification -/
 

@@ -87,8 +87,9 @@ stated formally as `Program.WellFormed` (`VerifiedAsm.Program.WellFormed`), and
   one such label; its type matches its section (`function` in a code section, `tlsObject`
   exactly in TLS sections); its alignment, if any, is at most `2 ^ maxLog2Align` and is
   established by an alignment item before the label, with only labels, `.loc`, CFI, comments,
-  `.comm` items and other alignment items in between; a size `bytes n` has `n < 2 ^ 64`, and a size `untilLabel e`
-  names a label `e` defined later in the same section. A common symbol has no label, is not
+  `.comm` items, empty zero fill and other alignment items in between; a size `bytes n` has
+  `n < 2 ^ 64`, and a size `untilLabel e` names the symbol's own label (size 0) or a label `e`
+  defined after it, in program order, in a section of the same name and flags. A common symbol has no label, is not
   weak, has type `object`, a size below `2 ^ 64` (`2 ^ 63` if local: it is allocated), and an
   alignment that is a power of two of at
   most `2 ^ maxLog2Align` bytes.
@@ -126,7 +127,8 @@ inductive ErrorKind where
   | invalidSectionFlags (name : String)
   /-- Contents of a mergeable section that are not whole entries (see the specification). -/
   | mergeContents (name : String)
-  /-- An item other than zero fill, alignment or a label in a `@nobits` section. -/
+  /-- An item other than zero fill, alignment, a label, a comment or a `.comm` item in a
+  `@nobits` section. -/
   | itemInNobits
   | instrOutsideCode
   | locOutsideCode
@@ -418,35 +420,38 @@ def sectionErrors (p : Program A) : List CheckError :=
 
 /-! ## Items -/
 
+/-- The state of the merge-contents scan of a fragment: the offset, the length of the trailing
+run of zero bytes, and whether every item so far is acceptable. -/
+structure MergeScan where
+  off : Nat := 0
+  zeros : Nat := 0
+  ok : Bool := true
+
+/-- One item of the merge-contents scan of a fragment with entry size `e`. Alignment padding
+(zero bytes, as merge sections are not code) is counted; only the length of the trailing run of
+zero bytes is tracked, so large `.zero` runs cost nothing. -/
+def mergeStep (e : Nat) (st : MergeScan) : Item A → MergeScan
+  | .kraken (.byteArray b) =>
+    let tz := (b.data.toList.reverse.takeWhile (· == 0)).length
+    { st with off := st.off + b.size, zeros := if tz == b.size then st.zeros + tz else tz }
+  | .zero n => { st with off := st.off + n, zeros := st.zeros + n }
+  | .kraken (.label _) => if st.off % e != 0 then { st with ok := false } else st
+  | .align k _ =>
+    -- Too large an alignment is an error anyway (`alignTooLarge`); don't compute `2 ^ k`.
+    if k > maxLog2Align then { st with ok := false }
+    else
+      let pad := (2 ^ k - st.off % 2 ^ k) % 2 ^ k
+      { off := st.off + pad, zeros := st.zeros + pad, ok := st.ok && e % 2 ^ k == 0 }
+  | .comment _ | .comm _ => st
+  | _ => { st with ok := false }
+
 /-- Whether the contents of a mergeable section fragment are whole entries (see the
-specification). Alignment padding (zero bytes, as merge sections are not code) is counted; only
-the length of the trailing run of zero bytes is tracked, so large `.zero` runs cost nothing. -/
-def mergeContentsOk (s : SectionName) (items : List (Item A)) : Bool := Id.run do
+specification; `VerifiedAsm.MergeOk` states it over the fragment's bytes). -/
+def mergeContentsOk (s : SectionName) (items : List (Item A)) : Bool :=
   let e := s.flags.entsize
-  if e == 0 then return true
-  let mut off := 0
-  let mut ok := true
-  -- The number of zero bytes at the end of the contents so far.
-  let mut zeros := 0
-  for it in items do
-    match it with
-    | .kraken (.byteArray b) =>
-      off := off + b.size
-      let tz := (b.toList.reverse.takeWhile (· == 0)).length
-      zeros := if tz == b.size then zeros + tz else tz
-    | .zero n => off := off + n; zeros := zeros + n
-    | .kraken (.label _) => if off % e != 0 then ok := false
-    | .align k _ =>
-      -- Too large an alignment is an error anyway (`alignTooLarge`); don't compute `2 ^ k`.
-      if k > maxLog2Align then return false
-      if e % 2 ^ k != 0 then ok := false
-      let pad := (2 ^ k - off % 2 ^ k) % 2 ^ k
-      off := off + pad; zeros := zeros + pad
-    | .comment _ | .comm _ => pure ()
-    | _ => ok := false
-  if off % e != 0 then ok := false
-  if s.flags.strings && off > 0 && zeros < e then ok := false
-  return ok
+  e == 0 ||
+    let r := items.foldl (mergeStep e) {}
+    r.ok && r.off % e == 0 && (!s.flags.strings || r.off == 0 || e ≤ r.zeros)
 
 /-- An upper bound on the size of an item: an instruction counts `Arch.maxInstrSize`, an
 alignment `2 ^ k - 1`, data its exact size. -/
@@ -575,7 +580,8 @@ def sectionItemErrors (A : Arch) (nfiles : Nat) (s : Section A) (si : Nat) : Lis
 
 /-- Errors of individual items, other than words and references. -/
 def itemErrors (p : Program A) : List CheckError :=
-  p.sections.zipIdx.flatMap fun (s, si) => sectionItemErrors A p.files.length s si
+  let nfiles := p.files.length
+  p.sections.zipIdx.flatMap fun (s, si) => sectionItemErrors A nfiles s si
 
 /-! ## Labels -/
 
@@ -605,6 +611,36 @@ def fragmentLabels (sec : SectionName) (si : Nat) :
     match it with
     | .kraken (.label l) => (l, Pos.item si ii, sec, a') :: fragmentLabels sec si a' its
     | _ => fragmentLabels sec si a' its
+
+/-- `fragmentLabels` with the labels so far in an accumulator, so that the compiled code is a
+loop. -/
+def fragmentLabelsTR (sec : SectionName) (si : Nat) (a : Nat) (xs : List (Item A × Nat)) :
+    List (String × Pos × SectionName × Nat) :=
+  go a xs #[]
+where
+  go : Nat → List (Item A × Nat) → Array (String × Pos × SectionName × Nat) →
+      List (String × Pos × SectionName × Nat)
+    | _, [], acc => acc.toList
+    | a, (it, ii) :: its, acc =>
+      let a' := alignAfter a it
+      match it with
+      | .kraken (.label l) => go a' its (acc.push (l, Pos.item si ii, sec, a'))
+      | _ => go a' its acc
+
+theorem fragmentLabelsTR.go_eq (sec : SectionName) (si : Nat) (a : Nat)
+    (xs : List (Item A × Nat)) (acc : Array (String × Pos × SectionName × Nat)) :
+    fragmentLabelsTR.go sec si a xs acc = acc.toList ++ fragmentLabels sec si a xs := by
+  induction xs generalizing a acc with
+  | nil => simp [go, fragmentLabels]
+  | cons x xs ih =>
+    obtain ⟨it, ii⟩ := x
+    cases it with
+    | kraken d => cases d <;> simp [go, fragmentLabels, ih]
+    | _ => simp [go, fragmentLabels, ih]
+
+@[csimp] theorem fragmentLabels_eq_fragmentLabelsTR :
+    @fragmentLabels = @fragmentLabelsTR := by
+  funext A sec si a xs; simp [fragmentLabelsTR, fragmentLabelsTR.go_eq]
 
 /-- Every label definition of the program, in program order, with its rank. -/
 def labelRecords (p : Program A) : List (String × LabelDef) :=
