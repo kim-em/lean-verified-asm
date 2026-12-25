@@ -15,7 +15,8 @@ import Lean.Data.Json
 * `parseTemplate` on the instructions Kraken lacks (`opaques`, as their bytes) and an unknown
   mnemonic before bad operands;
 * `checkClobbers`: register names at every width, stores, the red zone's bounds, `%rsp`, the
-  direction flag, unknown names, `implicitCc`, flags read that are not set on every path (made undefined, zero counts, backward jumps), the
+  direction flag, unknown names, `implicitCc`, flags read that are not set on every path (made
+  undefined, zero counts, counts in `%cl`, jumps to known targets, indirect jumps), the
   write sets of `opaques`, uninterpreted data;
 * **the write set against Kraken's semantics.** Every instruction of the inline-asm corpus
   (`tests/inline-asm/corpus.json`, the accepted templates) and of `extra` below (the integer,
@@ -27,12 +28,14 @@ import Lean.Data.Json
   in the state, or for dynamic and implicit stores only some store declared, which is enough
   since every such store needs `"memory"`; the program counter: only a branch may leave the
   fall-through); and `InlineAsm.flagUse` (`flagProblems`): changing the flags an instruction
-  does not read changes nothing but the flags, nor those it sets, and those it sets do not vary
-  with the resolution of Kraken's nondeterminism (as a flag the semantics leaves undefined
-  does). Runs that fault (a load outside the filled window, a division error, an
+  does not read changes nothing but the flags, nor those it sets, nor a flag that stays defined
+  when that flag is kept, and neither those it sets nor those that stay defined vary with the
+  resolution of Kraken's nondeterminism (as a flag the semantics leaves undefined does). Runs that fault (a load outside the filled window, a division error, an
   out-of-range jump) are skipped; every instruction must complete at least one run, except
   `ud2` and `hlt`. Instructions naming a label are not run (the synthetic layout defines none;
-  Kraken panics on an unresolved label).
+  Kraken panics on an unresolved label). Every shift and rotate by `%cl` of `extra` is also run
+  at every masked count and some it masks (`countSweep`, `countTests`), so each count, the zero
+  count and the width boundaries included, is covered deterministically.
 -/
 
 namespace InlineAsmTests
@@ -401,6 +404,59 @@ def clobberTests : T Unit := do
   let i ← items! "shll %cl, %eax; setc %dl"
   check "shift by %cl may set nothing" (implicitIssues i [.gpr .rax, .gpr .rdx] [] ==
     [.flagsInput [.cf]])
+  -- A shift or rotate by `%cl` keeps some flags defined: unchanged for a zero count, set
+  -- otherwise.
+  let regs := [.gpr .rax, .gpr .rbx, .gpr .rdx]
+  for (t, exp) in [
+      ("testl %eax, %eax; shll %cl, %edx; setz %al", []),
+      ("testl %eax, %eax; shll %cl, %edx; setp %al", []),
+      ("testl %eax, %eax; shll %cl, %edx; sets %al", []),
+      ("testl %eax, %eax; shll %cl, %edx; seto %al", [.flagsInput [.of]]),
+      ("addl %eax, %eax; shll %cl, %edx; setc %al", []),
+      ("addl %eax, %eax; shrq %cl, %rdx; setc %al", []),
+      ("addl %eax, %eax; shlb %cl, %dl; setc %al", [.flagsInput [.cf]]),
+      ("addl %eax, %eax; shrw %cl, %dx; setc %al", [.flagsInput [.cf]]),
+      ("addl %eax, %eax; sarb %cl, %dl; setc %al", []),
+      ("addl %eax, %eax; shlb %cl, %dl; setz %al", []),
+      ("addl %eax, %eax; rolb %cl, %dl; setc %al", []),
+      ("addl %eax, %eax; rorq %cl, %rdx; setc %al", []),
+      ("addl %eax, %eax; rolb %cl, %dl; seto %al", [.flagsInput [.of]]),
+      ("addl %eax, %eax; shldl %cl, %ebx, %edx; setc %al", []),
+      ("addl %eax, %eax; shrdq %cl, %rbx, %rdx; setz %al", []),
+      ("addl %eax, %eax; shldl %cl, %ebx, %edx; seto %al", [.flagsInput [.of]]),
+      ("addl %eax, %eax; shldw %cl, %bx, %dx; setz %al", [.flagsInput [.zf]]),
+      ("addl %eax, %eax; shll %cl, %edx; adcl %ebx, %ebx", []),
+      ("addl %eax, %eax; shldl %cl, %ebx, %edx; setp %al", []),
+      ("addl %eax, %eax; shrdq %cl, %rbx, %rdx; sets %al", []),
+      ("shll %cl, %edx; setz %al", [.flagsInput [.zf]]),
+      -- `bt` preserves `ZF` but does not set it: still undefined after the shift.
+      ("btl $0, %eax; shll %cl, %edx; setz %al", [.flagsInput [.zf]])] do
+    check s!"by %cl: {t}" (implicitIssues (← items! t) regs [] == exp)
+  -- The flags each `%cl` form keeps defined, exactly, at every width.
+  let regOf : String → String
+    | "b" => "%al" | "w" => "%ax" | "l" => "%eax" | _ => "%rax"
+  let srcOf : String → String
+    | "w" => "%bx" | "l" => "%ebx" | _ => "%rbx"
+  let all4 : List Flag := [.cf, .sf, .zf, .pf]
+  let matrix : List (String × List Flag) :=
+    (["b", "w", "l", "q"].flatMap fun sz =>
+      let r := regOf sz
+      let wide := sz == "l" || sz == "q"
+      [(s!"shl{sz} %cl, {r}", if wide then all4 else [.sf, .zf, .pf]),
+       (s!"shr{sz} %cl, {r}", if wide then all4 else [.sf, .zf, .pf]),
+       (s!"sar{sz} %cl, {r}", all4),
+       (s!"rol{sz} %cl, {r}", [.cf]), (s!"ror{sz} %cl, {r}", [.cf]),
+       (s!"rcl{sz} %cl, {r}", []), (s!"rcr{sz} %cl, {r}", [])]) ++
+    (["w", "l", "q"].flatMap fun sz =>
+      let e := if sz == "w" then [] else all4
+      [(s!"shld{sz} %cl, {srcOf sz}, {regOf sz}", e), (s!"shrd{sz} %cl, {srcOf sz}, {regOf sz}", e)]) ++
+    [("shll $3, %eax", []), ("rolb $1, %al", [])]
+  check "stays defined: matrix size" (matrix.length == 36)
+  for (t, exp) in matrix do
+    let ok := match ← items! t with
+      | #[.kraken (.instr i)] => (flagUse i).staysDefined == exp
+      | _ => false
+    check s!"stays defined: {t}" ok
   let i ← items! "shll $1, %eax; seto %dl"
   check "shift by 1 sets OF" (implicitIssues i [.gpr .rax, .gpr .rdx] [] == [])
   let i ← items! "shll $2, %eax; seto %dl"
@@ -444,9 +500,83 @@ def clobberTests : T Unit := do
   check "rcl of a byte by 9 keeps CF" (implicitIssues i [.gpr .rax, .gpr .rdx] [] == [])
   let i ← items! "rcll $3, %eax"
   check "rcl by 3 reads CF" (implicitIssues i [.gpr .rax] [] == [.flagsInput [.cf]])
-  -- A backward jump re-enters the block with the flags set at the jump.
-  let i ← items! "testl %eax, %eax; seto %al; shll $2, %ecx; jmp .-8"
+  -- A backward jump re-enters the block at its target with the flags set at the jump: to
+  -- `seto` here, after `shll $2` has made `OF` undefined.
+  let i ← items! "testl %eax, %eax; seto %al; shll $2, %ecx; jmp .-6"
   check "backward jump" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [.flagsInput [.of]])
+  -- The same loop reading `ZF`, which `shll $2` sets: the back edge to `setz` drops `OF` from
+  -- its entry flags but keeps `ZF`, and the block is accepted.
+  let i ← items! "testl %eax, %eax; setz %al; shll $2, %ecx; jmp .-6"
+  check "backward jump keeps ZF" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [])
+  check "backward jump weakens the entry" (match (flagsBefore (flowItems i (jumpLandings i)))[1]? with
+    | some fl => fl.contains .zf && !fl.contains .of
+    | none => false)
+  -- To `testl`, which sets `OF` again before `seto`.
+  let i ← items! "testl %eax, %eax; seto %al; shll $2, %ecx; jmp .-8"
+  check "backward jump to the setting" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [])
+  -- A forward jump skips `imull` (which makes `ZF` undefined), and does not fall through.
+  let i ← items! "testl %eax, %eax; jmp .+5; imull %ecx, %ecx; sete %al"
+  check "forward jump over an undefining" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [])
+  let i ← items! "testl %eax, %eax; jmp .+2; imull %ecx, %ecx; sete %al"
+  check "forward jump to the undefining" (implicitIssues i [.gpr .rax, .gpr .rcx] [] ==
+    [.flagsInput [.zf]])
+  -- A jump out of the block leaves it: what follows the jump runs only from a jump to it.
+  let i ← items! "imull %ecx, %ecx; jmp .+100; sete %al"
+  check "jump out" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [])
+  let i ← items! "jmp .+7; sete %al; jmp .+100; imull %ecx, %ecx; jmp .-8"
+  check "jump back to the read" (implicitIssues i [.gpr .rax, .gpr .rcx] [] ==
+    [.flagsInput [.zf]])
+  -- An instruction `as` encodes with another length (`xchgq %rax, %rax`, `as`'s one-byte
+  -- `nop`) leaves the layout unknown: the jump may reach `sete` directly, and is refused.
+  let i ← items! "jmp .+5; xchgq %rax, %rax; testl %eax, %eax; sete %al"
+  check "jump over an as-length difference" (implicitIssues i [.gpr .rax] [] ==
+    [.flagsInput [.zf], .branchIntoInstruction])
+  -- So does one naming a symbol, whose length `as` may decide from the code around the block
+  -- (`jmp f@PLT` is two bytes next to a hidden definition of `f`).
+  let i ← items! "jmp .+7; jmp f@PLT; testl %eax, %eax; sete %al"
+  check "jump over a symbolic jump" (implicitIssues i [.gpr .rax] [] ==
+    [.flagsInput [.zf], .branchIntoInstruction])
+  let i ← items! "jmp .+8; addl $c, %ecx; testl %eax, %eax; sete %al"
+  check "jump over a symbolic immediate" (implicitIssues i [.gpr .rax, .gpr .rcx] [] ==
+    [.flagsInput [.zf], .branchIntoInstruction])
+  -- Nothing in a template can add padding between its items: every directive is refused, and
+  -- among items given directly an alignment or `nopalign` leaves the layout unknown.
+  for d in [".align 16", ".p2align 4", ".balign 8", ".nops 3", ".fill 2, 1, 0x90", ".skip 2",
+      ".space 2", ".org 8", ".code16"] do
+    check s!"directive {d}" (kindOf (← parseT s!"nop; {d}; nop") == "directive")
+  let i ← items! "jmp .+3; nop"
+  check "jump with an alignment" (issues (i.push (Item.align 4 .explicit)) [] [] ==
+    [.branchIntoInstruction])
+  check "jump with nopalign" (issues (i.push (.kraken (.instr
+    (.regular .W64 .W64 (.nopalign 16 none) false)))) [] [] |>.contains .branchIntoInstruction)
+  -- A near jump to an in-block read: `{disp32} jmp .+133` is five bytes and lands on `sete`,
+  -- past 128 `nop`s, so `sete` reads the flags on entry.
+  let near := String.intercalate "; "
+    (["{disp32} jmp .+133"] ++ List.replicate 128 "nop" ++ ["sete %al"])
+  check "near jump to a read" (implicitIssues (← items! near) [.gpr .rax] [] ==
+    [.flagsInput [.zf]])
+  -- After `testl`, the same jump skips an `imull` (which makes `ZF` undefined) and 125 `nop`s.
+  let near := String.intercalate "; "
+    (["testl %eax, %eax", "{disp32} jmp .+133", "imull %ecx, %ecx"] ++ List.replicate 125 "nop" ++
+      ["sete %al"])
+  check "near jump over an undefining" (implicitIssues (← items! near) [.gpr .rax, .gpr .rcx] [] == [])
+  -- Many branches to unknown targets share one meet.
+  let many := String.intercalate "; "
+    (["testl %eax, %eax"] ++ List.replicate 3000 "jne foo" ++ ["sete %al"])
+  check "many unknown branches" (implicitIssues (← items! many) [.gpr .rax] [] == [])
+  -- A long straight-line block is analysed in linear time.
+  let long := String.intercalate "; " (List.replicate 5000 "addl %eax, %eax" ++ ["adcl %ebx, %ebx"])
+  check "long block" (implicitIssues (← items! long) [.gpr .rax, .gpr .rbx] [] == [])
+  -- An item reached only through a jump to an unknown target gets the flags after the jump.
+  let i ← items! "testl %eax, %eax; jmp *%rdx; sete %al"
+  check "reached only by an indirect jump" (implicitIssues i [.gpr .rax] [] == [])
+  -- An indirect jump may still reach every item.
+  let i ← items! "testl %eax, %eax; seto %al; shll $2, %ecx; jmp *%rdx"
+  check "indirect jump" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [.flagsInput [.of]])
+  -- So may every branch when the layout is not fixed (a relaxable `jne`).
+  let i ← items! "testl %eax, %eax; seto %al; jne foo; shll $2, %ecx; jmp .-8"
+  check "jump with a relaxable branch" (implicitIssues i [.gpr .rax, .gpr .rcx] [] ==
+    [.flagsInput [.of], .branchIntoInstruction])
   let i ← items! "testl %eax, %eax; jne foo; sete %al"
   check "set before a branch" (implicitIssues i [.gpr .rax] [] == [])
   -- A forward branch may skip a later setting.
@@ -540,7 +670,15 @@ def extra : List String :=
     "rcrb $18, %al", "rcrw $17, %ax", "rclw $16, %dx", "rcll $31, %eax", "rolw $16, %ax",
     "rorb $0, %al", "shldl $0, %eax, %ebx", "shrdw $16, %cx, %dx", "rcll %cl, %eax",
     "rolq %cl, %rax", "sarl %cl, %edx", "btsl $5, %eax", "incb %al", "imulq %rcx",
-    "bsfl %eax, %ecx", "tzcntl %eax, %ecx", "adoxq %rax, %rbx", "divl %ecx" ]
+    "bsfl %eax, %ecx", "tzcntl %eax, %ecx", "adoxq %rax, %rbx", "divl %ecx",
+    -- Shifts and rotates by `%cl` at every width, for the flags that stay defined.
+    "shlb %cl, %al", "shlw %cl, %dx", "shll %cl, %ebx", "shlq %cl, (%rdi)", "shrb %cl, (%rsi)",
+    "shrl %cl, %eax", "shrq %cl, %rdx", "sarb %cl, %al", "sarw %cl, %dx", "sarq %cl, %rbx",
+    "rolb %cl, %al", "rolw %cl, %dx", "roll %cl, (%rdi)", "rorb %cl, %bl", "rorl %cl, %eax",
+    "rorq %cl, %rdx", "rclb %cl, %al", "rclw %cl, %dx", "rclq %cl, %rbx", "rcrw %cl, %ax",
+    "rcrl %cl, %edx", "rcrq %cl, (%rdi)", "shldw %cl, %ax, %bx", "shldq %cl, %rax, (%rdi)",
+    "shrdw %cl, %cx, (%rsi)", "shrdl %cl, %ebx, %eax", "shrdq %cl, %rax, %rbx",
+    "sarw %cl, 8(%rdi)", "rcll %cl, (%rsi)" ]
 
 /-- The corpus's accepted templates (`expect: accept`), as `(template, features)`. -/
 def corpusTemplates : IO (List (String × FeatureSet)) := do
@@ -631,9 +769,11 @@ def flagOf (s : StatusFlags) : Flag → Bool
 open Kraken.X64 in
 /-- What `flagUse i` gets wrong from `s`: one step of `i` from `s` and from `s` with the flags
 it does not read replaced by `other`, under the same resolution of Kraken's nondeterminism,
-must agree on everything but the flags, and on the flags `i` sets; and one step from `s` under
-two resolutions (so that a flag Kraken leaves undefined differs) must agree on the flags it
-sets; and the flags it preserves must be unchanged. `none`: a step faulted (skipped). -/
+must agree on everything but the flags, and on the flags `i` sets; for each flag `f` that stays
+defined, one step from `s` and from `s` with the flags other than `f` and those read replaced
+by `other` must agree on `f`; one step from `s` under two resolutions (so that a flag Kraken
+leaves undefined differs) must agree on the flags it sets and on those that stay defined; and
+the flags it preserves must be unchanged. `none`: a step faulted (skipped). -/
 def flagProblems (i : Instr) (s : MachineData) (other : StatusFlags) (seed : UInt64) :
     Option (List String) :=
   let p : _root_.Program := [.instr i, .instr (.regular .W64 .W64 (.nop 1) false)]
@@ -657,7 +797,17 @@ def flagProblems (i : Instr) (s : MachineData) (other : StatusFlags) (seed : UIn
           some s!"{f.name} is undefined" else none) ++
       ((fu.preserves.filter (!fu.sets.contains ·)).filterMap fun f =>
         if flagOf a.data.status f != flagOf s.status f || flagOf c.data.status f != flagOf s.status f
-        then some s!"{f.name} is not preserved" else none)
+        then some s!"{f.name} is not preserved" else none) ++
+      (fu.staysDefined.filterMap fun f =>
+        let d := { s with status := mixFlags s.status other (f :: fu.reads) }
+        match run d h with
+        | .ok b' =>
+          if flagOf a.data.status f != flagOf b'.data.status f then
+            some s!"{f.name} depends on a flag other than itself it does not read"
+          else if flagOf a.data.status f != flagOf c.data.status f then
+            some s!"{f.name} does not stay defined"
+          else none
+        | .error _ => some "a flag it does not read changed whether it faults")
   | .error _, .error _, _ => none
   | .ok _, .error _, _ | .error _, .ok _, _ => some ["a flag it does not read changed whether it faults"]
   | _, _, .error _ => none
@@ -731,11 +881,48 @@ def semanticTests : T Unit := do
       check s!"semantics: {shown}" (ran > 0 || exempt) "never completed a step"
   check "semantics: instruction count" (count > 200) s!"{count}"
 
+/-- The counts in `%cl` a shift or rotate of operand width `w` is run at: every masked count (0
+to 31, 0 to 63 for 64-bit operands), and counts the hardware masks to them (32, 33, 63 to 65,
+127, 128, 255). -/
+def countSweep (w : Width) : List UInt64 :=
+  ((List.range (if w == .W64 then 64 else 32)).map (·.toUInt64)) ++
+    [32, 33, 63, 64, 65, 127, 128, 255]
+
+/-- Every shift and rotate by `%cl` of `extra`, memory forms included, run deterministically at
+each count of `countSweep` (in `%cl`, the rest of `%rcx` random) from 4 random states each,
+with `%rdi` and `%rsi` inside the filled window so that memory forms complete: every run must
+complete, and `stepProblems` and `flagProblems` find nothing (so the zero-count preservation and
+the width boundaries of `flagUse`, `staysDefined` included, are run for every form). -/
+def countTests : T Unit := do
+  let forms := extra.filter fun t =>
+    (t.splitOn "%cl, ").length > 1 && ["sh", "sa", "ro", "rc"].any (t.startsWith ·)
+  check "count boundaries: forms" (forms.length == 36) s!"{forms.length}"
+  let mut seed : UInt64 := 0x13198a2e03707344
+  for t in forms do
+    let items ← match ← parseT t [] [] with
+      | .ok items => pure items
+      | .error e => check s!"count boundaries: {t}" false s!"refused: {e}"; continue
+    let #[.kraken (.instr i)] := items | check s!"count boundaries: {t}" false "not one instruction"; continue
+    let w := match i with | .regular _ w _ _ => w | .avx .. => .W64
+    for c in countSweep w do
+      for _ in [0:4] do
+        let ((s, other, h), seed') := (do return (← randState, ← randFlags, ← rand)).run seed
+        seed := seed'
+        let rcx := (gpr s .rcx &&& ~~~0xff) ||| c
+        let regs := ((s.regs.set64 .rcx rcx.toBitVec).set64 .rdi (base + 256).toBitVec).set64 .rsi
+          (base + 512).toBitVec
+        let s := { s with regs }
+        match stepProblems i s, flagProblems i s other h with
+        | some [], some [] => pure ()
+        | none, _ | _, none => check s!"count boundaries: {t}, count {c}" false "did not complete"
+        | some ps, some qs => check s!"count boundaries: {t}, count {c}" false s!"{(ps ++ qs).eraseDups}"
+
 def run : T Unit := do
   lexerTests
   parserTests
   attTests
   clobberTests
   semanticTests
+  countTests
 
 end InlineAsmTests

@@ -50,8 +50,10 @@ and memory that changes must be in its write set.
   default is the strict reading, as a block it accepts is correct for any compiler, while
   `implicitCc` is correct only for one that, like GCC, keeps no flags live across the block;
 * in either mode, a status flag read must be set on every path to the instruction
-  (`flagsBefore`: set by an earlier instruction and not made undefined since; in a block with a
-  branch, which may jump to any of its items, also set at every branch): GCC has no flags input
+  (`flagsBefore`: set by an earlier instruction and not made undefined since, along every path
+  through the block's control flow, `flowItems`: a jump to a constant displacement in a block
+  whose layout is fixed and known to be `as`'s goes to its target, and any other branch may
+  jump to any item; `flagsBefore_sound` proves the analysis sound over those edges): GCC has no flags input
   operand, so the flags on entry are the compiler's leftovers;
 * a memory write needs `"memory"`, with one exception: an explicit store that lies wholly in
   the red zone `[%rsp-128, %rsp)`, written with 64-bit addressing as `d(%rsp)` with a literal
@@ -81,11 +83,42 @@ and memory that changes must be in its write set.
   block with an integer `%rip` displacement has no indirect jump or call
   (`indirectBranchIssues`, conservatively: the block could jump to an address inside itself).
 
-**The flags read, set and preserved** (`flagUse`) are the Intel SDM's "Flags Affected" (a flag
-it calls undefined is neither set nor preserved, so it is no longer set after the instruction),
-validated like the write set: under Kraken's semantics, changing the flags an instruction does
-not read changes nothing else, nor the flags it sets; those do not vary with the resolution of
-Kraken's nondeterminism; and the flags it preserves are unchanged.
+**The block contract.** The flag analysis and the jump targets (`flagsBefore`,
+`jumpTargetIssues`) rest on two assumptions about how the block is assembled and entered, part
+of the check's contract since the check sees neither:
+
+* *single entry*: control from outside the block enters it only at its first item, never in
+  its interior, including through code that the block's own jumps out of it reach. This was
+  already the analysis's assumption before jump targets were followed (the block is entered at
+  its first item with no flag set; branches out of it are not followed). GCC meets it: an asm
+  statement's template has no labels (`parseTemplate` refuses them), so compiled code can only
+  fall into it or leave it, and `asm goto` labels are the compiler's, outside it. A caller
+  that passes `Item` arrays to `checkClobbers` directly must meet it too;
+* *the layout*: the block's items are laid out with nothing between them, each at the length
+  the encoder gives it (`itemSize?`, for the context-free items of `lengthContextFree`).
+
+The object
+writer lays blocks out so. GNU `as` does when it runs with its default options and reaches the
+block in its default state; anything that makes it pad or re-encode is outside the contract,
+whether an option or earlier source. Examples (not a complete list): the options `-O*` (`-O1`
+shortens `movq $0, %rax` from seven bytes to five), `-malign-branch*` and
+`-mbranches-within-32B-boundaries` (padding that depends on the block's offset in its
+section) and `-mlfence-*` (inserted instructions); and directives before the block such as
+`.bundle_align_mode` (bundle padding: `tests/inline-asm/corpus.json`'s
+`outside-contract-bundle-align`) or `.code16`/`.code32`. GCC passes `as` only `--64`, and
+`--gdwarf-5` for `-g`, never `-O`, and emits none of those directives in 64-bit code. Inside
+a template nothing else can add padding: `parseTemplate` refuses every directive (`.align`,
+`.p2align`, `.nops`, `.fill`, …) and label; among items given directly, an alignment leaves the
+layout unknown (`itemSize?`), as does Kraken's `nopalign` pseudo-instruction (which the encoder
+refuses), and data words and zeros take their sizes as written (and are refused anyway,
+`uninterpreted`).
+
+**The flags read, set, preserved and kept defined** (`flagUse`) are the Intel SDM's "Flags
+Affected" (a flag it calls undefined is in none of the last three, so it is no longer set after
+the instruction), validated like the write set: under Kraken's semantics, changing the flags an
+instruction does not read changes nothing else, nor the flags it sets, nor a flag that stays
+defined when that flag itself is kept; neither the flags it sets nor those that stay defined
+vary with the resolution of Kraken's nondeterminism; and the flags it preserves are unchanged.
 
 Branches out of the block (`asm goto`) are not followed: the code they reach is the compiler's.
 -/
@@ -343,19 +376,30 @@ def condFlags : CondCode → List Flag
   | .le | .g => [.zf, .sf, .of]
 
 /-- The status flags an instruction reads, those it always sets (to a value that does not
-depend on the flags before it other than those it reads), and those it leaves unchanged (Intel
-SDM, "Flags Affected" of each instruction). A flag in neither of the last two may become
+depend on the flags before it other than those it reads), those it leaves unchanged, and those
+that stay defined (Intel SDM, "Flags Affected" of each instruction). A flag that *stays defined*
+may change, but to a value that depends on no flag before it other than itself and those it
+reads, as a shift by `%cl` keeps `ZF` for a zero count and sets it otherwise: it is set after the
+instruction if it was set before. The last three are disjoint. A flag in none of them may become
 undefined (the SDM's "undefined", or a value that depends on a flag it does not read): after the
 instruction it is no longer set. -/
 structure FlagUse where
   reads : List Flag := []
   sets : List Flag := []
   preserves : List Flag := allFlags
+  staysDefined : List Flag := []
   deriving DecidableEq, Repr, Inhabited
 
-/-- Sets `sets`, leaves `preserves`, makes the rest undefined. -/
-def FlagUse.mk' (sets preserves : List Flag) (reads : List Flag := []) : FlagUse :=
-  { reads, sets, preserves }
+/-- Sets `sets`, leaves `preserves`, keeps `staysDefined` defined, makes the rest undefined. -/
+def FlagUse.mk' (sets preserves : List Flag) (reads : List Flag := [])
+    (staysDefined : List Flag := []) : FlagUse :=
+  { reads, sets, preserves, staysDefined }
+
+/-- The flags set after an instruction with flag use `u`, given those set before it: those it
+sets, and those set before that it preserves or that stay defined. -/
+def FlagUse.after (u : FlagUse) (before : List Flag) : List Flag :=
+  allFlags.filter fun f =>
+    u.sets.contains f || (before.contains f && (u.preserves.contains f || u.staysDefined.contains f))
 
 /-- The flags other than `fs`. -/
 def allBut (fs : List Flag) : List Flag := allFlags.filter (!fs.contains ·)
@@ -369,21 +413,24 @@ def maskedCount (w : Width) : ShiftCountExpr → Option Nat
 /-- A shift (Intel SDM, SAL/SAR/SHL/SHR) by a masked count `c`: none changes for `0`;
 otherwise `SF`, `ZF` and `PF` are set, `OF` for a count of `1` (undefined otherwise), `AF` is
 undefined, and `CF` is the last bit shifted out, except that for `shl`/`shr` it is undefined
-from the operand's width on (`sar`: `arith`). By `%cl` (which may be zero) no flag is known. -/
+from the operand's width on (`sar`: `arith`). By `%cl`, which may be zero (keeping every flag),
+`SF`, `ZF` and `PF` stay defined, and so does `CF` for `sar` and for 32- and 64-bit operands,
+whose masked count (at most 31 or 63) is below the width; `OF` and `AF` may become undefined. -/
 def shiftUse (bits : Nat) (arith : Bool) : Option Nat → FlagUse
   | some 0 => {}
   | some c =>
     .mk' ((if arith || c < bits then [.cf] else []) ++ (if c == 1 then [.of] else []) ++
       [.sf, .zf, .pf]) []
-  | none => .mk' [] []
+  | none => .mk' [] [] (staysDefined := (if arith || bits ≥ 32 then [.cf] else []) ++ [.sf, .zf, .pf])
 
 /-- `rol`/`ror` (Intel SDM, ROL/ROR) by a masked count `c`: none changes for `0`; otherwise
 `CF` is set, `OF` for `1` (undefined otherwise), and `SF`, `ZF`, `AF`, `PF` are unchanged. By
-`%cl`, `CF` and `OF` may change (to values depending on themselves when the count is zero). -/
+`%cl`, `CF` stays defined (unchanged for a zero count, set otherwise) and `OF` may become
+undefined. -/
 def rotateUse : Option Nat → FlagUse
   | some 0 => {}
   | some c => .mk' ([.cf] ++ (if c == 1 then [.of] else [])) [.pf, .af, .zf, .sf]
-  | none => .mk' [] [.pf, .af, .zf, .sf]
+  | none => .mk' [] [.pf, .af, .zf, .sf] (staysDefined := [.cf])
 
 /-- `rcl`/`rcr` (Intel SDM, RCL/RCR) of width `w` by a masked count `c`, whose rotation count
 is `c` mod 9 for bytes and mod 17 for words: none changes for `c = 0`; for a rotation count of
@@ -400,12 +447,13 @@ def rotateCarryUse (w : Width) : Option Nat → FlagUse
 
 /-- `shld`/`shrd` (Intel SDM, SHLD/SHRD) by a masked count `c`: none changes for `0`; above the
 width every flag is undefined; otherwise `CF`, `SF`, `ZF`, `PF` are set, `OF` for `1`, `AF` is
-undefined. By `%cl` no flag is known. -/
+undefined. By `%cl`, for 32- and 64-bit operands (whose masked count never exceeds the width)
+`CF`, `SF`, `ZF` and `PF` stay defined; for 16-bit ones, whose count may, no flag does. -/
 def doubleShiftUse (bits : Nat) : Option Nat → FlagUse
   | some 0 => {}
   | some c =>
     if c > bits then .mk' [] [] else .mk' ([.cf, .sf, .zf, .pf] ++ (if c == 1 then [.of] else [])) []
-  | none => .mk' [] []
+  | none => .mk' [] [] (staysDefined := if bits ≥ 32 then [.cf, .sf, .zf, .pf] else [])
 
 /-- The flags an operation of width `w` reads, sets and leaves unchanged (see `FlagUse`).
 Exhaustive, as `opEffects`. -/
@@ -450,32 +498,6 @@ def avxFlagUse {w : AvxWidth} (op : AvxOperation w) : FlagUse :=
 def flagUse : Instr → FlagUse
   | .regular _ _ op _ => opFlagUse op
   | .avx _ _ op => avxFlagUse op
-
-/-- The flags set on entry to each item, on every path (`checkClobbers`), given each item's
-flag use and whether it branches. The block is entered at its start with no flag set. A branch
-may jump to any item of the block (its target is unknown: `jmp .-8`, `jmp *%rax`), so in a block
-with a branch an item is also entered with the flags `g` set at every branch; `g` is computed
-as a fixed point, from all flags down (at most seven rounds). -/
-def flagsBefore (us : Array (FlagUse × Bool)) : Array (List Flag) := Id.run do
-  let hasBranch := us.any (·.2)
-  let pass (g : List Flag) : Array (List Flag) := Id.run do
-    let mut cur : List Flag := []
-    let mut out := #[]
-    for (u, _) in us do
-      out := out.push cur
-      let next := cur.filter (u.preserves.contains ·) ++
-        u.sets.filter (fun f => !u.preserves.contains f || !cur.contains f)
-      cur := if hasBranch then next.filter (g.contains ·) else next
-    return out
-  let mut g := allFlags
-  let mut res := pass g
-  for _ in [0:8] do
-    let g' := allFlags.filter fun f =>
-      (List.range us.size).all fun k => !(us[k]!.2) || (res[k]!.contains f)
-    if g' == g then break
-    g := g'
-    res := pass g
-  return res
 
 /-! ## Instructions Kraken lacks
 
@@ -641,12 +663,33 @@ def effectIssues (e : Effects) (outputs : List Output) (cl : List Clobber)
     (if mem && !cl.contains .memory then [.memory m] else []) ++
       (if rz && !cl.contains .redzone then [.redzone m] else [])
 
-/-- The size of an item in the block as the object writer lays it out (`Elf.encodeAs`, with
-`Elf.fixedBranchSize`), or `none` when it is not fixed: a branch the layout may relax
-(`Elf.relaxCandidate`), an alignment, or an instruction the encoder refuses. -/
+/-- Whether an instruction's length is context-free: it names no symbol or label anywhere (no
+`jcc`/`jrcxz` label, and every constant of its operands, branch target, immediate and
+displacement alike, an integer literal, `X86.instrConsts`), and GNU `as` does not encode it
+with another length than the encoder (`Elf.asLengthDiffers`). `as` then picks each field's
+width from the literal as written and from the instruction alone, with nothing to resolve
+later: no symbol whose value, section, binding or visibility another part of the file
+decides (`jmp f@PLT` shrinks to two bytes next to a hidden definition of `f`, `addl $c, %eax`
+to an 8-bit immediate after `.equ c, 1`), and no relaxation, since a jump to a literal
+displacement (`jmp .+k`) has its size from `k` alone (`Elf.fixedBranchSize`). -/
+def lengthContextFree (i : Instr) : Bool :=
+  (X86.branchLabels i).isEmpty &&
+    (X86.instrConsts i).all (fun | (_, .int64 _) => true | _ => false) &&
+    (Elf.asLengthDiffers i).isNone
+
+/-- The size of an item in the block as GNU `as` and the object writer lay it out
+(`Elf.encodeAs`, with `Elf.fixedBranchSize`), or `none` when it may depend on the code around
+the block or is not `as`'s: an instruction whose length is not context-free
+(`lengthContextFree`: one naming a symbol, which includes every branch the layout may relax,
+or one `as` encodes with another length, such as `xchgq %rax, %rax`, `as`'s one-byte `nop`), an
+alignment, or an instruction the encoder refuses. Otherwise the encoder's length is `as`'s, the
+claim the object writer rests on too (validated against `as` by the encoding oracle, the
+displacement sweep, the direct ELF comparison, and for templates by `tests/inline-asm/run.py`,
+which compares each fixed layout with `as`'s, alone and among definitions of the symbols the
+template names). -/
 def itemSize? : Item → Option Nat
   | .kraken (.instr i) =>
-    if (Elf.relaxCandidate i).isSome then none
+    if !lengthContextFree i then none
     else (Elf.encodeAs i (Elf.fixedBranchSize i)).toOption.map (·.bytes.length)
   | .kraken (.byteArray b) => some b.size
   | .kraken (.word n _) => some n
@@ -654,29 +697,310 @@ def itemSize? : Item → Option Nat
   | .align .. => none
   | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ => some 0
 
-/-- The items whose jump to a constant displacement (`jmp .+k`, `call .+k`: `.rel (.int64 k)`,
-from the end of the instruction) may land inside the block other than at the start of an item:
-the write sets of the items are what the block executes only if every path runs them from
-their first byte (a jump into the middle of `sfence`, `0f ae f8`, would run `f8`, `clc`, and
-what follows). A target before the block or from its end on leaves it. When an item's size is
-not fixed (`itemSize?`), every such jump is refused. -/
-def jumpTargetIssues (items : Array Item) : List Nat := Id.run do
-  let jumps := (List.range items.size).filterMap fun k => match (items[k]? : Option Item) with
-    | some (.kraken (.instr (.regular _ _ (.jmp (.rel (.int64 d)) _) _)))
-    | some (.kraken (.instr (.regular _ _ (.call (.rel (.int64 d)) _) _))) => some (k, d.toInt)
-    | _ => none
-  if jumps.isEmpty then return []
-  let sizes := items.map itemSize?
-  if sizes.any (·.isNone) then return jumps.map (·.1)
-  let sizes := sizes.map (·.getD 0)
-  -- `starts[k]`: the offset of item `k`; `starts[items.size]`: the block's size.
-  let starts := (sizes.foldl (fun (acc : Array Nat) n => acc.push (acc.back! + n)) #[0])
-  let total := starts.back!
-  return jumps.filterMap fun (k, d) =>
-    let t : Int := (starts[k + 1]! : Int) + d
-    if t < 0 || t ≥ total then none
-    else if (List.range items.size).any fun j => (starts[j]! : Int) == t then none
-    else some k
+/-- The offset of each item in the block as the object writer lays it out, and the block's size
+(`starts[items.size]`), when every item's size is fixed (`itemSize?`). -/
+def itemStarts? (items : Array Item) : Option (Array Nat) := do
+  let sizes ← items.toList.mapM itemSize?
+  return sizes.foldl (fun (acc : Array Nat) n => acc.push (acc.back! + n)) #[0]
+
+/-- Where a jump to a constant displacement lands. -/
+inductive Landing where
+  /-- At the start of item `j` (the first of the items that start there). -/
+  | item (j : Nat)
+  /-- Outside the block: before it, or from its end on. -/
+  | outside
+  /-- Inside the block, but not at the start of an item. -/
+  | inside
+  /-- Unknown: the block's layout is not fixed (`itemStarts?`). -/
+  | unknown
+  deriving DecidableEq, Repr
+
+/-- The displacement of a jump or call to a constant displacement (`jmp .+k`, `call .+k`:
+`.rel (.int64 k)`, from the end of the instruction). -/
+def relJump? : Instr → Option Int
+  | .regular _ _ (.jmp (.rel (.int64 d)) _) _ | .regular _ _ (.call (.rel (.int64 d)) _) _ =>
+    some d.toInt
+  | _ => none
+
+/-- Where each item's jump to a constant displacement (`relJump?`, from the end of the
+instruction) lands (`none`: the item is not such a jump), from one layout (`itemStarts?`) and
+one index from each offset to the first item starting there, shared by `jumpTargetIssues` and
+`flowItems`. Linear in the items. -/
+def jumpLandings (items : Array Item) : Array (Option Landing) :=
+  let disps := items.map fun | .kraken (.instr i) => relJump? i | _ => none
+  if disps.all (·.isNone) then disps.map fun _ => none else
+  match itemStarts? items with
+  | none => disps.map (·.map fun _ => .unknown)
+  | some starts =>
+    let index : Std.HashMap Nat Nat := (List.range items.size).foldr
+      (fun j (m : Std.HashMap Nat Nat) => m.insert starts[j]! j) {}
+    let total := starts.back!
+    (List.range items.size).toArray.map fun k => (disps[k]?.join).map fun d =>
+      let t : Int := ((starts[k + 1]! : Nat) : Int) + d
+      if t < 0 || t ≥ (total : Int) then .outside
+      else match index[t.toNat]? with
+        | some j => .item j
+        | none => .inside
+
+/-- The items whose jump to a constant displacement (`relJump?`) may land inside the block other
+than at the start of an item (`jumpLandings`): the write sets of the items are what the block
+executes only if every path runs them from their first byte (a jump into the middle of `sfence`,
+`0f ae f8`, would run `f8`, `clc`, and what follows). A target before the block or from its
+end on leaves it. When the layout is not fixed (`itemStarts?`), every such jump is refused. -/
+def jumpTargetIssues (landings : Array (Option Landing)) : List Nat :=
+  (List.range landings.size).filter fun k =>
+    match (landings[k]?.join : Option Landing) with
+    | some .inside | some .unknown => true
+    | _ => false
+
+/-- An item's place in the block's control flow, for `flagsBefore`. -/
+structure FlowItem where
+  use : FlagUse := {}
+  /-- Whether it may continue with the next item (all but an unconditional `jmp`). -/
+  next : Bool := true
+  /-- The items it may jump to: `none` for every item (an unknown target), `some js` for those
+  in `js` (`[]`: it does not jump, or only out of the block). -/
+  jumps : Option (List Nat) := some []
+  deriving Repr, Inhabited
+
+/-- The control flow of the block's items (`checkClobbers`), given where their jumps land
+(`jumpLandings`). A jump to a constant displacement (`relJump?`) in a block whose layout is
+fixed (`itemStarts?`) goes to the item at its target,
+or leaves the block; any other branch (`jmp *%rax`, `jne foo`, and every branch when the layout
+is not fixed) may jump to any item. Only an unconditional `jmp` does not continue with the next
+item. A `call` may return to the next item after the callee has run, so it is taken to make
+every flag undefined (`call` is refused anyway: it writes `%rsp`). Items other than
+instructions use no flag and fall through. -/
+def flowItems (items : Array Item) (landings : Array (Option Landing)) : Array FlowItem :=
+  (List.range items.size).toArray.map fun k => match (items[k]? : Option Item) with
+    | some (.kraken (.instr i)) =>
+      let next := !(i matches .regular _ _ (.jmp ..) _)
+      let jumps : Option (List Nat) :=
+        if !(effects i).branch then some []
+        else match (landings[k]?.join : Option Landing) with
+          | some (.item j) => some [j]
+          | some .outside => some []
+          | _ => none
+      let use := if i matches .regular _ _ (.call ..) _ then .mk' [] [] else flagUse i
+      { use, next, jumps }
+    | _ => {}
+
+/-- Whether item `k` of `fs` may be followed by item `j`. -/
+def FlowItem.edge (fs : Array FlowItem) (k j : Nat) : Bool :=
+  match fs[k]? with
+  | some f => (f.next && j == k + 1) || (match f.jumps with | none => true | some js => js.contains j)
+  | none => false
+
+/-- The items that item `k` of `fs` may be followed by through its known edges (`FlowItem.edge`
+below `fs.size`): the next item, and the known targets of a jump. A jump to an unknown target
+(`jumps = none`) may reach every item; `flagsWork` and `flowConsistent` treat those together
+(`unknownJump`), with one meet shared by every such jump. -/
+def FlowItem.succs (fs : Array FlowItem) (k : Nat) : List Nat :=
+  match fs[k]? with
+  | some f =>
+    (if f.next && k + 1 < fs.size then [k + 1] else []) ++
+      (match f.jumps with
+        | none => []
+        | some js => js.filter (· < fs.size))
+  | none => []
+
+/-- Whether item `k` of `fs` jumps to an unknown target (any item). -/
+def FlowItem.unknownJump (fs : Array FlowItem) (k : Nat) : Bool :=
+  match fs[k]? with
+  | some f => f.jumps.isNone
+  | none => false
+
+/-- The meet of the entry flags `old` of an item (`none`: not reached yet) with flags `new`
+arriving along an edge. -/
+def meetFlags (old : Option (List Flag)) (new : List Flag) : List Flag :=
+  match old with
+  | none => new
+  | some o => o.filter new.contains
+
+/-- Meet `new` into item `j`'s entry flags, adding `j` to the worklist when they change. -/
+def flagsPush (j : Nat) (new : List Flag) (st : Array (Option (List Flag)) × List Nat) :
+    Array (Option (List Flag)) × List Nat :=
+  let (ins, work) := st
+  let old := ins[j]?.join
+  let nw := meetFlags old new
+  if j < ins.size && old != some nw then (ins.set! j (some nw), j :: work) else (ins, work)
+
+/-- The flags each item is entered with (`none`: no path reaches it), by a worklist from the
+first item, entered with no flag set: an item whose entry flags change is propagated again,
+along its known edges (`FlowItem.succs`), and, for a jump to an unknown target, into `any`,
+the meet of the flags after every such jump reached so far, which enters every item (each
+time `any` changes, at most seven times). Each item's entry is reached once and then only
+loses flags, so with `fuel` at least `7 * n + 1` the worklist empties; with too little, `none`. -/
+def flagsWork (fs : Array FlowItem) :
+    Nat → List Nat → Array (Option (List Flag)) → Option (List Flag) →
+      Option (Array (Option (List Flag)))
+  | _, [], ins, _ => some ins
+  | 0, _ :: _, _, _ => none
+  | fuel + 1, k :: work, ins, any =>
+    match ins[k]?.join with
+    | none => flagsWork fs fuel work ins any
+    | some cur =>
+      let out := (fs[k]!.use).after cur
+      let st := (FlowItem.succs fs k).foldl (fun st j => flagsPush j out st) (ins, work)
+      if FlowItem.unknownJump fs k then
+        let any' := meetFlags any out
+        if any != some any' then
+          let st := (List.range fs.size).foldl (fun st j => flagsPush j any' st) st
+          flagsWork fs fuel st.2 st.1 (some any')
+        else flagsWork fs fuel st.2 st.1 any
+      else flagsWork fs fuel st.2 st.1 any
+
+/-- The meet of the flags set after every jump to an unknown target that `R` reaches: the flags
+an item may be entered with through such a jump. -/
+def unknownMeet (fs : Array FlowItem) (R : Array (Option (List Flag))) : List Flag :=
+  allFlags.filter fun f => (List.range fs.size).all fun k =>
+    !FlowItem.unknownJump fs k || match R[k]?.join with
+      | some S => ((fs[k]!.use).after S).contains f
+      | none => true
+
+/-- Whether `R` reaches a jump to an unknown target. -/
+def reachesUnknown (fs : Array FlowItem) (R : Array (Option (List Flag))) : Bool :=
+  (List.range fs.size).any fun k => FlowItem.unknownJump fs k && (R[k]?.join).isSome
+
+/-- Whether `R` is consistent with the control flow `fs`: one entry per item, the first entered
+with no flag set; along every known edge from an item `R` reaches, the target reached with at
+most the flags set after the item (`FlagUse.after`); and, when `R` reaches a jump to an unknown
+target, every item reached with at most `unknownMeet`. Linear in the number of known edges plus
+the items. `flagsBefore` checks its result with this, so that its soundness
+(`flagsBefore_sound`) does not depend on the worklist. -/
+def flowConsistent (fs : Array FlowItem) (R : Array (Option (List Flag))) : Bool :=
+  let any := unknownMeet fs R
+  let hasAny := reachesUnknown fs R
+  R.size == fs.size && (fs.size == 0 || R[0]? == some (some [])) &&
+  ((List.range fs.size).all fun k => match R[k]?.join with
+    | none => true
+    | some S => (FlowItem.succs fs k).all fun j => match R[j]?.join with
+      | some T => T.all ((fs[k]!.use).after S).contains
+      | none => false) &&
+  ((List.range fs.size).all fun j => match R[j]?.join with
+    | some T => T.all any.contains
+    | none => !hasAny)
+
+/-- The flags set on entry to each item, on every path (`checkClobbers`), given the block's
+control flow (`flowItems`): the worklist's result (`flagsWork`), when it is consistent
+(`flowConsistent`), with every flag for an item that no path reaches (it never runs); otherwise
+(which does not happen) no flag anywhere. Linear in the number of known edges plus the items. -/
+def flagsBefore (fs : Array FlowItem) : Array (List Flag) :=
+  let init := (List.range fs.size).toArray.map fun j => if j == 0 then some [] else none
+  match flagsWork fs (7 * fs.size + 2) (if fs.size == 0 then [] else [0]) init none with
+  | some R => if flowConsistent fs R then R.map (·.getD allFlags) else fs.map fun _ => []
+  | none => fs.map fun _ => []
+
+/-- The paths through the block's control flow `fs`, with the flags set along them: the block is
+entered at its first item with no flag set, and an edge (`FlowItem.edge`) from item `k`, entered
+with the flags `D` set, enters its target with the flags set after `k` (`FlagUse.after`). -/
+inductive FlowPath (fs : Array FlowItem) : Nat → List Flag → Prop
+  | entry : 0 < fs.size → FlowPath fs 0 []
+  | step {k j : Nat} {D : List Flag} : FlowPath fs k D → FlowItem.edge fs k j = true →
+      j < fs.size → FlowPath fs j ((fs[k]!.use).after D)
+
+theorem FlagUse.after_mono (u : FlagUse) {S D : List Flag} (h : ∀ f ∈ S, f ∈ D) {f : Flag}
+    (hf : f ∈ u.after S) : f ∈ u.after D := by
+  simp only [FlagUse.after, List.mem_filter, Bool.or_eq_true, Bool.and_eq_true,
+    List.contains_iff_mem] at hf ⊢
+  rcases hf with ⟨ha, hs | ⟨hS, hp⟩⟩
+  · exact ⟨ha, .inl hs⟩
+  · exact ⟨ha, .inr ⟨h f hS, hp⟩⟩
+
+/-- An edge in the block is a known one (`FlowItem.succs`) or from a jump to an unknown
+target. -/
+theorem FlowItem.edge_cases {fs : Array FlowItem} {k j : Nat} (he : FlowItem.edge fs k j = true)
+    (hj : j < fs.size) : j ∈ FlowItem.succs fs k ∨ FlowItem.unknownJump fs k = true := by
+  unfold FlowItem.edge at he
+  unfold FlowItem.succs FlowItem.unknownJump
+  cases hk : fs[k]? with
+  | none => simp [hk] at he
+  | some f =>
+    simp only [hk, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at he
+    simp only [List.mem_append]
+    rcases he with ⟨hn, rfl⟩ | hjs
+    · exact .inl (.inl (by simp [hn, hj]))
+    · cases hJ : f.jumps with
+      | none => exact .inr (by simp)
+      | some js =>
+        simp only [hJ, List.contains_iff_mem] at hjs
+        exact .inl (.inr (by simp [List.mem_filter, hjs, hj]))
+
+/-- Under a consistent `R`, every item a path reaches is entered with at most the flags set along
+that path. -/
+theorem flowConsistent_sound (fs : Array FlowItem) (R : Array (Option (List Flag)))
+    (hR : flowConsistent fs R = true) {j : Nat} {D : List Flag} (hp : FlowPath fs j D) :
+    ∃ S, R[j]? = some (some S) ∧ ∀ f ∈ S, f ∈ D := by
+  simp only [flowConsistent, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, List.all_eq_true,
+    List.mem_range] at hR
+  obtain ⟨⟨⟨_, h0⟩, hall⟩, hany⟩ := hR
+  induction hp with
+  | entry hpos =>
+    refine ⟨[], ?_, by simp⟩
+    rcases h0 with h | h
+    · omega
+    · exact h
+  | @step k j D _ hedge hj ih =>
+    obtain ⟨S, hk, hS⟩ := ih
+    have hkn : k < fs.size := by
+      have := (Array.getElem?_eq_some_iff.mp hk).1
+      omega
+    rcases FlowItem.edge_cases hedge hj with hsucc | hunk
+    · have hk' := hall k hkn
+      simp only [hk, Option.join_some, List.all_eq_true] at hk'
+      have := hk' j hsucc
+      cases hRj : R[j]? with
+      | none => simp [hRj] at this
+      | some o =>
+        cases o with
+        | none => simp [hRj] at this
+        | some T =>
+          simp only [hRj, Option.join_some, List.all_eq_true, List.contains_iff_mem] at this
+          exact ⟨T, rfl, fun f hf => FlagUse.after_mono _ hS (this f hf)⟩
+    · have hreach : reachesUnknown fs R = true := by
+        simp only [reachesUnknown, List.any_eq_true, List.mem_range, Bool.and_eq_true]
+        exact ⟨k, hkn, hunk, by simp [hk]⟩
+      have hj' := hany j hj
+      cases hRj : R[j]? with
+      | none => simp [hRj, hreach] at hj'
+      | some o =>
+        cases o with
+        | none => simp [hRj, hreach] at hj'
+        | some T =>
+          simp only [hRj, Option.join_some, List.all_eq_true, List.contains_iff_mem] at hj'
+          refine ⟨T, rfl, fun f hf => ?_⟩
+          have hA := hj' f hf
+          simp only [unknownMeet, List.mem_filter, List.all_eq_true, List.mem_range,
+            Bool.or_eq_true, Bool.not_eq_true'] at hA
+          have := hA.2 k hkn
+          simp only [hunk, hk, Option.join_some, List.contains_iff_mem] at this
+          rcases this with h | h
+          · exact absurd h (by simp)
+          · exact FlagUse.after_mono _ hS h
+
+/-- **Soundness of `flagsBefore`** over the block's control flow: a flag it gives as set on
+entry to item `j` is set along every path to `j`. (That the edges cover the block's real control
+flow, and that `flagUse` describes each instruction, are `flowItems`' and `flagUse`'s claims,
+validated by `lake test`.) -/
+theorem flagsBefore_sound (fs : Array FlowItem) {j : Nat} {D : List Flag} (hp : FlowPath fs j D)
+    {S : List Flag} (hS : (flagsBefore fs)[j]? = some S) : ∀ f ∈ S, f ∈ D := by
+  have hj : j < fs.size := by cases hp <;> assumption
+  simp only [flagsBefore] at hS
+  split at hS
+  · next R _ =>
+    split at hS
+    · next hc =>
+      obtain ⟨S', h1, h2⟩ := flowConsistent_sound fs R hc hp
+      simp only [Array.getElem?_map, h1, Option.map_some, Option.getD_some,
+        Option.some.injEq] at hS
+      subst hS
+      exact h2
+    · simp [hj] at hS
+      subst hS
+      simp
+  · simp [hj] at hS
+    subst hS
+    simp
 
 /-- Whether an instruction has a `%rip`-relative operand with an integer displacement (`5(%rip)`,
 `(%rip)`), read from its printing as `namesStack` reads it (an operand naming `%rip` with no
@@ -720,7 +1044,11 @@ the other items write nothing. An unknown clobber name is refused first, as `par
 refuses it. With `implicitCc`, the flags count as clobbered whether or not `"cc"` is declared,
 as GCC treats every asm statement on x86 (GCC manual, "Extended Asm", "Clobbers and Scratch
 Registers"); the default is the strict reading, under which a flag write needs `"cc"`. Either
-way a status flag read that is not set on every path to it is refused (`flagsInput`). -/
+way a status flag read that is not set on every path to it is refused (`flagsInput`). The jump
+targets and the flag analysis assume that control from outside enters the block only at its
+first item, and that its items are laid out with nothing between them, each at the length the
+encoder gives it: the object writer's layout, and GNU `as`'s with its default options and
+default state at the block (see "The block contract" in the module documentation). -/
 def checkClobbers (items : Array Item) (outputs : List Output) (clobbers : List String)
     (implicitCc : Bool := false) : Except ClobberCheckError Unit := do
   let cl ← clobbers.mapM fun c => match Clobber.ofName? c with
@@ -729,9 +1057,8 @@ def checkClobbers (items : Array Item) (outputs : List Output) (clobbers : List 
   let cl := if implicitCc then .cc :: cl else cl
   let mut errs : Array ClobberError := #[]
   let mut dfSet := false
-  let fset := flagsBefore <| items.map fun
-    | .kraken (.instr i) => (flagUse i, (effects i).branch)
-    | _ => ({}, false)
+  let landings := jumpLandings items
+  let fset := flagsBefore (flowItems items landings)
   let stack := items.any fun | .kraken (.instr i) => namesStack i | _ => false
   for h : k in [0:items.size] do
     match items[k] with
@@ -753,7 +1080,7 @@ def checkClobbers (items : Array Item) (outputs : List Output) (clobbers : List 
     | .kraken (.word ..) => errs := errs.push { index := k, issue := .uninterpreted }
     | .zero n => if n != 0 then errs := errs.push { index := k, issue := .uninterpreted }
     | _ => pure ()
-  for k in jumpTargetIssues items do errs := errs.push { index := k, issue := .branchIntoInstruction }
+  for k in jumpTargetIssues landings do errs := errs.push { index := k, issue := .branchIntoInstruction }
   for k in indirectBranchIssues items do
     errs := errs.push { index := k, issue := .indirectBranchWithRipOffset }
   if dfSet then errs := errs.push { index := items.size - 1, issue := .directionFlagLeftSet }
