@@ -502,6 +502,13 @@ def clobberTests : T Unit := do
   -- `seto` here, after `shll $2` has made `OF` undefined.
   let i ← items! "testl %eax, %eax; seto %al; shll $2, %ecx; jmp .-6"
   check "backward jump" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [.flagsInput [.of]])
+  -- The same loop reading `ZF`, which `shll $2` sets: the back edge to `setz` drops `OF` from
+  -- its entry flags but keeps `ZF`, and the block is accepted.
+  let i ← items! "testl %eax, %eax; setz %al; shll $2, %ecx; jmp .-6"
+  check "backward jump keeps ZF" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [])
+  check "backward jump weakens the entry" (match (flagsBefore (flowItems i (jumpLandings i)))[1]? with
+    | some fl => fl.contains .zf && !fl.contains .of
+    | none => false)
   -- To `testl`, which sets `OF` again before `seto`.
   let i ← items! "testl %eax, %eax; seto %al; shll $2, %ecx; jmp .-8"
   check "backward jump to the setting" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [])

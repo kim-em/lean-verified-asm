@@ -83,10 +83,21 @@ and memory that changes must be in its write set.
   block with an integer `%rip` displacement has no indirect jump or call
   (`indirectBranchIssues`, conservatively: the block could jump to an address inside itself).
 
-**The assembler assumption.** Exact jump edges (and `jumpTargetIssues`) rest on one
-assumption, part of the check's contract since the check cannot see how the block is
-assembled: *the block's items are laid out with nothing between them, each at the length the
-encoder gives it* (`itemSize?`, for the context-free items of `lengthContextFree`). The object
+**The block contract.** The flag analysis and the jump targets (`flagsBefore`,
+`jumpTargetIssues`) rest on two assumptions about how the block is assembled and entered, part
+of the check's contract since the check sees neither:
+
+* *single entry*: control from outside the block enters it only at its first item, never in
+  its interior, including through code that the block's own jumps out of it reach. This was
+  already the analysis's assumption before jump targets were followed (the block is entered at
+  its first item with no flag set; branches out of it are not followed). GCC meets it: an asm
+  statement's template has no labels (`parseTemplate` refuses them), so compiled code can only
+  fall into it or leave it, and `asm goto` labels are the compiler's, outside it. A caller
+  that passes `Item` arrays to `checkClobbers` directly must meet it too;
+* *the layout*: the block's items are laid out with nothing between them, each at the length
+  the encoder gives it (`itemSize?`, for the context-free items of `lengthContextFree`).
+
+The object
 writer lays blocks out so. GNU `as` does when it runs with its default options and reaches the
 block in its default state; anything that makes it pad or re-encode is outside the contract,
 whether an option or earlier source. Examples (not a complete list): the options `-O*` (`-O1`
@@ -1034,10 +1045,10 @@ refuses it. With `implicitCc`, the flags count as clobbered whether or not `"cc"
 as GCC treats every asm statement on x86 (GCC manual, "Extended Asm", "Clobbers and Scratch
 Registers"); the default is the strict reading, under which a flag write needs `"cc"`. Either
 way a status flag read that is not set on every path to it is refused (`flagsInput`). The jump
-targets and the flag analysis assume the block's items are laid out with nothing between them,
-each at the length the encoder gives it: the object writer's layout, and GNU `as`'s with its
-default options and default state at the block (see "The assembler assumption" in the module
-documentation). -/
+targets and the flag analysis assume that control from outside enters the block only at its
+first item, and that its items are laid out with nothing between them, each at the length the
+encoder gives it: the object writer's layout, and GNU `as`'s with its default options and
+default state at the block (see "The block contract" in the module documentation). -/
 def checkClobbers (items : Array Item) (outputs : List Output) (clobbers : List String)
     (implicitCc : Bool := false) : Except ClobberCheckError Unit := do
   let cl ← clobbers.mapM fun c => match Clobber.ofName? c with

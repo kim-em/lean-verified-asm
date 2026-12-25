@@ -16,10 +16,10 @@ tests/inline-asm/corpus.json and checks:
   symbols it names in the same section, and with those symbols absolute (`.equ`); with the
   entry's own `context` (lines `before` and `after` it), its layout changes exactly when the
   entry says so (`layoutDiffers`), and is then not fixed, except for a documented counterexample
-  whose context the assembler contract excludes (`outsideContract`: its fixed layout must
+  whose context the block contract excludes (`outsideContract`: its fixed layout must
   change there); and `checkClobbers` gives the entry's `clobberOk`;
 * every `as` run uses one fixed argument list (`AS`), GNU `as` with its default options, the
-  assembler the check's contract is about (docs/ASM-x86_64.md, "Assembler assumption");
+  assembler the check's contract is about (docs/ASM-x86_64.md, "Block contract");
 * for a refused one, `as` accepts the original exactly when the entry's `gas` says so (so the
   corpus records which refusals are of valid GNU assembly: Kraken's missing instructions and
   unsupported constructs, rather than invalid text).
@@ -107,6 +107,7 @@ def main():
     entries = json.load(open(corpus))
     failures = []
     accepted = refused = sized = fixed = varying = differing = outside = 0
+    item_sizes = {}  # printed item -> its size assembled alone (None: refused), run once each
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "out.json")
         subprocess.run(["lake", "exe", "inline-asm-gen", corpus, out], cwd=ROOT, check=True)
@@ -134,11 +135,14 @@ def main():
                 for text, size in zip(r["printed"], r["sizes"]):
                     if size is None:
                         continue
-                    alone = assemble(text, d, "item")
+                    if text not in item_sizes:
+                        code = assemble(text, d, "item")
+                        item_sizes[text] = None if code is None else len(code[0])
+                    alone = item_sizes[text]
                     if alone is None:
                         failures.append(f"{name}: `as` rejects the item {text.strip()!r}")
-                    elif len(alone[0]) != size:
-                        failures.append(f"{name}: {text.strip()!r} is {len(alone[0])} bytes for "
+                    elif alone != size:
+                        failures.append(f"{name}: {text.strip()!r} is {alone} bytes for "
                                         f"`as`, {size} in the layout (`itemSize?`)")
                     sized += 1
                 # A fixed layout is `as`'s whatever surrounds the template.
@@ -200,10 +204,10 @@ def main():
                                     f"original, expected the opposite")
             print(f"{name}: {'accepted' if r['ok'] else r['message']}")
     print(f"inline-asm corpus: {accepted} accepted (as-identical bytes and relocations), "
-          f"{refused} refused, {sized} item sizes as `as`'s, {fixed} fixed layouts as `as`'s in "
+          f"{refused} refused, {sized} item sizes as `as`'s ({len(item_sizes)} distinct items), {fixed} fixed layouts as `as`'s in "
           f"every context ({varying} templates whose layout varies with the context, none "
           f"fixed), {differing} fixtures whose context changes the layout, all unfixed, "
-          f"{outside} counterexamples outside the assembler contract, {len(failures)} failures")
+          f"{outside} counterexamples outside the block contract, {len(failures)} failures")
     for f in failures:
         print("FAIL " + f)
     return 1 if failures else 0
