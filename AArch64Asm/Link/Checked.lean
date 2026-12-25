@@ -7,6 +7,7 @@ module
 public import AArch64Asm.Interface
 public import AArch64Asm.Layout.Facts
 public import AArch64Asm.Link.Image
+public import VerifiedAsm.Program.WellFormed
 
 /-!
 # The link unit of a checked section entry

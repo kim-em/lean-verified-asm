@@ -207,6 +207,22 @@
     and the `FragmentSpec` lemmas are the core's, with the instances `X86Asm.machine` and
     `AArch64Asm.machine`.
 
+- **Declarative specification of `Program.check`** (branch `check-spec`, issue #14;
+  `VerifiedAsm/Program/WellFormed.lean`). `Program.WellFormed p` is a structure with one field
+  per pass of `Program.check` (sections, items, labels, symbols, references, files, `.loc`
+  rows), each a conjunction of decidable per-section, per-item, per-label or per-symbol
+  conditions stated without the checker's scans, and `Program.check_eq_nil_iff : p.check = []
+  ↔ p.WellFormed` holds with no hypotheses (also `Program.wellFormed_iff`, and a `Decidable`
+  instance through it). Both targets get it: AArch64's `Program.check` is the shared core's
+  (its `nameErrors` mapping-symbol check runs outside `Program.check` and is not covered). To
+  make the proof tractable the stateful passes are now folds of one step function each
+  (`Check.scan`, compiled tail-recursively by `@[csimp]`); the errors, their order and their
+  positions are unchanged. A new pass in `Program.check` breaks the proof of
+  `check_eq_nil_iff` until `WellFormed` gains a field for it. Alignment of labels is stated
+  through `Program.labelAligns`, with `Program.le_labelAligns` for the usual "aligned, then
+  alignment-keeping items, then the label" argument; merge-section contents through the
+  checker's own `Check.mergeContentsOk`.
+
 - **Inline-asm templates** (branch `inline-asm-48`, issue #48; `docs/ASM-x86_64.md`, "Inline
   assembly"). `X86Asm.InlineAsm.parseTemplate template clobbers features` (pure and total)
   reads a GNU extended inline-asm template after operand substitution into checked `Item.instr`

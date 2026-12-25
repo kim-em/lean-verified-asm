@@ -21,6 +21,7 @@ The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 | `VerifiedAsm.Program.Names` | name validity, quoting, local labels |
 | `VerifiedAsm.Program.Print` | `Program.print`: GNU `as` source |
 | `VerifiedAsm.Program.Check` | `Program.check`: structural errors |
+| `VerifiedAsm.Program.WellFormed` | `Program.WellFormed`: the declarative specification of `Program.check`, and `Program.check_eq_nil_iff` |
 | `VerifiedAsm.Program.CodeModel` | `CodeModel`, preemptibility and indirection of names, `SymInfo` (see *Code models*) |
 | `VerifiedAsm.Program.LandingPads` | the landing-pad check, over an architecture's landing-pad instruction |
 | `VerifiedAsm.Program.Cfi` | resolution of the relative CFI directives, namespace `VerifiedAsm.Cfi` (see *Items*, CFI) |
@@ -601,8 +602,11 @@ satisfies:
   file table, losing every later file) and contain no NUL (`as` rejects it in `.file`)
   (`badFileName`).
 
-The checker is decidable and executable; its correctness theorems are later work. It does not
-check instruction encodability (the encoder's job) or the code-model rules (below).
+The checker is decidable and executable. `Program.WellFormed p`
+(`VerifiedAsm.Program.WellFormed`) states the rules above declaratively, one field per pass,
+and `Program.check_eq_nil_iff : p.check = [] ↔ p.WellFormed` proves the checker exact for
+them. It does not check instruction encodability (the encoder's job) or the code-model rules
+(below).
 
 **Guarantee and known limits.** For a program `Program.check` accepts (on x86-64, the one
 target so far), the printed text
