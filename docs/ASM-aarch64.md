@@ -1147,13 +1147,17 @@ resolves there, becomes `movz xA, #:tprel_g1:s, lsl #16; movk xA, #:tprel_g0_nc:
 its own register; the descriptor, in an executable (to local-exec or initial-exec) or under
 `-shared` for a name with an initial-exec slot (to initial-exec), becomes `movz x0; movk x0; nop;
 nop` or `adrp x0, :gottprel:s; ldr x0, [x0, :gottprel_lo12:s]; nop; nop`. The rewritten
-initial-exec pair ends in the state the kept one does (`TPREL(S)` in `xA`, all else unchanged),
+initial-exec pair ends in the state the kept one does (`TPREL(S)` in `xA`, the thread pointer in
+`xT` when the `mrs` is between, all else unchanged),
 and the rewritten descriptor in a state that meets the register part of the call's contract
 (`TPREL(S)` in `x0`; `x1`, `x30` and NZCV, which the resolver may change, unchanged; memory
 unchanged), for an offset below `2^32` when rewritten to `movz`/`movk` (the checker refuses an
 offset it shows to be larger, for both, `Interface.tprelOverflowIssue`). So code after the pair
 is correct whichever `ld` writes, and code after the `blr` that relies only on the call's register
-convention is too (`AArch64Asm.Link.TlsRelax`). Between the `blr` and the use, AAPCS64 asks
+convention is too (`AArch64Asm.Link.TlsRelax`, symbolically). The checker refuses direct
+branches and `adr`s of the unit into a sequence; that no computed branch, and no transfer from
+separately linked code, enters one past its first instruction is the caller's assumption.
+Between the `blr` and the use, AAPCS64 asks
 nothing of the caller: the call preserves every register but `x0`, `x1`, `x30` and the flags, so
 GCC's `ldp x29, x30` reload and its CFI are ordinary. The checker still refuses what `ld` would
 mis-rewrite: an `ldr` whose destination or base is not the `adrp`'s register, any instruction
@@ -1216,7 +1220,9 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
   link** a descriptor access to a name and another input's initial-exec access to the same name
   into one shared library. This is the plan's shared-library exception (milestone 20, finding 8,
   revision 9.2: `ld -shared` keeps descriptors for every symbol except alongside an initial-exec
-  access).
+  access). The rule keeps the linked-image theorems, which take the descriptor as written,
+  applicable; a library that breaks it is still correct by the rewritten descriptor's register
+  guarantee (`Link.descIe_runs`, symbolically), but outside those theorems.
 
 **The TLS storage** (`Interface.tlsDefErrors`) is checked at each TLS section, and at each TLS
 object this program defines, at its label, whether or not the unit references it, since another
@@ -1668,12 +1674,17 @@ image holds there, and `W` holds that word's decode. A lookup that fails fails t
 the image holds. The match gives `Resolved`, so the public forms, `address_linked_correct_of_image`
 and `generalDynamic_linked_runs_of_image`, take it and nothing else about the image. The sequences GNU `ld` relaxes in an executable are
 other words, so their images do not meet it, and they are not covered here;
-`AArch64Asm.Link.TlsRelax` runs the rewritten instructions themselves: `ieKept_at`,
-`ieKeptMrs_at`, `ieRelaxed_at` and `ieRelaxedMrs_at` take the same continuation (`TPREL(S)` in
-`xA`, everything else as before); `descLe_runs` and `descIe_runs` run the rewritten descriptor
-as a whole access of the rewritten image, from static premises alone (that image has no
-descriptor), to every continuation that holds where the register part of the call's contract
-does (`DescRegRet`, memory unchanged). `descRelaxed_ret` is fragment-level: from the entry state
+`AArch64Asm.Link.TlsRelax` runs the rewritten instructions symbolically, as `Frame.CodeAt` over
+the rewritten directives under a given resolver; it does not relate an image's bytes, layout or
+relocated values to them, as `ImageMatch` does for the written sequences, and that bridge is a
+follow-up. `ieKept_at`, `ieKeptMrs_at`, `ieRelaxed_at` and `ieRelaxedMrs_at` take the same
+continuation (`TPREL(S)` in `xA`, the thread pointer in `xT` when the `mrs` is between,
+everything else as before); `descLe_runs` and `descIe_runs` run the rewritten descriptor as a
+whole access, from static premises alone (the rewritten code has no descriptor): the symbol's
+`TPREL` in a well-formed thread whose pointer is in `tpidr_el0`, and for initial-exec the GOT
+slot's lookup and contents, assumed. They reach every continuation that holds where the
+register part of the call's contract does (`DescRegRet`: `x0` the offset, `tpidr_el0` the
+thread pointer, memory, known and UNKNOWN, unchanged). `descRelaxed_ret` is fragment-level: from the entry state
 the written sequence reaches (which needs the filled descriptor), the rewritten end state is a
 return `TlsDescRet` allows. A continuation proved with `generalDynamic_runs` is a run of the
 written image, and is not carried over to the rewritten one.

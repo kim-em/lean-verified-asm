@@ -24,8 +24,9 @@
       {"cfi": {"op": "restore", "reg": 29}},
       {"cfi": {"op": "defCfaOffset", "offset": 0}},
       {"instr": {"op": "LDR", "size": 32, "dst": "w0", "src": {"base": "x1", "reg": "x0"}}},
-      {"comment": "tv = 42: return 0 when it reads back"},
-      {"instr": {"op": "SUB_e", "size": 32, "dst": "w0", "src1": "w0", "src2": {"imm": 42}}},
+      {"comment": "tv = 42: return 0 when it reads back, 1 otherwise (cset of a full 32-bit compare)"},
+      {"instr": {"op": "SUBS_e", "size": 32, "dst": "wzr", "src1": "w0", "src2": {"imm": 42}}},
+      {"instr": {"op": "CSINC", "size": 32, "dst": "w0", "src1": "wzr", "src2": "wzr", "cond": "eq"}},
       {"instr": {"op": "RET", "target": "x30"}},
       {"cfi": {"op": "endproc"}},
       {"label": ".Llib_tv_end"}

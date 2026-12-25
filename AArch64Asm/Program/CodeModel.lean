@@ -377,16 +377,18 @@ symbol and addend) are fixed:
 **What `ld` rewrites, and what the checker relies on** (GNU `ld` 2.42 and 2.46 alike:
 `elfNN_aarch64_tls_relax` and `aarch64_tls_transition` are the same code in both). `ld` rewrites
 each instruction by its own relocation, so a rewritten sequence's intermediate states are not
-the written one's; the sequence being consecutive, with nothing entering it
-(`Interface.tlsEntryErrors`) and the optional `mrs` neither reading nor writing `xA`, nothing
-observes them. What the checker relies on is the state at the sequence's end:
+the written one's; the sequence being consecutive, with nothing entering it and the optional
+`mrs` neither reading nor writing `xA`, nothing observes them. The checker refuses a direct
+branch or `adr` of the unit into a sequence (`Interface.tlsEntryErrors`); that no computed
+branch, and no transfer from separately linked code, enters one past its first instruction is
+the caller's assumption (the kept `ldr` and the rewritten `movk` need different values in `xA`). What the checker relies on is the state at the sequence's end:
 
 * initial-exec, in an executable to a name that resolves within it (IE to LE): the `adrp` becomes
   `movz xA, #:tprel_g1:s, lsl #16` and the `ldr` `movk xA, #:tprel_g0_nc:s`, each keeping its own
   destination; otherwise the pair is kept, and the slot holds `TPREL(S)`. Either way the pair
   ends with `TPREL(S)` in `xA` (rewritten, for an offset below `2 ^ 32`, which
-  `Interface.tprelOverflowIssue` and the platform assumption cover) and every other register, the
-  flags and memory as before it: the end states are equal, so the code after it may be anything.
+  `Interface.tprelOverflowIssue` and the platform assumption cover), the thread pointer in `xT`
+  when the `mrs` is between, and every other register, the flags and memory as before it: the end states are equal, so the code after it may be anything.
   `AArch64Asm.Link.TlsRelax` proves this of the rewritten instructions.
 * the descriptor, in an executable (to local-exec for a name that resolves within it, otherwise
   to initial-exec), or under `-shared` to initial-exec for a name with an initial-exec slot: to
@@ -398,10 +400,15 @@ observes them. What the checker relies on is the state at the sequence's end:
   (`x0` the offset; only `x0`, `x1`, `x30`, NZCV, the exclusive monitor and the UNKNOWN bytes may
   differ, `tlsDescClobbers`), with memory unchanged. So code after the `blr` that relies only on
   the call's register convention (every AAPCS64 caller of the call does) is correct after the
-  rewrite too (`Link.descLe_runs`, `Link.descIe_runs`). The checker refuses the descriptor outside
-  `pic`, and beside an initial-exec access of the unit to the same name (`descriptorExe`,
-  `Interface.descWithIeIssue`), so within one unit it is never rewritten; across link inputs it
-  is the documented assumption.
+  rewrite too (`Link.descLe_runs`, `Link.descIe_runs`, run symbolically over the rewritten
+  instructions, the thread pointer in `tpidr_el0`). That register guarantee holds for every
+  rewrite, a `-shared` one to initial-exec included. What the rewrite loses is the written
+  image's own contract: `Link.Tls`'s linked-image theorems take the descriptor's words as written,
+  so the checker refuses the descriptor outside `pic` and beside an initial-exec access of the
+  unit to the same name (`descriptorExe`, `Interface.descWithIeIssue`), and the rule below asks
+  the user not to link a descriptor and another input's initial-exec access to one name into a
+  shared library. A program that does is still correct by the register guarantee, but outside
+  the linked-image theorems.
 
 Every instruction with a TLS operator or `.tlsdesccall` must be in one of these (the program-wide
 checker, `AArch64Asm.Interface.checkCodeModel`); the forms of each instruction are the printer's
@@ -437,7 +444,9 @@ checker, `AArch64Asm.Interface.checkCodeModel`); the forms of each instruction a
   relaxes the descriptor to initial-exec). Across link inputs the checker cannot see this: the
   user must not link a descriptor access and another input's initial-exec access to the same
   name into one shared library (the plan's shared-library exception: `ld -shared` keeps
-  descriptors except alongside an initial-exec access).
+  descriptors except alongside an initial-exec access), so that the linked-image theorems, which
+  take the descriptor as written, apply; the rewritten descriptor's register guarantee (above)
+  holds either way.
 
 Whether a local-exec offset is in range (`TLSLE_ADD_TPREL_HI12`'s `[0, 2 ^ 24)`) depends on the
 whole link, so it is not checked: the checker accepts such references and reports them

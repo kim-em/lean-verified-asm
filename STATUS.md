@@ -2780,9 +2780,11 @@ this library at `076f3f98` (the milestone-13 split):
   `AArch64.tlsAddrSeq_rest` says the rest holds no TLS operator. `AArch64.addReg?` is gone.
   Proved (`AArch64Asm.Link.TlsRelax`): `ld`'s initial-exec rewrite (`movz`/`movk xA`) ends in
   the kept pair's state, with or without the `mrs` between; its descriptor rewrites (to
-  local-exec or initial-exec), run as whole accesses of the rewritten image from static premises
-  (`descLe_runs`, `descIe_runs`), reach every continuation that holds where the register part of
-  the call's contract does (`DescRegRet`); `descRelaxed_ret` is the fragment-level fact that the
+  local-exec or initial-exec), run symbolically as whole accesses from static premises, the
+  thread pointer in `tpidr_el0` and, for initial-exec, the GOT slot assumed (`descLe_runs`,
+  `descIe_runs`), reach every continuation that holds where the register part of the call's
+  contract does (`DescRegRet`, memory unchanged); relating the rewritten code to an image's
+  bytes, as `ImageMatch` does for the written sequences, is a follow-up; `descRelaxed_ret` is the fragment-level fact that the
   rewritten end state is a `TlsDescRet` return from the written image's entry state. Tested:
   `tests/A64LinkTests.lean` (the fused forms, GCC's `-O2` descriptor form, branches into the
   ordinary code, the mis-rewritten negative controls, the descriptor's `2 ^ 32` bound), the CLI
