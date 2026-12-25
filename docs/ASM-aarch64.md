@@ -1154,7 +1154,10 @@ and the rewritten descriptor in a state that meets the register part of the call
 unchanged), for an offset below `2^32` when rewritten to `movz`/`movk` (the checker refuses an
 offset it shows to be larger, for both, `Interface.tprelOverflowIssue`). So code after the pair
 is correct whichever `ld` writes, and code after the `blr` that relies only on the call's register
-convention is too (`AArch64Asm.Link.TlsRelax`, symbolically). The checker refuses direct
+convention is too (`AArch64Asm.Link.TlsRelax`, symbolically), under one assumption: the program
+reads neither its own instructions nor the data the linker creates or rewrites for these accesses
+(GOT slots, descriptors) other than through the access itself (an `adr` to the pair and a load
+of its first word see `adrp` in one image and `movz` in the other). The checker refuses direct
 branches and `adr`s of the unit into a sequence; that no computed branch, and no transfer from
 separately linked code, enters one past its first instruction is the caller's assumption.
 Between the `blr` and the use, AAPCS64 asks
@@ -1207,11 +1210,14 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
 * initial-exec and the descriptor not to a name whose offset from the thread pointer the unit
   already shows to be at least `2^32` (`Interface.tprelOverflowIssue`, from the note's lower
   bound `tprelBound`): in an executable `ld` rewrites the initial-exec sequence, and the
-  descriptor of a name that resolves there (TLSDESC to local-exec; `pic` code may be linked into
-  an executable), to `movz`/`movk` of the low 32 bits, even with `--no-relax`, without a
-  diagnostic (black box, 2.45.1 and 2.46: `tv` after 4 GiB of `.tbss` reads at `TP + 0x10`; the
-  descriptor, 2.42 and 2.46, issue #156's review). For other names the bound is the user's
-  (below, "Platform assumption: initial-exec offsets");
+  descriptor (`pic` code may be linked into an executable), of a name that resolves there to
+  local-exec, `movz`/`movk` of the low 32 bits, even with `--no-relax`, without a diagnostic
+  (black box, 2.45.1 and 2.46: `tv` after 4 GiB of `.tbss` reads at `TP + 0x10`; the descriptor,
+  2.42 and 2.46, issue #156's review). Only those rewrites truncate: a kept GOT load and TLSDESC
+  to initial-exec load the full 64-bit slot. The checker does not know the eventual link, so the
+  refusal is conservative: it applies whenever the unit shows the offset, as it would be if the
+  name resolved in the executable. For other names the bound is the user's (below, "Platform
+  assumption: initial-exec offsets");
 * no descriptor sequence for a name the unit also reaches by initial-exec
   (`Interface.descWithIeIssue`; only possible under `pic` with `iePic`): `ld -shared` then
   relaxes the descriptor to initial-exec, even with `--no-relax` (black box, 2.45.1 and 2.46: the
@@ -1371,8 +1377,9 @@ initial-exec sequence to `movz`/`movk`, which the runs check in the linked `main
 x2`, consecutive in that order, `disasmSeq`) and that `tv` reads back; `tls_initial_exec_mrs0.json`
 has the `mrs` first, GCC 15's `-O0` form, and its runs check `mrs; movz; movk; add` the same way;
 `tls_initial_exec_fused.json` holds the compilers' fused accesses (issue #156), a register-offset
-`ldr` and `str` at the thread pointer plus the offset, with the `mrs` after, before and between
-the pair, and its runs check each pair rewritten in place and the stored value read back;
+`ldr` and `str` at the thread pointer plus the offset, with the `mrs` between, after and before
+the pair, and its runs check each pair rewritten in place, both reads against `tv`'s initial 42
+and the stored 43 through a local-exec read, an independent reference `ld` never rewrites;
 `tls_initial_exec_ext.json` reads a `_ZN3app7counterE` (a C++ mangled name, an ordinary TLS
 import) that the shared library `tests/aarch64/lib/tls_tv.s` defines, and its runs check that `ld` keeps the GOT load and the slot's dynamic
 `R_AARCH64_TLS_TPREL64`; `tls_descriptor.json` is a
@@ -1679,12 +1686,14 @@ the rewritten directives under a given resolver; it does not relate an image's b
 relocated values to them, as `ImageMatch` does for the written sequences, and that bridge is a
 follow-up. `ieKept_at`, `ieKeptMrs_at`, `ieRelaxed_at` and `ieRelaxedMrs_at` take the same
 continuation (`TPREL(S)` in `xA`, the thread pointer in `xT` when the `mrs` is between,
-everything else as before); `descLe_runs` and `descIe_runs` run the rewritten descriptor as a
-whole access, from static premises alone (the rewritten code has no descriptor): the symbol's
-`TPREL` in a well-formed thread whose pointer is in `tpidr_el0`, and for initial-exec the GOT
-slot's lookup and contents, assumed. They reach every continuation that holds where the
-register part of the call's contract does (`DescRegRet`: `x0` the offset, `tpidr_el0` the
-thread pointer, memory, known and UNKNOWN, unchanged). `descRelaxed_ret` is fragment-level: from the entry state
+everything else as before); `descLe_runs` and `descIe_runs` are guarantees at the descriptor
+call's return boundary, from static premises alone (the rewritten code has no descriptor): the
+symbol's `TPREL` in a well-formed thread whose pointer is in `tpidr_el0`, and for initial-exec the
+GOT slot's lookup and contents, assumed. They establish a state where the register part of the
+call's contract holds (`DescRegRet`: `x0` the offset, `tpidr_el0` the thread pointer, memory,
+known and UNKNOWN, unchanged), and compose with a continuation from there that the caller proves
+separately: a fused `mrs; ldr` tail's run, with its own premise owning the TLS object's bytes, is
+that continuation's, not theirs. `descRelaxed_ret` is fragment-level: from the entry state
 the written sequence reaches (which needs the filled descriptor), the rewritten end state is a
 return `TlsDescRet` allows. A continuation proved with `generalDynamic_runs` is a run of the
 written image, and is not carried over to the rewritten one.
@@ -1707,8 +1716,9 @@ The bytes of current blocks that the caller owns, its own TLS variables, are not
 may lie outside `Lp`, in the caller's frame, as `TlsDescEntry` requires of them.
 
 **Platform assumption: initial-exec offsets.** An initial-exec access linked into an executable
-(`nonPic`, `pie`, or `pic` code an executable includes), and a descriptor access in `pic` code
-an executable includes to a name that resolves within it, need the selected definition's final
+(`nonPic`, `pie`, or `pic` code an executable includes) to a name that resolves within it, and a
+descriptor access in `pic` code an executable includes to such a name (the accesses `ld` rewrites
+to local-exec; a kept GOT load and TLSDESC to initial-exec load the full 64-bit slot), need the selected definition's final
 `TPREL(S)` to be in `[0, 2^32)`. GNU `ld` relaxes the sequence there to `movz xA, #hi, lsl #16;
 movk xA, #lo` (the descriptor's to `movz x0; movk x0; nop; nop`), which holds the offset's low 32 bits, even with `--no-relax`, and does not
 diagnose a larger one (black box, 2.45.1 and 2.46: `TPREL` `0x100000010` becomes `0x10`). The

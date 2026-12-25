@@ -24,22 +24,26 @@ oracle and the QEMU runs check (`tests/json/cases.json`, `tests/aarch64/cli.sh`)
 `movz xA, #:tprel_g1:s, lsl #16; movk xA, #:tprel_g0_nc:s` (`ieRelaxed_at`, `ieRelaxedMrs_at`)
 writes the same register, for an offset below `2 ^ 32`. The four theorems take the same
 continuation: every register but `xA` (and `xT`), the flags and memory as before, `TPREL(S)` in
-`xA`, at the sequence's end. So the code after it, whatever it is, runs from the same state.
+`xA`, at the sequence's end. So the code after it runs from the same state, if it reads neither
+the program's own instructions nor the data the linker creates or rewrites for the access (an
+`adr` and a load of the pair's first word see `adrp` in one image and `movz` in the other).
 
 **The descriptor** (`adrp x0; ldr x1, [x0]; add x0, x0; blr x1`, the `:tlsdesc:` forms).
 Relaxed to local-exec, `movz x0; movk x0; nop; nop` (`descLe_at`); to initial-exec,
 `adrp x0, :gottprel:s; ldr x0, [x0, :gottprel_lo12:s]; nop; nop` (`descIe_at`). Both end at the
-call's return address with `TPREL(S)` in `x0` and everything else as before. As whole accesses,
-run symbolically (`descLe_runs`, `descIe_runs`: `Frame.CodeAt` over the rewritten directives,
-under a given resolver, the GOT slot assumed; no bridge to an image's bytes), from static premises
-alone (the rewritten code has no descriptor), they reach every continuation that holds at each
-state meeting the register part of the call's contract (`DescRegRet`: `x0` the offset,
-`tpidr_el0` the thread pointer, the rest as `tlsDescClobbers` allows, memory unchanged). That is what code after the `blr` relying only on the call's register
-convention needs. `descRelaxed_ret` is a fragment-level fact about the written image: from the
-entry state its sequence reaches (`descriptorOut_at`, which needs the filled descriptor), the
-rewritten end state is a return `LinkModel.TlsDescRet` allows. It does not carry a continuation
-proved with `generalDynamic_runs`, which runs the written image, over to the rewritten one: that
-continuation's memory premises name the descriptor, which the rewritten image lacks.
+call's return address with `TPREL(S)` in `x0` and everything else as before. As guarantees at
+the call's return boundary (`descLe_runs`, `descIe_runs`), run symbolically (`Frame.CodeAt` over
+the rewritten directives, under a given resolver, the GOT slot assumed; no bridge to an image's
+bytes) from static premises alone (the rewritten code has no descriptor), they establish a state
+meeting the register part of the call's contract (`DescRegRet`: `x0` the offset, `tpidr_el0` the
+thread pointer, the rest as `tlsDescClobbers` allows, memory unchanged), and compose with a
+continuation from there that the caller proves separately. That is what code after the `blr`
+relying only on the call's register convention needs. `descRelaxed_ret` is a fragment-level
+fact about the written image: from the entry state its sequence reaches (`descriptorOut_at`,
+which needs the filled descriptor), the rewritten end state is a return `LinkModel.TlsDescRet`
+allows. It does not carry a continuation proved with `generalDynamic_runs`, which runs the
+written image, over to the rewritten one: that continuation's memory premises name the
+descriptor, which the rewritten image lacks.
 -/
 
 @[expose] public section
@@ -273,7 +277,7 @@ theorem descRelaxed_ret_tprel {M : LinkModel} {th : ThreadTls} {l : Kraken.Label
   have h := descRelaxed_ret (ret := ret) (d := d) hr (LinkModel.tlsAddr_of_tprel hr.2.1 ho)
   rwa [Int64.add_comm, Int64.add_sub_cancel] at h
 
-/-! ## The descriptor's rewrites as whole accesses, symbolically
+/-! ## The descriptor's rewrites at the return boundary, symbolically
 
 The rewritten image has no descriptor (`ld` drops the `R_AARCH64_TLSDESC` and its slot), so
 `TlsDescReady`, which needs the filled descriptor in memory, cannot hold there, and
@@ -284,7 +288,10 @@ initial-exec the GOT slot, its lookup under the resolver and its contents assume
 return address in a state that meets the register part of the call's contract (`DescRegRet`),
 with memory, known and UNKNOWN, unchanged. A continuation proved for every such state, as code
 after the `blr` that relies only on the call's register convention is, runs after either
-rewrite. They are symbolic: they take `Frame.CodeAt` over the rewritten directives and run under
+rewrite. They establish the return state only: the run from the return address, a fused
+`mrs; ldr` tail included, is the continuation the caller proves separately (with its own premise
+owning the TLS object's bytes, which `DescRegRet` does not supply), and they compose with it.
+They are symbolic: they take `Frame.CodeAt` over the rewritten directives and run under
 a given resolver, and do not relate an ELF image's bytes, layout or relocated values to them, as
 `Link.Tls`'s `ImageMatch` theorems do for the written sequences. That bridge is not built. -/
 
@@ -309,7 +316,7 @@ theorem descRegRet_descEnd {M : LinkModel} {th : ThreadTls} {l : Kraken.Label} {
   · simp only [LinkModel.tlsDescClobbers, List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
     exact getXReg_setXReg_ne _ _ hr.1
 
-/-- **The descriptor rewritten to local-exec**, as an access: for a symbol with a static offset
+/-- **The descriptor rewritten to local-exec**, at the return boundary: for a symbol with a static offset
 below `2 ^ 32` in a well-formed thread whose pointer is in `tpidr_el0`, `movz x0; movk x0; nop;
 nop` reaches every continuation that holds at each state `DescRegRet` allows at the return
 address. -/
@@ -320,7 +327,7 @@ theorem descLe_runs {M : LinkModel} {th : ThreadTls} {l : Kraken.Label} {o : Int
     Step.Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
   descLe_at hlt hk (h _ (descRegRet_descEnd hwf htp ho))
 
-/-- **The descriptor rewritten to initial-exec**, as an access: with the GOT slot, at the address
+/-- **The descriptor rewritten to initial-exec**, at the return boundary: with the GOT slot, at the address
 the resolver gives `:gottprel:`, holding the symbol's static offset, `adrp x0; ldr x0; nop; nop`
 reaches every continuation that holds at each state `DescRegRet` allows at the return address. -/
 theorem descIe_runs {M : LinkModel} {th : ThreadTls} {l : Kraken.Label} {o slot : Int64}

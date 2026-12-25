@@ -381,14 +381,19 @@ the written one's; the sequence being consecutive, with nothing entering it and 
 `mrs` neither reading nor writing `xA`, nothing observes them. The checker refuses a direct
 branch or `adr` of the unit into a sequence (`Interface.tlsEntryErrors`); that no computed
 branch, and no transfer from separately linked code, enters one past its first instruction is
-the caller's assumption (the kept `ldr` and the rewritten `movk` need different values in `xA`). What the checker relies on is the state at the sequence's end:
+the caller's assumption (the kept `ldr` and the rewritten `movk` need different values in `xA`).
+So is that the program reads neither its own instructions nor the data the linker creates or
+rewrites for these accesses (GOT slots, descriptors) other than through the access itself: an
+`adr` to the pair's first instruction and a load of that word see `adrp` in one image and `movz`
+in the other. What the checker relies on is the state at the sequence's end:
 
 * initial-exec, in an executable to a name that resolves within it (IE to LE): the `adrp` becomes
   `movz xA, #:tprel_g1:s, lsl #16` and the `ldr` `movk xA, #:tprel_g0_nc:s`, each keeping its own
   destination; otherwise the pair is kept, and the slot holds `TPREL(S)`. Either way the pair
   ends with `TPREL(S)` in `xA` (rewritten, for an offset below `2 ^ 32`, which
   `Interface.tprelOverflowIssue` and the platform assumption cover), the thread pointer in `xT`
-  when the `mrs` is between, and every other register, the flags and memory as before it: the end states are equal, so the code after it may be anything.
+  when the `mrs` is between, and every other register, the flags and memory as before it: the
+  end states are equal, so the code after it, under the assumption above, runs alike.
   `AArch64Asm.Link.TlsRelax` proves this of the rewritten instructions.
 * the descriptor, in an executable (to local-exec for a name that resolves within it, otherwise
   to initial-exec), or under `-shared` to initial-exec for a name with an initial-exec slot: to
@@ -424,14 +429,18 @@ checker, `AArch64Asm.Interface.checkCodeModel`); the forms of each instruction a
   defined in a shared library has no link-time offset from the thread pointer);
 * initial-exec under `pic` only with the opt-in `iePic` (`initialExecPic`: it needs static TLS
   space in every process that loads the library; GNU `ld` never sets `DF_STATIC_TLS` to say so);
-* initial-exec, and the descriptor (`pic` code may be linked into an executable), linked into an
-  executable, need the final `TPREL(S)` below `2 ^ 32`: GNU `ld` relaxes the sequence there to
-  `movz`/`movk` of the low 32 bits, even with `--no-relax`, without a diagnostic (black box,
-  2.45.1 and 2.46; the descriptor, 2.42 and 2.46). The checker refuses an offset it already shows to be
-  that large from the symbol's own section (`Interface.tprelOverflowIssue`); the rest, which only
-  the final link fixes (the alignment and placement of the other TLS sections, of this unit or
-  other inputs, included), is a link-time assumption the user guarantees (docs/ASM-aarch64.md,
-  "Platform assumption: initial-exec offsets");
+* an access that `ld` rewrites to local-exec, initial-exec in an executable to a name that
+  resolves there (IE to LE) or a descriptor in `pic` code linked into such an executable (TLSDESC
+  to LE), needs the final `TPREL(S)` below `2 ^ 32`: `ld` writes `movz`/`movk` of the low 32 bits,
+  even with `--no-relax`, without a diagnostic (black box, 2.45.1 and 2.46; the descriptor, 2.42
+  and 2.46). That is the link-time precondition; a kept GOT load, and TLSDESC to IE, load the
+  full 64-bit slot. The checker does not know the eventual link, so it conservatively refuses any
+  initial-exec or descriptor access whose offset it already shows to be that large from the
+  symbol's own section (`Interface.tprelOverflowIssue`), as it would be if the name resolved in
+  the executable; the rest, which only the final link fixes (the alignment and placement of the
+  other TLS sections, of this unit or other inputs, included), is a link-time assumption the user
+  guarantees for the accesses `ld` rewrites to local-exec (docs/ASM-aarch64.md, "Platform
+  assumption: initial-exec offsets");
 * no descriptor access from a non-allocated section, nor an initial-exec one but in an
   executable to a name that is not preemptible there (`SectionName.entryIssue`, as for the GOT
   forms; `Interface.ieExeExempt`): GNU `ld` creates their slots and descriptors only for
