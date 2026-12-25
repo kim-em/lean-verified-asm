@@ -20,7 +20,9 @@ The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 | `VerifiedAsm.Program.Basic` | `Arch`, sections, items, symbols, programs, data constructors |
 | `VerifiedAsm.Program.Names` | name validity, quoting, local labels |
 | `VerifiedAsm.Program.Print` | `Program.print`: GNU `as` source |
+| `VerifiedAsm.Program.Rules` | the rule tables of the structural specification (section flags, `@nobits` items, symbol types, names under modifiers) |
 | `VerifiedAsm.Program.Check` | `Program.check`: structural errors |
+| `VerifiedAsm.Program.WellFormed` | `Program.WellFormed`: the declarative specification of `Program.check`, and `Program.check_eq_nil_iff` |
 | `VerifiedAsm.Program.CodeModel` | `CodeModel`, preemptibility and indirection of names, `SymInfo` (see *Code models*) |
 | `VerifiedAsm.Program.LandingPads` | the landing-pad check, over an architecture's landing-pad instruction |
 | `VerifiedAsm.Program.Cfi` | resolution of the relative CFI directives, namespace `VerifiedAsm.Cfi` (see *Items*, CFI) |
@@ -381,7 +383,7 @@ preemptible under every code model.
   Under a relocation modifier, in instructions and data words, `as` misparses quoted names with
   `,` or `;`; with a quoting printer every other valid name is accepted there, and otherwise
   only plain names and names plain but for a leading `$` (`Names.isDollarPlain`, printed
-  `"$foo"`) are (`quotedNameUnderModifier`, `Check.modifierNameOk`).
+  `"$foo"`) are (`quotedNameUnderModifier`, `ModifierNameOk`).
 * **Local labels** start with `.L`. They are never symbols (symbols may not start with `.L`),
   so `as` keeps them out of the ELF symbol table (except that it may keep one that a relocation
   into a mergeable section refers to). Every label that is not a local label must be the label
@@ -510,13 +512,14 @@ satisfies:
   when `entsize > 0`, `entsize < 2^31` (`as` warns at `2^31` and silently writes `1` for larger
   values), `strings` only with `merge`, `merge` not with `exec` (alignment padding must be
   zero), `nobits` neither with `exec` nor with `merge` (`invalidSectionFlags`).
-* **Mergeable sections** (`mergeContents`): only bytes, zero fill, labels and alignments that
-  divide the entry size; each fragment, counting the zero padding of its alignments, is a whole
+* **Mergeable sections** (`mergeContents`): only bytes, zero fill, labels, comments, `.comm`
+  items and alignments that divide the entry size; each fragment, counting the zero padding of its alignments, is a whole
   number of entries; labels are at entry boundaries; in string sections a non-empty fragment
   ends with an all-zero entry. (Otherwise `as` pads silently or the linker merges across
   entries.) The check tracks only the length of the trailing zero run, so it costs nothing per
   zero byte.
-* **Items.** `@nobits` sections hold only zero fill, alignment and labels (`itemInNobits`).
+* **Items.** `@nobits` sections hold only zero fill, alignment, labels, comments and `.comm`
+  items (`itemInNobits`).
   Instructions only in code sections (`instrOutsideCode`); `.loc` only in allocated code
   sections (`locOutsideCode`), and consumed there: `as` attaches a pending `.loc` to the next
   instruction in program order, across section switches, so that instruction is in an allocated
@@ -586,13 +589,19 @@ satisfies:
   (`Arch.instrPlainRefs`): in `movq $t@tpoff, t(%rax)` the displacement is a plain reference
   (`as` makes it an ordinary `R_X86_64_32S`), whatever the immediate says.
 * **Symbols.** Valid (`invalidSymbolName`), unique (`duplicateSymbol`), not local labels
-  (`localLabelSymbol`), not section names (`symbolIsSectionName`); local symbols are defined
+  (`localLabelSymbol`), not section names, counting `.note.GNU-stack` and
+  `.note.gnu.property`, which the printer emits, even when the program has no such section
+  (`symbolIsSectionName`); local symbols are defined
   here (`localUndefined`) and have default visibility (`localVisibility`). A symbol defined at
   a label: the label exists (`missingLabel`); its type matches its section — `function` in a
   non-TLS code section, `tlsObject` exactly in TLS sections (`typeSectionMismatch`); its
-  alignment is at most `2^16` and is established before the label (`symbolMisaligned`); a
-  `bytes n` size has `n < 2^64` (`sizeTooLarge`); an `untilLabel e` size names a label defined
-  later in the same section (`badSizeLabel`). A common symbol has no label (`commonHasLabel`), is
+  alignment is at most `2^16` and, if more than one byte, is established before the label: by
+  an alignment item of at least that alignment in the same fragment with only labels, `.loc`,
+  CFI, comments, `.comm` items, empty zero fill and other alignment items in between
+  (`symbolMisaligned`); a
+  `bytes n` size has `n < 2^64` (`sizeTooLarge`); an `untilLabel e` size names the symbol's own
+  label (size 0) or a label defined after it, in program order, in a section of the same name
+  and flags (`badSizeLabel`). A common symbol has no label (`commonHasLabel`), is
   not weak (`weakCommon`), has type `object` (`commonNotObject`), a size below `2^64`, or
   `2^63` if local (it is then allocated in `.bss`, whose size `as` reads as signed;
   `sizeTooLarge`), and an alignment that is a power of two of at most `2^16`
@@ -601,8 +610,11 @@ satisfies:
   file table, losing every later file) and contain no NUL (`as` rejects it in `.file`)
   (`badFileName`).
 
-The checker is decidable and executable; its correctness theorems are later work. It does not
-check instruction encodability (the encoder's job) or the code-model rules (below).
+The checker is decidable and executable. `Program.WellFormed p`
+(`VerifiedAsm.Program.WellFormed`) states the rules above declaratively, one field per pass,
+and `Program.check_eq_nil_iff : p.check = [] ↔ p.WellFormed` proves the checker exact for
+them. It does not check instruction encodability (the encoder's job) or the code-model rules
+(below).
 
 **Guarantee and known limits.** For a program `Program.check` accepts (on x86-64, the one
 target so far), the printed text

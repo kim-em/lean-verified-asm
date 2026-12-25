@@ -207,6 +207,31 @@
     and the `FragmentSpec` lemmas are the core's, with the instances `X86Asm.machine` and
     `AArch64Asm.machine`.
 
+- **Declarative specification of `Program.check`** (branch `check-spec`, issue #14;
+  `VerifiedAsm/Program/WellFormed.lean`). `Program.WellFormed p` is a structure with one field
+  per pass of `Program.check` (sections, items, labels, symbols, references, files, `.loc`
+  rows), each a conjunction of decidable per-section, per-item, per-label or per-symbol
+  conditions stated without the checker's scans, and `Program.check_eq_nil_iff : p.check = []
+  ↔ p.WellFormed` holds with no hypotheses (also `Program.wellFormed_iff`, and a `Decidable`
+  instance through it). Both targets get it: AArch64's `Program.check` is the shared core's
+  (its `nameErrors` mapping-symbol check runs outside `Program.check` and is not covered). To
+  make the proof tractable the stateful passes are now folds of one step function each
+  (`Check.scan`, compiled tail-recursively by `@[csimp]`); the errors, their order and their
+  positions are unchanged. A new pass in `Program.check` breaks the proof of
+  `check_eq_nil_iff` until `WellFormed` gains a field for it. The conditions that are
+  computations in the checker are stated structurally and proved equal to it: merge-section
+  contents over the fragment's bytes (`MergeOk`, `mergeContentsOk_iff`), the alignment at a label
+  over the items before it (`LabelAligned`, `labelAligned_iff`), section size bounds as sums
+  over the program (`Program.sectionBound`, `sectionBounds_getD`) and the CFI operand bounds per
+  directive (`CfiOperandsOk`). Rules that are tables, limits or plain predicates (reserved and
+  section names, section flags, the items `@nobits` and mergeable sections allow, `.zero`,
+  `.loc` and CFI operand bounds, the per-item size bound, symbol types, sizes and common
+  alignments, names under modifiers and in instructions, word fits, file names) are defined
+  once, in `VerifiedAsm/Program/Rules.lean`, and the checker decides them; the module
+  documentation of `WellFormed.lean` states this criterion. The item pass appends every
+  fragment's errors to one array (`Check.itemErrorsTR`, by `@[csimp]`). Instruction forms
+  are still stated as `Arch.instrIssues i = []` (issue #233).
+
 - **Inline-asm templates** (branch `inline-asm-48`, issue #48; `docs/ASM-x86_64.md`, "Inline
   assembly"). `X86Asm.InlineAsm.parseTemplate template clobbers features` (pure and total)
   reads a GNU extended inline-asm template after operand substitution into checked `Item.instr`
