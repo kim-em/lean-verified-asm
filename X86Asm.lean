@@ -28,6 +28,7 @@ public import X86Asm.Program.LandingPads
 public import X86Asm.Program.Footprint
 public import X86Asm.Program.FootprintSound
 public import X86Asm.Program.Hardening
+public import X86Asm.Program.HardeningSound
 public import X86Asm.Feature
 public import X86Asm.Encode.Basic
 public import X86Asm.Encode.NormInstr

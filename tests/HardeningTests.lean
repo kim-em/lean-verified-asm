@@ -492,6 +492,92 @@ def run : T Unit := do
       movq %rdi, 8(%rbp)
       popq %rbp
       ret ⸩) "writes the return-address slot")
+  -- (#238) Frame addresses derived from `%rsp` and the frame pointer are followed, with their
+  -- offsets: in registers (`lea`, copies, constants added), in frame cells (a spill and its
+  -- reload) and as the destination of a string store.
+  check "shstk: write return address through a derived pointer" (refuses (raw "g" ⸨prog|
+      leaq -16(%rsp), %rdi
+      movq %rax, 16(%rdi)
+      ret ⸩) "writes the return-address slot")
+  check "shstk: rep stos over the return address" (refuses (raw "g" ⸨prog|
+      subq $64, %rsp
+      movq %rsp, %rdi
+      movl $80, %ecx
+      rep stosb
+      addq $64, %rsp
+      ret ⸩) "a string store through %rdi may write the return-address slot")
+  check "shstk: rep stos up to the return address" (why (raw "g" ⸨prog|
+      subq $64, %rsp
+      movq %rsp, %rdi
+      movl $8, %ecx
+      xorl %eax, %eax
+      rep stosq
+      addq $64, %rsp
+      ret ⸩) == [])
+  check "shstk: rep stos of an unknown count from below the slot" (why (raw "g" ⸨prog|
+      subq $64, %rsp
+      movq %rsp, %rdi
+      movq %rsi, %rcx
+      rep stosb
+      addq $64, %rsp
+      ret ⸩) == [])
+  check "shstk: store below the slot through a derived pointer" (why (raw "g" ⸨prog|
+      leaq -16(%rsp), %rdi
+      movq %rax, (%rdi)
+      movq %rax, 8(%rdi)
+      ret ⸩) == [])
+  check "shstk: a constant added through a register" (refuses (raw "g" ⸨prog|
+      leaq -16(%rsp), %rdi
+      movq $16, %rcx
+      addq %rcx, %rdi
+      ret ⸩) "derives a pointer that may be into the return-address slot")
+  check "shstk: a write through a pointer moved by a constant" (refuses (raw "g" ⸨prog|
+      leaq -16(%rsp), %rdi
+      addq $8, %rdi
+      movq %rax, 8(%rdi)
+      ret ⸩) "writes the return-address slot")
+  check "shstk: lea from a derived pointer into the slot" (refuses (raw "g" ⸨prog|
+      leaq -16(%rsp), %rax
+      leaq 16(%rax), %rcx
+      ret ⸩) "takes an address that may be in the return-address slot")
+  check "shstk: a runtime offset from a derived pointer is not followed" (why (raw "g" ⸨prog|
+      leaq -16(%rsp), %rax
+      leaq (%rax,%rdx), %rcx
+      movb %dl, (%rcx)
+      ret ⸩) == [])
+  check "shstk: write return address through a copy of the frame pointer" (refuses (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      movq %rbp, %rax
+      movq %rdi, 8(%rax)
+      popq %rbp
+      ret ⸩) "writes the return-address slot")
+  check "shstk: write return address through a spilled pointer" (refuses (raw "g" ⸨prog|
+      subq $24, %rsp
+      movq %rsp, %rax
+      movq %rax, 8(%rsp)
+      movq 8(%rsp), %rcx
+      movq %rdx, 24(%rcx)
+      addq $24, %rsp
+      ret ⸩) "writes the return-address slot")
+  check "shstk: a callee-saved derived pointer survives a call" (refuses (raw "g" (⸨prog|
+      pushq %rbx
+      leaq -8(%rsp), %rbx ⸩ ++ ⸨prog| call ext ⸩ ++ ⸨prog|
+      movq %rax, 16(%rbx)
+      popq %rbx
+      ret ⸩)) "writes the return-address slot")
+  check "shstk: a sweep up from above the slot" (why (raw "g" ⸨prog|
+      leaq 8(%rsp), %rdi
+      movl $2, %ecx
+      rep stosq
+      ret ⸩) == [])
+  check "shstk: after std, a sweep is checked in both directions" (refuses (raw "g" ⸨prog|
+      std
+      leaq 8(%rsp), %rdi
+      movl $2, %ecx
+      rep stosq
+      cld
+      ret ⸩) "a string store through %rdi may write the return-address slot")
   check "shstk: add past the return address" (refuses (raw "g" ⸨prog| addq $8, %rsp; ret ⸩)
     "above the return address")
   check "shstk: leave without frame pointer" (refuses (raw "g" ⸨prog| leave; ret ⸩) "leave without a frame pointer")

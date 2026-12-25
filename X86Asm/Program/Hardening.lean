@@ -19,15 +19,18 @@ its caller pushed. `shstkIssues` decides whether the bit may be set, so it is so
 conservative: whenever it cannot establish compatibility it reports an issue. It is kept small:
 a form it cannot justify simply turns the bit off (SHSTK is an opt-in optimisation). It is an
 abstract interpretation of `%rsp` (`St`: the depth `d = CFA - %rsp` or a lower bound `lo`, the
-frame pointer, the intact stack marks, the canary slot, a bounded register) over each code
+frame pointer, the intact stack marks, the canary slot, a bounded register, the frame addresses
+derived from `%rsp` and the frame pointer in registers and frame cells, and whether the
+direction flag is clear) over each code
 section (its entries concatenated in program order, as `as` does), from every function entry at
 `d = 8`, with a fixed point at labels. The rules, all of them refusals when they do not hold,
 are listed in `docs/ASM-x86_64.md` ("Hardening"): only the frame's own moves of `%rsp`
-(`stackEffect`); `ret` and direct tail calls at `d = 8`; no store that may overlap the
-return-address slot (`memWrites`, `mayHit`), and no `pop` to memory, register-offset bit-string
+(`stackEffect`); `ret` and direct tail calls at `d = 8`; no store of the footprint (explicit,
+`push`/`call`, `stos`/`movs`) that may overlap the return-address slot through an address the
+check follows (`slotIssues`, `St.addrView`, `St.locMisses`), and no `pop` to memory, register-offset bit-string
 store or store at a narrow address size (`unmodelledStore`); no write of `%rsp` at a narrow
-address size; marks only from fully modelled stores; no `lea` that may point into the slot and
-no copy of `%rsp` while it may point at it; no calls to local code labels that are not function
+address size; marks only from fully modelled stores; no `lea` or other derivation of a frame
+address that may point into the slot and no copy of `%rsp` while it may point at it; no calls to local code labels that are not function
 entries; no indirect calls (a call through a name's GOT slot, `call *f@GOTPCREL(%rip)`, counts as
 a direct call to `f`) and no indirect jumps at all (so no switch tables); no reference to
 a code label other than by a direct branch or call, `leaq f(%rip)`, `movq $f` (non-PIC) or
@@ -37,9 +40,12 @@ and no executed bytes, words or zeros other than the TLS general-dynamic padding
 (`Scan.live`) is tracked apart from the state: a reachable point whose facts are lost is not
 treated as unreachable.
 
-A store through a pointer register other than `%rsp` and the frame pointer is not followed:
-one that hits the return address is a memory-safety bug (an overflow), which the shadow stack
-catches at run time by faulting at the `ret`.
+A store through an address the check does not follow (a pointer not derived from `%rsp` or the
+frame pointer by a constant offset, or one plus a runtime index) and the bytes of a string store
+with a runtime count past its first element are trusted: one that hits the return address is a
+memory-safety bug (an overflow), which the shadow stack catches at run time by faulting at the
+`ret`. `X86Asm.Program.HardeningSound` proves what the slot rules give in an accepted program
+(`shstkIssues_nil_slotSafe`).
 
 **The stack protector** (`protectorIssues`, for `--stack-protector`). The prologue must save
 the guard in a frame slot (`movq %fs:0x28, %r; movq %r, m`, tracked like the depth: forgotten
@@ -89,7 +95,7 @@ theorem writes_sound [Kraken.Labels] [SymbolResolver] (i : Instr) (s : MachineDa
 
 /-- The memory operands the instruction writes explicitly, with their sizes: the explicit
 stores of its footprint (`Footprint.effects`). String stores write through `%rdi` and
-`push`/`call` below `%rsp`; neither is listed (see `shstkStep`). Nor are the footprint's
+`push`/`call` below `%rsp`; neither is listed (see `slotIssues`). Nor are the footprint's
 dynamically addressed stores, whose operand is not the address written (`pop` to an address from
 `%rsp`, and the bit-string stores with a register bit offset): `unmodelledStore` refuses every
 one of them, and every `pop` to memory, wherever it is. -/
@@ -116,6 +122,29 @@ inductive Loc where
   | sp (o : Int)
   deriving DecidableEq, Repr, Inhabited
 
+/-- The location `k` bytes further. -/
+def Loc.add : Loc → Int → Loc
+  | .cfa c, k => .cfa (c + k)
+  | .sp o, k => .sp (o + k)
+
+/-- A value the check knows a register to hold: a frame address (at a `Loc`), or a constant (its
+64-bit value, below `2 ^ 64`). -/
+inductive Val where
+  | frame (l : Loc)
+  | const (k : Nat)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What the check knows of a memory operand's address (`St.addrView`): its frame location
+(`loc`); that it is computed from `%rsp` or the frame pointer but not known exactly (`inexact`: an
+index register, a segment or a non-constant displacement); or that the check does not follow it
+(`other`: its base is neither `%rsp` nor the frame pointer, and is not a register known to hold a
+frame address with the address an exact offset from it). -/
+inductive View where
+  | loc (l : Loc)
+  | inexact
+  | other
+  deriving DecidableEq, Repr, Inhabited
+
 /-- What is known of the stack at a program point (see the module documentation). -/
 structure St where
   /-- `CFA - %rsp`, when known. -/
@@ -133,6 +162,16 @@ structure St where
   /-- A register known to hold an unsigned value below a bound (the taken side of
   `cmpq $N, %r; jb`). -/
   bound : Option (Reg64 × Nat) := none
+  /-- The registers other than `%rsp` (and `%rbp` while it is the frame pointer) known to hold a
+  value: a frame address derived from `%rsp` or the frame pointer, or a constant
+  (`St.derive`). -/
+  vals : List (Reg64 × Val) := []
+  /-- The 8-byte frame cells `CFA + c` known to hold the frame address `CFA + c'`, as `(c, c')`
+  (a spilled pointer into the frame). -/
+  cells : List (Int × Int) := []
+  /-- The direction flag is known clear (as at a function entry and after a call, by the
+  System V ABI, and after `cld`). -/
+  dfClear : Bool := true
   deriving DecidableEq, Repr, Inhabited
 
 /-- The state at a function entry. -/
@@ -177,31 +216,95 @@ def slotLoc (st : St) (a : AddrExpr) : Option Loc :=
   | some c => some (.cfa c)
   | none => if st.d.isNone then (baseDisp a .rsp).map .sp else none
 
-/-- The write of `n` bytes at `a` may hit the 8-byte frame cell at `CFA + c`: from `%rsp` at a
-known depth when it overlaps; at an unknown depth unless it lies wholly below the cell for every
-depth the lower bound allows; with no bound, always; from the frame pointer when it overlaps; and
-whenever `%rsp` (or `%rbp` as frame pointer) is the base of an address that is not a constant
-displacement. Writes through other registers are not followed. -/
-def mayHit (st : St) (a : AddrExpr) (n : Nat) (c : Int) : Bool :=
-  (usesBase a .rsp &&
-    match baseDisp a .rsp with
-    | none => true
-    | some off => match st.d, st.lo with
-      | some k, _ => overlaps8 off n ((k : Int) + c)
-      | none, some l => !(off + n ≤ (l : Int) + c)
-      | none, none => true) ||
-  (st.fp && usesBase a .rbp &&
-    match baseDisp a .rbp with
-    | none => true
-    | some off => overlaps8 off n (16 + c))
+/-- Where `%rsp` points: `CFA - d` at a known depth, else `%rsp + 0`. -/
+def St.spLoc (st : St) : Loc :=
+  match st.d with
+  | some k => .cfa (-(k : Int))
+  | none => .sp 0
 
-/-- `mayHit` for a cell at a location; a cell relative to `%rsp` may be hit by any write from
-the frame pointer. -/
-def mayHitLoc (st : St) (a : AddrExpr) (n : Nat) : Loc → Bool
-  | .cfa c => mayHit st a n c
-  | .sp o => (usesBase a .rsp && match baseDisp a .rsp with
-      | some off => overlaps8 off n o
-      | none => true) || (st.fp && usesBase a .rbp)
+/-- What the check knows `r` holds: `%rsp` its own location, the frame pointer `CFA - 16`, any
+other register its entry in `vals`. -/
+def St.regVal (st : St) (r : Reg64) : Option Val :=
+  if r == .rsp then some (.frame st.spLoc)
+  else if r == .rbp && st.fp then some (.frame (.cfa (-16)))
+  else st.vals.lookup r
+
+/-- The frame address `r` is known to hold, if any. -/
+def St.regFrame (st : St) (r : Reg64) : Option Loc :=
+  match st.regVal r with
+  | some (.frame l) => some l
+  | _ => none
+
+/-- `r` is `%rsp` or the frame pointer. -/
+def St.isFrameReg (st : St) (r : Reg64) : Bool := r == .rsp || (r == .rbp && st.fp)
+
+/-- What the check knows of the address `a` (see `View`). A base holding a known frame address,
+with no index, no segment and a constant displacement, is located exactly. Any other form with
+`%rsp` or the frame pointer as base is inexact (it may reach any frame cell). Any other form with
+another base is not followed, a derived frame address included: its offset depends on data the
+check does not know (an index, or a displacement it cannot evaluate), so it is an object pointer
+plus a runtime offset, like an argument pointer. -/
+def St.addrView (st : St) (a : AddrExpr) : View :=
+  match a.base with
+  | some (.reg b) =>
+    let exact := a.idx.isNone && a.seg.isNone
+    match st.regFrame b, constNat a.disp with
+    | some l, some k => if exact then .loc (l.add k) else if st.isFrameReg b then .inexact else .other
+    | some _, none => if st.isFrameReg b then .inexact else .other
+    | none, _ => .other
+  | _ => .other
+
+/-- The bound on the frame offsets and sizes the check compares (`2 ^ 62`): within it, the
+comparison of integers is the comparison of 64-bit addresses (nothing wraps around). -/
+def offBound : Int := 2 ^ 62
+
+/-- **The `n` bytes at `l` miss the return-address slot** `[CFA - 8, CFA)`, for every depth the
+state allows: at `CFA + c` when they do not overlap it; at `%rsp + o` at a known depth `k` as at
+`CFA + (o - k)`; at an unknown depth when they lie wholly below the slot for every depth at least
+the lower bound (with no lower bound, never). Offsets and the size must be within `offBound`. -/
+def St.locMisses (st : St) (l : Loc) (n : Nat) : Bool :=
+  (n : Int) < offBound &&
+  match l with
+  | .cfa c => -offBound < c && c < offBound && !overlaps8 c n (-8)
+  | .sp o => match st.d, st.lo with
+    | some k, _ => -offBound < o - k && o - k < offBound && !overlaps8 (o - k) n (-8)
+    | none, some lo => -offBound < o && o + n + 8 ≤ (lo : Int)
+    | none, none => false
+
+/-- A store of `n` bytes at `a` misses the return-address slot: located exactly and missing it
+(`locMisses`), or through no frame address at all (`View.other`, the pointers the check does not
+follow: see the module documentation). An inexact frame address may hit it. -/
+def St.storeMisses (st : St) (a : AddrExpr) (n : Nat) : Bool :=
+  match st.addrView a with
+  | .loc l => st.locMisses l n
+  | .inexact => false
+  | .other => true
+
+/-- A write of `n` bytes at `l` may hit the 8-byte frame cell at `cell`: two cells at the CFA
+when they overlap; a write at an unknown depth unless it lies wholly below the cell for every
+depth the lower bound allows (with no bound, always); two cells relative to `%rsp` when they
+overlap; a cell relative to `%rsp` and one relative to the CFA always. -/
+def St.locMayHit (st : St) (l : Loc) (n : Nat) : Loc → Bool
+  | .cfa c => match l with
+    | .cfa c' => overlaps8 c' n c
+    | .sp o => match st.d, st.lo with
+      | some k, _ => overlaps8 (o - k) n c
+      | none, some lo => !(o + n ≤ (lo : Int) + c)
+      | none, none => true
+  | .sp o => match l with
+    | .sp o' => overlaps8 o' n o
+    | .cfa _ => true
+
+/-- The write of `n` bytes at `a` may hit the 8-byte frame cell at `cell`: at a known location by
+`locMayHit`, at an inexact frame address always. Writes through other pointers are not followed. -/
+def mayHitLoc (st : St) (a : AddrExpr) (n : Nat) (cell : Loc) : Bool :=
+  match st.addrView a with
+  | .loc l => st.locMayHit l n cell
+  | .inexact => true
+  | .other => false
+
+/-- `mayHitLoc` for the cell at `CFA + c`. -/
+def mayHit (st : St) (a : AddrExpr) (n : Nat) (c : Int) : Bool := mayHitLoc st a n (.cfa c)
 
 /-- How an instruction moves `%rsp` for the code after it: not at all (`some 0`, a `call`
 included), by a known amount (the depth grows by it), or unknown (`none`). -/
@@ -222,6 +325,92 @@ def isReg64 {w : Width} (r : Reg w) (x : Reg64) : Bool := w == .W64 && r.base ==
 /-- The marks intact after a write of `n` bytes at `a`. -/
 def St.dropMarks (st : St) (a : AddrExpr) (n : Nat) : List Mark :=
   st.marks.filter fun m => !mayHit st a n m.slot
+
+/-- The cells intact after a write of `n` bytes at `a`. -/
+def St.dropCells (st : St) (a : AddrExpr) (n : Nat) : List (Int × Int) :=
+  st.cells.filter fun (c, _) => !mayHit st a n c
+
+/-- The 64-bit value of `k` (below `2 ^ 64`). -/
+def wrap64 (k : Int) : Nat := (k % 2 ^ 64).toNat
+
+/-- A 64-bit value as a signed offset. -/
+def toSigned (k : Nat) : Int := if k < 2 ^ 63 then k else (k : Int) - 2 ^ 64
+
+/-- `v + w`, when the check can follow it (not two frame addresses). -/
+def Val.add : Val → Val → Option Val
+  | .frame l, .const k | .const k, .frame l => some (.frame (l.add (toSigned k)))
+  | .const a, .const b => some (.const (wrap64 (a + b)))
+  | .frame _, .frame _ => none
+
+/-- `v - w`, when the check can follow it (a frame address minus a constant, or constants). -/
+def Val.sub : Val → Val → Option Val
+  | .frame l, .const k => some (.frame (l.add (-toSigned k)))
+  | .const a, .const b => some (.const (wrap64 ((a : Int) - b)))
+  | _, _ => none
+
+/-- The value of a 64-bit source operand, when the check knows it. -/
+def St.srcVal (st : St) : Operand .W64 → Option Val
+  | .imm e => (constNat e).map (.const ∘ wrap64)
+  | .regOrMem (.reg q) => st.regVal q.base
+  | .regOrMem (.mem _) => none
+
+/-- **The value an instruction leaves in the one register it writes**, when the check can follow
+it (computed from the state before it): a 64-bit `lea` at a frame address located exactly
+(`addrView`), a 64-bit register copy, a constant (`movq $k`, `movl $k`, `xor` of a register with
+itself), a 64-bit `add` or `sub` of known values (`Val.add`, `Val.sub`), and a 64-bit load from a
+frame cell known to hold a frame address (`cells`). The register written is never `%rsp` (its
+moves are `frameEffect`'s). -/
+def St.derive (st : St) (i : Instr) : Option (Reg64 × Val) :=
+  let res : Option (Reg64 × Val) := match i with
+    | .regular as .W64 (.lea r a) _ =>
+      if as == Width.W64 then match st.addrView a with
+        | .loc l => some (r.base, Val.frame l)
+        | _ => none
+      else none
+    | .regular _ .W64 (.mov (.reg r) (.regOrMem (.reg q))) _ => (st.regVal q.base).map (r.base, ·)
+    | .regular .W64 .W64 (.mov (.reg r) (.regOrMem (.mem a))) _ =>
+      match st.addrView a with
+      | .loc (.cfa c) => (st.cells.lookup c).map fun c' => (r.base, .frame (.cfa c'))
+      | _ => none
+    | .regular _ .W64 (.mov (.reg r) (.imm e)) _ => (constNat e).map fun k => (r.base, .const (wrap64 k))
+    | .regular _ .W32 (.mov (.reg r) (.imm e)) _ =>
+      (constNat e).map fun k => (r.base, .const (wrap64 k % 2 ^ 32))
+    | .regular _ .W64 (.xor (.reg r) (.regOrMem (.reg q))) _
+    | .regular _ .W32 (.xor (.reg r) (.regOrMem (.reg q))) _ =>
+      if r == q then some (r.base, .const 0) else none
+    | .regular _ .W64 (.add (.reg r) o) _ => do
+      let v ← st.regVal r.base
+      return (r.base, ← v.add (← st.srcVal o))
+    | .regular _ .W64 (.sub (.reg r) o) _ => do
+      let v ← st.regVal r.base
+      return (r.base, ← v.sub (← st.srcVal o))
+    | _ => none
+  match res with
+  | some (r, v) => if r == Reg64.rsp then none else some (r, v)
+  | none => none
+
+/-- **The bytes a string store (`stos`, `movs`) through a known frame address in `%rdi` is
+checked over**: with a known count `k` (one without `rep`, the constant in `%rcx` with it), its
+whole sweep, `[%rdi, %rdi + e k)` with the direction flag known clear, else the sweeps in both
+directions; with an unknown count, the first element `[%rdi, %rdi + e)`, where `e` is the element
+size. The rest of an unknown-count sweep is the memory-safety premise (see the module
+documentation). `none` when `%rdi` holds no frame address the check knows. -/
+def St.stringRange (st : St) (i : Instr) : Option (Loc × Nat) :=
+  match i with
+  | .regular _ w (.stos rep) _ | .regular _ w (.movs rep) _ =>
+    match st.regFrame .rdi with
+    | none => none
+    | some l =>
+      let e := w.bytes
+      let count : Option Nat :=
+        if rep then (match st.regVal .rcx with | some (.const k) => some k | _ => none) else some 1
+      match count with
+      | some k =>
+        if k == 0 then some (l, e)
+        else if st.dfClear then some (l, e * k)
+        else some (l.add (-((e * (k - 1) : Nat) : Int)), e * (2 * k - 1))
+      | none => some (l, e)
+  | _ => none
 
 /-- The effect of an instruction that writes `%rsp` (or `%rbp`) on the state: the new state, or
 why it is not a frame operation. Instructions that write neither keep the depth. -/
@@ -248,7 +437,11 @@ def frameEffect (st : St) (i : Instr) : Except String St :=
         if l < 16 then .error "pops at an unknown depth that may be the return address" else
         .ok { (st.unknownD (some (l - 8))) with fp := (if isRbp then false else st.fp) }
       | none, none => .error "pops at an unknown stack depth"
-    | .leave => if st.fp then .ok { St.entry with canary := none } else .error "leave without a frame pointer"
+    | .leave =>
+      -- (The other registers, the frame cells and the direction flag are unchanged.)
+      if st.fp then
+        .ok { St.entry with canary := none, vals := st.vals, cells := st.cells, dfClear := st.dfClear }
+      else .error "leave without a frame pointer"
     | .sub (.reg r) src =>
       if !isReg64 r .rsp then generic st i else
       match src with
@@ -538,8 +731,9 @@ def branchTarget : Instr → Option (Kraken.Label × Bool)
 return. -/
 def stackChkFail : Kraken.Label := "__stack_chk_fail"
 
-/-- The join of two states reaching the same point, field by field; `none` when they conflict
-(a different frame-pointer state, or different depths without a frame pointer). -/
+/-- The join of two states reaching the same point, field by field (the facts both have); `none`
+when they conflict (a different frame-pointer state, or different depths without a frame
+pointer). A value relative to `%rsp` that both have holds after the join, whatever `%rsp` is. -/
 def join (a b : St) : Option St :=
   if a.fp != b.fp || a.rbpSaved != b.rbpSaved then none
   else if a.d != b.d && !a.fp then none
@@ -549,7 +743,10 @@ def join (a b : St) : Option St :=
     fp := a.fp, rbpSaved := a.rbpSaved
     marks := a.marks.filter (b.marks.contains ·)
     canary := if a.canary == b.canary then a.canary else none
-    bound := if a.bound == b.bound then a.bound else none }
+    bound := if a.bound == b.bound then a.bound else none
+    vals := a.vals.filter (b.vals.contains ·)
+    cells := a.cells.filter (b.cells.contains ·)
+    dfClear := a.dfClear && b.dfClear }
 
 /-- A label's incoming state: `none` while nothing is known, `some none` on a conflict. -/
 abbrev In := Option (Option St)
@@ -711,7 +908,7 @@ theorem mem_memWrites {i : Instr} {aw : Width} {a : AddrExpr} {n : Nat}
 
 /-- Every dynamically addressed store of the footprint is refused (`unmodelledStore`): with
 `mem_memWrites`, every store of the footprint but the implicit ones (`push`, `call`, `movs`,
-`stos`, which `shstkStep` treats itself) is seen by the check. -/
+`stos`, which `slotIssues` treats itself) is seen by the check. -/
 theorem unmodelledStore_of_dynamic {i : Instr} {aw : Width} {a : AddrExpr} {what : String}
     (h : Footprint.MemWrite.dynamic aw a what ∈ (Footprint.effects i).mems) :
     (unmodelledStore i).isSome := by
@@ -737,8 +934,60 @@ def untrackedJumpKind : Instr → Option String
   | .regular _ _ (.jmp _ _) _ => some "an indirect jump"
   | _ => none
 
+/-- An instruction that pushes (`push`, `call`): an implicit 8-byte store just below `%rsp`. -/
+def pushes (i : Instr) : Bool :=
+  (i matches .regular _ _ (.push _) _) || (i matches .regular _ _ (.call ..) _)
+
+/-- The issue of an address that may be in the return-address slot. -/
+def takesSlot : String := "takes an address that may be in the return-address slot"
+
+/-- **The refusals about the return-address slot** of the instruction `i` at the state `st`
+(`docs/ASM-x86_64.md`, "Hardening", rules 3 and 5), every store first:
+* a `push` or `call` whose 8 bytes below `%rsp` may hit the slot (at no known lower bound on the
+  depth);
+* an explicit store (`memWrites`) that may hit it (`St.storeMisses`: located exactly and
+  overlapping it, or at an inexact frame address);
+* a string store whose checked bytes (`St.stringRange`) may hit it;
+* a copy of `%rsp` while it may point at the slot (`copiesRsp`);
+* a 64-bit `lea` from a frame address that may be in the slot, inexact or at a narrow address
+  size, and any other value the check derives (`St.derive`) that may be in the slot: so no
+  address of the slot is ever taken, by any route the check follows.
+
+The scan reports them (`scanPass`, with the stores the footprint reports:
+`slotIssues_nil_slotSafe`). -/
+def slotIssues (st : St) (i : Instr) : List String :=
+  let push := if pushes i && !st.locMisses (st.spLoc.add (-8)) 8 then
+      ["pushes at an unknown stack depth"] else []
+  let store := if (memWrites i).any (fun (a, n) => !st.storeMisses a n) then
+      ["writes the return-address slot, or may (a frame address at an unknown depth)"] else []
+  let str := match st.stringRange i with
+    | some (l, n) => if st.locMisses l n then []
+      else ["a string store through %rdi may write the return-address slot"]
+    | none => []
+  let copy := if copiesRsp i && st.mayBeAtSlot then
+      ["copies %rsp while it may point at the return address"] else []
+  let lea := match i with
+    | .regular as .W64 (.lea r a) _ =>
+      if isReg64 r .rsp then [] else
+      match st.addrView a with
+      | .other => []
+      | .loc l => if as == .W64 && st.locMisses l 1 then [] else [takesSlot]
+      | .inexact => [takesSlot]
+    | _ => []
+  let derived := if copiesRsp i || (i matches .regular _ _ (.lea ..) _) then [] else
+    match st.derive i with
+    | some (_, .frame l) => if st.locMisses l 1 then []
+      else ["derives a pointer that may be into the return-address slot"]
+    | _ => []
+  push ++ store ++ str ++ copy ++ lea ++ derived
+
+/-- The caller-saved general-purpose registers (System V ABI): a call may leave anything in
+them. -/
+def callerSaved : List Reg64 := [.rax, .rcx, .rdx, .rsi, .rdi, .r8, .r9, .r10, .r11]
+
 /-- One instruction at a known state `st` (shadow-stack part; the protector automaton is
-`protStep`). -/
+`protStep`). The refusals about the return-address slot are `slotIssues`, which `scanPass`
+reports. -/
 def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Scan) (st : St)
     (i : Instr) : Scan :=
   let err (sc : Scan) (w : String) : Scan := { sc with issues := sc.issues.push (pos, w) }
@@ -751,53 +1000,54 @@ def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Sca
   let untracked (sc : Scan) (w : String) : Scan :=
     if cx.prot then { sc with prot := sc.prot.push (pos, untrackedJump w) } else sc
   let local_ (l : Kraken.Label) := defs.contains l && !cx.entries.contains l
-  -- Implicit pushes (`push`, `call`) write below `%rsp`: they cannot hit the return address
-  -- when the depth is bounded below.
   let isCall := i matches .regular _ _ (.call ..) _
-  let pushes := (i matches .regular _ _ (.push _) _) || isCall
-  let sc := if pushes && st.lo.isNone then err sc "pushes at an unknown stack depth" else sc
+  let pushes := pushes i
   -- (Unmodelled stores are refused syntactically: `syntaxIssues`.)
-  -- An unmodelled store may have hit any mark or the canary.
-  let st := if (unmodelledStore i).isSome then { st with marks := [], canary := none } else st
-  -- Explicit stores.
+  -- An unmodelled store may have hit any mark, cell or the canary.
+  let st := if (unmodelledStore i).isSome then { st with marks := [], cells := [], canary := none }
+    else st
+  -- A string store through a frame address forgets the cells it may hit: with an unknown count,
+  -- every cell (the marks and the canary are kept: see the module documentation).
+  let st := match st.stringRange i with
+    | some (l, n) =>
+      let known := match i with
+        | .regular _ _ (.stos true) _ | .regular _ _ (.movs true) _ =>
+          match st.regVal .rcx with
+          | some (.const _) => true
+          | _ => false
+        | _ => true
+      if known then { st with cells := st.cells.filter fun (c, _) => !st.locMayHit l n (.cfa c) }
+      else { st with cells := [] }
+    | none => st
+  -- Explicit stores: the marks, cells and canary they may hit are forgotten.
   let ws := memWrites i
-  let sc := if ws.any (fun (a, n) => mayHit st a n (-8)) then
-      err sc "writes the return-address slot, or may (a frame address at an unknown depth)"
-    else sc
-  -- Copies of the return-address slot's address.
-  let sc := if copiesRsp i && st.mayBeAtSlot then
-      err sc "copies %rsp while it may point at the return address" else sc
-  let sc := match i with
-    | .regular as .W64 (.lea r a) _ =>
-      if isReg64 r .rsp then sc
-      else if (usesBase a .rsp || (st.fp && usesBase a .rbp)) &&
-          (as != .W64 || mayHit st a 1 (-8)) then
-        err sc "takes an address that may be in the return-address slot"
-      else sc
-    | _ => sc
-  -- Canary and marks after the stores.
   let st := ws.foldl (init := st) fun st (a, n) =>
-    { st with marks := st.dropMarks a n,
+    { st with marks := st.dropMarks a n, cells := st.dropCells a n,
               canary := match st.canary with
                 | some c => if mayHitLoc st a n c then none else some c
                 | none => none }
   -- A push writes below `%rsp`: only cells known to be at or above `%rsp` survive. A call may
   -- also write the caller's outgoing stack arguments, at and above `%rsp`, so it forgets every
-  -- mark (the canary slot is kept: an overwrite is what the canary check detects).
+  -- mark and cell (the canary slot is kept: an overwrite is what the canary check detects).
   let keepCanary (st : St) := match st.canary with
     | some (.cfa c) => if st.atOrAboveSp c then some (.cfa c) else none
     | some (.sp o) => if 0 ≤ o then some (.sp o) else none
     | none => none
-  let st := if isCall && !cx.prot then { st with marks := [], canary := keepCanary st }
+  let st := if isCall && !cx.prot then { st with marks := [], cells := [], canary := keepCanary st }
+    else if isCall then { st with cells := [], canary := keepCanary st }
     else if pushes then
-      { st with marks := st.marks.filter (st.atOrAboveSp ·.slot), canary := keepCanary st }
+      { st with marks := st.marks.filter (st.atOrAboveSp ·.slot),
+                cells := st.cells.filter (st.atOrAboveSp ·.1), canary := keepCanary st }
     else st
   match i with
   | .regular _ _ .ret _ =>
     let sc := if st.d == some 8 then sc else err sc "ret with the return address not at %rsp"
     { sc with cur := none }
   | .regular as _ (.call t _) _ =>
-    let st := { st with bound := none }
+    -- The callee may leave anything in the caller-saved registers, and returns with the
+    -- direction flag clear (System V ABI).
+    let st := { st with bound := none, dfClear := true,
+                        vals := st.vals.filter (!callerSaved.contains ·.1) }
     -- (Calls to unnamed addresses, to local non-entry labels and indirect calls are refused
     -- syntactically for the shadow stack: `syntaxIssues`.) The protector scan does not follow
     -- a call into local code that is not a function entry, which would run the code there at
@@ -857,38 +1107,63 @@ def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Sca
     match stackEffect st i with
     | .error w => err { sc with cur := none } w
     | .ok st' =>
-      -- A mark whose slot the move of `%rsp` left below `%rsp` is dropped: the slot is no
-      -- longer in the live frame (a signal frame may overwrite it), so a release from it would
-      -- restore a stale depth.
-      let st' := { st' with marks := st'.marks.filter (st'.atOrAboveSp ·.slot) }
-      -- Marks; facts about registers the instruction writes are dropped.
+      -- A mark or cell whose slot the move of `%rsp` left below `%rsp` is dropped: the slot is
+      -- no longer in the live frame (a signal frame may overwrite it), so a release from it
+      -- would restore a stale depth.
+      let st' := { st' with marks := st'.marks.filter (st'.atOrAboveSp ·.slot),
+                            cells := st'.cells.filter (st'.atOrAboveSp ·.1) }
+      -- Marks and cells; facts about registers the instruction writes are dropped.
       let st' := match i with
         | .regular .W64 .W64 (.mov (.mem a) (.regOrMem (.reg r))) _ =>
           -- Only a fully modelled store: 64-bit address size, base `%rsp` at a known depth or
           -- the frame pointer, no index, no segment (`slotCfa`), into a slot known to be at or
           -- above `%rsp` (one below it is outside the live frame: a signal frame may overwrite
           -- it before the release).
-          if isReg64 r .rsp then match slotCfa st a with
+          let st' := if isReg64 r .rsp then match slotCfa st a with
             | some c =>
               if st'.atOrAboveSp c then
                 { st' with marks := ⟨c, st.d, st.lo⟩ :: st'.marks.filter (·.slot != c) }
               else { st' with marks := st'.marks.filter (·.slot != c) }
             | none => st'
           else st'
+          -- A frame address stored in a frame cell located from the CFA, at or above `%rsp`.
+          match st.addrView a, st.regFrame r.base with
+          | .loc (.cfa c), some (.cfa c') =>
+            if st'.atOrAboveSp c then { st' with cells := (c, c') :: st'.cells } else st'
+          | _, _ => st'
         | _ => st'
-      -- A canary located from `%rsp` follows `%rsp`; with a known depth it is located from
-      -- the CFA.
+      -- A canary located from `%rsp` follows `%rsp`, and so does a value relative to it; with a
+      -- known depth they are located from the CFA.
+      let follow (l : Loc) : Option Loc := match l with
+        | .sp o => match rspDelta i, st'.d with
+          | some δ, some k => some (.cfa (o + δ - k))
+          | some δ, none => some (.sp (o + δ))
+          | none, _ => none
+        | .cfa c => some (.cfa c)
       let st' := match st'.canary with
-        | some (.sp o) => match rspDelta i, st'.d with
-          | some δ, some k => { st' with canary := some (.cfa (o + δ - k)) }
-          | some δ, none => { st' with canary := some (.sp (o + δ)) }
-          | none, _ => { st' with canary := none }
+        | some (.sp o) => { st' with canary := follow (.sp o) }
         | _ => st'
       let w := writes i
       let st' := match st'.bound with
         | some (r, _) => if w.contains r then { st' with bound := none } else st'
         | none => st'
-      { sc with cur := some st' }
+      -- Values: those relative to `%rsp` follow it; those of written registers are dropped, and
+      -- the derived one (`St.derive`, from the state before the instruction) is added. The
+      -- frame pointer is never in `vals`.
+      let vals := st'.vals.filterMap fun (r, v) =>
+        if w.contains r then none
+        else match v with
+          | .frame l => (follow l).map fun l => (r, .frame l)
+          | .const k => some (r, .const k)
+      let vals := match st.derive i with
+        | some (r, v) => (r, v) :: vals
+        | none => vals
+      let vals := if st'.fp then vals.filter (·.1 != .rbp) else vals
+      -- The direction flag: `cld` clears it, `std` sets it.
+      let dfClear := match (Footprint.effects i).df with
+        | some b => !b
+        | none => st'.dfClear
+      { sc with cur := some { st' with vals, dfClear } }
 
 /-- One instruction of the protector automaton, at state `st` (if known). -/
 def protStep (fails : Std.HashSet Kraken.Label) (pos : Pos) (sc : Scan) (st : Option St)
@@ -934,13 +1209,33 @@ def tlsPadding (items : Array Item) (ii : Nat) (b : ByteArray) : Bool :=
     (X86.nextNonComment items (ii + 1)).any (X86.tlsSequenceAt items · .tlsgd)) ||
   (b == Emit.gdInfix && (X86.prevNonComment items ii).any (X86.tlsSequenceAt items · .tlsgd))
 
+/-- The issues about the return-address slot (`slotIssues`) of the item `it` at `pos`, with `sc`
+the scan before it: those of an instruction at a known state. -/
+def slotIssuesAt (sc : Scan) (pos : Pos) (it : Item) : List (Pos × String) :=
+  match it, sc.cur with
+  | .kraken (.instr i), some st => (slotIssues st i).map (pos, ·)
+  | _, _ => []
+
 /-- One pass over a code section (`items`, its entries concatenated), with `labelIn`, the joined
-states of the jumps to each label found by the previous pass. -/
+states of the jumps to each label found by the previous pass. The issues about the return-address
+slot (`slotIssuesAt`, at the state before each instruction) are collected beside the scan and
+appended to its issues. -/
 def scanPass (cx : Ctx) (items : Array (Pos × Item)) (defs : Std.HashSet Kraken.Label)
     (fails : Std.HashSet Kraken.Label) (labelIn : Std.HashMap Kraken.Label In) : Scan :=
-  let plain := items.map (·.2)
-  items.zipIdx.foldl (init := ({} : Scan)) fun sc ((pos, it), ii) =>
-    let sc' := item sc pos it ii plain
+  let (sc, slot) := items.zipIdx.foldl (init := (({} : Scan), (#[] : Array (Pos × String))))
+    (pairStep cx defs fails labelIn (items.map (·.2)))
+  { sc with issues := sc.issues ++ slot }
+where
+  /-- One item: the scan's step, and the slot issues at the state before it. -/
+  pairStep (cx : Ctx) (defs fails : Std.HashSet Kraken.Label)
+      (labelIn : Std.HashMap Kraken.Label In) (plain : Array Item) :
+      Scan × Array (Pos × String) → (Pos × Item) × Nat → Scan × Array (Pos × String)
+    | (sc, slot), ((pos, it), ii) =>
+      (step cx defs fails labelIn plain sc pos it ii,
+        slot ++ (slotIssuesAt sc pos it).toArray)
+  step (cx : Ctx) (defs fails : Std.HashSet Kraken.Label) (labelIn : Std.HashMap Kraken.Label In)
+      (plain : Array Item) (sc : Scan) (pos : Pos) (it : Item) (ii : Nat) : Scan :=
+    let sc' := item cx defs fails labelIn sc pos it ii plain
     -- Stack facts lost on a reachable path (an unsupported move of `%rsp`, a conflicting join):
     -- a protector issue too, with the shadow-stack issue's reason when there is one here.
     if sc'.live && sc'.cur.isNone && !(sc.live && sc.cur.isNone) then
@@ -950,9 +1245,8 @@ def scanPass (cx : Ctx) (items : Array (Pos × Item)) (defs : Std.HashSet Kraken
         | none => "the stack facts are lost here"
       { sc' with prot := sc'.prot.push (pos, s!"the check cannot follow the stack ({w})") }
     else sc'
-where
-  item (sc : Scan) (pos : Pos) (it : Item) (ii : Nat) (plain : Array Item) :
-      Scan :=
+  item (cx : Ctx) (defs fails : Std.HashSet Kraken.Label) (labelIn : Std.HashMap Kraken.Label In)
+      (sc : Scan) (pos : Pos) (it : Item) (ii : Nat) (plain : Array Item) : Scan :=
     let err (sc : Scan) (w : String) : Scan := { sc with issues := sc.issues.push (pos, w) }
     -- Bytes the scan does not interpret: the protector facts are forgotten.
     let forget (sc : Scan) : Scan :=
@@ -961,7 +1255,7 @@ where
     -- Reached bytes: an issue for both checks, and nothing is known of the stack after them.
     let reached (sc : Scan) (w : String) : Scan :=
       { (forget sc) with issues := sc.issues.push (pos, w), prot := sc.prot.push (pos, w),
-                         cur := some { d := none, lo := none } }
+                         cur := some { d := none, lo := none, dfClear := false } }
     let entry (sc : Scan) : Scan :=
       let sc := match sc.cur, sc.live with
         | some s, true => if s.d == some 8 then sc
@@ -1161,15 +1455,16 @@ def syntaxIssue (cx : Ctx) (i : Instr) : Option String :=
       else some "an indirect call (its target is not known to be a function entry)"
   | _ => unmodelledStore i
 
+/-- The syntactic refusals of the instructions of a code section (its entries concatenated). -/
+def groupSyntaxIssues (cx : Ctx) (items : Array (Pos × Item)) : List (Pos × String) :=
+  items.toList.filterMap fun (pos, it) => match it with
+    | .kraken (.instr i) => (syntaxIssue cx i).map (pos, ·)
+    | _ => none
+
+/-- `syntaxIssue` over every instruction of every code section, read as the scan reads them
+(`codeGroups`). -/
 def syntaxIssues (p : Program) (cx : Ctx) : List (Pos × String) :=
-  let out := p.sections.zipIdx.foldl (init := (#[] : Array (Pos × String))) fun out (s, si) =>
-    if !s.name.isCode then out else
-    s.items.zipIdx.foldl (init := out) fun out (it, ii) => match it with
-      | .kraken (.instr i) => match syntaxIssue cx i with
-        | some w => out.push (Pos.item si ii, w)
-        | none => out
-      | _ => out
-  out.toList
+  (codeGroups p).flatMap (groupSyntaxIssues cx)
 
 /-- The final scans of the code sections. -/
 def scans (p : Program) (prot : Bool) : List Scan :=
