@@ -1163,7 +1163,23 @@ models are:
   contiguous sequence `adrp x0, :tlsdesc:sym`,
   `ldr x1, [x0, :tlsdesc_lo12:sym]`, `add x0, x0, :tlsdesc_lo12:sym`,
   `.tlsdesccall sym`, `blr x1`, exactly as SYSVABI64 prescribes so the
-  linker can relax it. The resolver returns the symbol's offset from the
+  linker can relax it. For initial-exec and the descriptor, the sequence
+  the checker requires is only the instructions the linker may rewrite
+  (the `adrp`/`ldr` pair, the descriptor's four); the `mrs` and the use of
+  the offset (an `add`, or a compiler's fused load or store) are ordinary
+  code, except one `mrs` between the initial-exec `adrp` and `ldr`, which
+  the sequence includes: it must write another register, and nothing may
+  branch to it. The rewritten instructions are proved, symbolically, to
+  end, from the same start, in the same state when the GOT slot and the
+  rewrite supply the same offset, or, for the descriptor, one that meets the
+  resolver's register contract; relating them to the linked image's bytes
+  is a follow-up. The rewrites to local-exec in an executable (IE→LE and
+  TLSDESC→LE) keep only the offset's low 32 bits: the final link's offset
+  must be below `2^32` for them, a premise of the proofs and, where the
+  unit does not show the offset, the user's assumption. The checker
+  conservatively refuses an initial-exec or descriptor offset it shows to
+  be at least `2^32`.
+  The resolver returns the symbol's offset from the
   thread pointer, not its address, so the block then adds the thread
   pointer. The resolver may clobber `x0`, `x1`, `x30` and NZCV and
   preserves every other register; the block reads the thread pointer into

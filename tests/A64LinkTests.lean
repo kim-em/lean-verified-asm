@@ -560,10 +560,12 @@ def tgtIe (cm : CodeModel) : Target := { tgt cm with iePic := true }
 -- Each sequence is one `TlsSeq` of the expected model, symbol and items (after the function's 3).
 #guard (seqsOf (tprog (le "tv"))).map
     (fun q => (q.model, q.sym, q.addend, q.items)) == [(.localExec, "tv", 0, [3, 4, 5])]
+-- Initial-exec's sequence is its `adrp` and `ldr`, the descriptor's its four instructions up to
+-- the `blr`: the `mrs` and the final `add` after them are ordinary code (issue #156).
 #guard (seqsOf (tprog (ie "tv"))).map
-    (fun q => (q.model, q.sym, q.items)) == [(.initialExec, "tv", [3, 4, 5, 6])]
+    (fun q => (q.model, q.sym, q.items)) == [(.initialExec, "tv", [3, 4])]
 #guard (seqsOf (tprog (desc "tv"))).map
-    (fun q => (q.model, q.sym, q.items)) == [(.generalDynamic, "tv", [3, 4, 5, 6, 7, 8])]
+    (fun q => (q.model, q.sym, q.items)) == [(.generalDynamic, "tv", [3, 4, 5, 6])]
 -- Comments between the instructions do not break a sequence; a label does.
 #guard (seqsOf (tprog ((le "tv").intersperse (.comment "c")))).map
     (·.items) == [[3, 5, 7]]
@@ -607,7 +609,9 @@ def tgtIe (cm : CodeModel) : Target := { tgt cm with iePic := true }
 #guard tlsVerdicts (tprog (ie "tv" (a := .X3) (t := .X4))) == [true, true, false]
 #guard tlsVerdicts (tprog (ie "tv" (a := .X0) (t := .X1))) == [true, true, false]
 #guard tlsVerdicts (tprog (ie "tv" (ld := .X4))) == [false, false, false]
-#guard tlsVerdicts (tprog (ie "tv" (t := .X2) (a := .X2))) == [false, false, false]
+-- The `mrs` after the pair into `xA` (the offset overwritten) is ordinary code (issue #156): the
+-- pair is the sequence, and what follows it is the program's.
+#guard tlsVerdicts (tprog (ie "tv" (t := .X2) (a := .X2))) == [true, true, false]
 #guard tlsVerdicts (tprog (desc "tv" (c := .X2))) == [false, false, false]
 -- Wrong source registers with the relocations intact (Codex's round 11): an address computation
 -- that reads a register that never got the thread pointer, the GOT slot's value, the page or the
@@ -630,37 +634,41 @@ def leWrong : List (List AArch64Asm.Item) :=
   [withItem (le "tv") 1 (ins (.ADD_e (w := .W64) .X0 .X2 (.imm { imm := .hi12 (tp .tprel "tv"), shift := .S12 }))),
    withItem (le "tv") 2 (ins (.ADD_e (w := .W64) .X0 .X2 (immE (.lo12 (tp .tprel "tv")))))]
 def ieWrong : List (List AArch64Asm.Item) :=
-  [withItem (ie "tv") 3 (addS .X0 .X2 .X4), withItem (ie "tv") 3 (addS .X0 .X5 .X3),
-   withItem (ie "tv") 1 (ins (.LDR (w := .W64) .X2 (.addr (offE .X5 (.lo12 (tp .gottprel "tv")))))),
-   -- Codex's round 12: the final `add` 32-bit, or shifted by 1, relocations and registers kept.
-   withItem (ie "tv") 3 (addS32 .X0 .X2 .X3), withItem (ie "tv") 3 (addSL1 .X0 .X2 .X3),
-   -- Codex's round 13: the final `add` writes `xzr`, sources kept.
-   withItem (ie "tv") 3 (ins (.ADD_s (w := .W64) .XZR .X2 (RegOrZr.X3 : ShiftRegExpr .W64))),
-   -- Codex's round 14: the same checks in GCC's order, and both sources one register.
-   withItem (ie "tv") 3 (addS32 .X0 .X3 .X2), withItem (ie "tv") 3 (addSL1 .X0 .X3 .X2),
-   withItem (ie "tv") 3 (ins (.ADD_s (w := .W64) .XZR .X3 (RegOrZr.X2 : ShiftRegExpr .W64))),
-   withItem (ie "tv") 3 (addS .X0 .X3 .X3), withItem (ie "tv") 3 (addS .X0 .X2 .X2),
-   withItem (ie "tv") 3 (addS .X0 .X4 .X2)]
+  [withItem (ie "tv") 1 (ins (.LDR (w := .W64) .X2 (.addr (offE .X5 (.lo12 (tp .gottprel "tv"))))))]
 def descWrong : List (List AArch64Asm.Item) :=
   [withItem (desc "tv") 1 (ins (.LDR (w := .W64) .X1 (.addr (offE .X2 (.lo12 (tp .tlsdesc "tv")))))),
-   withItem (desc "tv") 2 (ins (.ADD_e (w := .W64) .X0 .X2 (immE (.lo12 (tp .tlsdesc "tv"))))),
-   withItem (desc "tv") 5 (addS .X0 .X0 .X2), withItem (desc "tv") 5 (addS .X0 .X2 .X1),
-   withItem (desc "tv") 5 (addS32 .X0 .X0 .X1), withItem (desc "tv") 5 (addSL1 .X0 .X0 .X1),
-   withItem (desc "tv") 5 (ins (.ADD_s (w := .W64) .XZR .X0 (RegOrZr.X1 : ShiftRegExpr .W64))),
-   withItem (desc "tv") 5 (addS32 .X0 .X1 .X0), withItem (desc "tv") 5 (addSL1 .X0 .X1 .X0),
-   withItem (desc "tv") 5 (ins (.ADD_s (w := .W64) .XZR .X1 (RegOrZr.X0 : ShiftRegExpr .W64))),
-   withItem (desc "tv") 5 (addS .X0 .X1 .X1), withItem (desc "tv") 5 (addS .X0 .X0 .X0),
-   withItem (desc "tv") 5 (addS .X0 .X1 .X2)]
+   withItem (desc "tv") 2 (ins (.ADD_e (w := .W64) .X0 .X2 (immE (.lo12 (tp .tlsdesc "tv")))))]
+/-- The final `add`s of Codex's rounds 11 to 14, which the sequences no longer include (issue
+#156): the wrong sources, 32 bits, `lsl #1`, `xzr`, one register twice, each in both orders. GNU
+`ld` rewrites none of them, and the pair or the four before them end in the state the written
+code does, so they are ordinary code: each is accepted where its model is, as one sequence over
+the instructions `ld` rewrites. -/
+def ieAddAny : List (List AArch64Asm.Item) :=
+  [addS .X0 .X2 .X4, addS .X0 .X5 .X3, addS32 .X0 .X2 .X3, addSL1 .X0 .X2 .X3,
+   ins (.ADD_s (w := .W64) .XZR .X2 (RegOrZr.X3 : ShiftRegExpr .W64)), addS32 .X0 .X3 .X2,
+   addSL1 .X0 .X3 .X2, ins (.ADD_s (w := .W64) .XZR .X3 (RegOrZr.X2 : ShiftRegExpr .W64)),
+   addS .X0 .X3 .X3, addS .X0 .X2 .X2, addS .X0 .X4 .X2].map (withItem (ie "tv") 3)
+def descAddAny : List (List AArch64Asm.Item) :=
+  [addS .X0 .X0 .X2, addS .X0 .X2 .X1, addS32 .X0 .X0 .X1, addSL1 .X0 .X0 .X1,
+   ins (.ADD_s (w := .W64) .XZR .X0 (RegOrZr.X1 : ShiftRegExpr .W64)), addS32 .X0 .X1 .X0,
+   addSL1 .X0 .X1 .X0, ins (.ADD_s (w := .W64) .XZR .X1 (RegOrZr.X0 : ShiftRegExpr .W64)),
+   addS .X0 .X1 .X1, addS .X0 .X0 .X0, addS .X0 .X1 .X2].map (withItem (desc "tv") 5)
+#guard ieAddAny.all (fun q => tlsVerdicts (tprog q) == [true, true, false] && ok (tgtIe .pic) (tprog q) &&
+    (seqsOf (tprog q)).map (·.items) == [[3, 4]]) &&
+  descAddAny.all fun q => tlsVerdicts (tprog q) == [false, false, true] &&
+    (seqsOf (tprog q)).map (·.items) == [[3, 4, 5, 6]]
 -- GCC's order is accepted, as the twin in the documented order is (Codex's round 14), and parsed
 -- as the same sequence.
 #guard tlsVerdicts (tprog ieGcc) == [true, true, false] && tlsVerdicts (tprog descGcc) == [false, false, true] &&
   ok (tgtIe .pic) (tprog ieGcc) &&
-  (seqsOf (tprog ieGcc)).map (fun q => (q.model, q.sym, q.items)) == [(.initialExec, "tv", [3, 4, 5, 6])] &&
-  (seqsOf (tprog descGcc)).map (fun q => (q.model, q.sym, q.items)) == [(.generalDynamic, "tv", [3, 4, 5, 6, 7, 8])]
+  (seqsOf (tprog ieGcc)).map (fun q => (q.model, q.sym, q.items)) == [(.initialExec, "tv", [3, 4])] &&
+  (seqsOf (tprog descGcc)).map (fun q => (q.model, q.sym, q.items)) == [(.generalDynamic, "tv", [3, 4, 5, 6])]
 -- Codex's round 16: every sequence GCC 15 and Clang 15 emit to take a thread-local's address
 -- (`-O0` and `-O2`, with and without `-fPIC`/`-fPIE`, every `-ftls-model`), with the compilers'
 -- registers, accepted where the model is (local-exec and initial-exec under `nonPic` and `pie`,
--- the descriptor under `pic`), each one sequence of its model over its items.
+-- the descriptor under `pic`), each one sequence of its model over the instructions `ld` may
+-- rewrite (local-exec all three; initial-exec the `adrp` and the `ldr`, with an `mrs` between
+-- them; the descriptor its four): `seq` lists their positions in the access.
 def mrsR (t : XReg) : AArch64Asm.Item := ins (.MRS (.low (.reg t) .W64) .TPIDR_EL0)
 /-- Local-exec with `xT`, `xH`, `xD`. -/
 def leR (t h d : XReg) (s : String := "tv") : List AArch64Asm.Item :=
@@ -673,37 +681,66 @@ def ldrIe (a : XReg) (s : String := "tv") : AArch64Asm.Item :=
 /-- The descriptor with `mrs xT` and `add xD, n, m`. -/
 def descR (t d n m : XReg) : List AArch64Asm.Item :=
   (desc "tv").take 4 ++ [mrsR t, addS d n m]
-def compilerSeqs : List (String × TlsModel × List AArch64Asm.Item) :=
-  [("GCC local-exec", .localExec, leR .X0 .X0 .X0), ("GCC local-exec write", .localExec, leR .X1 .X1 .X1),
-   ("Clang local-exec", .localExec, leR .X8 .X8 .X0), ("Clang -O0 local-exec write", .localExec, leR .X9 .X9 .X9),
-   ("GCC -O0 initial-exec", .initialExec, [mrsR .X1, adrpIe .X0, ldrIe .X0, addS .X0 .X1 .X0]),
-   ("GCC -O2 initial-exec", .initialExec, [adrpIe .X0, ldrIe .X0, mrsR .X1, addS .X0 .X1 .X0]),
-   ("Clang -O0 initial-exec", .initialExec, [adrpIe .X9, ldrIe .X9, mrsR .X8, addS .X0 .X8 .X9]),
-   ("Clang -O2 initial-exec", .initialExec, [adrpIe .X8, ldrIe .X8, mrsR .X9, addS .X0 .X9 .X8]),
-   ("the mrs between (dataflow)", .initialExec, [adrpIe .X2, mrsR .X3, ldrIe .X2, addS .X0 .X2 .X3]),
-   ("GCC descriptor", .generalDynamic, descR .X1 .X0 .X1 .X0),
-   ("Clang descriptor", .generalDynamic, descR .X8 .X0 .X8 .X0),
-   ("the descriptor into x5 through x30", .generalDynamic, descR .X30 .X5 .X0 .X30)]
-#guard compilerSeqs.all fun (_, m, q) =>
-  (seqsOf (tprog q)).map (fun x => (x.model, x.sym, x.items)) ==
-    [(m, "tv", (List.range q.length).map (· + 3))] &&
+def compilerSeqs : List (String × TlsModel × List Nat × List AArch64Asm.Item) :=
+  [("GCC local-exec", .localExec, [0, 1, 2], leR .X0 .X0 .X0), ("GCC local-exec write", .localExec, [0, 1, 2], leR .X1 .X1 .X1),
+   ("Clang local-exec", .localExec, [0, 1, 2], leR .X8 .X8 .X0), ("Clang -O0 local-exec write", .localExec, [0, 1, 2], leR .X9 .X9 .X9),
+   ("GCC -O0 initial-exec", .initialExec, [1, 2], [mrsR .X1, adrpIe .X0, ldrIe .X0, addS .X0 .X1 .X0]),
+   ("GCC -O2 initial-exec", .initialExec, [0, 1], [adrpIe .X0, ldrIe .X0, mrsR .X1, addS .X0 .X1 .X0]),
+   ("Clang -O0 initial-exec", .initialExec, [0, 1], [adrpIe .X9, ldrIe .X9, mrsR .X8, addS .X0 .X8 .X9]),
+   ("Clang -O2 initial-exec", .initialExec, [0, 1], [adrpIe .X8, ldrIe .X8, mrsR .X9, addS .X0 .X9 .X8]),
+   ("the mrs between (dataflow)", .initialExec, [0, 1, 2], [adrpIe .X2, mrsR .X3, ldrIe .X2, addS .X0 .X2 .X3]),
+   ("GCC descriptor", .generalDynamic, [0, 1, 2, 3], descR .X1 .X0 .X1 .X0),
+   ("Clang descriptor", .generalDynamic, [0, 1, 2, 3], descR .X8 .X0 .X8 .X0),
+   ("the descriptor into x5 through x30", .generalDynamic, [0, 1, 2, 3], descR .X30 .X5 .X0 .X30)]
+#guard compilerSeqs.all fun (_, m, is, q) =>
+  (seqsOf (tprog q)).map (fun x => (x.model, x.sym, x.items)) == [(m, "tv", is.map (· + 3))] &&
   tlsVerdicts (tprog q) == (if m == .generalDynamic then [false, false, true] else [true, true, false]) &&
   (m != .initialExec || ok (tgtIe .pic) (tprog q))
 -- The equalities that remain, each broken once with the rest kept: refused under every code
--- model (also with `iePic`), with only the sequence rule's errors.
+-- model (also with `iePic`), with only the sequence rule's errors. Local-exec: the low `add`
+-- reads `x9`, not the high one's `x8`; the high `add` reads `x9`, not the thread pointer.
+-- Initial-exec: the `mrs` between the `adrp` and the `ldr`, but into the `adrp`'s register
+-- (between the rewritten pair it would overwrite the `movz`'s half).
 def dataflowWrong : List (List AArch64Asm.Item) :=
   [leR .X8 .X8 .X0 |>.set 2 (ins (.ADD_e (w := .W64) .X0 .X9 (immE (.lo12 (tp .tprel "tv"))))),
    leR .X8 .X8 .X0 |>.set 1 (ins (.ADD_e (w := .W64) .X8 .X9 (.imm { imm := .hi12 (tp .tprel "tv"), shift := .S12 }))),
-   -- initial-exec, the `mrs` first: `xT` = `xA` (the `adrp` overwrites it); the `add` reads `x2`.
-   [mrsR .X0, adrpIe .X0, ldrIe .X0, addS .X0 .X0 .X0], [mrsR .X1, adrpIe .X0, ldrIe .X0, addS .X0 .X1 .X2],
-   -- the `mrs` after the `add`; the `mrs` between, but into the `adrp`'s register.
-   [adrpIe .X0, ldrIe .X0, addS .X0 .X1 .X0, mrsR .X1], [adrpIe .X0, mrsR .X0, ldrIe .X0, addS .X0 .X0 .X0],
-   -- the descriptor: `mrs x0` (the result overwritten); the `add` reads `x8` but `mrs` wrote `x9`.
-   descR .X0 .X0 .X0 .X0, descR .X9 .X0 .X8 .X0]
-#guard dataflowWrong.zipIdx.all fun (q, k) =>
-  let t := if k ≥ 6 then tgt .pic else tgt .nonPic
+   [adrpIe .X0, mrsR .X0, ldrIe .X0, addS .X0 .X0 .X0]]
+#guard dataflowWrong.all fun q =>
   tlsVerdicts (tprog q) == [false, false, false] && !ok (tgtIe .pic) (tprog q) &&
-  let es := tlsErrs t (tprog q); !es.isEmpty && es.all (·.contains ": not in a")
+  let es := tlsErrs (tgt .nonPic) (tprog q); !es.isEmpty && es.all (·.contains ": not in a")
+-- Round 16's dataflow refusals past the instructions `ld` rewrites are ordinary code now (issue
+-- #156), each accepted where its model is: initial-exec's `mrs` first into `xA` (the `adrp`
+-- overwrites it), its `add` reading `x2`, the `mrs` after the `add`; the descriptor's `mrs x0`
+-- (the result overwritten) and an `add` reading `x8` where the `mrs` wrote `x9`. Whatever the
+-- code after the sequence computes, it computes from the state the written sequence ends in.
+def pastSeq : List (List AArch64Asm.Item) :=
+  [[mrsR .X0, adrpIe .X0, ldrIe .X0, addS .X0 .X0 .X0], [mrsR .X1, adrpIe .X0, ldrIe .X0, addS .X0 .X1 .X2],
+   [adrpIe .X0, ldrIe .X0, addS .X0 .X1 .X0, mrsR .X1]]
+#guard pastSeq.all (fun q => tlsVerdicts (tprog q) == [true, true, false] && (seqsOf (tprog q)).length == 1) &&
+  [descR .X0 .X0 .X0 .X0, descR .X9 .X0 .X8 .X0].all fun q =>
+    tlsVerdicts (tprog q) == [false, false, true] && (seqsOf (tprog q)).length == 1
+-- What the sequence rule refuses, each under every code model (and with `iePic`) with only the
+-- sequence rule's errors (issue #156's negative controls): an instruction other than an `mrs`
+-- between the `adrp` and the `ldr` (one reading the page and one writing `xA`, which `ld` would
+-- rewrite wrongly, and a `nop`, harmless, refused conservatively: 2.42 and 2.46 write
+-- `movz; nop; movk`, Codex's round 6), two `mrs` between them (conservative too), and an instruction inside the descriptor's four (between the `ldr` and
+-- the `add`, and between the `add` and the `blr`). `ld` rewrites each instruction on its own, so
+-- an instruction between them sees the rewritten one's state (black box, 2.46: the `ldr` into
+-- another register than its `adrp`'s links under `-no-pie` to `movz x0; movk x1`, which faults).
+def nopI : AArch64Asm.Item := ins (w := .W64) .NOP
+def movI (d n : XReg) : AArch64Asm.Item := ins (.ADD_e (w := .W64) (.low (.reg d) .W64) (.low (.reg n) .W64) (immE (.int64 0)))
+def misRelax : List (List AArch64Asm.Item) :=
+  [[adrpIe .X2, movI .X5 .X2, ldrIe .X2, mrsR .X3, addS .X0 .X2 .X3],
+   [adrpIe .X2, movI .X2 .X5, ldrIe .X2, mrsR .X3, addS .X0 .X2 .X3],
+   [adrpIe .X2, nopI, ldrIe .X2, mrsR .X3, addS .X0 .X2 .X3],
+   [adrpIe .X2, mrsR .X3, mrsR .X4, ldrIe .X2, addS .X0 .X2 .X3]]
+def descMisRelax : List (List AArch64Asm.Item) :=
+  [(desc "tv").take 2 ++ [mrsR .X8] ++ (desc "tv").drop 2,
+   (desc "tv").take 3 ++ [movI .X5 .X0] ++ (desc "tv").drop 3]
+#guard (misRelax ++ descMisRelax).all fun q =>
+  tlsVerdicts (tprog q) == [false, false, false] && !ok (tgtIe .pic) (tprog q) &&
+  [tgt .nonPic, tgt .pic].all fun t =>
+    let es := tlsErrs t (tprog q); !es.isEmpty && es.all (fun e => e.contains ": not in a" || e.contains "outside --pic" || e.contains "under --pic")
 -- Codex's round 17: each documented freedom pinned on its own. Local-exec with three distinct
 -- registers (`mrs x3; add x4, x3, hi; add x5, x4, lo`), and initial-exec into `x7` with the `mrs`
 -- first, between and after, are accepted where their models are.
@@ -722,7 +759,7 @@ def dataflowWrong : List (List AArch64Asm.Item) :=
 -- the `ldr`'s destination `x2` (`blr x1` then reads no resolver address), the `add`'s
 -- destination `x2`, and the call through `x2` with the `ldr` into `x1`. Under `pic`, each
 -- refused at its four TLS items with exactly the sequence rule's error.
-def descNotIn : String := "not in a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs xT, tpidr_el0; add xD, x0, xT` or `add xD, xT, x0` (consecutive but for comments, xT not x0: the resolver's convention fixes x0 and x1, and GNU ld rewrites the first four instructions)"
+def descNotIn : String := "not in a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1` (consecutive but for comments: the resolver's convention fixes x0 and x1, and GNU ld rewrites the four)"
 def descOne : List (List AArch64Asm.Item × List String) :=
   [(withItem (desc "tv") 0 (ins (.ADRP .X2 (.pg_hi21 (tp .tlsdesc "tv")))),
       ["adrp x2, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv; blr x1"]),
@@ -736,8 +773,9 @@ def descOne : List (List AArch64Asm.Item × List String) :=
   tlsErrs (tgt .pic) (tprog q) == ts.zipIdx.map (fun (t, k) => s!"sections[0].items[{k + 3}]: {t}: {descNotIn}") &&
   tlsVerdicts (tprog q) == [false, false, false]
 -- The other forms each sequence fixes: local-exec's `:tprel_hi12:` `add` without `lsl #12`, its
--- `:tprel_lo12_nc:` one with it, either at 32 bits; the descriptor's `mrs` before its `adrp`.
--- Refused; the unmodified twins are accepted above.
+-- `:tprel_lo12_nc:` one with it, either at 32 bits. Refused; the unmodified twins are accepted
+-- above. (The descriptor's `mrs` before its `adrp`, refused in round 17, is ordinary code now:
+-- below.)
 def leHi (sh : ImmShift) (w32 : Bool := false) : AArch64Asm.Item :=
   if w32 then ins (.ADD_e (w := .W32) .W0 .W1 (.imm { imm := .hi12 (tp .tprel "tv"), shift := sh }))
   else ins (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .hi12 (tp .tprel "tv"), shift := sh }))
@@ -745,19 +783,30 @@ def leLo (sh : ImmShift) (w32 : Bool := false) : AArch64Asm.Item :=
   if w32 then ins (.ADD_e (w := .W32) .W0 .W0 (.imm { imm := .lo12 (tp .tprel "tv"), shift := sh }))
   else ins (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .lo12 (tp .tprel "tv"), shift := sh }))
 #guard [withItem (le "tv") 1 (leHi .S0), withItem (le "tv") 2 (leLo .S12),
-    withItem (le "tv") 1 (leHi .S12 true), withItem (le "tv") 2 (leLo .S0 true),
-    mrsR .X1 :: (desc "tv").take 4 ++ [addS .X0 .X0 .X1]].all fun q =>
+    withItem (le "tv") 1 (leHi .S12 true), withItem (le "tv") 2 (leLo .S0 true)].all fun q =>
   tlsVerdicts (tprog q) == [false, false, false]
--- The compilers' fused forms are not address sequences (docs, "Compiler forms outside the
--- sequences"): GCC 15 `-O2`'s initial-exec read, `adrp x0; ldr x0; mrs x1; ldr w0, [x1, x0]`,
--- and the descriptor read with `ldr w0, [x1, x0]` after `mrs x1`, are refused; their address
--- twins (the `add`, then `ldr w0, [x0]`) are accepted.
+#guard tlsVerdicts (tprog (mrsR .X1 :: (desc "tv").take 4 ++ [addS .X0 .X0 .X1])) == [false, false, true]
+-- The compilers' fused forms (issue #156): the final `add` folded into a register-offset access,
+-- `ldr w0, [x1, x0]` or `str w8, [x9, x0]`, after the `mrs`, and GCC 15 `-O2`'s descriptor read
+-- with `ldp x29, x30, [sp], 16` (and its CFI) between the `mrs` and the load. Each is accepted
+-- where its model is, as one sequence over the instructions `ld` may rewrite, as are their
+-- address twins (the `add`, then `ldr w0, [x0]`).
 def ldrFused : AArch64Asm.Item := ins (.LDR (w := .W32) .W0 (.addr (A64ProgramTests.roff .X1 RegOrZr.X0 .UXTX .E0)))
+def strFused : AArch64Asm.Item := ins (.STR (w := .W32) .W8 (A64ProgramTests.roff .X9 RegOrZr.X0 .UXTX .E0))
 def ldrAt0 : AArch64Asm.Item := ins (.LDR (w := .W32) .W0 (.addr (offE .X0 (.int64 0))))
-#guard tlsVerdicts (tprog [adrpIe .X0, ldrIe .X0, mrsR .X1, ldrFused]) == [false, false, false] &&
-  !ok (tgt .pic) (tprog ((desc "tv").take 4 ++ [mrsR .X1, ldrFused])) &&
-  tlsVerdicts (tprog [adrpIe .X0, ldrIe .X0, mrsR .X1, addS .X0 .X1 .X0, ldrAt0]) == [true, true, false] &&
-  ok (tgt .pic) (tprog ((desc "tv").take 4 ++ [mrsR .X1, addS .X0 .X1 .X0, ldrAt0]))
+def ldpFrame : AArch64Asm.Item := .kraken (Frame.ldpSp .X29 .X30 16 (some .Post))
+def fusedIe : List (List AArch64Asm.Item) :=
+  [[adrpIe .X0, ldrIe .X0, mrsR .X1, ldrFused], [mrsR .X1, adrpIe .X0, ldrIe .X0, ldrFused],
+   [adrpIe .X0, mrsR .X1, ldrIe .X0, ldrFused], [adrpIe .X0, ldrIe .X0, mrsR .X9, strFused],
+   [adrpIe .X0, ldrIe .X0, mrsR .X1, addS .X0 .X1 .X0, ldrAt0]]
+def fusedDesc : List (List AArch64Asm.Item) :=
+  [(desc "tv").take 4 ++ [mrsR .X1, ldrFused], (desc "tv").take 4 ++ [mrsR .X9, strFused],
+   .cfi .startproc :: (desc "tv").take 4 ++ [mrsR .X1, ldpFrame, .cfi (.restore 30), .cfi (.restore 29),
+     .cfi (.defCfaOffset 0), ldrFused, .cfi .endproc],
+   (desc "tv").take 4 ++ [mrsR .X1, addS .X0 .X1 .X0, ldrAt0]]
+#guard fusedIe.all (fun q => tlsVerdicts (tprog q) == [true, true, false] && ok (tgtIe .pic) (tprog q) &&
+    (seqsOf (tprog q)).length == 1) &&
+  fusedDesc.all fun q => tlsVerdicts (tprog q) == [false, false, true] && (seqsOf (tprog q)).length == 1
 -- `sp` (Codex's round 21): local-exec's final `add` into `sp`, its high `add` into `sp` (with the
 -- final `add` reading `sp`, so the flow holds), and the high `add` reading `sp`, are refused at
 -- both `add`s under `nonPic` with exactly the sequence rule's error; the twins with `x0` are
@@ -850,8 +899,8 @@ def splitSeq (q : List AArch64Asm.Item) (n : Nat) (lead : List AArch64Asm.Item :
 #guard (Interface.tprelRefs (splitSeq (le "tv") 1)).map (fun r => (r.pos, r.bound)) ==
   [(.item 3 0, some 16)]
 #guard tlsErrs (tgt .nonPic) (splitSeq (ie "tv") 1 [Item.label ".Lsplit"]) ==
-  ["sections[0].items[3]: adrp x2, :gottprel:tv: not in an initial-exec sequence, `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]` with `mrs xT, tpidr_el0` before, between or after them, then `add xD, xA, xT` or `add xD, xT, xA` (64-bit general-purpose registers, consecutive but for comments, xT not xA: GNU ld rewrites the `adrp` and the `ldr` in an executable, register by register)",
-   "sections[3].items[1]: ldr x2, [x2, :gottprel_lo12:tv]: not in an initial-exec sequence, `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]` with `mrs xT, tpidr_el0` before, between or after them, then `add xD, xA, xT` or `add xD, xT, xA` (64-bit general-purpose registers, consecutive but for comments, xT not xA: GNU ld rewrites the `adrp` and the `ldr` in an executable, register by register)"]
+  ["sections[0].items[3]: adrp x2, :gottprel:tv: not in an initial-exec sequence, `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]`, consecutive but for comments and at most one `mrs xT, tpidr_el0` between them with xT not xA (64-bit general-purpose registers: GNU ld rewrites the two in an executable, register by register, to movz/movk xA)",
+   "sections[3].items[1]: ldr x2, [x2, :gottprel_lo12:tv]: not in an initial-exec sequence, `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]`, consecutive but for comments and at most one `mrs xT, tpidr_el0` between them with xT not xA (64-bit general-purpose registers: GNU ld rewrites the two in an executable, register by register, to movz/movk xA)"]
 -- A `.loc` ending an intervening code entry (Codex's round 13): GNU `as` attaches it to the next
 -- instruction in program order, the second `.text` entry's first, inside the sequence (black
 -- box, 2.46: a row at the `ldr`, `.text+4`). Refused at the `.loc`, for initial-exec split after
@@ -943,7 +992,7 @@ def nxs (items : List AArch64Asm.Item) (alloc : Bool := false) : AArch64Asm.Sect
      "sections[2].items[1]: ldr x0, [x0, :got_lo12:g]: a GOT reference to \"g\" from the non-allocated section .nx: GNU ld creates GOT slots and TLS descriptors only for allocated sections' relocations, so it links only if an allocated reference creates the same entry (code there is never loaded, so it never runs; keep the access in an allocated section)"]
 -- A lone TLS instruction: not in a sequence.
 #guard tlsErrs (tgt .pic) (tprog ((desc "tv").drop 2 |>.take 1)) ==
-  ["sections[0].items[3]: add x0, x0, :tlsdesc_lo12:tv: not in a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs xT, tpidr_el0; add xD, x0, xT` or `add xD, xT, x0` (consecutive but for comments, xT not x0: the resolver's convention fixes x0 and x1, and GNU ld rewrites the first four instructions)"]
+  ["sections[0].items[3]: add x0, x0, :tlsdesc_lo12:tv: not in a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1` (consecutive but for comments: the resolver's convention fixes x0 and x1, and GNU ld rewrites the four)"]
 -- A non-TLS name under a TLS operator: the structural check (`modifierSymbolType`) at each TLS
 -- item, as it is the core's rule.
 #guard (tlsErrs (tgt .pic) (tprog (desc "g"))).take 4 ==
@@ -1037,6 +1086,25 @@ def seqLabel (q : List AArch64Asm.Item) : List AArch64Asm.Item := Item.label ".L
     tlsVerdicts (tprog (seqLabel q)) && (tlsVerdicts (tprog (seqLabel q))).any id
 #guard tlsErrs (tgt .nonPic) (tprog (ins (.B (A64ProgramTests.plus ".Lq" 8)) :: seqLabel (le "tv"))) ==
   ["sections[0].items[3]: b (.Lq + 8): goes inside a TLS access sequence, past its first instruction (GNU ld rewrites the sequence as a whole, and its first instruction sets the registers the rest read): branch to its start"]
+-- Past a sequence's last instruction is ordinary code (issue #156): a branch to initial-exec's
+-- `mrs` after its pair, or to the descriptor's `mrs` after its `blr` (the call's return point),
+-- keeps the verdicts; one into the pair or the four is refused (above).
+#guard tlsVerdicts (tprog (ins (.B (A64ProgramTests.plus ".Lq" 8)) :: seqLabel (ie "tv"))) == [true, true, false] &&
+  tlsVerdicts (tprog (ins (.B (A64ProgramTests.plus ".Lq" 16)) :: seqLabel (desc "tv"))) == [false, false, true] &&
+  tlsVerdicts (tprog (ins (.B (A64ProgramTests.plus ".Lq" 12)) :: seqLabel (desc "tv"))) == [false, false, false]
+-- Entry at an interposed `mrs` (Codex's round 6): `adrp x0; mrs x1; ldr x0` is one sequence of
+-- three, so a branch or `adr` to its `mrs` is refused with the entry rule's error (the `adrp`, or
+-- `ld`'s `movz`, would not have set `x0`); one just past the three, to the fused `ldr`, keeps the
+-- verdicts (the positive control).
+def ieMid : List AArch64Asm.Item := [adrpIe .X0, mrsR .X1, ldrIe .X0, ldrFused]
+#guard (seqsOf (tprog (seqLabel ieMid))).map (·.items.length) == [3] &&
+  tlsVerdicts (tprog (seqLabel ieMid)) == [true, true, false] &&
+  tlsVerdicts (tprog (ins (.B (A64ProgramTests.plus ".Lq" 4)) :: seqLabel ieMid)) == [false, false, false] &&
+  tlsVerdicts (tprog (ins (.ADR .X5 (A64ProgramTests.plus ".Lq" 4)) :: seqLabel ieMid)) == [false, false, false] &&
+  tlsVerdicts (tprog (ins (.B (A64ProgramTests.plus ".Lq" 12)) :: seqLabel ieMid)) == [true, true, false] &&
+  tlsVerdicts (tprog (ins (.ADR .X5 (A64ProgramTests.plus ".Lq" 12)) :: seqLabel ieMid)) == [true, true, false]
+#guard tlsErrs (tgt .nonPic) (tprog (ins (.B (A64ProgramTests.plus ".Lq" 4)) :: seqLabel ieMid)) ==
+  ["sections[0].items[3]: b (.Lq + 4): goes inside a TLS access sequence, past its first instruction (GNU ld rewrites the sequence as a whole, and its first instruction sets the registers the rest read): branch to its start"]
 -- The same for a same-section `adr` (Codex's round 12): to the sequence's start, accepted; to its
 -- second instruction, refused. `x5` is outside every sequence's registers.
 #guard ["ie", "le", "desc"].all fun m =>
@@ -1049,7 +1117,7 @@ def seqLabel (q : List AArch64Asm.Item) : List AArch64Asm.Item := Item.label ".L
 #guard ["ie", "le", "desc"].all fun m =>
   let q := if m == "ie" then ie "tv" else if m == "le" then le "tv" else desc "tv"
   let n := ((seqsOf (tprog q)).head?.map (·.items.length)).getD 0
-  n ≥ 3 && (List.range (4 * n - 4)).all (fun d =>
+  n ≥ 2 && (List.range (4 * n - 4)).all (fun d =>
     tlsVerdicts (tprog (ins (.ADR .X5 (A64ProgramTests.plus ".Lq" (4 + d).toInt64)) :: seqLabel q)) ==
       [false, false, false]) &&
   tlsVerdicts (tprog (ins (.ADR .X5 (A64ProgramTests.plus ".Lq" (4 * n).toInt64)) :: seqLabel q)) ==
@@ -1078,12 +1146,23 @@ def tmMerge (n : String) : AArch64Asm.Section :=
 def bigTbss (pad : Nat) : AArch64Asm.Section := { name := .tbss, items := [.zero pad, Item.label "tb", .zero 8] }
 #guard tlsErrs (tgt .nonPic) (tprog (ie "tb") [bigTbss (2 ^ 32)] [tobj "tb"]) ==
   ["adrp x2, :gottprel:tb", "ldr x2, [x2, :gottprel_lo12:tb]"].zipIdx.map fun (t, k) =>
-    s!"sections[0].items[{k + 3}]: {t}: an initial-exec TLS reference to \"tb\", whose offset from the thread pointer is at least 4294967312, not below 2^32: GNU ld rewrites the sequence in an executable to movz/movk of the low 32 bits (even with --no-relax), silently truncating it"
+    s!"sections[0].items[{k + 3}]: {t}: an initial-exec TLS reference to \"tb\", whose offset from the thread pointer is at least 4294967312, not below 2^32: GNU ld rewrites the sequence in an executable that defines the name to movz/movk of the low 32 bits (even with --no-relax), silently truncating it"
 #guard tlsVerdicts (tprog (ie "tb") [bigTbss (2 ^ 32 - 24)] [tobj "tb"]) == [true, true, false] &&
   tlsVerdicts (tprog (ie "tb") [bigTbss (2 ^ 32 - 16)] [tobj "tb"]) == [false, false, false] &&
   tlsVerdicts (tprog (ie "tb") [bigTbss (2 ^ 32)] [tobj "tb" (b := .weak)]) == [true, true, false] &&
   !ok (tgtIe .pic) (tprog (ie "tb") [bigTbss (2 ^ 32)] [tobj "tb"]) &&
   ok (tgtIe .pic) (tprog (ie "tb") [bigTbss (2 ^ 32 - 24)] [tobj "tb"])
+-- The descriptor too (issue #156's review): `pic` code may be linked into an executable, where
+-- ld 2.42 and 2.46 rewrite the descriptor to movz/movk of the low 32 bits (`tv` 4 GiB into
+-- `.tbss` read at TP + 0x10). Refused at each of its four items under `pic`, with the bound;
+-- below `2^32` accepted; a weak definition, whose offset is the final link's, accepted.
+#guard tlsErrs (tgt .pic) (tprog (desc "tb") [bigTbss (2 ^ 32)] [tobj "tb"]) ==
+  ["adrp x0, :tlsdesc:tb", "ldr x1, [x0, :tlsdesc_lo12:tb]", "add x0, x0, :tlsdesc_lo12:tb",
+    ".tlsdesccall tb; blr x1"].zipIdx.map fun (t, k) =>
+    s!"sections[0].items[{k + 3}]: {t}: a TLS descriptor reference to \"tb\", whose offset from the thread pointer is at least 4294967312, not below 2^32: GNU ld rewrites the sequence in an executable that defines the name to movz/movk of the low 32 bits (even with --no-relax), silently truncating it"
+#guard tlsVerdicts (tprog (desc "tb") [bigTbss (2 ^ 32 - 24)] [tobj "tb"]) == [false, false, true] &&
+  tlsVerdicts (tprog (desc "tb") [bigTbss (2 ^ 32 - 16)] [tobj "tb"]) == [false, false, false] &&
+  tlsVerdicts (tprog (desc "tb") [bigTbss (2 ^ 32)] [tobj "tb" (b := .weak)]) == [false, false, true]
 -- The bound accounts for the section's alignment (Codex's round 3): GNU ld places a 64-aligned
 -- TLS segment's first byte at TPREL 64, so `tb` at `2^32 - 32` of a 64-aligned `.tbss` links to
 -- TP+0x20 (black box, 2.42 and 2.46). Refused with the bound `2^32 + 32`; without the alignment
@@ -1092,7 +1171,7 @@ def alTbss (k : Nat) : AArch64Asm.Section :=
   { name := .tbss, items := [.align k .explicit, .zero (2 ^ 32 - 32), Item.label "tb", .zero 8] }
 #guard tlsErrs (tgt .nonPic) (tprog (ie "tb") [alTbss 6] [tobj "tb"]) ==
   ["adrp x2, :gottprel:tb", "ldr x2, [x2, :gottprel_lo12:tb]"].zipIdx.map fun (t, k) =>
-    s!"sections[0].items[{k + 3}]: {t}: an initial-exec TLS reference to \"tb\", whose offset from the thread pointer is at least 4294967328, not below 2^32: GNU ld rewrites the sequence in an executable to movz/movk of the low 32 bits (even with --no-relax), silently truncating it"
+    s!"sections[0].items[{k + 3}]: {t}: an initial-exec TLS reference to \"tb\", whose offset from the thread pointer is at least 4294967328, not below 2^32: GNU ld rewrites the sequence in an executable that defines the name to movz/movk of the low 32 bits (even with --no-relax), silently truncating it"
 #guard tlsVerdicts (tprog (ie "tb") [alTbss 6] [tobj "tb"]) == [false, false, false] &&
   tlsVerdicts (tprog (ie "tb") [alTbss 4] [tobj "tb"]) == [true, true, false]
 -- Every TLS section is named `.tdata`, `.tdata.*`, `.tbss` or `.tbss.*` (Codex's rounds 6 and 7),
@@ -2678,8 +2757,11 @@ def tlsRelocKinds (items : List AArch64Asm.Item) (cm : CodeModel) (iePic : Bool)
   tlsRelocKinds descItems .pie false ==
     ["R_AARCH64_TLSDESC_ADR_PAGE21", "R_AARCH64_TLSDESC_LD64_LO12", "R_AARCH64_TLSDESC_ADD_LO12",
      "R_AARCH64_TLSDESC_CALL"]
--- TLS acceptance stays disabled: the checker refuses the operators whatever `iePic` says.
-#guard !ok { tgt .pic with iePic := true } (prog ieItems [tdataT] [tlsT]) &&
+-- `relocErrors` is not the sequence rule: the initial-exec pair and the descriptor's four are whole
+-- sequences, accepted where their models are (issue #156: a sequence is the instructions `ld`
+-- rewrites), while the local-exec `add`s without their `mrs` are none, refused under every target.
+#guard ok { tgt .pic with iePic := true } (prog ieItems [tdataT] [tlsT]) && ok (tgt .pie) (prog ieItems [tdataT] [tlsT]) &&
+  ok (tgt .pic) (prog descItems [tdataT] [tlsT]) &&
   !ok (tgt .pie) (prog leItems [tdataT] [tlsT])
 
 -- The per-relocation ranges (`RelocKind.InRange`), at both ends. The page kinds: AAELF64's

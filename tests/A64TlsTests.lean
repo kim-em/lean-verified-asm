@@ -137,11 +137,12 @@ def regCases : List ((CodeModel × Bool) × String × TlsModel) :=
 #guard xregs.length == 31 && (xregs.map other).all (fun r => xregs.contains r) &&
   xregs.all (fun r => other r != r)
 
--- Why `Tls.address` refuses `tmp = dst`: the initial-exec sequence would then load the GOT slot
--- into the register the `mrs` overwrites, and the checker refuses it (a clean twin, `tmp`
--- different, is accepted on the same name and target).
+-- Why `Tls.address` refuses `tmp = dst`: the `mrs` would overwrite the offset the pair loaded, so
+-- the code would not compute the address. The checker accepts that code (issue #156: the `mrs`
+-- and the `add` after the pair are ordinary code, and `ld` rewrites only the pair), so the
+-- refusal is the emitter's own; the clean twin, `tmp` different, is accepted too.
 #guard xregs.all fun r =>
-  !ok (tgt .nonPic) (tprog (Emit.items (Emit.initialExecSeq "te" r r))) &&
+  ok (tgt .nonPic) (tprog (Emit.items (Emit.initialExecSeq "te" r r))) &&
   ok (tgt .nonPic) (tprog (Emit.items (Emit.initialExecSeq "te" r (other r))))
 -- The other two do not use `tmp`.
 #guard xregs.all fun r =>
@@ -153,7 +154,7 @@ def regCases : List ((CodeModel × Bool) × String × TlsModel) :=
   | some (_, c₁), some (_, c₂) =>
     ok (tgt .nonPic) (tprog (Emit.items (c₁ ++ c₂))) &&
     (seqsOf (tprog (Emit.items (c₁ ++ c₂)))).map (fun q => (q.model, q.sym, q.items)) ==
-      [(.localExec, "tv", [3, 4, 5]), (.initialExec, "te", [6, 7, 8, 9])]
+      [(.localExec, "tv", [3, 4, 5]), (.initialExec, "te", [6, 7])]
   | _, _ => false
 
 -- Local-exec is reported by the note (exit 0), initial-exec and the descriptor are not.
@@ -172,13 +173,14 @@ def regCases : List ((CodeModel × Bool) × String × TlsModel) :=
 
 /-! ## The checker reads each access as its sequence -/
 
--- One sequence, of the access's model, symbol and addend 0, over exactly its items (after the
--- function's 3), for every accepted name and target (`Tls.access_tlsSeqAt` proves this).
+-- One sequence, of the access's model, symbol and addend 0, over exactly its first
+-- `Emit.tlsSeqLen` items (after the function's 3), for every accepted name and target
+-- (`Tls.access_tlsSeqAt` proves this).
 #guard (tlsSyms.map (·.name)).all fun s => targets.all fun t =>
   match codeOf t s .X0 .X1 with
   | some (m, c) =>
     (seqsOf (tprog (Emit.items c))).map (fun q => (q.model, q.sym, q.addend, q.items)) ==
-      [(AArch64.tlsSeqModel m, s, 0, List.range' 3 c.length)]
+      [(AArch64.tlsSeqModel m, s, 0, List.range' 3 (Emit.tlsSeqLen m))]
   | none => true
 
 /-! ## The declared clobbers are what the code writes -/

@@ -346,33 +346,83 @@ end Check
 
 /-! ## Thread-local access (milestone 20, step 20.9)
 
-A TLS access is one of three sequences (`TlsSeq`), each of 64-bit general-purpose registers (not
-`sp` or `xzr`), consecutive in a section body but for comments (no label, CFI directive or other
-item inside, so nothing enters or annotates it part-way). Each is a dataflow rule (Codex's
-rounds 14 and 16): every instruction reads the result the computation needs, any register is
-free unless the dataflow, GNU `ld`'s rewriting or the ABI ties it, and the operand forms (64-bit,
-`lsl #0` on the final `add`, the relocations' symbol and addend) are fixed. The register
-equalities that remain, and why:
+A TLS access contains one of three sequences (`TlsSeq`), each of 64-bit general-purpose
+registers (not `sp` or `xzr`), consecutive in a section body but for comments (no label, CFI
+directive or other item inside, so nothing enters or annotates it part-way). For initial-exec and
+the descriptor, the sequence is exactly the instructions GNU `ld` may rewrite (issue #156): the
+`mrs` of the thread pointer and whatever uses the result (an `add`, a register-offset load or
+store such as the compilers' fused `ldr w0, [x1, x0]`, or anything else) are ordinary code, which
+`ld` never touches. Local-exec, which `ld` never rewrites, is a dataflow rule over its `mrs` and
+its two `add`s, which together compute `TP + TPREL(S + A)`. Each register is free unless the
+dataflow, `ld`'s rewriting or the ABI ties it, and the operand forms (64-bit, the relocations'
+symbol and addend) are fixed:
 
 * **local-exec** (`localExecAt`): `mrs xT, tpidr_el0; add xH, xT, :tprel_hi12:s+a, lsl #12;
   add xD, xH, :tprel_lo12_nc:s+a`. The first `add` reads `xT` and the second `xH` (dataflow:
   `TP + TPREL(S + A)`, its high bits then its low ones); `xH` and `xD` are free (Clang writes
   `x8` then `x0`). The two relocations (`TLSLE_ADD_TPREL_HI12`, `_LO12_NC`) carry the same
-  symbol and addend, so that together they add `TPREL(S + A)`. `ld` rewrites nothing.
+  symbol and addend, so that together they add `TPREL(S + A)`.
 * **initial-exec** (`initialExecAt`): `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]`,
-  with `mrs xT, tpidr_el0` before either, between them or after them (GCC 15 at `-O0` puts it
-  first), then `add xD, xA, xT` or `add xD, xT, xA` (GCC 15 and Clang). The `ldr`'s base is the
-  `adrp`'s register (dataflow: the slot's address); it loads into that register (GNU `ld`
-  rewrites the two in an executable, register by register, to `movz xA`/`movk xA` of the offset,
-  so the result must be where the `movk` writes); the `add` reads `xA` and `xT`; `xT` is not `xA`
-  (the `adrp` or `ldr` would overwrite it, or it them); `xD` is free.
+  or with one `mrs xT, tpidr_el0` between them, `xT` not `xA`. The `ldr`'s base is the `adrp`'s
+  register (dataflow: the slot's address), and so is its destination (the rewrite below keeps
+  each instruction's register, so the `movk` must write the `movz`'s). An `mrs` before the
+  `adrp` (GCC 15 at `-O0`) or after the `ldr` (GCC 15 at `-O2`, Clang) is ordinary code.
 * **TLS descriptor** (`descriptorAt`): `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s];
-  add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs xT, tpidr_el0; add xD, x0, xT` or
-  `add xD, xT, x0`. `x0` and `x1` are fixed: the resolver takes the descriptor in `x0` and
-  returns the offset there (SYSVABI64), and GNU `ld` rewrites the first four instructions, by
-  position and register, to initial-exec or local-exec ones that write `x0`. The `add` reads
-  `x0` and `xT`; `xT` is not `x0` (the result), and free otherwise (GCC writes `x1`, Clang
-  `x8`); `xD` is free.
+  add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1`. `x0` and `x1` are fixed: the resolver
+  takes the descriptor in `x0` and returns the offset there, and is called through the register
+  the `ldr` loads (SYSVABI64; `ld` writes `x0` whatever the input's registers). The code after
+  the `blr` that adds the thread pointer (GCC: `mrs x1`, then the `add` or the access, with
+  `ldp x29, x30` between at `-O2`; Clang: `mrs x8`) is ordinary code.
+
+**What `ld` rewrites, and what the checker relies on** (GNU `ld` 2.42 and 2.46 alike:
+`elfNN_aarch64_tls_relax` and `aarch64_tls_transition` are the same code in both). `ld` rewrites
+each instruction by its own relocation, so a rewritten sequence's intermediate states are not
+the written one's; the sequence being consecutive, with nothing entering it and the optional
+`mrs` neither reading nor writing `xA`, no other instruction of the program runs between them. The checker refuses a direct
+branch or `adr` of the unit into a sequence (`Interface.tlsEntryErrors`); that no computed
+branch, and no transfer from separately linked code, enters one past its first instruction is
+the caller's assumption (the kept `ldr` and the rewritten `movk` need different values in `xA`).
+What the checker relies on is the state at the sequence's end, and only that. The guarantees
+below are about the sequence, from a state at its first instruction to the instruction after
+it, in one program. They do not say that the code after the sequence behaves alike in two links,
+whose addresses, layout and relocated values differ by design; that code's proof is made for the
+image it runs in, from the state the sequence leaves.
+
+* initial-exec, in an executable to a name that resolves within it (IE to LE): the `adrp` becomes
+  `movz xA, #:tprel_g1:s, lsl #16` and the `ldr` `movk xA, #:tprel_g0_nc:s`, each keeping its own
+  destination; otherwise the pair is kept, and the slot holds `TPREL(S)` (as `ld` or the loader
+  fills it, assumed). Either way the pair
+  ends with `TPREL(S)` in `xA` (rewritten, for an offset below `2 ^ 32`, which
+  `Interface.tprelOverflowIssue` and the platform assumption cover), the thread pointer in `xT`
+  when the `mrs` is between, and every other register, the flags and memory as before it: from
+  the same state, the kept and the rewritten pair reach the same end state, at the instruction
+  after the pair, when the GOT slot and the rewrite's immediates supply the same offset (two links may assign different offsets). `AArch64Asm.Link.TlsRelax` proves this symbolically (`ieKept_at`,
+  `ieKeptMrs_at`, `ieRelaxed_at`, `ieRelaxedMrs_at`; for the kept pair, the slot's lookup and its
+  contents assumed).
+* the descriptor, in an executable (to local-exec for a name that resolves within it, otherwise
+  to initial-exec), or under `-shared` to initial-exec for a name with an initial-exec slot: to
+  local-exec, `movz x0, #:tprel_g1:s, lsl #16; movk x0, #:tprel_g0_nc:s; nop; nop`; to
+  initial-exec, `adrp x0, :gottprel:s; ldr x0, [x0, :gottprel_lo12:s]; nop; nop`. Either way the
+  four end with `TPREL(S)` in `x0` (to local-exec, for an offset below `2 ^ 32`, which
+  `Interface.tprelOverflowIssue` and the platform assumption cover) and everything else as before
+  them, `x1`, `x30` and NZCV included: a state that meets the register part of the call's contract
+  (`x0` the offset; besides it only `x1`, `x30`, NZCV and the exclusive monitor may differ,
+  `tlsDescClobbers`), with memory, known and UNKNOWN, unchanged (`DescRegRet`). That memory
+  preservation is the rewrite's, not the call's: a resolver call `ld` keeps may also change its
+  stack allowance and the loader's memory within `Lp` (`LinkModel.TlsDescRet`), so a proof of the
+  code after a kept call may not assume memory unchanged. So a proof of the code after the `blr`, made
+  for the rewritten program and relying only on the call's register convention (a continuation
+  that holds at every state `DescRegRet` allows), composes with the rewrite at the return address (`Link.descLe_runs`,
+  `Link.descIe_runs`, run symbolically over the rewritten instructions, the thread pointer in
+  `tpidr_el0`; for initial-exec, the GOT slot's lookup and its contents, the static offset,
+  assumed). These theorems state each rewrite, a `-shared` one to initial-exec included, under
+  those premises. What the rewrite loses is the written
+  image's own contract: `Link.Tls`'s linked-image theorems take the descriptor's words as written,
+  so the checker refuses the descriptor outside `pic` and beside an initial-exec access of the
+  unit to the same name (`descriptorExe`, `Interface.descWithIeIssue`), and the rule below asks
+  the user not to link a descriptor and another input's initial-exec access to one name into a
+  shared library. For a library that does, the linked-image theorems do not apply; all that is
+  stated is that its rewritten sequence meets `DescRegRet` under `Link.descIe_runs`'s premises.
 
 Every instruction with a TLS operator or `.tlsdesccall` must be in one of these (the program-wide
 checker, `AArch64Asm.Interface.checkCodeModel`); the forms of each instruction are the printer's
@@ -388,13 +438,18 @@ checker, `AArch64Asm.Interface.checkCodeModel`); the forms of each instruction a
   defined in a shared library has no link-time offset from the thread pointer);
 * initial-exec under `pic` only with the opt-in `iePic` (`initialExecPic`: it needs static TLS
   space in every process that loads the library; GNU `ld` never sets `DF_STATIC_TLS` to say so);
-* initial-exec, linked into an executable, needs the final `TPREL(S)` below `2 ^ 32`: GNU `ld`
-  relaxes the sequence there to `movz`/`movk` of the low 32 bits, even with `--no-relax`, without
-  a diagnostic (black box, 2.45.1 and 2.46). The checker refuses an offset it already shows to be
-  that large from the symbol's own section (`Interface.ieOverflowIssue`); the rest, which only
-  the final link fixes (the alignment and placement of the other TLS sections, of this unit or
-  other inputs, included), is a link-time assumption the user guarantees (docs/ASM-aarch64.md,
-  "Platform assumption: initial-exec offsets");
+* an access that `ld` rewrites to local-exec, initial-exec in an executable to a name that
+  resolves there (IE to LE) or a descriptor in `pic` code linked into such an executable (TLSDESC
+  to LE), needs the final `TPREL(S)` below `2 ^ 32`: `ld` writes `movz`/`movk` of the low 32 bits,
+  even with `--no-relax`, without a diagnostic (black box, 2.45.1 and 2.46; the descriptor, 2.42
+  and 2.46). That is the link-time precondition; a kept GOT load, and TLSDESC to IE, load the
+  full 64-bit slot. The checker does not know the eventual link, so it conservatively refuses any
+  initial-exec or descriptor access whose offset it already shows to be that large from the
+  symbol's own section (`Interface.tprelOverflowIssue`), as it would be if the name resolved in
+  the executable; the rest, which only the final link fixes (the alignment and placement of the
+  other TLS sections, of this unit or other inputs, included), is a link-time assumption the user
+  guarantees for the accesses `ld` rewrites to local-exec (docs/ASM-aarch64.md, "Platform
+  assumption: initial-exec offsets");
 * no descriptor access from a non-allocated section, nor an initial-exec one but in an
   executable to a name that is not preemptible there (`SectionName.entryIssue`, as for the GOT
   forms; `Interface.ieExeExempt`): GNU `ld` creates their slots and descriptors only for
@@ -407,7 +462,9 @@ checker, `AArch64Asm.Interface.checkCodeModel`); the forms of each instruction a
   relaxes the descriptor to initial-exec). Across link inputs the checker cannot see this: the
   user must not link a descriptor access and another input's initial-exec access to the same
   name into one shared library (the plan's shared-library exception: `ld -shared` keeps
-  descriptors except alongside an initial-exec access).
+  descriptors except alongside an initial-exec access), so that the linked-image theorems, which
+  take the descriptor as written, apply; otherwise only `Link.descIe_runs` (above), under its
+  premises, speaks to the rewritten sequence.
 
 Whether a local-exec offset is in range (`TLSLE_ADD_TPREL_HI12`'s `[0, 2 ^ 24)`) depends on the
 whole link, so it is not checked: the checker accepts such references and reports them
@@ -454,13 +511,6 @@ def adrp? : Instr → Option (XReg × ConstExpr)
 def ldr64? : Instr → Option (XReg × XReg × ConstExpr)
   | ⟨.W64, .LDR (.low (.reg t) _)
       (.addr { base := .low (.reg n) _, off := .imm { imm, index := none } })⟩ => some (t, n, imm)
-  | _ => none
-
-/-- `add xD, xN, xM` (shifted register, `lsl #0`): `xD`, `xN` and `xM`. -/
-def addReg? : Instr → Option (XReg × XReg × XReg)
-  | ⟨.W64, .ADD_s (.low (.reg d) _) (.low (.reg n) _)
-      { reg := .low (.reg m) _, amount, shift := .LSL }⟩ =>
-    if amount == 0 then some (d, n, m) else none
   | _ => none
 
 /-- `.tlsdesccall s; blr xN`: `s` and `xN`. -/
@@ -520,28 +570,28 @@ def localExecAt (items : Array Item) (i : Nat) : Option TlsSeq := do
   guard (n == t && n' == h && l' == l && k' == k)
   return { model := .localExec, sym := l, addend := k, items := [i0, i1, i2] }
 
-/-- The initial-exec sequence starting at index `i`, if there is one. -/
+/-- The initial-exec sequence starting at index `i`, if there is one: the `adrp` and the `ldr`,
+or with an `mrs` of the thread pointer into another register between them. -/
 def initialExecAt (items : Array Item) (i : Nat) : Option TlsSeq := do
-  let [(i0, x0), (i1, x1), (i2, x2), (i3, x3)] ← instrRun items i 4 | none
-  -- The `mrs` is first, second or third (GCC 15 at `-O0` puts it first), the `adrp` and `ldr` in
-  -- order among the rest, and the `add` last.
-  let (t, a, ld) ← match mrsTp? x0, mrsTp? x1, mrsTp? x2 with
-    | some t, _, _ => some (t, x1, x2)
-    | none, some t, _ => some (t, x0, x2)
-    | none, none, some t => some (t, x0, x1)
-    | _, _, _ => none
-  let (r, pg) ← adrp? a
+  let [(i0, x0), (i1, x1)] ← instrRun items i 2 | none
+  let (r, pg) ← adrp? x0
   let (.gottprelPage, l, k) ← tlsOperand pg | none
+  -- The `ldr` next, or after an `mrs xT, tpidr_el0` that neither reads nor writes `xA`.
+  let (mid, i2, ld) ← match mrsTp? x1 with
+    | some t => do
+      let [_, _, (i2, x2)] ← instrRun items i 3 | none
+      guard (t != r)
+      pure ([i1], i2, x2)
+    | none => pure ([], i1, x1)
   let (r', b, lo) ← ldr64? ld
   let (.gottprelLo12, l', k') ← tlsOperand lo | none
-  let (_, n, m) ← addReg? x3
-  guard (k == 0 && k' == 0 && l' == l && r' == r && b == r && t != r &&
-    ((n == r && m == t) || (n == t && m == r)))
-  return { model := .initialExec, sym := l, addend := 0, items := [i0, i1, i2, i3] }
+  guard (k == 0 && k' == 0 && l' == l && r' == r && b == r)
+  return { model := .initialExec, sym := l, addend := 0, items := i0 :: mid ++ [i2] }
 
-/-- The TLS descriptor sequence starting at index `i`, if there is one. -/
+/-- The TLS descriptor sequence starting at index `i`, if there is one: its four instructions up
+to the call. -/
 def descriptorAt (items : Array Item) (i : Nat) : Option TlsSeq := do
-  let [(i0, x0), (i1, x1), (i2, x2), (i3, x3), (i4, x4), (i5, x5)] ← instrRun items i 6 | none
+  let [(i0, x0), (i1, x1), (i2, x2), (i3, x3)] ← instrRun items i 4 | none
   let (.X0, pg) ← adrp? x0 | none
   let (.tlsdescPage, l, k) ← tlsOperand pg | none
   let (.X1, .X0, lo) ← ldr64? x1 | none
@@ -549,18 +599,13 @@ def descriptorAt (items : Array Item) (i : Nat) : Option TlsSeq := do
   let (.X0, .X0, lo') ← addImm? .S0 x2 | none
   let (.tlsdescLo12, l2, k2) ← tlsOperand lo' | none
   let (l3, .X1) ← blrTlsdesc? x3 | none
-  let t ← mrsTp? x4
-  let (_, n, m) ← addReg? x5
-  -- The thread pointer in any register but `x0`, which holds the resolver's result (Clang:
-  -- `mrs x8, tpidr_el0; add x0, x8, x0`).
-  guard (t != .X0 && ((n == .X0 && m == t) || (n == t && m == .X0)))
   guard (k == 0 && k1 == 0 && k2 == 0 && l1 == l && l2 == l && l3 == l)
-  return { model := .generalDynamic, sym := l, addend := 0, items := [i0, i1, i2, i3, i4, i5] }
+  return { model := .generalDynamic, sym := l, addend := 0, items := [i0, i1, i2, i3] }
 
 /-- The TLS access sequence starting at index `i` of a section body, if there is one. Local-exec
-starts `mrs; add`, initial-exec `mrs; adrp :gottprel:` or `adrp :gottprel:`, and the descriptor
-`adrp :tlsdesc:`; none contains another's start followed by its second instruction, so the
-sequences of a body never overlap. -/
+starts `mrs; add`, initial-exec `adrp :gottprel:` and the descriptor `adrp :tlsdesc:`; none
+contains another's start followed by its second instruction, so the sequences of a body never
+overlap. -/
 def tlsSeqAt (items : Array Item) (i : Nat) : Option TlsSeq :=
   (localExecAt items i).orElse fun _ =>
     (initialExecAt items i).orElse fun _ => descriptorAt items i
@@ -760,7 +805,8 @@ def localExecSeq (sym : Kraken.Label) (dst : XReg) (a : Int64 := 0) : Code :=
 
 /-- Initial-exec: `adrp Xd, :gottprel:sym; ldr Xd, [Xd, :gottprel_lo12:sym];
 mrs Xtmp, tpidr_el0; add Xd, Xd, Xtmp`, the thread pointer plus the offset in `sym`'s GOT slot.
-`dst` and `tmp` are written; they must differ (the checker's `xT` not `xA`). -/
+`dst` and `tmp` are written; they must differ (an `mrs` into `dst` would overwrite the offset).
+The checker's sequence is the first two instructions; the `mrs` and the `add` are ordinary code. -/
 def initialExecSeq (sym : Kraken.Label) (dst tmp : XReg) : Code :=
   [adrp dst (.pg_hi21 (.sym .gottprel sym)), ldr dst dst (.lo12 (.sym .gottprel sym)),
    mrsTp tmp, addReg dst dst tmp]
@@ -769,7 +815,8 @@ def initialExecSeq (sym : Kraken.Label) (dst tmp : XReg) : Code :=
 add x0, x0, :tlsdesc_lo12:sym; .tlsdesccall sym; blr x1; mrs x1, tpidr_el0; add Xd, x0, x1`. The
 resolver returns the offset from the thread pointer in `x0`; the thread pointer goes in `x1`,
 which the sequence already writes. It writes `x0`, `x1`, `x30` and `dst`, and the resolver may
-change NZCV (SYSVABI64). -/
+change NZCV (SYSVABI64). The checker's sequence is the first four instructions; the `mrs` and the
+`add` are ordinary code. -/
 def descriptorSeq (sym : Kraken.Label) (dst : XReg) : Code :=
   [adrp .X0 (.pg_hi21 (.sym .tlsdesc sym)), ldr .X1 .X0 (.lo12 (.sym .tlsdesc sym)),
    addImm .X0 .X0 (.lo12 (.sym .tlsdesc sym)), blrTlsdesc sym .X1, mrsTp .X1, addReg dst .X0 .X1]
@@ -841,8 +888,21 @@ end CodeModel
 
 /-! ### The emitted TLS sequences are the checker's
 
-Wherever it is placed in a section body, each emitted sequence is the TLS sequence the checker
-reads there (`AArch64.tlsSeqAt`), of its model, symbol and addend, over exactly its items. -/
+Wherever it is placed in a section body, each emitted sequence starts with the TLS sequence the
+checker reads there (`AArch64.tlsSeqAt`), of its model, symbol and addend, over exactly its first
+`Emit.tlsSeqLen` items, and the rest of it has no TLS operator (`Emit.tlsAddrSeq_rest`): ordinary
+code, initial-exec's and the descriptor's `mrs` and `add`. -/
+
+namespace Emit
+
+/-- How many of the first instructions of `tlsAddrSeq m` are the checker's TLS sequence: all
+three of local-exec, initial-exec's `adrp` and `ldr`, and the descriptor's four up to the `blr`. -/
+def tlsSeqLen : TlsModel → Nat
+  | .localExec => 3
+  | .initialExec => 2
+  | .generalDynamic | .localDynamic => 4
+
+end Emit
 
 namespace AArch64
 
@@ -876,24 +936,22 @@ theorem tlsSeqAt_localExecSeq (sym : Kraken.Label) (dst : XReg) (a : Int64)
       nextNonComment_self, Item.isComment, xreg_beq, guard, Nat.add_sub_cancel_left,
       Nat.add_assoc, h0, ha]
 
-theorem tlsSeqAt_initialExecSeq (sym : Kraken.Label) (dst tmp : XReg) (h : tmp ≠ dst)
-    (pre rest : List Item) :
+theorem tlsSeqAt_initialExecSeq (sym : Kraken.Label) (dst tmp : XReg) (pre rest : List Item) :
     tlsSeqAt (pre ++ Emit.items (Emit.initialExecSeq sym dst tmp) ++ rest).toArray pre.length =
       some { model := .initialExec, sym, addend := 0,
-             items := [pre.length, pre.length + 1, pre.length + 2, pre.length + 3] } := by
+             items := [pre.length, pre.length + 1] } := by
   simp +decide [tlsSeqAt, localExecAt, initialExecAt, instrRun, Emit.items, Emit.initialExecSeq,
     Emit.mrsTp, Emit.ins, Emit.addReg, Emit.adrp, Emit.ldr, mrsTp?, addImm?, adrp?, ldr64?,
-    addReg?, tlsOperand, symAddend, nextNonComment_self, Item.isComment, xreg_beq, guard, bne, h,
+    tlsOperand, symAddend, nextNonComment_self, Item.isComment, xreg_beq, guard,
     Nat.add_sub_cancel_left, Nat.add_assoc]
 
 theorem tlsSeqAt_descriptorSeq (sym : Kraken.Label) (dst : XReg) (pre rest : List Item) :
     tlsSeqAt (pre ++ Emit.items (Emit.descriptorSeq sym dst) ++ rest).toArray pre.length =
       some { model := .generalDynamic, sym, addend := 0,
-             items := [pre.length, pre.length + 1, pre.length + 2, pre.length + 3,
-               pre.length + 4, pre.length + 5] } := by
+             items := [pre.length, pre.length + 1, pre.length + 2, pre.length + 3] } := by
   simp +decide [tlsSeqAt, localExecAt, initialExecAt, descriptorAt, instrRun, Emit.items,
     Emit.descriptorSeq, Emit.mrsTp, Emit.ins, Emit.addReg, Emit.adrp, Emit.ldr, Emit.addImm,
-    Emit.blrTlsdesc, mrsTp?, addImm?, adrp?, ldr64?, addReg?, blrTlsdesc?, tlsOperand, symAddend,
+    Emit.blrTlsdesc, mrsTp?, addImm?, adrp?, ldr64?, blrTlsdesc?, tlsOperand, symAddend,
     nextNonComment_self, Item.isComment, xreg_beq, guard, Nat.add_sub_cancel_left, Nat.add_assoc]
 
 /-- The model of the checker's sequence for code emitted by the model `m`: the descriptor for
@@ -904,17 +962,27 @@ def tlsSeqModel : TlsModel → TlsModel
 
 /-- **The emitted TLS sequence is the checker's.** Wherever `Emit.tlsAddrSeq m sym dst tmp` is
 placed in a section body, the checker reads at its first item the TLS sequence of its model, of
-`sym` with addend 0, over exactly its items; for initial-exec, provided `tmp` is not `dst`. -/
+`sym` with addend 0, over exactly its first `Emit.tlsSeqLen m` items. -/
 theorem tlsSeqAt_tlsAddrSeq (m : TlsModel) (sym : Kraken.Label) (dst tmp : XReg)
-    (h : m = .initialExec → tmp ≠ dst) (pre rest : List Item) :
+    (pre rest : List Item) :
     tlsSeqAt (pre ++ Emit.items (Emit.tlsAddrSeq m sym dst tmp) ++ rest).toArray pre.length =
       some { model := tlsSeqModel m, sym, addend := 0,
-             items := List.range' pre.length (Emit.tlsAddrSeq m sym dst tmp).length } := by
+             items := List.range' pre.length (Emit.tlsSeqLen m) } := by
   cases m
   · exact tlsSeqAt_localExecSeq sym dst 0 (by decide) pre rest
-  · exact tlsSeqAt_initialExecSeq sym dst tmp (h rfl) pre rest
+  · exact tlsSeqAt_initialExecSeq sym dst tmp pre rest
   · exact tlsSeqAt_descriptorSeq sym dst pre rest
   · exact tlsSeqAt_descriptorSeq sym dst pre rest
+
+/-- **The rest of an emitted sequence is ordinary code**: past its first `Emit.tlsSeqLen m`
+instructions, `Emit.tlsAddrSeq m sym dst tmp` has no TLS operator and no `.tlsdesccall`, so the
+checker's sequence rule does not apply to it. -/
+theorem tlsAddrSeq_rest (m : TlsModel) (sym : Kraken.Label) (dst tmp : XReg) :
+    ((Emit.tlsAddrSeq m sym dst tmp).drop (Emit.tlsSeqLen m)).all
+      (fun d => match d with | .instr i => !isTlsInstr i | _ => true) = true := by
+  cases m <;> simp +decide [Emit.tlsAddrSeq, Emit.tlsSeqLen, Emit.localExecSeq,
+    Emit.initialExecSeq, Emit.descriptorSeq, Emit.mrsTp, Emit.addReg, Emit.ins, isTlsInstr,
+    instrConsts, operation]
 
 end AArch64
 

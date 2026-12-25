@@ -34,6 +34,8 @@
 # structure, which its `ctor` line records; the conjuncts of a listed validity predicate and the
 # one-cause refusal lemmas, corollaries of the listed `_isOk_iff`; and samples, instances and
 # tactics.
+# AArch64's `Link.TlsRelax` (the runs of GNU `ld`'s rewritten TLS instructions) is such a
+# proof module too.
 
 # ## Frames
 
@@ -2381,7 +2383,7 @@ type (dst tmp : Kraken.XReg) : Link.LinkModel.tlsDescClobbers.Sub (Tls.clobbersO
 == Tls.access_tlsSeqAt
 aarch64  AArch64Asm.Tls
 only aarch64: AArch64's: the access's code is `Emit.tlsAddrSeq` of its model
-type (cm : VerifiedAsm.CodeModel) (syms : List VerifiedAsm.Symbol) (sym : Kraken.Label) (dst tmp : Kraken.XReg) (iePic : Bool) (h : @Ne Kraken.XReg tmp dst) (pre rest : List Item) : @Eq (Option AArch64.TlsSeq) (AArch64.tlsSeqAt (@List.toArray Item (@HAppend.hAppend (List Item) (List Item) (List Item) (@instHAppendOfAppend (List Item) (@List.instAppend Item)) (@HAppend.hAppend (List Item) (List Item) (List Item) (@instHAppendOfAppend (List Item) (@List.instAppend Item)) pre (Tls.access cm syms sym dst tmp iePic).items) rest)) (@List.length Item pre)) (@Option.some AArch64.TlsSeq { model := AArch64.tlsSeqModel (Tls.model cm syms sym iePic), sym := sym, addend := @OfNat.ofNat Int (nat_lit 0) (@instOfNat (nat_lit 0)), items := List.range' (@List.length Item pre) (@List.length Kraken.Directive (Tls.access cm syms sym dst tmp iePic).code) (@OfNat.ofNat Nat (nat_lit 1) (instOfNatNat (nat_lit 1))) })
+type (cm : VerifiedAsm.CodeModel) (syms : List VerifiedAsm.Symbol) (sym : Kraken.Label) (dst tmp : Kraken.XReg) (iePic : Bool) (pre rest : List Item) : @Eq (Option AArch64.TlsSeq) (AArch64.tlsSeqAt (@List.toArray Item (@HAppend.hAppend (List Item) (List Item) (List Item) (@instHAppendOfAppend (List Item) (@List.instAppend Item)) (@HAppend.hAppend (List Item) (List Item) (List Item) (@instHAppendOfAppend (List Item) (@List.instAppend Item)) pre (Tls.access cm syms sym dst tmp iePic).items) rest)) (@List.length Item pre)) (@Option.some AArch64.TlsSeq { model := AArch64.tlsSeqModel (Tls.model cm syms sym iePic), sym := sym, addend := @OfNat.ofNat Int (nat_lit 0) (@instOfNat (nat_lit 0)), items := List.range' (@List.length Item pre) (Emit.tlsSeqLen (Tls.model cm syms sym iePic)) (@OfNat.ofNat Nat (nat_lit 1) (instOfNatNat (nat_lit 1))) })
 
 == Tls.tlsGetAddrSymbol
 x86_64   X86Asm.Tls

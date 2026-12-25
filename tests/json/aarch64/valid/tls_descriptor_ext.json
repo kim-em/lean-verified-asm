@@ -1,0 +1,35 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "main", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}}}},
+    {"name": "_ZN3app7counterE", "binding": "global", "type": "tls_object"}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "main"},
+      {"cfi": {"op": "startproc"}},
+      {"instr": {"op": "STP", "size": 64, "src1": "x29", "src2": "x30", "dst": {"base": "sp", "imm": -16, "index": "pre"}}},
+      {"cfi": {"op": "defCfaOffset", "offset": 16}},
+      {"cfi": {"op": "offset", "reg": 29, "offset": -16}},
+      {"cfi": {"op": "offset", "reg": 30, "offset": -8}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x29", "src1": "sp", "src2": {"imm": 0}}},
+      {"comment": "GCC 15 -O2's fused descriptor read, in pic code linked into an executable, where ld rewrites the four (TLSDESC to initial-exec, the name in a shared library): the call, the thread pointer, the frame record reloaded, then a load at TP plus the offset"},
+      {"instr": {"op": "ADRP", "dst": "x0", "target": ["pg_hi21", {"sym": "_ZN3app7counterE", "modifier": "tlsdesc"}]}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x1", "src": {"base": "x0", "imm": ["lo12", {"sym": "_ZN3app7counterE", "modifier": "tlsdesc"}]}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x0", "src1": "x0", "src2": {"imm": ["lo12", {"sym": "_ZN3app7counterE", "modifier": "tlsdesc"}]}}},
+      {"instr": {"op": "BLR_tlsdesc", "sym": "_ZN3app7counterE", "target": "x1"}},
+      {"instr": {"op": "MRS", "dst": "x1", "sysreg": "tpidr_el0"}},
+      {"instr": {"op": "LDP", "size": 64, "dst1": "x29", "dst2": "x30", "src": {"base": "sp", "imm": 16, "index": "post"}}},
+      {"cfi": {"op": "restore", "reg": 30}},
+      {"cfi": {"op": "restore", "reg": 29}},
+      {"cfi": {"op": "defCfaOffset", "offset": 0}},
+      {"instr": {"op": "LDR", "size": 32, "dst": "w0", "src": {"base": "x1", "reg": "x0"}}},
+      {"comment": "_ZN3app7counterE = 42 (tests/aarch64/lib/tls_tv.s): return 0 when it reads back, 1 otherwise (cset of a full 32-bit compare)"},
+      {"instr": {"op": "SUBS_e", "size": 32, "dst": "wzr", "src1": "w0", "src2": {"imm": 42}}},
+      {"instr": {"op": "CSINC", "size": 32, "dst": "w0", "src1": "wzr", "src2": "wzr", "cond": "eq"}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"cfi": {"op": "endproc"}},
+      {"label": ".Lmain_end"}
+    ]}
+  ]
+}

@@ -2760,6 +2760,45 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **AArch64 TLS: the compilers' fused initial-exec and descriptor accesses are accepted
+  (issue #156).** The checker's initial-exec sequence is now only
+  `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]`, with at most one
+  `mrs xT, tpidr_el0` (`xT` not `xA`) between, and the descriptor sequence only its four
+  instructions to the `blr x1`: the instructions GNU `ld` may rewrite. The `mrs` and the use of
+  the offset (an `add`, GCC's and Clang's fused `ldr w0, [x1, x0]` or `str`, with GCC's
+  `ldp x29, x30` and CFI between) are ordinary code, so a branch may target them and a `.loc`
+  annotate them (an `mrs` between the initial-exec pair stays inside it). Breaking for
+  programs the checker accepted: a descriptor access to a name whose offset the unit shows to be
+  at least `2 ^ 32` is now refused, as initial-exec already was (`Interface.tprelOverflowIssue`,
+  formerly `ieOverflowIssue`, now taking the model): `pic` code may be linked into an
+  executable, where GNU `ld` 2.42 and 2.46 rewrite the descriptor, for a name the executable
+  defines, to `movz`/`movk` of the low 32 bits and the access reads `TP + 0x10` for `TP + 0x100000010`; this was so before the change,
+  for the canonical sequence too. Breaking for Lean users:
+  `AArch64.tlsSeqAt_initialExecSeq`, `tlsSeqAt_tlsAddrSeq` and `Tls.access_tlsSeqAt` no
+  longer take `tmp ≠ dst`, and these and `tlsSeqAt_descriptorSeq` give the first
+  `Emit.tlsSeqLen` items (2 for initial-exec, 4 for the descriptor) rather than all; the new
+  `AArch64.tlsAddrSeq_rest` says the rest holds no TLS operator. `AArch64.addReg?` is gone.
+  Proved (`AArch64Asm.Link.TlsRelax`, symbolically): `ld`'s initial-exec rewrite (`movz`/`movk xA`) ends in
+  the kept pair's state from the same start when the slot and the immediates supply the same
+  offset (the kept slot's contents assumed), with or without the `mrs` between; its descriptor rewrites (to
+  local-exec or initial-exec), run symbolically from static premises, the thread pointer in
+  `tpidr_el0` and, for initial-exec, the GOT slot assumed (`descLe_runs`, `descIe_runs`),
+  establish at the call's return boundary a state where the register part of the call's
+  contract holds (`DescRegRet`, memory unchanged), composing with a separately proved
+  continuation; these are guarantees at the sequence's end in one program, not claims that
+  the code after it behaves alike in two links; relating the rewritten code to an image's
+  bytes, as `ImageMatch` does for the written sequences, is a follow-up; `descRelaxed_ret` is the fragment-level fact that the
+  candidate end state, the full offset in `x0`, is a `TlsDescRet` return from the written image's
+  entry state (a rewrite's actual end state only under `descLe_at`'s or `descIe_at`'s premises). Tested:
+  `tests/A64LinkTests.lean` (the fused forms, GCC's `-O2` descriptor form, branches into the
+  ordinary code, the mis-rewritten negative controls, the descriptor's `2 ^ 32` bound), the CLI
+  fixtures `tls_initial_exec_fused.json`, `tls_descriptor_fused.json` (`-shared`, kept),
+  `tls_descriptor_exe.json` and `tls_descriptor_ext.json` (`--pic` code in `-no-pie` and `-pie`
+  executables: TLSDESC to local-exec and to initial-exec, the replacement instructions and the
+  fused read checked, and run under QEMU) and `tls_descriptor_big.json` (refused), and the 60 GCC
+  15 and Clang 15 outputs of issue #153's round 16 (all 120 fused accesses pass the TLS rules;
+  every relaxation, under ld 2.42 and 2.46, gives the right value at run time).
+
 - **No GOT, PLT or TLS reference from a non-allocated section on x86-64, and no
   linker-created entry on either architecture (issue #154).** Breaking for programs the checker
   accepted: `X86Asm.check` (and `Program.checkLink`) now refuses every GOT, PLT and TLS reference
