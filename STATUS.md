@@ -338,7 +338,7 @@
   register's width against `size` as the decoder does (`a64Reg32Sp`, `a64ShiftReg32`/`64`; an
   extended or index register still has either width), so `invalid/width_mismatch.json` now
   fails the schema too. `tests/json/run.py` compares the schema's verdict with the decoder's on
-  9439 register probes (`A64JsonTests.registerProbes`, via `json-gen`; shifted registers also
+  11133 register probes (`A64JsonTests.registerProbes`, via `json-gen`; shifted registers also
   as bare names). Operations with the same fields share one schema, found by a binary search on
   `op` (59 schemas for 136 operations, 5 to 7 guards): 10,000 `NOP`s validate in 2.1 s, from
   14.7 s. `a64Const` and x86-64's `const` have fewer keywords per level, no `allOf`, and their
@@ -353,15 +353,23 @@
   refusing an array (2653 on the two targets) with a deep expression at each position, and
   wide operators, operand lists and constant objects (1000 items or keys), which must make no
   more errors or work than narrow ones. `dispatch_guards` holds every AArch64 operation to a
-  binary search's number of guards on its `op` (at most 8, budget 10). Constant
+  binary search's number of guards on its `op` (at most 8, budget 10). No scalar field of an
+  AArch64 program, nor of the header, is formatted when given a deep array or object: every
+  `enum`, `const` and `type` of the AArch64 branch comes after a non-formatting guard (`guard`),
+  and its `oneOf`s are conditions (`a64Item` included, and copies of the shared definitions it
+  uses); `container_fields` substitutes a 600-level array and object for every scalar of
+  4554 seeds. `A64JsonTests.missingForms` checks that the probes' seeds have every operand form
+  the decoder accepts (it found register offsets missing for `LDRSB`, `LDP`, `STP` and `LDPSW`
+  and an immediate offset for `LDRSH`, now in `allInstrs`; 11133 probes). Constant
   objects have negative fixtures on both targets (`const_obj_*.json`: empty, a modifier or a
   symbol alone, label and symbol, all three, an extra key). `tests/json/run.py` needs
   `jsonschema` 4.0 or later (checked at start-up; tested with 4.0.1, 4.17.3 and 4.26.0, on
   CPython 3.11, 3.12 and 3.14). The decoder's `fixed` takes the
   operands' decoder as a function, as `sized` does, and the shared field decoders (`cond`,
   `key`, `order`, `atomicOp`) are functions too, so no operand is decoded before the key
-  check. x86-64's schema still checks no register width and has the flat `allOf` (1.8 ms per
-  instruction).
+  check. x86-64's schema still checks no register width, has the flat `allOf` (1.8 ms per
+  instruction), and formats a deep array or object given for a scalar (its `oneOf`s and
+  `enum`s; #231).
 - **Relative CFI directives and comment items** (branch `cfi-comment`, issue #33; on top of
   13.3):
   - **`CfiDirective.adjustCfaOffset delta` and `relOffset reg off`** (`.cfi_adjust_cfa_offset`,

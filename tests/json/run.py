@@ -43,7 +43,10 @@
    Kraken's AArch64 `Operation`) is validated against the schema only, and each of the AArch64
    register probes (`a64-register-probes.json`) must pass the schema if and only if the decoder
    decodes it (`register_probes`). Every AArch64 operation must meet at most a binary search's
-   number of guards on its `op` (`dispatch_guards`).
+   number of guards on its `op` (`dispatch_guards`). Every scalar field of the AArch64
+   programs (one probe of each structure, every other item, section and header), replaced by
+   a deeply nested array or object, must be refused without formatting it or validating it in
+   depth (`container_fields`).
 4. The AArch64 fixtures (`tests/json/aarch64/{valid,invalid}`, listed in
    `tests/json/aarch64/cases.json`): each is validated against the schema's `aarch64` branch, and
    passes or fails as its case says, and the CLI runs on it with `--target=aarch64`: a fixture
@@ -84,7 +87,7 @@ at start-up); tested with 4.0.1, 4.17.3 (the last before `referencing`) and 4.26
 Usage: tests/json/run.py [--no-native | --no-exec]
   (from anywhere; needs `lake build lean-verified-asm json-gen` first)
 """
-import decimal, json, os, re, resource, signal, subprocess, sys, tempfile, time
+import decimal, glob, json, os, re, resource, signal, subprocess, sys, tempfile, time
 
 import jsonschema
 from importlib.metadata import version as package_version
@@ -866,6 +869,151 @@ def register_probes(v, path):
     return len(probes)
 
 
+def container_fields(v, gen):
+    """No scalar field of an AArch64 program is formatted, or validated in depth, when it is
+    given a deeply nested array or object instead (issue #70): Python's `jsonschema` formats
+    the instance into the message of nearly every failing keyword, and the schema's AArch64
+    branch refuses a container where a scalar goes before any such keyword
+    (`gen-a64-schema.py`, `guard`). The seeds are one decoding register probe per structure
+    (`a64-register-probes.json`, every operand form of every operation at each width:
+    `A64JsonTests.missingForms`), and every other item, section and program header (symbols
+    included) of `a64-all-instrs.json`, the AArch64 fixtures and the end-to-end programs. In
+    each, every scalar (the mnemonic, the width, register names, enumeration values, numbers,
+    names, `null`, the format, version and target), at any depth, is replaced
+    in turn by an array and by an object nested `DEPTH` levels deep: the program must be refused
+    with every error collected (as a `oneOf` would), formatting neither (each level counts its
+    `repr`), with as many keyword applications as when they nest two levels, and under a
+    recursion limit too low to format them. Returns the number of programs tried."""
+    DEPTH = 600
+    count = {"calls": 0, "formats": 0, "formatting": False}
+
+    def counting_repr(base):
+        def __repr__(self):
+            if count["formatting"]:
+                return base.__repr__(self)
+            count["formats"] += 1
+            count["formatting"] = True
+            try:
+                return base.__repr__(self)
+            finally:
+                count["formatting"] = False
+        return __repr__
+    DeepArr = type("DeepArr", (list,), {"__repr__": counting_repr(list)})
+    DeepObj = type("DeepObj", (dict,), {"__repr__": counting_repr(dict)})
+
+    def nest(n, f):
+        e = 0
+        for _ in range(n):
+            e = f(e)
+        return e
+    containers = [(nest(DEPTH, lambda e: DeepArr([e])), nest(2, lambda e: DeepArr([e]))),
+                  (nest(DEPTH, lambda e: DeepObj(k=e)), nest(2, lambda e: DeepObj(k=e)))]
+
+    def wrap(fn):
+        def keyword(validator, value, instance, schema):
+            count["calls"] += 1
+            return fn(validator, value, instance, schema)
+        return keyword
+    cls = jsonschema.validators.extend(
+        type(v), validators={k: wrap(f) for k, f in type(v).VALIDATORS.items()})
+    counted_v = cls(v.schema)
+
+    def measure(doc):
+        count.update(calls=0, formats=0, formatting=False)
+        try:
+            return not list(counted_v.iter_errors(doc)), count["calls"], count["formats"]
+        except RecursionError:
+            return False, count["calls"], "a RecursionError while"
+
+    def stack_depth():
+        f, n = sys._getframe(), 0
+        while f:
+            f, n = f.f_back, n + 1
+        return n
+
+    def shape(j):
+        """`j` with every scalar erased but an instruction's `op` and `size`."""
+        if isinstance(j, dict):
+            return {k: x if k in ("op", "size") else shape(x) for k, x in sorted(j.items())}
+        if isinstance(j, list):
+            return [shape(x) for x in j]
+        return None
+
+    def substitutions(j):
+        """`(path, rebuild)` for each scalar of `j`: `rebuild(x)` is `j` with `x` there."""
+        if isinstance(j, dict):
+            for k, x in j.items():
+                for path, rb in substitutions(x):
+                    yield [k] + path, (lambda y, k=k, rb=rb: {**j, k: rb(y)})
+        elif isinstance(j, list):
+            for i, x in enumerate(j):
+                for path, rb in substitutions(x):
+                    yield [i] + path, (lambda y, i=i, rb=rb: j[:i] + [rb(y)] + j[i + 1:])
+        else:
+            yield [], lambda y: y
+
+    def prog(sections):
+        return {"format": "lean-verified-asm", "version": 1, "target": "aarch64",
+                "sections": sections}
+    with open(os.path.join(gen, "a64-register-probes.json")) as f:
+        probes = load_exact(f)
+    sections, seen = [], set()
+    for p in probes:
+        if p["decodes"] and json.dumps(shape(p["instr"])) not in seen:
+            seen.add(json.dumps(shape(p["instr"])))
+            sections.append({"name": ".text", "items": [{"instr": p["instr"]}]})
+    files = [os.path.join(gen, "a64-all-instrs.json")] + \
+        sorted(glob.glob(os.path.join(A64, "valid", "*.json"))) + \
+        sorted(glob.glob(os.path.join(ROOT, "tests", "aarch64", "e2e", "*.json")))
+    headers = []
+    for fn in files:
+        with open(fn) as f:
+            doc = load_exact(f)
+        header = {k: x for k, x in doc.items() if k != "sections"}
+        if json.dumps(shape(header)) not in seen:
+            seen.add(json.dumps(shape(header)))
+            headers.append(header)
+        for s in doc.get("sections", []):
+            items = [i for i in s.get("items", []) if "instr" not in i]
+            for i in items:
+                key = json.dumps(shape(i))
+                if key not in seen:
+                    seen.add(key)
+                    sections.append({**s, "items": [i]})
+            sections.append({**s, "items": []})
+    # A section (alone in a program) or a program's header (with one empty section), and how
+    # to make a program of it.
+    cases = [(s, lambda x: prog([x])) for s in sections] + \
+            [(h, lambda x: {**x, "sections": [{"name": ".text"}]}) for h in headers]
+    tried = 0
+    for s, program in cases:
+        for path, rebuild in substitutions(s):
+            for deep, shallow in containers:
+                tried += 1
+                ok, calls, formats = measure(program(rebuild(deep)))
+                ok1, calls1, _ = measure(program(rebuild(shallow)))
+                where = f"{json.dumps(s, default=str)[:160]} at {path}"
+                if ok or ok1:
+                    fail(f"deep containers: a {type(deep).__name__} passes the schema in {where}")
+                elif formats:
+                    fail(f"deep containers: a {type(deep).__name__} in {where}: {formats} "
+                         f"formatting it")
+                elif calls != calls1:
+                    fail(f"deep containers: a {type(deep).__name__} in {where} is validated in "
+                         f"depth ({calls} keyword applications, {calls1} two levels deep)")
+                else:
+                    limit = sys.getrecursionlimit()
+                    sys.setrecursionlimit(stack_depth() + DEPTH * 2 // 3)
+                    try:
+                        low = measure(program(rebuild(deep)))[2]
+                    finally:
+                        sys.setrecursionlimit(limit)
+                    if low:
+                        fail(f"deep containers: a {type(deep).__name__} in {where}: {low} "
+                             f"formatting it under a low recursion limit")
+    return tried
+
+
 def dispatch_guards(v):
     """`a64Instr` finds an operation's schema by a binary search on `op` (issue #70), not by a
     guard per operation: for `{"op": X}` with every operation `X`, the keywords applied to `X`
@@ -883,7 +1031,13 @@ def dispatch_guards(v):
     cls = jsonschema.validators.extend(
         type(v), validators={k: wrap(type(v).VALIDATORS[k]) for k in ("enum", "const")})
     instr_v = cls({"$ref": "#/$defs/a64Instr", "$defs": v.schema["$defs"]})
-    ops = v.schema["$defs"]["a64Instr"]["properties"]["op"]["enum"]
+    def unguarded(s, key):
+        """`s` without the guards that refuse containers before it (`gen-a64-schema.py`)."""
+        while key not in s:
+            s = s["then"]
+        return s
+    instr = unguarded(v.schema["$defs"]["a64Instr"], "properties")
+    ops = unguarded(instr["properties"]["op"], "enum")["enum"]
     budget = (len(ops) - 1).bit_length() + 2
     most = 0
     for op in ops:
@@ -988,9 +1142,11 @@ def main():
                 fail(f'generated a64-all-instrs: schema: {errs[0].message[:200]} at {list(errs[0].path)}')
             nprobes = register_probes(v, os.path.join(gen, "a64-register-probes.json"))
             guards, budget = dispatch_guards(v)
+            ncontainers = container_fields(v, gen)
             print(f"json: {len(cases)} fixture cases, {na64} AArch64 fixture cases, "
                   f"{len(index)} generated programs, {nprobes} AArch64 register probes, "
-                  f"at most {guards} dispatch guards per AArch64 instruction (budget {budget})")
+                  f"at most {guards} dispatch guards per AArch64 instruction (budget {budget}), "
+                  f"{ncontainers} deep containers in scalar fields refused unformatted")
     for kind, n in sorted(skipped.items()):
         print(f"json: {MODE}: left out {kind} for {n} program(s)")
     if failures:

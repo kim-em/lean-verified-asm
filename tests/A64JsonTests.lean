@@ -16,8 +16,10 @@ tool does not run AArch64 programs yet (it exits 2 for `--target=aarch64`, which
   class, enumeration value and constant-expression constructor in some position. `json-gen`
   writes it as `a64-all-instrs.json`, which `tests/json/run.py` validates against the
   schema's `aarch64` branch.
-* `registerProbes`: those instructions (and their shifted registers `lsl #0` as bare names)
-  with one register name or the `size` changed, each with whether it decodes. `json-gen`
+* `registerProbes`: those instructions (and their shifted registers `lsl #0` as bare names,
+  `seeds`) with one register name or the `size` changed, each with whether it decodes.
+  `missingForms` checks that the seeds have every operand form the decoder accepts in every
+  field of every operation, at each width, so the probes reach every register position. `json-gen`
   writes them as `a64-register-probes.json`, and `tests/json/run.py` checks that the schema
   accepts exactly the ones that decode.
 * `failures`: the text round trip of every instruction and of the whole program (the `Json`-level
@@ -142,7 +144,8 @@ def sizedMem : List (Operation w) :=
   let c := r w .X2
   List.flatten
     [addrOrLits.map (.LDR a), addrs.map (.STR (zr w)), unscaled.map (.LDUR a), unscaled.map (.STUR b),
-     [.LDP a b aPre, .STP (zr w) c aPost, .LDRSB a aImm, .LDURSB a u0, .LDRSH a aReg, .LDURSH a u1]]
+     addrs.map (.LDP a b), addrs.map (.STP (zr w) c), addrs.map (.LDRSB a), addrs.map (.LDRSH a),
+     [.LDURSB a u0, .LDURSH a u1]]
 
 def sizedArith : List (Operation w) :=
   let a := r w .X0
@@ -216,7 +219,8 @@ def fixed32 : List (Operation .W32) :=
 def fixed64 : List (Operation .W64) :=
   List.flatten
     [addrOrLits.map (.LDRSW .X0),
-     [.LDURSW .X1 u0, .LDPSW .X2 .X3 aPre,
+     addrs.map (.LDPSW .X2 .X3),
+     [.LDURSW .X1 u0,
       .SMULH .X0 .X1 .X2, .UMULH .XZR .X1 .X2, .SMADDL .X0 .W1 .W2 .X3, .UMADDL .X0 .WZR .W2 .XZR,
       .SMSUBL .X0 .W1 .W2 .X3, .UMSUBL .X0 .W1 .W2 .X3, .REV32 .X0 .X1,
       .MOVZ .X0 (.int64 1) .LSL32, .MOVK .X0 (.int64 2) .LSL48,
@@ -312,13 +316,80 @@ partial def skeleton : Json → Json
   | .obj kvs => .obj (kvs.map fun k v => if k == "op" || k == "size" then v else skeleton v)
   | _ => .null
 
+/-- The form of an operand of the instruction `m`, as the register probes see it: where its
+register positions are, each a register name the decoder needs (`m` with it replaced by a name
+of no register does not decode: so not a symbol named `w0`). A register position becomes
+`"reg"` (the probes try every class of name in each), and every part without one is dropped
+(an object's field) or `null`. `rebuild` puts a value back in `m` at the operand's place. -/
+partial def form (m : Json) (rebuild : Json → Json) : Json → Json
+  | .str s =>
+    if isRegName s && !(A64.decInstr (rebuild (.str "q"))).toBool then .str "reg" else .null
+  | .arr a =>
+    let fs := (List.range a.size).map fun i => form m (fun x => rebuild (.arr (a.set! i x))) a[i]!
+    if fs.all (· == .null) then .null else .arr fs.toArray
+  | j@(.obj kvs) =>
+    let fs := kvs.toList.filterMap fun (k, v) =>
+      match form m (fun x => rebuild (j.setObjVal! k x)) v with
+      | .null => none
+      | f => some (k, f)
+    if fs.isEmpty then .null else Json.mkObj fs
+  | _ => .null
+
+/-- The fields of an instruction's encoding but `op` and `size`. -/
+def operands (j : Json) : List (String × Json) :=
+  match j with
+  | .obj kvs => kvs.toList.filter fun (k, _) => k != "op" && k != "size"
+  | _ => []
+
+/-- The instructions the register probes start from: `allInstrs`, and each with a shifted
+register `lsl #0` as its bare name. -/
+def seeds : List Json := allInstrs.flatMap fun i => A64.encInstr i :: bareShifts (A64.encInstr i)
+
+/-- The operand forms the decoder accepts that `seeds` lack: for each seed, each operand field
+(of any seed) and each form of operand (of any seed's field), the seed with that field set to
+an operand of that form, if `decInstr` decodes it and no seed of the same `op` and `size` has
+an operand of that form in that field. The decoder decides which forms each field takes, so
+the list needs no table of forms. For `A64JsonTests.seeds` it is empty (`missingForms`, which
+`failures` checks): `allInstrs` has every operand form of every operation, at each width, so
+the register probes reach every register position the decoder reads. -/
+def missingFormsOf (seeds : List Json) : List Json := Id.run do
+  -- An instruction's operation and width, a field, and the form of `m`'s operand there.
+  let key (m : Json) (k : String) : String :=
+    let f := form m (m.setObjVal! k ·) (m.getObjValD k)
+    s!"{(m.getObjValD "op").compress}/{(m.getObjValD "size").compress}/{k}/{f.compress}"
+  let mut present : Std.HashSet String := {}
+  let mut forms : Std.HashSet String := {}
+  let mut pool : Array Json := #[]
+  let mut fields : Array String := #[]
+  for j in seeds do
+    for (k, v) in operands j do
+      present := present.insert (key j k)
+      unless fields.contains k do fields := fields.push k
+      let f := (form j (j.setObjVal! k ·) v).compress
+      unless forms.contains f do
+        forms := forms.insert f
+        pool := pool.push v
+  let mut out := #[]
+  for j in seeds do
+    for k in fields do
+      for v in pool do
+        let m := j.setObjVal! k v
+        if (A64.decInstr m).toBool then
+          unless present.contains (key m k) do
+            present := present.insert (key m k)
+            out := out.push m
+  return out.toList
+
+/-- `missingFormsOf seeds`. -/
+def missingForms : List Json := missingFormsOf seeds
+
 /-- The register probes (`regMutants` and `sizeFlips` of the instructions of `allInstrs` and of
 their `bareShifts`, one per `skeleton`, each probe once), with whether each decodes. -/
 def registerProbes : List (Json × Bool) := Id.run do
   let mut skeletons : Std.HashSet String := {}
   let mut seen : Std.HashSet String := {}
   let mut out := #[]
-  for j in allInstrs.flatMap fun i => A64.encInstr i :: bareShifts (A64.encInstr i) do
+  for j in seeds do
     let sk := (skeleton j).compress
     if skeletons.contains sk then continue
     skeletons := skeletons.insert sk
@@ -366,6 +437,8 @@ def pureFailures : List String := Id.run do
     unless ok do
       out := out ++ [s!"constant text round trip: {(A64.encConst c).compress}"]
   unless roundTrips allProgram do out := out ++ ["program text round trip"]
+  for m in missingForms do
+    out := out ++ [s!"allInstrs has no operand of the form of {m.compress}, which decodes"]
   return out
 
 /-- The fixtures of `tests/json/aarch64`, as `cases.json` lists them: `"decode": true` must decode

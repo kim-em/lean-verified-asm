@@ -11,23 +11,160 @@ selects `a64Section`, `a64Item`, `a64Instr` and `a64Const`, and `"x86_64"` the h
 x86-64 definitions. This script builds every `a64…` definition from the table of operations
 below (one per constructor of Kraken's AArch64 `Operation`, with the fields and register classes
 of `AArch64Asm.Json.AArch64`'s encoder), copies `a64Item` and `a64Section` from x86-64's `item`
-and `section` with the instruction and constant references replaced, and sets the top-level
-`target`, `sections` and `if`/`then`/`else`. It also writes x86-64's `const`, from the same
-`const_schema` as `a64Const` (so both stay a small multiple of a minimal schema's validation
-time at every depth). Everything else in the file is left as it is.
+and `section` with the instruction and constant references replaced, and the other shared
+definitions they use (and `symbol`) as `a64…`, and sets the top-level `properties` and
+`if`/`then`/`else`. Every `oneOf` of the AArch64 branch becomes conditions that apply one
+alternative (`by_flat`, `by_key`, `no_oneof`), and every keyword that could format an array or
+object comes after a guard that refuses one without formatting it (`guard`), so that no
+AArch64 program is formatted into an error message whole. It also writes x86-64's `const`, from
+the same `const_schema` as `a64Const` (so both stay a small multiple of a minimal schema's
+validation time at every depth). Everything else in the file is left as it is.
 The file is written as `json.dumps(indent=2, ensure_ascii=False)` plus a newline, the format it
 has. `--check` (run by tests/json/run.py, in every mode) regenerates in memory and compares the
 text, so it also fails when x86-64's `item` or `section` changed and the AArch64 copies were not
 regenerated. Exit status: 0 if up to date (or written), 1 if `--check` finds a difference, 2 on
 a usage error.
 """
-import copy, json, os, sys
+import copy, json, os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCHEMA = os.path.join(ROOT, "schema", "program.schema.json")
 
+# Python's `jsonschema` formats the instance (`repr`) into the message of nearly every failing
+# keyword: `enum`, `type`, `minItems`, `maxItems`, `items`, a `false` schema, `oneOf`, `anyOf`,
+# `not`. Only `const` (whose message shows the constant), `required`, `dependentRequired`,
+# `additionalProperties` and `propertyNames` (which show keys) do not. A field that takes a
+# scalar but is given a deeply nested array or object would be formatted whole, in time and
+# stack proportional to its size (on CPython 3.11, a `RecursionError` past the recursion limit),
+# once per failing keyword. So no keyword that can fail on an array or object is applied to one
+# in the AArch64 branch: the helpers below refuse a container before it, with an error that
+# does not format it.
+#
+# `NEVER` refuses every value without formatting it: by `const`, or, for that constant itself,
+# by `not` (which formats only the constant). `FLAT` holds of every value but a non-empty array
+# or object, which it refuses without formatting: `propertyNames: false` refuses any key
+# (formatting the key), and `NEVER` an array's first item. `NO_ARRAY` and `NO_OBJECT` are its
+# halves. They are only ever applied as conditions (an `if`), which `jsonschema` stops at their
+# first error: applied in full, `propertyNames` would make an error of every key.
+NEVER = {"const": "a scalar", "not": {"const": "a scalar"}}
+NO_OBJECT = {"propertyNames": False}
+NO_ARRAY = {"prefixItems": [NEVER]}
+FLAT = {**NO_OBJECT, **NO_ARRAY}
 
-def const_schema(description, modifiers, self_ref, unary):
+
+def refuse(what):
+    """One error, formatting nothing but `what`."""
+    return {"const": what}
+
+
+def guard(s):
+    """`s`, but a non-empty array or object that `s` refuses by a keyword that would format it
+    (an `enum` or `const` of scalars, or a `type` without `array`, or without `object`) is
+    refused first, by one error that does not format it. Holds of the same values as `s`."""
+    types = s.get("type")
+    types = [types] if isinstance(types, str) else types
+    if "enum" in s or "const" in s or (types and not {"array", "object"} & set(types)):
+        cond, what = FLAT, "no array or object"
+    elif types and "array" not in types:
+        cond, what = NO_ARRAY, "no array"
+    elif types and "object" not in types:
+        cond, what = NO_OBJECT, "no object"
+    else:
+        return s
+    s = dict(s)
+    d = {"description": s.pop("description")} if "description" in s else {}
+    return {**d, "if": cond, "then": s, "else": refuse(what)}
+
+
+def guard_all(s):
+    """`s` with `guard` applied to it and to each of its subschemas, below first (but not to
+    the guards' own conditions)."""
+    if not isinstance(s, dict) or s in (FLAT, NO_ARRAY, NO_OBJECT, NEVER):
+        return s
+    s = dict(s)
+    for k in ("properties", "patternProperties", "dependentSchemas"):
+        if k in s:
+            s[k] = {n: guard_all(v) for n, v in s[k].items()}
+    for k in ("prefixItems", "allOf", "anyOf", "oneOf"):
+        if k in s:
+            s[k] = [guard_all(v) for v in s[k]]
+    for k in ("items", "additionalProperties", "if", "then", "else", "not", "contains",
+              "propertyNames"):
+        if k in s:
+            s[k] = guard_all(s[k])
+    return guard(s)
+
+
+def no_oneof(s, defs):
+    """`s` with each `oneOf` replaced by conditions that apply one alternative (a `oneOf`'s
+    error formats the whole value, and it applies every alternative to the end). The forms
+    met in the schema, each holding of the same values as the `oneOf`:
+    - a scalar and an object (`sectionName`, a symbol's `definition`): `by_flat`;
+    - objects each with one required key no other allows (`definition`, its `size`): `by_key`,
+      the last alternative the fallback;
+    - objects told apart by one property's `const` (`int`'s `size`): an `if` on it per
+      alternative, and last that property's `enum`, which an object of no alternative fails.
+    `defs` resolves references."""
+    if isinstance(s, list):
+        return [no_oneof(v, defs) for v in s]
+    if not isinstance(s, dict):
+        return s
+    s = {k: no_oneof(v, defs) for k, v in s.items()}
+    if "oneOf" not in s:
+        return s
+    cases = s.pop("oneOf")
+    deref = lambda c: deref(defs[c["$ref"].split("/")[-1]]) if "$ref" in c else c
+    scalar = lambda c: "type" in deref(c) and "object" not in deref(c)["type"] or "enum" in deref(c)
+    objects = [deref(c) for c in cases]
+    if len(cases) == 2 and scalar(cases[0]) != scalar(cases[1]):
+        a, b = cases if scalar(cases[0]) else cases[::-1]
+        s.update(by_flat(a, b))
+        return s
+    assert all(c.get("type") == "object" and c.get("additionalProperties") is False
+               for c in objects), cases
+    consts = [k for k, v in objects[0]["properties"].items() if "const" in v]
+    if consts:
+        key = consts[0]
+        assert all(key in c["required"] and "const" in c["properties"][key] for c in objects)
+        values = [c["properties"][key]["const"] for c in objects]
+        assert len(set(values)) == len(values)
+        last = {"type": "object", "required": [key], "properties": {key: {"enum": values}}}
+        for c, v in reversed(list(zip(cases, values))):
+            last = {"if": {"properties": {key: {"const": v}}, "required": [key]}, "then": c,
+                    "else": last}
+        s.update(last)
+        return s
+    keys = [c["required"][0] for c in objects]
+    assert all(len(c["required"]) >= 1 and sum(k in o["properties"] for o in objects) == 1
+               for c, k in zip(objects, keys))
+    s.update(by_key(list(zip(keys, cases))[:-1], cases[-1]))
+    return s
+
+
+def a64name(n):
+    """The AArch64 branch's copy of the shared definition `n`: `a64` and `n` capitalised."""
+    return "a64" + n[0].upper() + n[1:]
+
+
+def by_flat(scalar, container):
+    """The schema of a value that is `scalar` or `container` (an object: no array passes
+    either): `if` `FLAT` holds, `scalar`, `else` `container`; one alternative applied, unlike a
+    `oneOf`, whose error formats the whole value."""
+    return {"if": FLAT, "then": scalar, "else": container}
+
+
+def by_key(cases, last):
+    """The schema of an object that is one of `cases`, `(key, schema)`, each requiring its
+    `key` and allowing no other case's, or else `last`: `if` the object has the first case's
+    key, that case's schema, and so on. As `oneOf` holds of the same values when at most one
+    case can hold, but applies one alternative and formats nothing."""
+    s = last
+    for key, case in reversed(cases):
+        s = {"if": {"required": [key]}, "then": case, "else": s}
+    return s
+
+
+def const_schema(description, modifiers, self_ref, unary, g=lambda s: s):
     """A constant-expression schema (`ConstExpr`), with the binary operators `add` and `sub`, the
     unary operators `unary` and the relocation `modifiers`; `self_ref` names it.
 
@@ -57,7 +194,8 @@ def const_schema(description, modifiers, self_ref, unary):
         "minimum": -2**63, "maximum": 2**63 - 1,
         # `(?![\\s\\S])`, not `$`: Python's `re` (jsonschema) lets `$` match before a final newline.
         "pattern": "^(before_current_instruction|after_current_instruction)(?![\\s\\S])",
-        "properties": {"label": ref("name"), "sym": ref("name"), "modifier": {"enum": modifiers}},
+        "properties": {"label": ref("name"), "sym": ref("name"),
+                       "modifier": g({"enum": modifiers})},
         "additionalProperties": False, "minProperties": 1, "maxProperties": 2,
         "dependentRequired": {"sym": ["modifier"], "modifier": ["sym"]}}
     binary = ["add", "sub"]
@@ -79,7 +217,7 @@ def const_schema(description, modifiers, self_ref, unary):
     # operator `flat` precedes the `enum`, so a condition fails without formatting the array or
     # its operator before the operator is recognised.
     # `flat` holds of every value but a non-empty array or object, which it refuses without
-    # formatting it: `propertyNames` refuses any key, formatting the key only, and `never`,
+    # formatting it: `propertyNames` refuses any key, formatting the key only, and `NEVER`,
     # applied to an array's first item, refuses any value, by `const` (whose error formats the
     # constant) or, for the constant itself, by `not` (formatting that constant). Only as a
     # condition, though: applied in full, `propertyNames` makes an error of every key. Step 3
@@ -90,10 +228,9 @@ def const_schema(description, modifiers, self_ref, unary):
     # exception raised inside the generators it is nested in, in time proportional to their
     # number on CPython 3.12 and 3.14 alike; a chain of `add`s, the deep form real programs
     # write, raises none.
-    never = {"const": "an operator", "not": {"const": "an operator"}}
-    flat = {"propertyNames": False, "prefixItems": [never]}
+    flat = FLAT
     known = lambda names: {**flat, "enum": names}
-    operator = {"if": flat, "then": {"enum": binary + unary}, "else": {"const": "an operator"}}
+    operator = {"if": flat, "then": {"enum": binary + unary}, "else": refuse("an operator")}
     if unary:
         shape = {"if": {"prefixItems": [known(binary)]},
                  "then": {"minItems": 3, "maxItems": 3},
@@ -183,29 +320,29 @@ def generate(s):
     A['a64Cond'] = {"description": "A condition (Kraken's CondCode).", "enum": ["eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv"]}
     A['a64Const'] = const_schema("A constant expression (Kraken's AArch64 ConstExpr).",
                                  ["got", "gottprel", "tlsdesc", "tprel"], "a64Const",
-                                 ["pg_hi21", "lo12", "hi12"])
+                                 ["pg_hi21", "lo12", "hi12"], guard)
     for n in (32, 64):
-        A[f'a64ShiftReg{n}'] = {"description": f"A shifted {n}-bit register (Kraken's ShiftRegExpr .W{n}), or a register name alone for lsl #0.", "oneOf": [
+        A[f'a64ShiftReg{n}'] = {"description": f"A shifted {n}-bit register (Kraken's ShiftRegExpr .W{n}), or a register name alone for lsl #0.", **by_flat(
             ref(f"a64Reg{n}Zr"),
             {"type": "object", "properties": {"reg": ref(f"a64Reg{n}Zr"), "shift": {"enum": ["lsl", "lsr", "asr", "ror"]}, "amount": I64},
-             "required": ["reg"], "additionalProperties": False}]}
-    A['a64ExtOrImm'] = {"description": "An arithmetic immediate or an extended register (Kraken's ExtOrImmReg).", "oneOf": [
-        {"type": "object", "properties": {"imm": ref("a64Const"), "shift": {"enum": [0, 12]}}, "required": ["imm"], "additionalProperties": False},
+             "required": ["reg"], "additionalProperties": False})}
+    A['a64ExtOrImm'] = {"description": "An arithmetic immediate or an extended register (Kraken's ExtOrImmReg).", **by_key([
+        ("imm", {"type": "object", "properties": {"imm": ref("a64Const"), "shift": {"enum": [0, 12]}}, "required": ["imm"], "additionalProperties": False})],
         {"type": "object", "properties": {"reg": ref("a64RegZr"), "extend": {"enum": ["uxtb", "sxtb", "uxth", "sxth", "uxtw", "sxtw", "uxtx", "sxtx"]},
-                                          "amount": {"enum": [0, 1, 2, 3, 4]}}, "required": ["reg", "extend"], "additionalProperties": False}]}
-    A['a64Addr'] = {"description": "A memory address (Kraken's AddrExpr): an immediate offset, with optional pre- or post-index writeback, or a register offset.", "oneOf": [
+                                          "amount": {"enum": [0, 1, 2, 3, 4]}}, "required": ["reg", "extend"], "additionalProperties": False})}
+    A['a64Addr'] = {"description": "A memory address (Kraken's AddrExpr): an immediate offset, with optional pre- or post-index writeback, or a register offset.", **by_key([
+        ("reg", {"type": "object", "properties": {"base": ref("a64Reg64Sp"), "reg": ref("a64RegZr"), "extend": {"enum": ["uxtw", "sxtw", "uxtx", "sxtx"]},
+                                          "amount": {"enum": [0, 1, 2, 3]}}, "required": ["base", "reg"], "additionalProperties": False})],
         {"type": "object", "properties": {"base": ref("a64Reg64Sp"), "imm": ref("a64Const"), "index": {"enum": [None, "pre", "post"]}},
-         "required": ["base"], "additionalProperties": False},
-        {"type": "object", "properties": {"base": ref("a64Reg64Sp"), "reg": ref("a64RegZr"), "extend": {"enum": ["uxtw", "sxtw", "uxtx", "sxtx"]},
-                                          "amount": {"enum": [0, 1, 2, 3]}}, "required": ["base", "reg"], "additionalProperties": False}]}
+         "required": ["base"], "additionalProperties": False})}
     A['a64Unscaled'] = {"description": "An unscaled address (Kraken's UnscaledAddrExpr).", "type": "object",
         "properties": {"base": ref("a64Reg64Sp"), "imm": ref("a64Const")}, "required": ["base"], "additionalProperties": False}
     A['a64Base'] = {"description": "A base-register address, [Xn|SP] (Kraken's BaseAddrExpr), of the atomic forms.", "type": "object",
         "properties": {"base": ref("a64Reg64Sp")}, "required": ["base"], "additionalProperties": False}
-    A['a64AddrOrLit'] = {"description": "An address, a PC-relative literal at a label, or a literal-pool value (Kraken's AddrOrLit).", "oneOf": [
-        ref("a64Addr"),
-        {"type": "object", "properties": {"literal": ref("name")}, "required": ["literal"], "additionalProperties": False},
-        {"type": "object", "properties": {"pool": ref("a64Const")}, "required": ["pool"], "additionalProperties": False}]}
+    A['a64AddrOrLit'] = {"description": "An address, a PC-relative literal at a label, or a literal-pool value (Kraken's AddrOrLit).", **by_key([
+        ("literal", {"type": "object", "properties": {"literal": ref("name")}, "required": ["literal"], "additionalProperties": False}),
+        ("pool", {"type": "object", "properties": {"pool": ref("a64Const")}, "required": ["pool"], "additionalProperties": False})],
+        ref("a64Addr"))}
 
     T = {
      'zr64': ref("a64Reg64Zr"), 'zr32': ref("a64Reg32Zr"),
@@ -318,22 +455,56 @@ def generate(s):
     item = copy.deepcopy(d['item'])
     t = json.dumps(item).replace('"#/$defs/instr"', '"#/$defs/a64Instr"').replace('"#/$defs/const"', '"#/$defs/a64Const"')
     item = json.loads(t)
+    # One alternative per kind, each an object of exactly its key: `by_key`, so that a refused
+    # item is not formatted (as `item`'s `oneOf` does). An object of no kind is refused by its
+    # keys (or, empty, by `minProperties`).
+    kinds = [(b["required"][0], no_oneof(b, d)) for b in item.pop("oneOf")]
+    assert all(b["required"] == [k] and list(b["properties"]) == [k]
+               and b["additionalProperties"] is False for k, b in kinds)
+    item.update(by_key(kinds, {"propertyNames": {"enum": [k for k, _ in kinds]},
+                               "minProperties": 1}))
     item["description"] = "A section item of an AArch64 program: as an x86-64 one (item), with AArch64 instructions and constants."
     A['a64Item'] = item
     sec = json.loads(json.dumps(d['section']).replace('"#/$defs/item"', '"#/$defs/a64Item"'))
     A['a64Section'] = sec
+    A['a64Symbol'] = copy.deepcopy(d['symbol'])
+    # The other definitions the AArch64 branch uses (names, natural numbers, CFI directives,
+    # section names and flags, symbols), copied as `a64…`, so that `guard_all` and `no_oneof`
+    # change no x86-64 one.
+    shared, todo = [], [k for k in A]
+    while todo:
+        for r in re.findall(r'"#/\$defs/(\w+)"', json.dumps(A[todo.pop()])):
+            if not r.startswith("a64") and r not in shared:
+                shared.append(r)
+                A[a64name(r)] = copy.deepcopy(d[r])
+                todo.append(a64name(r))
+    renamed = lambda m: f'"#/$defs/{a64name(m[1]) if m[1] in shared else m[1]}"'
+    A = json.loads(re.sub(r'"#/\$defs/(\w+)"', renamed, json.dumps(A)))
+    A = {k: no_oneof(v, A) for k, v in A.items()}
+    # Every keyword that could format a container comes after `guard`'s, but in `a64Const`,
+    # which `const_schema` builds so.
+    for k in A:
+        if k != 'a64Const':
+            A[k] = guard_all(A[k])
+    assert "oneOf" not in json.dumps(A) and "anyOf" not in json.dumps(A)
     d.update(A)
     # Top level: the target selects the sections' items.
     s["title"] = "lean-verified-asm program, format lean-verified-asm version 1, targets x86_64 and aarch64"
     s["description"] = ("An assembly program for lean-verified-asm (see docs/ASM.md, \"JSON\"): \"target\" selects the instruction schema, "
         "x86-64's (instr; docs/ASM-x86_64.md) for \"x86_64\" and AArch64's (a64Instr; docs/ASM-aarch64.md) for \"aarch64\". "
         "The schema checks the shape (on AArch64, register widths too); symbol resolution, x86-64 register widths and operand legality are checked by the Lean decoder and checker.")
-    p = s["properties"]
-    p["target"] = {"enum": ["x86_64", "aarch64"]}
-    p["sections"] = {"type": "array"}
+    # The header, shared by both targets, refuses a container where a scalar goes as the AArch64
+    # branch does (`guard`); the symbols and sections are each target's.
+    s["properties"] = {k: guard_all(v) for k, v in {
+        "format": {"const": "lean-verified-asm"}, "version": {"const": 1},
+        "target": {"enum": ["x86_64", "aarch64"]},
+        "files": {"type": "array", "items": {"type": "string"}},
+        "symbols": {"type": "array"}, "sections": {"type": "array"}}.items()}
     s["if"] = {"properties": {"target": {"const": "aarch64"}}, "required": ["target"]}
-    s["then"] = {"properties": {"sections": {"items": ref("a64Section")}}}
-    s["else"] = {"properties": {"sections": {"items": ref("section")}}}
+    s["then"] = {"properties": {"symbols": {"items": ref("a64Symbol")},
+                                "sections": {"items": ref("a64Section")}}}
+    s["else"] = {"properties": {"symbols": {"items": ref("symbol")},
+                                "sections": {"items": ref("section")}}}
     # Key order: put if/then/else after properties, before $defs.
     defs = s.pop("$defs")
     s["$defs"] = defs

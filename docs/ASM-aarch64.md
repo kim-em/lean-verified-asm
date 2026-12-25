@@ -2562,7 +2562,10 @@ instruction's width, a shifted register's included (`w…`, `wzr` and `wsp` at 3
 `sp` at 64), and the move-wide shift (32 and 48 only at 64); an extended or index register's
 name gives its own width. `tests/json/run.py` checks that the schema accepts exactly what the
 decoder decodes, on every instruction constructor with each register position changed to each
-class of name, and with the other `size` (`a64-register-probes.json`, from `json-gen`). The
+class of name, and with the other `size` (`a64-register-probes.json`, from `json-gen`); the
+instructions they start from have every operand form the decoder accepts in every field of
+every operation at each width (`A64JsonTests.missingForms`, which finds the forms by trying
+each seen operand in each field against the decoder). The
 operations with the same fields share one schema, and `a64Instr` finds an instruction's by a
 binary search on `op` (`if` it is one of the first half's, `then` those, `else` the rest), so
 an instruction meets one guard per level of the search, not one per operation. A constant
@@ -2597,6 +2600,22 @@ Wide forms (an operator, operands or a constant object of 1000 items or keys) mu
 with as many keyword applications and errors as narrow ones. And every operation must meet at
 most a binary search's number of guards on its `op` (`dispatch_guards`: 8 at most, against a
 budget of `log2` 136 rounded up, plus two), so a flat dispatch cannot come back unnoticed.
+
+The same holds of every field, not only constants: no keyword that could format an array or
+object is applied to one in the AArch64 branch or the program's header. Every `enum`, `const`
+and scalar `type` there comes after a guard that refuses a non-empty array or object with one
+`const` error (`gen-a64-schema.py`, `guard`, applied to every subschema), an object's `type`
+after one that refuses an array, and every `oneOf` (a register or shifted register, an
+extended register or immediate, an address form, an item kind, a section name, a symbol's
+definition, an `int`'s size) is conditions that apply one alternative (`by_flat`, `by_key`,
+`no_oneof`), since a `oneOf`'s error formats the whole value. The shared definitions the
+branch uses (`name`, `nat`, `cfi`, `sectionName`, `flags`, `symbol`, `definition`) are copied
+as `a64…` for this, so x86-64's are unchanged. `container_fields` (in `tests/json/run.py`)
+replaces every scalar of one probe of each structure, and of every other item, section and
+header of the AArch64 programs and fixtures, by an array and by an object nested 600 levels
+deep: each must be refused without formatting it (its levels count their `repr`), with as many
+keyword applications as when it nests two levels, and under a recursion limit too low to
+format it.
 
 ## Testing on AArch64
 
