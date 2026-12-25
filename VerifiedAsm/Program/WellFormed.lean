@@ -65,8 +65,11 @@ a rule:
   `Check.sectionBounds`), the line rows (`locFollowed`, against `Check.locStep`), and every
   lookup in the checker's label and symbol tables.
 
-The architecture's hooks (`Arch.instrIssues`, `Arch.wordShape`, the reference lists) are the
-architecture's specification; a declarative form predicate for `instrIssues` is issue #233.
+The architecture's hooks (`Arch.wordShape`, the reference lists) are the architecture's
+specification. Instruction forms are stated by `Arch.InstrFormOk`, which each architecture proves
+equivalent to its diagnostics (`Arch.instrIssues_eq_nil_iff`, case (b)): on x86-64,
+`X86.InstrFormOk` states them per operand constant and context. AArch64 still states them as
+`instrIssues i = []`; its declarative predicate is the rest of issue #233.
 
 `Program.check_eq_nil_iff` unfolds `Program.check` into its seven passes, so a pass added to the
 checker breaks its proof, as does any change to what a pass accepts other than a change to the
@@ -170,7 +173,7 @@ files, apart from the CFI state (`cfiRun`). -/
 def ItemOk (A : Arch) (nfiles : Nat) (sec : SectionName) (it : Item A) : Prop :=
   (sec.isNobits = true → it.AllowedInNobits) ∧
   match it with
-  | .kraken (.instr i) => sec.isCode = true ∧ A.instrIssues i = []
+  | .kraken (.instr i) => sec.isCode = true ∧ A.InstrFormOk i
   | .align k _ => k ≤ maxLog2Align
   | .zero n => ZeroCountOk n
   | .loc f l c => sec.takesLines = true ∧ LocFileOk nfiles f ∧ LocLineOk l c
@@ -1257,7 +1260,7 @@ theorem itemErrorsAt_eq_nil (nfiles : Nat) (sec : SectionName) (pos : Pos) (it :
   · cases it with
     | kraken d =>
       cases d with
-      | instr i => simp
+      | instr i => simp [A.instrIssues_eq_nil_iff]
       | _ => simp
     | align k f => simp
     | zero n => simp

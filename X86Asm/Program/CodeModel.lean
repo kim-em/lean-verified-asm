@@ -371,12 +371,6 @@ def atomOf (t : ConstExpr) : Option (Kraken.Label × Option SymModifier × Int) 
   | none, some (m, l, a) => some (l, some m, a)
   | none, none => none
 
-/-- A `lea` into a 16- or 32-bit register: it keeps only the low bits of the address, so `as`
-emits its displacement as an unsigned field (`R_X86_64_32`, as for `X86.fieldIssues`). -/
-def isNarrowLea : Instr → Bool
-  | .regular _ .W16 (.lea ..) _ | .regular _ .W32 (.lea ..) _ => true
-  | _ => false
-
 /-- The field of a non-PC-relative operand constant: displacements are signed 32 bits at a
 64-bit address size (except in a `lea` into a 16- or 32-bit register, `narrow`) and
 zero-extended otherwise; immediates of 64-bit operations are signed 32 bits, and the others

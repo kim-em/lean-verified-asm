@@ -51,6 +51,8 @@ def toy : Arch where
   instrDiffs _ := []
   maxInstrSize := 4
   instrIssues i := if i.startsWith "unprintable" then [.arch "the toy prints no such instruction"] else []
+  InstrFormOk i := i.startsWith "unprintable" = false
+  instrIssues_eq_nil_iff i := by cases h : i.startsWith "unprintable" <;> simp [h]
   wordShape n l := if validWidth n then some (.abs l 0) else none
   printInstr i := i
   printWord n l := s!".{n}byte {l}"

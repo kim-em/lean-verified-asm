@@ -230,7 +230,11 @@
   once, in `VerifiedAsm/Program/Rules.lean`, and the checker decides them; the module
   documentation of `WellFormed.lean` states this criterion. The item pass appends every
   fragment's errors to one array (`Check.itemErrorsTR`, by `@[csimp]`). Instruction forms
-  are still stated as `Arch.instrIssues i = []` (issue #233).
+  are `Arch.InstrFormOk i`, proved equivalent to `Arch.instrIssues i = []`
+  (`Arch.instrIssues_eq_nil_iff`): on x86-64 the declarative `X86.InstrFormOk` (branch
+  `instr-form-ok`, issue #233: the special cases, the address size, and each operand
+  constant's shape, modifier placement, `@tpoff`/`@dtpoff` field and psABI TLS form); on
+  AArch64 still `instrIssues i = []` (the rest of #233).
 
 - **Inline-asm templates** (branch `inline-asm-48`, issue #48; `docs/ASM-x86_64.md`, "Inline
   assembly"). `X86Asm.InlineAsm.parseTemplate template clobbers features` (pure and total)

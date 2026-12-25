@@ -44,6 +44,8 @@ def testArch : Arch where
   instrDiffs _ := []
   maxInstrSize := 4
   instrIssues _ := []
+  InstrFormOk _ := True
+  instrIssues_eq_nil_iff _ := iff_of_true rfl trivial
   wordShape _ _ := none
   printInstr _ := ""
   printWord n _ := s!".{n}byte"

@@ -654,6 +654,10 @@ search and `simp`. -/
   instrDiffs _ := []
   maxInstrSize := 4
   instrIssues := AArch64.instrIssues
+  -- Stated as the diagnostics for now; the declarative AArch64 form predicate is the rest of
+  -- issue #233.
+  InstrFormOk i := AArch64.instrIssues i = []
+  instrIssues_eq_nil_iff _ := Iff.rfl
   wordShape := AArch64.wordShape
   printInstr := AArch64.printInstr
   printWord := AArch64.printWord

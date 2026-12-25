@@ -218,6 +218,12 @@ structure Arch where
   maxInstrSize : Nat
   /-- Why `printInstr` cannot render an instruction faithfully (empty: it can). -/
   instrIssues : Instr → List FormIssue
+  /-- The instructions `printInstr` renders faithfully, as a proposition a producer can prove
+  without unfolding `instrIssues` (x86-64: `X86.InstrFormOk`). It is the instruction case of
+  `ItemOk`, and is decided by `instrIssues`. -/
+  InstrFormOk : Instr → Prop
+  /-- `instrIssues` reports nothing exactly on the instructions of `InstrFormOk`. -/
+  instrIssues_eq_nil_iff : ∀ i, instrIssues i = [] ↔ InstrFormOk i
   /-- The shape of a data word of the given width, or `none` when it is not supported. -/
   wordShape : Nat → Const → Option WordShape
   /-- The assembler text of an instruction (without indentation). -/
@@ -248,6 +254,10 @@ structure Arch where
   `none` the checker refuses the directive; with `some c` it refuses every other CFI rule for
   column `c`, so the toggle is the column's only rule. -/
   cfiRaStateReg : Option Nat := none
+
+/-- `Arch.InstrFormOk` is decided by the architecture's diagnostics (`Arch.instrIssues_eq_nil_iff`). -/
+instance {A : Arch} (i : A.Instr) : Decidable (A.InstrFormOk i) :=
+  decidable_of_iff _ (A.instrIssues_eq_nil_iff i)
 
 /-- Who chooses the bytes of an alignment item's padding. Either way the padding has the same
 size (from the offset to the next multiple of the alignment), so the layout does not depend on

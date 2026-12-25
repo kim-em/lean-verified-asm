@@ -297,13 +297,6 @@ def relaxCandidate : Instr → Option (Kraken.Label × Int)
   | .regular _ _ (.jmp (.rel (.sub t .after_current_instruction)) _) _ => X86.labelAddend t
   | _ => none
 
-/-- A direct `call`/`jmp`/`jcc` (whose `R_X86_64_PC32` becomes `R_X86_64_PLT32` against a
-global, weak or undefined symbol). -/
-def isDirectBranch : Instr → Bool
-  | .regular _ _ (.jcc ..) _ | .regular _ _ (.jmp (.rel _) _) _
-  | .regular _ _ (.call (.rel _) _) _ => true
-  | _ => false
-
 /-- The branch size of a non-relaxable instruction: a `jmp` to a constant displacement `k` is
 short when `-128 ≤ k < 128`, as the printer writes it; everything else near. -/
 def fixedBranchSize : Instr → BranchSize
@@ -720,10 +713,10 @@ def assemble (a : Asm) (p : Program) : Except String Assembled := do
               bytes := Encode.patch bytes f.offset (Encode.leBytes f.kind.bytes v)
             else
               pending := pending.push { sec := si, offset := o + f.offset, fixup := f,
-                                        branch := isDirectBranch i }
+                                        branch := X86.isDirectBranch i }
           | none =>
             pending := pending.push { sec := si, offset := o + f.offset, fixup := f,
-                                      branch := isDirectBranch i }
+                                      branch := X86.isDirectBranch i }
         buf := buf.pushList bytes
       | .kraken (.label _) => pure ()
       | .kraken (.byteArray b) => buf := buf ++ b
