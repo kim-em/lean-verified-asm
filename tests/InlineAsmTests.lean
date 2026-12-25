@@ -428,7 +428,9 @@ def clobberTests : T Unit := do
       ("addl %eax, %eax; shll %cl, %edx; adcl %ebx, %ebx", []),
       ("addl %eax, %eax; shldl %cl, %ebx, %edx; setp %al", []),
       ("addl %eax, %eax; shrdq %cl, %rbx, %rdx; sets %al", []),
-      ("shll %cl, %edx; setz %al", [.flagsInput [.zf]])] do
+      ("shll %cl, %edx; setz %al", [.flagsInput [.zf]]),
+      -- `bt` preserves `ZF` but does not set it: still undefined after the shift.
+      ("btl $0, %eax; shll %cl, %edx; setz %al", [.flagsInput [.zf]])] do
     check s!"by %cl: {t}" (implicitIssues (← items! t) regs [] == exp)
   -- The flags each `%cl` form keeps defined, exactly, at every width.
   let regOf : String → String
@@ -565,6 +567,9 @@ def clobberTests : T Unit := do
   -- A long straight-line block is analysed in linear time.
   let long := String.intercalate "; " (List.replicate 5000 "addl %eax, %eax" ++ ["adcl %ebx, %ebx"])
   check "long block" (implicitIssues (← items! long) [.gpr .rax, .gpr .rbx] [] == [])
+  -- An item reached only through a jump to an unknown target gets the flags after the jump.
+  let i ← items! "testl %eax, %eax; jmp *%rdx; sete %al"
+  check "reached only by an indirect jump" (implicitIssues i [.gpr .rax] [] == [])
   -- An indirect jump may still reach every item.
   let i ← items! "testl %eax, %eax; seto %al; shll $2, %ecx; jmp *%rdx"
   check "indirect jump" (implicitIssues i [.gpr .rax, .gpr .rcx] [] == [.flagsInput [.of]])
