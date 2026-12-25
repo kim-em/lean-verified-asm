@@ -2576,7 +2576,9 @@ every failing keyword (`const`'s formats the constant, and the object keywords' 
 collects every error of a `oneOf`'s alternatives, so the order of keywords alone would not keep
 an error from formatting the rest of the expression: the operator is checked first in each
 condition (which stops at its first error), and an array or object in the operator's place is
-refused by `propertyNames` and `const` alone. So no failed alternative or condition formats the
+refused by `propertyNames` and `const` alone (as a condition, which stops at the first key;
+the refusal itself is one `const`, so an operator object of many keys makes one error, not one
+per key). So no failed alternative or condition formats the
 expression on a valid program, and a malformed array is refused without validating its
 operands, and without formatting it before the operator is recognised. Python's `jsonschema` is
 itself super-linear in the nesting depth (it nests a generator per keyword and level, and
@@ -2591,6 +2593,10 @@ with any other number of operands; a refused operand), with a deep expression at
 in turn and inside each operand position of a well-formed array, must be refused with as many
 keyword applications as with a one-level expression, formatting nothing before the operator is
 recognised (and staying within a recursion limit too low to format it), at most twice after.
+Wide forms (an operator, operands or a constant object of 1000 items or keys) must be refused
+with as many keyword applications and errors as narrow ones. And every operation must meet at
+most a binary search's number of guards on its `op` (`dispatch_guards`: 8 at most, against a
+budget of `log2` 136 rounded up, plus two), so a flat dispatch cannot come back unnoticed.
 
 ## Testing on AArch64
 

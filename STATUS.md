@@ -350,7 +350,10 @@
   3.14 (from 1.19 s). `deep_nesting` counts the keywords applied, their nesting, the failing
   conditions and the expressions formatted per level against a minimal recursive schema's, the
   same on every Python and `jsonschema` version, instead of timing them, and tries every way of
-  refusing an array (2653 on the two targets) with a deep expression at each position. Constant
+  refusing an array (2653 on the two targets) with a deep expression at each position, and
+  wide operators, operand lists and constant objects (1000 items or keys), which must make no
+  more errors or work than narrow ones. `dispatch_guards` holds every AArch64 operation to a
+  binary search's number of guards on its `op` (at most 8, budget 10). Constant
   objects have negative fixtures on both targets (`const_obj_*.json`: empty, a modifier or a
   symbol alone, label and symbol, all three, an extra key). `tests/json/run.py` needs
   `jsonschema` 4.0 or later (checked at start-up; tested with 4.0.1, 4.17.3 and 4.26.0, on

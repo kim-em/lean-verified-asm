@@ -416,15 +416,7 @@
                 ]
               },
               "else": {
-                "propertyNames": false,
-                "prefixItems": [
-                  {
-                    "const": "an operator",
-                    "not": {
-                      "const": "an operator"
-                    }
-                  }
-                ]
+                "const": "an operator"
               }
             }
           ]
@@ -9358,15 +9350,7 @@
                 ]
               },
               "else": {
-                "propertyNames": false,
-                "prefixItems": [
-                  {
-                    "const": "an operator",
-                    "not": {
-                      "const": "an operator"
-                    }
-                  }
-                ]
+                "const": "an operator"
               }
             }
           ]

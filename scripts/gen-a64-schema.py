@@ -81,8 +81,10 @@ def const_schema(description, modifiers, self_ref, unary):
     # `flat` holds of every value but a non-empty array or object, which it refuses without
     # formatting it: `propertyNames` refuses any key, formatting the key only, and `never`,
     # applied to an array's first item, refuses any value, by `const` (whose error formats the
-    # constant) or, for the constant itself, by `not` (formatting that constant). Step 3 refuses
-    # an array or object operator by `flat` alone, and anything else by the `enum`.
+    # constant) or, for the constant itself, by `not` (formatting that constant). Only as a
+    # condition, though: applied in full, `propertyNames` makes an error of every key. Step 3
+    # refuses an array or object operator (one `flat` does not hold of) by one `const`, one
+    # error that does not format it, and anything else by the `enum`.
     # `shape` asks `if` the operator is binary (`then` three items, `else` a unary operator and
     # two): it fails for a unary operator, and a failing condition costs `jsonschema` an
     # exception raised inside the generators it is nested in, in time proportional to their
@@ -91,7 +93,7 @@ def const_schema(description, modifiers, self_ref, unary):
     never = {"const": "an operator", "not": {"const": "an operator"}}
     flat = {"propertyNames": False, "prefixItems": [never]}
     known = lambda names: {**flat, "enum": names}
-    operator = {"if": flat, "then": {"enum": binary + unary}, "else": flat}
+    operator = {"if": flat, "then": {"enum": binary + unary}, "else": {"const": "an operator"}}
     if unary:
         shape = {"if": {"prefixItems": [known(binary)]},
                  "then": {"minItems": 3, "maxItems": 3},

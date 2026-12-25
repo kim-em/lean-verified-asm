@@ -42,7 +42,8 @@
    (and the direct object, as in 2). The AArch64 program `a64-all-instrs` (every constructor of
    Kraken's AArch64 `Operation`) is validated against the schema only, and each of the AArch64
    register probes (`a64-register-probes.json`) must pass the schema if and only if the decoder
-   decodes it (`register_probes`).
+   decodes it (`register_probes`). Every AArch64 operation must meet at most a binary search's
+   number of guards on its `op` (`dispatch_guards`).
 4. The AArch64 fixtures (`tests/json/aarch64/{valid,invalid}`, listed in
    `tests/json/aarch64/cases.json`): each is validated against the schema's `aarch64` branch, and
    passes or fails as its case says, and the CLI runs on it with `--target=aarch64`: a fixture
@@ -54,7 +55,9 @@
 5. Deep nesting: validating a constant does a constant amount of work per level, within a
    small factor of a minimal recursive schema's (counted, not timed), for both targets, and a
    malformed array, in every way the decoder refuses one, is refused before its operands are
-   validated and without formatting them before its operator is recognised (`deep_nesting`).
+   validated and without formatting them before its operator is recognised, and a wide one
+   (an operator, operands or a constant object of 1000 items or keys) with as much work and as
+   many errors as a narrow one (`deep_nesting`).
 6. Output failures: writing to `/dev/full` (the flush fails; also with `--emit=obj`) and past a file-size limit with
    `SIGXFSZ` ignored (the write fails) exit 5. (With the default disposition the limit kills
    the process with `SIGXFSZ`; that is not tested.)
@@ -613,7 +616,9 @@ def deep_nesting(v):
 
     Then every way of refusing an array is tried, with a deep expression at each position
     (below): each must be refused without validating its operands, and without formatting the
-    expression before the operator is recognised."""
+    expression before the operator is recognised. Last, wide forms (an operator, operands or an
+    object of `WIDE` items or keys) must be refused with as many keyword applications, and as
+    many errors in the error tree a `oneOf` collects, as when `NARROW` wide."""
     DEPTHS, NEST, CALLS = [100, 200, 300], 1.75, 6.0
     sys.setrecursionlimit(max(sys.getrecursionlimit(), 100000))
     reference = {"$ref": "#/$defs/e", "$defs": {"e": {
@@ -656,9 +661,17 @@ def deep_nesting(v):
     def measure(validator, doc, full=False):
         """Whether `doc` is valid (with every error collected, if `full`), with the keywords
         applied, their nesting, the errors created and the arrays formatted."""
-        count.update(calls=0, depth=0, nest=0, errors=0, formats=0, formatting=False)
-        ok = not list(validator.iter_errors(doc)) if full else validator.is_valid(doc)
+        count.update(calls=0, depth=0, nest=0, errors=0, formats=0, formatting=False, tree=0)
+        if full:
+            errors = list(validator.iter_errors(doc))
+            ok, count["tree"] = not errors, size(errors)
+        else:
+            ok = validator.is_valid(doc)
         return ok, count["calls"], count["nest"], count["errors"], count["formats"]
+
+    def size(errors):
+        """The number of errors in `errors` and their contexts (`oneOf`'s alternatives')."""
+        return sum(1 + size(e.context) for e in errors)
 
     def prog(target, instr):
         return {"format": "lean-verified-asm", "version": 1, "target": target,
@@ -802,6 +815,30 @@ def deep_nesting(v):
                              f"{'accepted' if ok else 'formatted'}")
     print(f"json: deep nesting, {cases} malformed constants refused without validating or "
           f"formatting their deep operands")
+    # Wide rather than deep: an operator, an operand list or a constant object `WIDE` items or
+    # keys wide must be refused, in a program (under `a64Item`'s and `item`'s `oneOf`, which
+    # collect every error), with as many keyword applications and errors as the same form
+    # `NARROW` wide: no keyword makes an error, or applies a schema, per item or key.
+    WIDE, NARROW = 1000, 4
+    keys = lambda n: {f"k{i}": 0 for i in range(n)}
+    wide = [lambda n: [keys(n), 0, 0], lambda n: [keys(n), 0], lambda n: [[0] * n, 0, 0],
+            lambda n: ["frob"] + [0] * n, lambda n: [3] + [0] * n, lambda n: ["add"] + [0] * n,
+            lambda n: ["lo12"] + [0] * n, lambda n: keys(n), lambda n: {"label": "l", **keys(n)},
+            lambda n: {"sym": "s", "modifier": "got", **keys(n)}, lambda n: ["add", keys(n), 0],
+            lambda n: ["sub", 0, [keys(n), 0, 0]]]
+    for wrap in (a64, x86):
+        for form in wide:
+            ok, calls, _, _, _ = measure(schema_v, wrap(form(WIDE)), full=True)
+            errors = count["tree"]
+            ok0, calls0, _, _, _ = measure(schema_v, wrap(form(NARROW)), full=True)
+            errors0 = count["tree"]
+            what = json.dumps(form(2)).replace("0, 0]", "0, ...]").replace('"k1": 0}', '...}')
+            if ok or ok0:
+                fail(f"wide constants ({wrap.__name__}): {what} passes the schema")
+            elif (calls, errors) != (calls0, errors0):
+                fail(f"wide constants ({wrap.__name__}): {what}, {WIDE} wide, makes {errors} "
+                     f"errors (with their contexts) in {calls} keyword applications ({errors0} "
+                     f"in {calls0} when {NARROW} wide)")
 
 def register_probes(v, path):
     """The schema's `aarch64` branch refuses exactly the register names the decoder refuses
@@ -827,6 +864,36 @@ def register_probes(v, path):
         fail(f"a64-register-probes: {len(wrong) - 5} more probes where the schema and the "
              f"decoder disagree")
     return len(probes)
+
+
+def dispatch_guards(v):
+    """`a64Instr` finds an operation's schema by a binary search on `op` (issue #70), not by a
+    guard per operation: for `{"op": X}` with every operation `X`, the keywords applied to `X`
+    (the `enum` of `a64Instr` and of each guard on the way) number at most `log2` of the number
+    of operations, plus two (the `enum`, and the last leaf's guard), with every error collected
+    (as `a64Item`'s `oneOf` does). Returns the most guards an operation takes and the budget."""
+    count = {"op": None, "n": 0}
+
+    def wrap(fn):
+        def keyword(validator, value, instance, schema):
+            if isinstance(instance, str) and instance == count["op"]:
+                count["n"] += 1
+            return fn(validator, value, instance, schema)
+        return keyword
+    cls = jsonschema.validators.extend(
+        type(v), validators={k: wrap(type(v).VALIDATORS[k]) for k in ("enum", "const")})
+    instr_v = cls({"$ref": "#/$defs/a64Instr", "$defs": v.schema["$defs"]})
+    ops = v.schema["$defs"]["a64Instr"]["properties"]["op"]["enum"]
+    budget = (len(ops) - 1).bit_length() + 2
+    most = 0
+    for op in ops:
+        count.update(op=op, n=0)
+        list(instr_v.iter_errors({"op": op}))
+        most = max(most, count["n"])
+        if count["n"] > budget:
+            fail(f"a64Instr: {op} meets {count['n']} guards on its `op` (budget {budget}, for "
+                 f"a binary search of {len(ops)} operations)")
+    return most, budget
 
 
 def write_failures(tmp):
@@ -920,8 +987,10 @@ def main():
             if errs:
                 fail(f'generated a64-all-instrs: schema: {errs[0].message[:200]} at {list(errs[0].path)}')
             nprobes = register_probes(v, os.path.join(gen, "a64-register-probes.json"))
+            guards, budget = dispatch_guards(v)
             print(f"json: {len(cases)} fixture cases, {na64} AArch64 fixture cases, "
-                  f"{len(index)} generated programs, {nprobes} AArch64 register probes")
+                  f"{len(index)} generated programs, {nprobes} AArch64 register probes, "
+                  f"at most {guards} dispatch guards per AArch64 instruction (budget {budget})")
     for kind, n in sorted(skipped.items()):
         print(f"json: {MODE}: left out {kind} for {n} program(s)")
     if failures:
