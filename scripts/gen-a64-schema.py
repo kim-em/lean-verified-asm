@@ -13,19 +13,22 @@ below (one per constructor of Kraken's AArch64 `Operation`, with the fields and 
 of `AArch64Asm.Json.AArch64`'s encoder), copies `a64Item` and `a64Section` from x86-64's `item`
 and `section` with the instruction and constant references replaced, and the other shared
 definitions they use (and `symbol`) as `a64…`, and sets the top-level `properties` and
-`if`/`then`/`else`. Every `oneOf` of the AArch64 branch becomes conditions that apply one
+`if`/`then`/`else` (the root's `type` guarded, the target's dispatch in its `then`). Every `oneOf` of the AArch64 branch becomes conditions that apply one
 alternative (`by_flat`, `by_key`, `no_oneof`), and every keyword that could format an array or
 object comes after a guard that refuses one without formatting it (`guard`). It also writes
 x86-64's `const`, from the same `const_schema` as `a64Const`. Everything else in the file is
 left as it is.
 
-The cost contract (docs/ASM-aarch64.md, "JSON on AArch64"), for any input: the verdict is the
-decoder's; first-error validation (`is_valid`, the first error of `iter_errors`) applies a
-constant number of keywords per level, a small multiple of a minimal recursive schema's, and
-formats no non-empty array or object, except once an array constant with a known operator and
-too few operands (`const_schema`'s `minItems`: JSON Schema has no cheaper way to see a missing
-item); and nothing about the size or rendering of the full error tree of a refused input
-(`jsonschema` renders the instance into most messages by design).
+The cost contract (docs/ASM-aarch64.md, "JSON on AArch64"), for any document: the verdict is
+the decoder's, wherever `jsonschema` returns one (it raises `RecursionError` past the recursion
+limit on any schema, and the exception below may raise it on an operand nested past what
+`repr` reaches); first-error validation (`is_valid`, the first error of `iter_errors`)
+applies a constant number of keywords per level, at most a small multiple of a minimal
+recursive schema's (a count, not a time), and formats no non-empty array or object, except once
+an array constant with a known operator and too few operands (`const_schema`'s `minItems`: JSON
+Schema has no other way to see a missing item that does not fail a condition at every level of
+a valid expression); and nothing about the size or rendering of the full error tree of a
+refused input (`jsonschema` renders the instance into most messages by design).
 The file is written as `json.dumps(indent=2, ensure_ascii=False)` plus a newline, the format it
 has. `--check` (run by tests/json/run.py, in every mode) regenerates in memory and compares the
 text, so it also fails when x86-64's `item` or `section` changed and the AArch64 copies were not
@@ -171,9 +174,11 @@ def by_key(cases, last):
     return s
 
 
-def const_schema(description, modifiers, self_ref, unary, g=lambda s: s):
+def const_schema(description, modifiers, self_ref, unary, name):
     """A constant-expression schema (`ConstExpr`), with the binary operators `add` and `sub`, the
-    unary operators `unary` and the relocation `modifiers`; `self_ref` names it.
+    unary operators `unary` and the relocation `modifiers`; `self_ref` names it, and `name` is
+    the schema of a `label` or `sym`, refusing a container without formatting it (`guard`), as
+    the `modifier`'s `enum` is guarded.
 
     There is no `oneOf` over the forms: each form is described by keywords that apply to one JSON
     type only and ignore the others (`minimum` for integers, `pattern` for strings, `properties`,
@@ -202,8 +207,7 @@ def const_schema(description, modifiers, self_ref, unary, g=lambda s: s):
         "minimum": -2**63, "maximum": 2**63 - 1,
         # `(?![\\s\\S])`, not `$`: Python's `re` (jsonschema) lets `$` match before a final newline.
         "pattern": "^(before_current_instruction|after_current_instruction)(?![\\s\\S])",
-        "properties": {"label": ref("name"), "sym": ref("name"),
-                       "modifier": g({"enum": modifiers})},
+        "properties": {"label": name, "sym": name, "modifier": guard({"enum": modifiers})},
         "additionalProperties": False, "minProperties": 1,
         "dependentRequired": {"sym": ["modifier"], "modifier": ["sym"]}}
     binary = ["add", "sub"]
@@ -329,7 +333,8 @@ def generate(s):
     d = s['$defs']
     d['const'] = const_schema("A constant expression (Kraken's ConstExpr).",
                               ["GOTPCREL", "PLT", "tpoff", "gottpoff", "tlsgd", "tlsld", "dtpoff"],
-                              "const", [])
+                              "const", [],
+                              guard({k: x for k, x in d['name'].items() if k != 'description'}))
     for k in [k for k in d if k.startswith('a64')]:
         del d[k]
     X = [f"x{i}" for i in range(31)]
@@ -346,7 +351,7 @@ def generate(s):
     A['a64Cond'] = {"description": "A condition (Kraken's CondCode).", "enum": ["eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv"]}
     A['a64Const'] = const_schema("A constant expression (Kraken's AArch64 ConstExpr).",
                                  ["got", "gottprel", "tlsdesc", "tprel"], "a64Const",
-                                 ["pg_hi21", "lo12", "hi12"], guard)
+                                 ["pg_hi21", "lo12", "hi12"], ref("name"))
     for n in (32, 64):
         A[f'a64ShiftReg{n}'] = {"description": f"A shifted {n}-bit register (Kraken's ShiftRegExpr .W{n}), or a register name alone for lsl #0.", **by_flat(
             ref(f"a64Reg{n}Zr"),
@@ -526,11 +531,18 @@ def generate(s):
         "target": {"enum": ["x86_64", "aarch64"]},
         "files": {"type": "array", "items": {"type": "string"}},
         "symbols": {"type": "array"}, "sections": {"type": "array"}}.items()}
-    s["if"] = {"properties": {"target": {"const": "aarch64"}}, "required": ["target"]}
-    s["then"] = {"properties": {"symbols": {"items": ref("a64Symbol")},
-                                "sections": {"items": ref("a64Section")}}}
-    s["else"] = {"properties": {"symbols": {"items": ref("symbol")},
-                                "sections": {"items": ref("section")}}}
+    # The root's `type` is guarded too (an array is refused by one `const`), with the target's
+    # dispatch in the guard's `then`.
+    s.pop("type", None)
+    s["if"] = NO_ARRAY
+    s["then"] = {
+        "type": "object",
+        "if": {"properties": {"target": {"const": "aarch64"}}, "required": ["target"]},
+        "then": {"properties": {"symbols": {"items": ref("a64Symbol")},
+                                "sections": {"items": ref("a64Section")}}},
+        "else": {"properties": {"symbols": {"items": ref("symbol")},
+                                "sections": {"items": ref("section")}}}}
+    s["else"] = refuse("no array")
     # Key order: put if/then/else after properties, before $defs.
     defs = s.pop("$defs")
     s["$defs"] = defs

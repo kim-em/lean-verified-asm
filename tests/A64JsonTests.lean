@@ -16,8 +16,8 @@ tool does not run AArch64 programs yet (it exits 2 for `--target=aarch64`, which
   class, enumeration value and constant-expression constructor in some position. `json-gen`
   writes it as `a64-all-instrs.json`, which `tests/json/run.py` validates against the
   schema's `aarch64` branch.
-* `registerProbes`: those instructions (and their shifted registers `lsl #0` as bare names,
-  `seeds`) with one register name or the `size` changed, each with whether it decodes.
+* `registerProbes`: those instructions (and their shifted registers `lsl #0` as bare names, and
+  fields the decoder defaults left out: `seeds`) with one register name or the `size` changed, each with whether it decodes.
   `missingForms` checks that the seeds have every operand form the decoder accepts in every
   field of every operation, at each width, so the probes reach every register position. `json-gen`
   writes them as `a64-register-probes.json`, and `tests/json/run.py` checks that the schema
@@ -263,8 +263,9 @@ def allProgram : Program testArch :=
 The schema's `aarch64` branch must refuse exactly the register names the decoder refuses, in
 every register position: a width-dependent register at each `size`, a fixed-width one, a memory
 base, an extended or index register. `registerProbes` is every instruction of `allInstrs`, and
-every one with a shifted register `lsl #0` spelled as its bare name (`bareShifts`, the form
-`encInstr` never writes), with one register name changed (at any depth) to one of `probeNames`,
+every one with a shifted register `lsl #0` spelled as its bare name (`bareShifts`), and each of
+those with fields the decoder defaults left out (`omissions`: forms `encInstr` never writes),
+with one register name changed (at any depth) to one of `probeNames`,
 or with its `size` changed to the other width, each with whether `decInstr` decodes it.
 `json-gen` writes them as `a64-register-probes.json`, and `tests/json/run.py` checks that the
 schema accepts exactly the probes that decode. -/
@@ -349,9 +350,39 @@ def operands (j : Json) : List (String × Json) :=
   | .obj kvs => kvs.toList.filter fun (k, _) => k != "op" && k != "size"
   | _ => []
 
-/-- The instructions the register probes start from: `allInstrs`, and each with a shifted
-register `lsl #0` as its bare name. -/
-def seeds : List Json := allInstrs.flatMap fun i => A64.encInstr i :: bareShifts (A64.encInstr i)
+/-- The subsets of `l`. -/
+def subsets {α : Type} : List α → List (List α)
+  | [] => [[]]
+  | x :: l => let s := subsets l; s ++ s.map (x :: ·)
+
+/-- `j` with some keys of one of its fields that is an object left out, each way that
+`decInstr` still decodes: the decoder's defaults (an index register's omitted `extend` and
+`amount`, an immediate's `shift`, an address's `imm` and `index`, …), which `encInstr` never
+leaves out. -/
+def omissions (j : Json) : List Json :=
+  match j with
+  | .obj kvs => kvs.toList.flatMap fun (k, v) =>
+      match v with
+      | .obj o =>
+        (subsets (o.toList.map (·.1))).filterMap fun ks =>
+          let m := j.setObjVal! k (Json.mkObj (o.toList.filter fun (k', _) => !ks.contains k'))
+          if !ks.isEmpty && (A64.decInstr m).toBool then some m else none
+      | _ => []
+  | _ => []
+
+/-- The instructions the register probes start from: `allInstrs`, each with a shifted register
+`lsl #0` as its bare name (`bareShifts`), and each of those with keys the decoder defaults left
+out (`omissions`), each once. -/
+def seeds : List Json := Id.run do
+  let mut seen : Std.HashSet String := {}
+  let mut out := #[]
+  for i in allInstrs do
+    let base := A64.encInstr i :: bareShifts (A64.encInstr i)
+    for j in base ++ base.flatMap omissions do
+      unless seen.contains j.compress do
+        seen := seen.insert j.compress
+        out := out.push j
+  return out.toList
 
 /-- The operand forms the decoder accepts that `seeds` lack: for each seed, each operand field
 (of any seed) and each form of operand (of any seed's field), the seed with that field set to
@@ -394,8 +425,8 @@ def missingFormsOf (seeds : List Json) : List Json := Id.run do
 /-- `missingFormsOf seeds`. -/
 def missingForms : List Json := missingFormsOf seeds
 
-/-- The register probes (`regMutants` and `sizeFlips` of the instructions of `allInstrs` and of
-their `bareShifts`, one per `skeleton`, each probe once), with whether each decodes. -/
+/-- The register probes (`regMutants` and `sizeFlips` of `seeds`, one per `skeleton`, each probe
+once), with whether each decodes. -/
 def registerProbes : List (Json × Bool) := Id.run do
   let mut skeletons : Std.HashSet String := {}
   let mut seen : Std.HashSet String := {}

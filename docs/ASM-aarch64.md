@@ -2563,7 +2563,9 @@ instruction's width, a shifted register's included (`w…`, `wzr` and `wsp` at 3
 name gives its own width. `tests/json/run.py` checks that the schema accepts exactly what the
 decoder decodes, on every instruction constructor with each register position changed to each
 class of name, and with the other `size` (`a64-register-probes.json`, from `json-gen`); the
-instructions they start from have every operand form the decoder accepts in every field of
+instructions they start from (`A64JsonTests.seeds`: the encoder's, a shifted register `lsl #0`
+as its bare name, and fields the decoder defaults left out, such as an index register's
+`extend` and `amount`) have every operand form the decoder accepts in every field of
 every operation at each width (`A64JsonTests.missingForms`, which finds the forms by trying
 each seen operand in each field against the decoder). The
 operations with the same fields share one schema, and `a64Instr` finds an instruction's by a
@@ -2595,11 +2597,13 @@ refuses an array (no operator; an operator that is not a string, or an unknown o
 with any other number of operands; a refused operand), with a deep expression at each position
 in turn and inside each operand position of a well-formed array, must be refused by `is_valid`
 with as many keyword applications as with a one-level expression, formatting nothing before the
-operator is recognised (and staying within a recursion limit too low to format it), at most once
-after. Wide forms (an operator, operands or a constant object of 1000 items or keys) must be
-refused by `is_valid` with as many keyword applications as narrow ones, formatting none. And every operation must meet at
-most a binary search's number of guards on its `op` (`dispatch_guards`: 8 at most, against a
-budget of `log2` 136 rounded up, plus two), so a flat dispatch cannot come back unnoticed.
+operator is recognised (and staying within a recursion limit too low to format it), and after
+it at most once for too few operands, never for too many. Wide forms (an operator, operands or a
+constant object of 1000 items or keys) must be refused by `is_valid` with as many keyword
+applications as narrow ones, formatting none. And every instruction of `a64-all-instrs.json`
+must meet, under `is_valid`, at most a binary search's number of guards on its `op`
+(`dispatch_guards`: 8 at most, against a budget of `log2` 136 rounded up, plus two), so a flat
+dispatch cannot come back unnoticed.
 
 The same holds of every field, not only constants: no keyword that could format an array or
 object is applied to one in the AArch64 branch or the program's header. Every `enum`, `const`
@@ -2608,37 +2612,53 @@ and scalar `type` there comes after a guard that refuses a non-empty array or ob
 after one that refuses an array, and every `oneOf` (a register or shifted register, an
 extended register or immediate, an address form, an item kind, a section name, a symbol's
 definition, an `int`'s size) is conditions that apply one alternative (`by_flat`, `by_key`,
-`no_oneof`), since a `oneOf`'s error formats the whole value. The shared definitions the
+`no_oneof`), since a `oneOf`'s error formats the whole value. The root's `type` is guarded
+too (an array document is refused by one `const`), and so are the `label`, `sym` and
+`modifier` of x86-64's `const`. The shared definitions the
 branch uses (`name`, `nat`, `cfi`, `sectionName`, `flags`, `symbol`, `definition`) are copied
 as `a64…` for this, so x86-64's are unchanged. `container_fields` (in `tests/json/run.py`)
 replaces every scalar of one probe of each structure, and of every other item, section and
 header of the AArch64 programs and fixtures, by an array and by an object nested 600 levels
-deep (instructions included, such as `BTI`'s `targets`, which has no register): `is_valid` must
+deep (instructions included, such as `BTI`'s `targets`, which has no register), and does the
+same to constants validated directly against x86-64's `const` and `a64Const`, and to the whole
+document: `is_valid` must
 refuse each without formatting it (its levels count their `repr`), with as many keyword
 applications as when it nests two levels, and under a recursion limit too low to format it.
 
-**The cost contract.** For any input, the AArch64 branch (and x86-64's `const`) promises:
+**The cost contract.** For any input (the whole document, whatever its JSON type), the
+schema's AArch64 branch, its header and x86-64's `const` promise:
 
-* its verdict is the decoder's (the register probes and fixtures above);
+* its verdict is the decoder's (the register probes and fixtures above), wherever `jsonschema`
+  returns one. `jsonschema` recurses in Python at every level of the instance it descends into,
+  so with CPython's default recursion limit (1000) it raises `RecursionError` on any schema for
+  a valid expression a few hundred levels deep (an `add` chain of 500 levels, here and with a
+  minimal recursive schema). The exception below can also raise `RecursionError` where the
+  decoder returns its rejection. It formats an array's operand, so an operand nested beyond
+  what `repr` reaches (about 1000 levels on CPython 3.11, tens of thousands on 3.12 and 3.14)
+  raises, although validation would not have descended into it;
 * first-error validation (`jsonschema`'s `is_valid`, or the first error of `iter_errors`)
-  applies a constant number of keywords per level of nesting, a small multiple of a minimal
-  recursive schema's (so its time is that schema's, times a constant: `jsonschema` itself is
-  super-linear in the depth on CPython 3.12), and formats no non-empty array or object into an
-  error message, with one exception: an array constant whose operator is known and that has too
-  few operands is formatted once, by `minItems`. JSON Schema sees that an item is missing only
-  by `minItems` or `contains`, which format the array, or by a condition that fails at every
-  level of a valid expression, which costs time quadratic in the depth (an exact-length variant
-  of `a64Const` took 4.2 times as long on an `add` chain 4000 deep under CPython 3.14). The one
-  formatting is linear in the array's size, not repeated per level;
+  applies a constant number of keywords per level of nesting, at most a small multiple of a
+  minimal recursive schema's. This is a count of keyword applications, not a promise of time:
+  a failing condition (one per level of a unary operator) costs `jsonschema` time proportional
+  to the nesting to unwind. It formats no non-empty array or object into an error message, with
+  one exception: an array constant whose operator is known and that has too few operands is
+  formatted once, by `minItems`. JSON Schema sees that an item is missing only by `minItems` or
+  `contains`, which format the array, or by a condition that fails at every level of a valid
+  expression (an exact-length variant of `a64Const` that did so took 4.2 times as long on an
+  `add` chain 4000 deep under CPython 3.14). The one formatting is of the refused array alone,
+  not repeated per level. Too many operands are refused without formatting;
 * nothing about the full error tree of a refused input (all of `iter_errors`, `ErrorTree`, or
   `validate`, which picks the best of every error): `jsonschema` renders the instance into most
   messages by design, and collecting every error of every alternative is a reporting
   convenience whose size and rendering the schema does not bound. A caller that reports on
   untrusted input should take the first error, or bound its own effort.
 
-`deep_nesting` and `container_fields` check exactly the second promise, with `is_valid`, and
-`register_probes` the first. `dispatch_guards` counts with every error collected, which bounds
-what a valid instruction meets under `is_valid` too.
+`register_probes` and the fixtures check the first promise. `deep_nesting` and
+`container_fields` check the second with `is_valid`: the per-level counts, every malformed
+array (one formatting allowed for too few operands only), deep containers in every scalar field
+of the AArch64 programs, of x86-64's and AArch64's constants validated directly, and as the
+whole document. `dispatch_guards` counts, with `is_valid`, the guards every instruction of
+`a64-all-instrs.json` meets on its `op`.
 
 ## Testing on AArch64
 

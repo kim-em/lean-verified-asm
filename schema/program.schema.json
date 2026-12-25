@@ -3,7 +3,6 @@
   "$id": "https://github.com/kim-em/lean-verified-asm/schema/program.schema.json",
   "title": "lean-verified-asm program, format lean-verified-asm version 1, targets x86_64 and aarch64",
   "description": "An assembly program for lean-verified-asm (see docs/ASM.md, \"JSON\"): \"target\" selects the instruction schema, x86-64's (instr; docs/ASM-x86_64.md) for \"x86_64\" and AArch64's (a64Instr; docs/ASM-aarch64.md) for \"aarch64\". The schema checks the shape (on AArch64, register widths too); symbol resolution, x86-64 register widths and operand legality are checked by the Lean decoder and checker.",
-  "type": "object",
   "additionalProperties": false,
   "required": [
     "format",
@@ -125,42 +124,58 @@
     }
   },
   "if": {
-    "properties": {
-      "target": {
-        "const": "aarch64"
+    "prefixItems": [
+      {
+        "const": "a scalar",
+        "not": {
+          "const": "a scalar"
+        }
       }
-    },
-    "required": [
-      "target"
     ]
   },
   "then": {
-    "properties": {
-      "symbols": {
-        "items": {
-          "$ref": "#/$defs/a64Symbol"
+    "type": "object",
+    "if": {
+      "properties": {
+        "target": {
+          "const": "aarch64"
         }
       },
-      "sections": {
-        "items": {
-          "$ref": "#/$defs/a64Section"
+      "required": [
+        "target"
+      ]
+    },
+    "then": {
+      "properties": {
+        "symbols": {
+          "items": {
+            "$ref": "#/$defs/a64Symbol"
+          }
+        },
+        "sections": {
+          "items": {
+            "$ref": "#/$defs/a64Section"
+          }
+        }
+      }
+    },
+    "else": {
+      "properties": {
+        "symbols": {
+          "items": {
+            "$ref": "#/$defs/symbol"
+          }
+        },
+        "sections": {
+          "items": {
+            "$ref": "#/$defs/section"
+          }
         }
       }
     }
   },
   "else": {
-    "properties": {
-      "symbols": {
-        "items": {
-          "$ref": "#/$defs/symbol"
-        }
-      },
-      "sections": {
-        "items": {
-          "$ref": "#/$defs/section"
-        }
-      }
-    }
+    "const": "no array"
   },
   "$defs": {
     "nat": {
@@ -406,21 +421,69 @@
       "pattern": "^(before_current_instruction|after_current_instruction)(?![\\s\\S])",
       "properties": {
         "label": {
-          "$ref": "#/$defs/name"
+          "if": {
+            "propertyNames": false,
+            "prefixItems": [
+              {
+                "const": "a scalar",
+                "not": {
+                  "const": "a scalar"
+                }
+              }
+            ]
+          },
+          "then": {
+            "type": "string"
+          },
+          "else": {
+            "const": "no array or object"
+          }
         },
         "sym": {
-          "$ref": "#/$defs/name"
+          "if": {
+            "propertyNames": false,
+            "prefixItems": [
+              {
+                "const": "a scalar",
+                "not": {
+                  "const": "a scalar"
+                }
+              }
+            ]
+          },
+          "then": {
+            "type": "string"
+          },
+          "else": {
+            "const": "no array or object"
+          }
         },
         "modifier": {
-          "enum": [
-            "GOTPCREL",
-            "PLT",
-            "tpoff",
-            "gottpoff",
-            "tlsgd",
-            "tlsld",
-            "dtpoff"
-          ]
+          "if": {
+            "propertyNames": false,
+            "prefixItems": [
+              {
+                "const": "a scalar",
+                "not": {
+                  "const": "a scalar"
+                }
+              }
+            ]
+          },
+          "then": {
+            "enum": [
+              "GOTPCREL",
+              "PLT",
+              "tpoff",
+              "gottpoff",
+              "tlsgd",
+              "tlsld",
+              "dtpoff"
+            ]
+          },
+          "else": {
+            "const": "no array or object"
+          }
         }
       },
       "additionalProperties": false,
