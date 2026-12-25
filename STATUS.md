@@ -2825,6 +2825,15 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **The instruction write set moved to `X86Asm.Footprint` (issue #155).** Breaking for code
+  naming it: `X86Asm.InlineAsm.effects`, `opEffects`, `avxEffects`, `Effects` and `MemWrite`
+  (and `mmIndex`, `avxIndex`, `allReg64`) are now `X86Asm.Footprint.effects` and so on, in
+  `X86Asm.Program.Footprint`; `InlineAsm.reg64Of` is gone (use Kraken's `Reg.base`), and
+  `MemWrite.needs` is now `InlineAsm.memNeeds`. No aliases: nothing has shipped.
+  `Hardening.writes` and `Hardening.memWrites` now come from the same footprint, so the
+  classifier sees writes of `%ah`–`%dh` and no longer adds registers Kraken does not write.
+  No theorem statement changes; new: `Footprint.effects_gprs` and `Hardening.writes_sound`.
+
 - **No GOT, PLT or TLS reference from a non-allocated section on x86-64, and no
   linker-created entry on either architecture (issue #154).** Breaking for programs the checker
   accepted: `X86Asm.check` (and `Program.checkLink`) now refuses every GOT, PLT and TLS reference

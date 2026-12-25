@@ -28,8 +28,9 @@ import Lean.Data.Json
   in the state, or for dynamic and implicit stores only some store declared, which is enough
   since every such store needs `"memory"`; the program counter: only a branch may leave the
   fall-through); conversely, every general-purpose register of the write set must change in
-  some run of an instruction that completes one, unless its operands make that impossible
-  (`unchangeable`), so that the set is no wider than the semantics; and `InlineAsm.flagUse`
+  some run of an instruction that completes one (the runs include `directed` states, so that a
+  write made only on a condition random states almost never meet is witnessed), unless its
+  operands make that impossible (`unchangeable`), so that the set is no wider than the semantics; and `InlineAsm.flagUse`
   (`flagProblems`): changing the flags an instruction
   does not read changes nothing but the flags, nor those it sets, nor a flag that stays defined
   when that flag is kept, and neither those it sets nor those that stay defined vary with the
@@ -671,7 +672,9 @@ def extra : List String :=
     "cmovbew %cx, %dx", "sbbq $1, %rax", "adcxq %rax, %rbx", "bsrq %rax, %rbx",
     "cmpxchg16b (%rdi)", "sarw $16, %ax", "sarb $31, %cl", "shrb $8, %al", "rclb $0, %al",
     "rcrb $18, %al", "rcrw $17, %ax", "rclw $16, %dx", "rcll $31, %eax", "rolw $16, %ax",
-    "rorb $0, %al", "shldl $0, %eax, %ebx", "shrdw $16, %cx, %dx", "rcll %cl, %eax",
+    "rorb $0, %al", "shlq $0, %rbx", "shrq $64, %rax", "rolq $0, %rdx", "shldw $0, %cx, %bx",
+    "shrdq $64, %rax, %rbx", "shll $0, %ecx", "xchgw %ax, %ax", "xchgl %eax, %eax",
+    "shldl $0, %eax, %ebx", "shrdw $16, %cx, %dx", "rcll %cl, %eax",
     "rolq %cl, %rax", "sarl %cl, %edx", "btsl $5, %eax", "incb %al", "imulq %rcx",
     "bsfl %eax, %ecx", "tzcntl %eax, %ecx", "adoxq %rax, %rbx", "divl %ecx",
     -- Shifts and rotates by `%cl` at every width, for the flags that stay defined.
@@ -854,36 +857,45 @@ def randState : G MachineData := do
 
 open Kraken.X64 in
 /-- A general-purpose register of `effects i` that no run of `i` can change, by what the
-instruction's operands are rather than by chance (the no-wider check exempts it): an `xchg` of a
-register with itself; the register destination of `cmpxchg`, written only when it equals the
-accumulator (which random states almost never make true); and the destination of an 8- or
-16-bit shift or rotate by an immediate that leaves it as it was (a masked count of 0, or a
-rotation by a multiple of its period: the width, plus one through the carry). -/
+instruction's operands are rather than by chance (the no-wider check exempts it): only ever the
+base register of a register destination that the instruction writes back unchanged, and never
+for a 32-bit operand, whose write clears the upper half. These are an `xchg` of a register with
+itself; a shift or a double shift by an immediate whose masked count is 0; and a rotate by an
+immediate that is a multiple of its period (the width, plus one through the carry; only the
+masked count 0 for 64-bit operands). -/
 def unchangeable (i : Instr) (r : Reg64) : Bool :=
   match i with
-  | .regular _ _ (.xchg (.reg q) q') _ => q == q'
-  | .regular _ _ (.cmpxchg (.reg q) _) _ => r == q.base && r != .rax
   | .regular _ w op _ =>
+    w != .W32 &&
+    let masked (c : ShiftCountExpr) : Option Nat :=
+      match c with
+      | .imm8 e => (X86.constValue e).map fun v =>
+        v.toInt.toNat % 256 &&& (if w == .W64 then 63 else 31)
+      | .cl => none
     let rot (carry : Bool) (c : ShiftCountExpr) :=
-      match c with
-      | .imm8 e => match X86.constValue e with
-        | some v =>
-          let m := v.toInt.toNat % 256 &&& (if w == .W64 then 63 else 31)
-          (w == .W8 || w == .W16) && m % (w.bits + if carry then 1 else 0) == 0
-        | none => false
-      | .cl => false
-    let shift (c : ShiftCountExpr) :=
-      match c with
-      | .imm8 e => match X86.constValue e with
-        | some v => (w == .W8 || w == .W16) && v.toInt.toNat % 256 &&& 31 == 0
-        | none => false
-      | .cl => false
+      (masked c).any (· % (w.bits + if carry then 1 else 0) == 0)
+    let shift (c : ShiftCountExpr) := masked c == some 0
     match op with
-    | .rol (.reg _) c | .ror (.reg _) c => rot false c
-    | .rcl (.reg _) c | .rcr (.reg _) c => rot true c
-    | .shl (.reg _) c | .shr (.reg _) c | .sar (.reg _) c => shift c
+    | .xchg (.reg q) q' => q == q' && r == q.base
+    | .rol (.reg q) c | .ror (.reg q) c => r == q.base && rot false c
+    | .rcl (.reg q) c | .rcr (.reg q) c => r == q.base && rot true c
+    | .shl (.reg q) c | .shr (.reg q) c | .sar (.reg q) c
+    | .shld (.reg q) _ c | .shrd (.reg q) _ c => r == q.base && shift c
     | _ => false
   | .avx .. => false
+
+open Kraken.X64 in
+/-- The directed states `semanticTests` also runs `i` from: for a `cmpxchg` with a register
+destination `.low d _` and source `.low t _`, `s` with the accumulator equal to the destination
+and, unless the source is one of the two, the source different from it, so that the write of
+the destination (made only on equality, which random states almost never give) is witnessed. -/
+def directed (i : Instr) (s : MachineData) : List MachineData :=
+  match i with
+  | .regular _ _ (.cmpxchg (.reg (.low d _)) (.low t _)) _ =>
+    let regs := s.regs.set64 .rax (s.regs.get64 d)
+    let regs := if t == .rax || t == d then regs else regs.set64 t (regs.get64 d + 1)
+    [{ s with regs }]
+  | _ => []
 
 def statesPerInstr : IO Nat := do
   return ((← IO.getEnv "LXA_INLINE_STATES").bind String.toNat?).getD 200
@@ -909,9 +921,10 @@ def semanticTests : T Unit := do
       for _ in [0:n] do
         let (s, seed') := randState.run seed
         seed := seed'
-        match stepRun i s with
-        | none => pure ()
-        | some (ps, rs) => ran := ran + 1; bad := bad ++ ps; changed := changed ++ rs
+        for s in s :: directed i s do
+          match stepRun i s with
+          | none => pure ()
+          | some (ps, rs) => ran := ran + 1; bad := bad ++ ps; changed := changed ++ rs
         let ((other, h), seed') := (do return (← randFlags, ← rand)).run seed
         seed := seed'
         if let some ps := flagProblems i s other h then bad := bad ++ ps
