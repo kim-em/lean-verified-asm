@@ -64,6 +64,7 @@ object writer and the peephole pass (22). See "What is not there yet".
 | `AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`, `AArch64Asm.Link.Relocs` | the link model over the core's `LinkCore`; `CodeModel.kindOk`, `LinkModel.SmallModel` and the range theorem; the emitted relocations, the link check's relocation rules and the range theorem for a program (see "The AArch64 link model") |
 | `AArch64Asm.Link.Lowering`, `AArch64Asm.StepLemmas` | the lowering theorems of the emitted sequences, and the stepping lemmas they share with the feasibility proofs (see "The lowering theorems") |
 | `AArch64Asm.Link.Tls` | the TLS lowering theorems: the static accesses as linked fragments, the descriptor call at its call boundary, and both on the linked image (see "The TLS lowering theorems") |
+| `AArch64Asm.Link.TlsRelax` | what GNU `ld`'s TLS relaxations leave: the rewritten initial-exec pair ends in the kept one's state, and the rewritten descriptor in a return the call's contract allows (see "Thread-local access") |
 | `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result` | the stepping lemmas with symbolic registers and offsets; runs that keep `sp`, lifted to the aligned machine; `Result`, `AtBrk` and `Terminal` (see "Building blocks on AArch64") |
 | `AArch64Asm.Atomic.Cell`, `AArch64Asm.Atomic.Retry`, `AArch64Asm.Atomic.Loop`, `AArch64Asm.Atomic.WideStep`, `AArch64Asm.Atomic.Wide` | the atomic blocks' cells, the exclusive retry loops' proof technique, the narrow retry loops' `Progressing` contracts, and the 16-byte blocks' pair-level step equations and contracts (see "Atomic proofs") |
 | `AArch64Asm.Atomic.Bytes`, `AArch64Asm.Atomic.Checked` | the atomic blocks' contracts on their bytes: on any link unit whose image matches, and on a checked program's section (see "The blocks' bytes") |
@@ -1124,22 +1125,37 @@ assembles to the same object as the unsplit one); errors and the note keep each 
 position:
 
 Each sequence is a dataflow rule (Codex's rounds 14 and 16): every instruction reads the result
-the computation needs, the operand forms are fixed (64-bit, `lsl #0` on the final `add`, the
-relocations' symbol and addend), and a register is free unless the dataflow, GNU `ld`'s rewriting
-or the ABI ties it. The sequences GCC 15 and Clang 15 emit to take a thread-local's address, under
-every TLS model, `-O0` and `-O2`, with and without `-fPIC`/`-fPIE`, are all accepted (below).
+the computation needs, the operand forms are fixed (64-bit, the relocations' symbol and addend),
+and a register is free unless the dataflow, GNU `ld`'s rewriting or the ABI ties it. For
+initial-exec and the descriptor the sequence is exactly the instructions `ld` may rewrite (issue
+#156): the `mrs` of the thread pointer and whatever uses the offset after it (an `add`, the
+compilers' fused `ldr w0, [x1, x0]` or `str w0, [x1, x0]`, with GCC's `ldp x29, x30` and CFI
+between at `-O2`, or anything else) are ordinary code, which `ld` never touches. The sequences
+and fused accesses GCC 15 and Clang 15 emit, under every TLS model, `-O0` and `-O2`, with and
+without `-fPIC`/`-fPIE`, are all accepted (below).
 
 | Model | Sequence | The register equalities, and why |
 |---|---|---|
 | local-exec | `mrs xT, tpidr_el0; add xH, xT, :tprel_hi12:s+a, lsl #12; add xD, xH, :tprel_lo12_nc:s+a` | the first `add` reads `xT`, the second `xH` (dataflow); `xH` and `xD` free (Clang: `x8`, then `x0`); `ld` rewrites nothing |
-| initial-exec | `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]`, with `mrs xT, tpidr_el0` before, between or after them (GCC 15 at `-O0`: first), then `add xD, xA, xT` or `add xD, xT, xA` | the `ldr`'s base is `xA` (dataflow) and so is its destination (GNU `ld` rewrites the two in an executable, register by register, to `movz`/`movk xA`); the `add` reads `xA` and `xT`; `xT` not `xA`; `xD` free |
-| descriptor | `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs xT, tpidr_el0; add xD, x0, xT` or `add xD, xT, x0` | `x0` and `x1` fixed (the resolver's convention, and `ld` rewrites the first four by position and register); the `add` reads `x0` and `xT`; `xT` not `x0` (GCC: `x1`, Clang: `x8`); `xD` free |
+| initial-exec | `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]`, with at most one `mrs xT, tpidr_el0` between them (an `mrs` before, GCC 15 at `-O0`, or after is ordinary code) | the `ldr`'s base is `xA` (dataflow) and so is its destination (GNU `ld` rewrites the two in an executable, register by register, to `movz`/`movk xA`); `xT` not `xA` |
+| descriptor | `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1` | `x0` and `x1` fixed (the resolver's convention, and `ld` writes `x0` in its rewrites whatever the input's registers) |
 
-**Compiler forms outside the sequences.** At `-O2`, and Clang at `-O0`, both compilers fold a
-thread-local read or write's final `add` into the access, `ldr w0, [xT, xA]` or `str w0, [xT,
-x0]` (GCC 15 at `-O2` with the descriptor also puts `ldp x29, x30, [sp], 16` between the `mrs`
-and the load). Those are not address sequences, and are refused (`not in an initial-exec
-sequence`, or a descriptor one); the backends emit the address sequence and then the access.
+**What `ld` rewrites, and why the rest is ordinary code** (binutils 2.42, on the hosted arm
+runner, and 2.46 alike: `elfNN_aarch64_tls_relax` is the same code). Each instruction is
+rewritten by its own relocation, wherever it is. Initial-exec, in an executable to a name that
+resolves there, becomes `movz xA, #:tprel_g1:s, lsl #16; movk xA, #:tprel_g0_nc:s`, each keeping
+its own register; the descriptor, in an executable (to local-exec or initial-exec) or under
+`-shared` for a name with an initial-exec slot (to initial-exec), becomes `movz x0; movk x0; nop;
+nop` or `adrp x0, :gottprel:s; ldr x0, [x0, :gottprel_lo12:s]; nop; nop`. The rewritten
+initial-exec pair ends in the state the kept one does (`TPREL(S)` in `xA`, all else unchanged),
+and the rewritten descriptor in a state the call's contract allows (`TPREL(S)` in `x0`; `x1`,
+`x30` and NZCV, which the resolver may change, unchanged), so code after either is correct
+whichever `ld` writes (`AArch64Asm.Link.TlsRelax`). Between the `blr` and the use, AAPCS64 asks
+nothing of the caller: the call preserves every register but `x0`, `x1`, `x30` and the flags, so
+GCC's `ldp x29, x30` reload and its CFI are ordinary. The checker still refuses what `ld` would
+mis-rewrite: an `ldr` whose destination or base is not the `adrp`'s register, any instruction
+other than one `mrs` into another register between the pair, an `mrs` into `xA` there, and
+anything but comments between the descriptor's four instructions.
 
 Both local-exec relocations carry the same symbol and addend (the error names both). Each item of
 a sequence the rules refuse gets the error, and every TLS item outside a sequence gets `not in
@@ -1342,11 +1358,17 @@ initial-exec sequence to `movz`/`movk`, which the runs check in the linked `main
 `tls_initial_exec_mrs.json` is `tls_initial_exec.json` with the `mrs` between the `adrp` and the
 `ldr`, and its runs check that `ld` rewrites the two apart (`movz x2`, then the `mrs`, then `movk
 x2`, consecutive in that order, `disasmSeq`) and that `tv` reads back; `tls_initial_exec_mrs0.json`
-has the `mrs` first, GCC 15's `-O0` form, and its runs check `mrs; movz; movk; add` the same way; `tls_initial_exec_ext.json` reads a `_ZN3app7counterE` (a C++ mangled name, an ordinary TLS
+has the `mrs` first, GCC 15's `-O0` form, and its runs check `mrs; movz; movk; add` the same way;
+`tls_initial_exec_fused.json` holds the compilers' fused accesses (issue #156), a register-offset
+`ldr` and `str` at the thread pointer plus the offset, with the `mrs` after, before and between
+the pair, and its runs check each pair rewritten in place and the stored value read back;
+`tls_initial_exec_ext.json` reads a `_ZN3app7counterE` (a C++ mangled name, an ordinary TLS
 import) that the shared library `tests/aarch64/lib/tls_tv.s` defines, and its runs check that `ld` keeps the GOT load and the slot's dynamic
 `R_AARCH64_TLS_TPREL64`; `tls_descriptor.json` is a
 shared library with the descriptor sequence, run under `--pic` with `-shared` and the executable
-`tests/aarch64/lib/tls_descriptor_main.s`, and refused under `nonPic`. `tls_refused.json` holds the
+`tests/aarch64/lib/tls_descriptor_main.s`, and refused under `nonPic`;
+`tls_descriptor_fused.json` is the same library with GCC 15's `-O2` form (`mrs x1`, then
+`ldp x29, x30` and CFI, then `ldr w0, [x1, x0]`), run the same way. `tls_refused.json` holds the
 refusals under `nonPic`, and `tests/json/cases.json` the `--pic` ones, among them
 `tls_descriptor_addend.json`, the descriptor library with an addend under its `:tlsdesc:`
 (exit 4 under `--pic`, where the code model allows the descriptor). The rules' unit tests are in
@@ -1384,7 +1406,9 @@ code is `CodeModel.tlsAddr cm pre sym dst tmp iePic`, `Emit.tlsAddrSeq` of the m
   above).
 
 Wherever an emitted sequence is placed in a section body, the checker reads it as the sequence
-of its model, symbol and addend, over exactly its items (`AArch64.tlsSeqAt_tlsAddrSeq`,
+of its model, symbol and addend, over exactly its first `Emit.tlsSeqLen` items (all three of
+local-exec, the `adrp`/`ldr` pair of initial-exec, the descriptor's four), the `mrs` and `add`
+after those holding no TLS operator (`AArch64.tlsSeqAt_tlsAddrSeq`, `AArch64.tlsAddrSeq_rest`,
 `Tls.access_tlsSeqAt`). `tests/A64TlsTests.lean` checks the text; the model for every kind of
 name under the six targets (each code model, with and without `iePic`); the refusals; that every
 access, into every register and with every scratch register, passes `check` under exactly the
@@ -1632,7 +1656,12 @@ instruction's place, the fragment resolves under the link's symbol map, to exact
 image holds there, and `W` holds that word's decode. A lookup that fails fails the match, whatever
 the image holds. The match gives `Resolved`, so the public forms, `address_linked_correct_of_image`
 and `generalDynamic_linked_runs_of_image`, take it and nothing else about the image. The sequences GNU `ld` relaxes in an executable are
-other words, so their images do not meet it, and they are not covered.
+other words, so their images do not meet it, and they are not covered here;
+`AArch64Asm.Link.TlsRelax` runs the rewritten instructions themselves: `ieKept_at`,
+`ieKeptMrs_at`, `ieRelaxed_at` and `ieRelaxedMrs_at` take the same continuation (`TPREL(S)` in
+`xA`, everything else as before), `descLe_at` and `descIe_at` end at the return address with
+`TPREL(S)` in `x0`, and `descRelaxed_ret` shows that state to be a return `TlsDescRet` allows,
+in the same thread, from the entry state the written sequence reaches.
 
 **Platform assumption: the loader's memory on glibc.** `Lp` is a set of bytes, not of blocks. It
 must cover every byte that the TLS descriptor resolver and its callees may write, other than the

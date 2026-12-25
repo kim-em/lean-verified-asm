@@ -1272,14 +1272,12 @@ def tlsSeqText : TlsModel → String
       #12; add xD, xH, :tprel_lo12_nc:s+a` (64-bit general-purpose registers, consecutive but for \
       comments, with the same symbol and addend in both relocations)"
   | .initialExec => "an initial-exec sequence, `adrp xA, :gottprel:s; ldr xA, [xA, \
-      :gottprel_lo12:s]` with `mrs xT, tpidr_el0` before, between or after them, then `add xD, \
-      xA, xT` or `add xD, xT, xA` (64-bit general-purpose registers, consecutive but for \
-      comments, xT not xA: GNU ld rewrites the `adrp` and the `ldr` in an executable, register by \
-      register)"
+      :gottprel_lo12:s]`, consecutive but for comments and at most one `mrs xT, tpidr_el0` \
+      between them with xT not xA (64-bit general-purpose registers: GNU ld rewrites the two in \
+      an executable, register by register, to movz/movk xA)"
   | _ => "a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add \
-      x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs xT, tpidr_el0; add xD, x0, xT` or \
-      `add xD, xT, x0` (consecutive but for comments, xT not x0: the resolver's convention fixes \
-      x0 and x1, and GNU ld rewrites the first four instructions)"
+      x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1` (consecutive but for comments: the \
+      resolver's convention fixes x0 and x1, and GNU ld rewrites the four)"
 
 /-- An instruction's text on one line: Kraken's, with `.tlsdesccall s` and its `blr` joined by
 `; `. -/
@@ -1384,7 +1382,10 @@ plus an addend, or a literal displacement) has a destination inside a TLS sequen
 second instruction's first byte to its last instruction's last, at the layout `L` (a label inside one already breaks it,
 `AArch64.tlsSeqs`; but `b .Lt+4`, `.Lt` before the `mrs`, enters past it). As `tableErrors`
 does for the jump-table dispatches: GNU `ld` rewrites the initial-exec and descriptor sequences
-as wholes, and the local-exec one's registers are set by its first instruction. -/
+instruction by instruction, so inside one the state is not the written sequence's, and the
+local-exec one's registers are set by its first instruction. A branch to the instruction after
+a sequence (the `mrs` or the use of the result) is ordinary: there the rewritten state is the
+written one's, or one the descriptor call's contract allows. -/
 def tlsEntryErrors (p : Program) (L : Layout.Layout) : List Error :=
   -- Every byte from the second instruction's start to the sequence's end (an `adr` addresses
   -- bytes: `adr x5, .Lq+5` is inside the second instruction too; Codex's round 15).

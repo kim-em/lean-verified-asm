@@ -39,8 +39,9 @@ The sequences (`Emit.tlsAddrSeq`; every one leaves the address in `dst`):
   add x0, x0, :tlsdesc_lo12:sym; .tlsdesccall sym; blr x1; mrs x1, tpidr_el0; add Xd, x0, x1`
   (`Emit.descriptorSeq`).
 
-Each is the checker's sequence of its model wherever it is placed
-(`AArch64.tlsSeqAt_tlsAddrSeq`). The descriptor sequence is a call (`Access.isCall`): it writes
+Each starts with the checker's sequence of its model wherever it is placed
+(`AArch64.tlsSeqAt_tlsAddrSeq`): local-exec's three instructions, initial-exec's `adrp` and `ldr`,
+the descriptor's four up to the `blr`; the `mrs` and `add` after those are ordinary code. The descriptor sequence is a call (`Access.isCall`): it writes
 `x30`, so the enclosing function must have saved its return address, and the resolver needs a
 16-byte aligned `sp` and stack space below it (docs/ASM-aarch64.md, "Platform assumption: the
 resolver's stack"). The resolver may change `x0`, `x1` and `x30` and NZCV, and returns with every
@@ -157,14 +158,15 @@ theorem access_code (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label) (
       CodeModel.tlsAddr cm (CodeModel.preemptibleName cm syms sym) sym dst tmp iePic := by
   simp [access, model, hn, CodeModel.tlsAddr]
 
-/-- The access's code is the checker's TLS sequence of its model wherever it is placed
-(`AArch64.tlsSeqAt_tlsAddrSeq`), for a `tmp` other than `dst`. -/
+/-- The access's code starts with the checker's TLS sequence of its model wherever it is placed,
+over its first `Emit.tlsSeqLen` items (`AArch64.tlsSeqAt_tlsAddrSeq`); the rest has no TLS
+operator (`AArch64.tlsAddrSeq_rest`). -/
 theorem access_tlsSeqAt (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label)
-    (dst tmp : XReg) (iePic : Bool) (h : tmp ≠ dst) (pre rest : List Item) :
+    (dst tmp : XReg) (iePic : Bool) (pre rest : List Item) :
     AArch64.tlsSeqAt (pre ++ (access cm syms sym dst tmp iePic).items ++ rest).toArray
         pre.length =
       some { model := AArch64.tlsSeqModel (model cm syms sym iePic), sym, addend := 0,
-             items := List.range' pre.length (access cm syms sym dst tmp iePic).code.length } :=
-  AArch64.tlsSeqAt_tlsAddrSeq _ sym dst tmp (fun _ => h) pre rest
+             items := List.range' pre.length (Emit.tlsSeqLen (model cm syms sym iePic)) } :=
+  AArch64.tlsSeqAt_tlsAddrSeq _ sym dst tmp pre rest
 
 end AArch64Asm.Tls

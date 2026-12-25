@@ -14,6 +14,7 @@ public import AArch64Asm.Result
 public import AArch64Asm.Aligned
 public import AArch64Asm.Link.Aligned
 public import AArch64Asm.Link.Tls
+public import AArch64Asm.Link.TlsRelax
 public import AArch64Asm.Link.Image
 public import AArch64Asm.Link.Checked
 public import AArch64Asm.Feasibility.Frame

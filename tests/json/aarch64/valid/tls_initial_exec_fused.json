@@ -1,0 +1,32 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "main", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}}}},
+    {"name": "tv", "binding": "global", "type": "tls_object", "definition": {"atLabel": {"size": {"bytes": 4}, "log2Align": 2}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "main"},
+      {"comment": "initial-exec, the compilers' fused read (Clang 15 -O2): the offset of tv, then a load at TP plus the offset"},
+      {"instr": {"op": "ADRP", "dst": "x8", "target": ["pg_hi21", {"sym": "tv", "modifier": "gottprel"}]}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x8", "src": {"base": "x8", "imm": ["lo12", {"sym": "tv", "modifier": "gottprel"}]}}},
+      {"instr": {"op": "MRS", "dst": "x9", "sysreg": "tpidr_el0"}},
+      {"instr": {"op": "LDR", "size": 32, "dst": "w0", "src": {"base": "x9", "reg": "x8"}}},
+      {"comment": "the fused write, with the mrs first (GCC 15 -O0 order): tv = 42 + 1"},
+      {"instr": {"op": "ADD_e", "size": 32, "dst": "w1", "src1": "w0", "src2": {"imm": 1}}},
+      {"instr": {"op": "MRS", "dst": "x10", "sysreg": "tpidr_el0"}},
+      {"instr": {"op": "ADRP", "dst": "x11", "target": ["pg_hi21", {"sym": "tv", "modifier": "gottprel"}]}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x11", "src": {"base": "x11", "imm": ["lo12", {"sym": "tv", "modifier": "gottprel"}]}}},
+      {"instr": {"op": "STR", "size": 32, "src": "w1", "dst": {"base": "x10", "reg": "x11"}}},
+      {"comment": "read back, the mrs between the adrp and the ldr: exit 0 when tv is 43"},
+      {"instr": {"op": "ADRP", "dst": "x12", "target": ["pg_hi21", {"sym": "tv", "modifier": "gottprel"}]}},
+      {"instr": {"op": "MRS", "dst": "x13", "sysreg": "tpidr_el0"}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x12", "src": {"base": "x12", "imm": ["lo12", {"sym": "tv", "modifier": "gottprel"}]}}},
+      {"instr": {"op": "LDR", "size": 32, "dst": "w2", "src": {"base": "x13", "reg": "x12"}}},
+      {"instr": {"op": "SUB_e", "size": 32, "dst": "w0", "src1": "w2", "src2": {"imm": 43}}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Lmain_end"}
+    ]},
+    {"name": ".tdata", "items": [{"align": 2}, {"label": "tv"}, {"int": {"size": 4, "value": 42}}]}
+  ]
+}

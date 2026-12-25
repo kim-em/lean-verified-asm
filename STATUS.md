@@ -2760,6 +2760,28 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **AArch64 TLS: the compilers' fused initial-exec and descriptor accesses are accepted
+  (issue #156).** The checker's initial-exec sequence is now only
+  `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]`, with at most one
+  `mrs xT, tpidr_el0` (`xT` not `xA`) between, and the descriptor sequence only its four
+  instructions to the `blr x1`: the instructions GNU `ld` may rewrite. The `mrs` and the use of
+  the offset (an `add`, GCC's and Clang's fused `ldr w0, [x1, x0]` or `str`, with GCC's
+  `ldp x29, x30` and CFI between) are ordinary code, so a branch may target them and a `.loc`
+  annotate them. Programs the checker accepted are still accepted. Breaking for Lean users:
+  `AArch64.tlsSeqAt_initialExecSeq`, `tlsSeqAt_tlsAddrSeq` and `Tls.access_tlsSeqAt` no
+  longer take `tmp ≠ dst`, and these and `tlsSeqAt_descriptorSeq` give the first
+  `Emit.tlsSeqLen` items (2 for initial-exec, 4 for the descriptor) rather than all; the new
+  `AArch64.tlsAddrSeq_rest` says the rest holds no TLS operator. `AArch64.addReg?` is gone.
+  Proved (`AArch64Asm.Link.TlsRelax`): `ld`'s initial-exec rewrite (`movz`/`movk xA`) ends in
+  the kept pair's state, with or without the `mrs` between, and its descriptor rewrites (to
+  local-exec or initial-exec) end at the return address in a state `TlsDescRet` allows
+  (`descRelaxed_ret`). Tested: `tests/A64LinkTests.lean` (the fused forms, GCC's `-O2`
+  descriptor form, branches into the ordinary code, and the mis-rewritten negative controls),
+  the CLI fixtures `tls_initial_exec_fused.json` and `tls_descriptor_fused.json` (linked and run
+  under QEMU), and the 60 GCC 15 and Clang 15 outputs of issue #153's round 16 (all 120 fused
+  accesses accepted; every relaxation, under ld 2.42 and 2.46, gives the right value at run
+  time).
+
 - **No GOT, PLT or TLS reference from a non-allocated section on x86-64, and no
   linker-created entry on either architecture (issue #154).** Breaking for programs the checker
   accepted: `X86Asm.check` (and `Program.checkLink`) now refuses every GOT, PLT and TLS reference

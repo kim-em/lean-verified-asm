@@ -1163,7 +1163,13 @@ models are:
   contiguous sequence `adrp x0, :tlsdesc:sym`,
   `ldr x1, [x0, :tlsdesc_lo12:sym]`, `add x0, x0, :tlsdesc_lo12:sym`,
   `.tlsdesccall sym`, `blr x1`, exactly as SYSVABI64 prescribes so the
-  linker can relax it. The resolver returns the symbol's offset from the
+  linker can relax it. For initial-exec and the descriptor, the sequence
+  the checker requires is only the instructions the linker may rewrite
+  (the `adrp`/`ldr` pair, the descriptor's four); the `mrs` and the use of
+  the offset (an `add`, or a compiler's fused load or store) are ordinary
+  code, and the rewritten instructions are proved to end in the same
+  state, or one the resolver's contract allows.
+  The resolver returns the symbol's offset from the
   thread pointer, not its address, so the block then adds the thread
   pointer. The resolver may clobber `x0`, `x1`, `x30` and NZCV and
   preserves every other register; the block reads the thread pointer into

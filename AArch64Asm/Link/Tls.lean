@@ -72,7 +72,8 @@ The descriptor call's return address is 4-aligned (`TlsDescEntry`): the symbolic
 the unit's instructions 4-aligned, and the linked ones get it from `A64Layout`.
 Sequences the linker
 relaxes (GNU `ld` rewrites initial-exec and the descriptor call in an executable) are not
-these words, and are out of scope.
+these words: `AArch64Asm.Link.TlsRelax` proves that the rewritten instructions end in the same
+state, or, for the descriptor, in a return the call's contract allows.
 -/
 
 @[expose] public section
