@@ -288,6 +288,7 @@
 {"name": "flags-jump-over-symbolic-imm", "template": "jmp .+8\n\taddl $c, %ecx\n\ttestl %eax, %eax\n\tsete %al", "outputs": ["eax", "ecx"], "clobbers": ["cc"], "expect": "accept", "clobberOk": false, "context": {"before": [".equ c, 1"]}, "layoutDiffers": true},
 {"name": "flags-jump-over-symbolic-disp", "template": "jmp .+8\n\tmovl c(%rax), %ecx\n\ttestl %eax, %eax\n\tsete %al", "outputs": ["eax", "ecx"], "clobbers": ["cc"], "expect": "accept", "clobberOk": false, "context": {"before": [".equ c, 1"]}, "layoutDiffers": true},
 {"name": "flags-jump-over-direct-jmp", "template": "jmp .+7\n\tjmp f\n\ttestl %eax, %eax\n\tsete %al", "outputs": ["eax"], "clobbers": ["cc"], "expect": "accept", "clobberOk": false, "context": {"after": ["f:", "\tret"]}, "layoutDiffers": true},
+{"name": "outside-contract-bundle-align", "template": "jmp .+10\n\t{disp32} jmp .+200\n\tsete %al\n\ttestl %eax, %eax", "outputs": ["eax"], "clobbers": ["cc"], "expect": "accept", "clobberOk": true, "context": {"before": [".bundle_align_mode 4", ".fill 11, 1, 0x90"]}, "outsideContract": true},
 {"name": "unknown-mnemonic-before-lexing", "template": "frob %", "expect": "unknownMnemonic", "line": 1, "column": 1, "gas": false},
 {"name": "unknown-mnemonic-before-literal", "template": "frob \"hello\"", "expect": "unknownMnemonic", "line": 1, "column": 1, "gas": false},
 {"name": "jump-into-sfence", "template": "sfence\n\tjmp .-2", "expect": "accept", "clobberOk": false},
