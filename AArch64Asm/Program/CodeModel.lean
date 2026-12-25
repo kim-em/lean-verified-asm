@@ -385,20 +385,21 @@ observes them. What the checker relies on is the state at the sequence's end:
   `movz xA, #:tprel_g1:s, lsl #16` and the `ldr` `movk xA, #:tprel_g0_nc:s`, each keeping its own
   destination; otherwise the pair is kept, and the slot holds `TPREL(S)`. Either way the pair
   ends with `TPREL(S)` in `xA` (rewritten, for an offset below `2 ^ 32`, which
-  `Interface.ieOverflowIssue` and the platform assumption cover) and every other register, the
+  `Interface.tprelOverflowIssue` and the platform assumption cover) and every other register, the
   flags and memory as before it: the end states are equal, so the code after it may be anything.
-  `AArch64Asm.Link.TlsRelax` proves this of the rewritten words.
+  `AArch64Asm.Link.TlsRelax` proves this of the rewritten instructions.
 * the descriptor, in an executable (to local-exec for a name that resolves within it, otherwise
   to initial-exec), or under `-shared` to initial-exec for a name with an initial-exec slot: to
   local-exec, `movz x0, #:tprel_g1:s, lsl #16; movk x0, #:tprel_g0_nc:s; nop; nop`; to
   initial-exec, `adrp x0, :gottprel:s; ldr x0, [x0, :gottprel_lo12:s]; nop; nop`. Either way the
-  four end with `TPREL(S)` in `x0` and everything else as before them, `x1`, `x30` and NZCV
-  included. The call's contract (`Link.LinkModel.TlsDescRet`, SYSVABI64) promises `TPREL(S)` in
-  `x0` and lets the resolver change `x1`, `x30` and NZCV (`tlsDescClobbers`), the exclusive
-  monitor and the loader's memory, so the rewritten end state is one the contract allows, and
-  code after the `blr` that relies only on the contract (every AAPCS64 caller of the call does)
-  is correct after the rewrite too. The checker refuses the descriptor outside `pic`, and beside
-  an initial-exec access of the unit to the same name (`descriptorExe`,
+  four end with `TPREL(S)` in `x0` (to local-exec, for an offset below `2 ^ 32`, which
+  `Interface.tprelOverflowIssue` and the platform assumption cover) and everything else as before
+  them, `x1`, `x30` and NZCV included: a state that meets the register part of the call's contract
+  (`x0` the offset; only `x0`, `x1`, `x30`, NZCV, the exclusive monitor and the UNKNOWN bytes may
+  differ, `tlsDescClobbers`), with memory unchanged. So code after the `blr` that relies only on
+  the call's register convention (every AAPCS64 caller of the call does) is correct after the
+  rewrite too (`Link.descLe_runs`, `Link.descIe_runs`). The checker refuses the descriptor outside
+  `pic`, and beside an initial-exec access of the unit to the same name (`descriptorExe`,
   `Interface.descWithIeIssue`), so within one unit it is never rewritten; across link inputs it
   is the documented assumption.
 
@@ -416,10 +417,11 @@ checker, `AArch64Asm.Interface.checkCodeModel`); the forms of each instruction a
   defined in a shared library has no link-time offset from the thread pointer);
 * initial-exec under `pic` only with the opt-in `iePic` (`initialExecPic`: it needs static TLS
   space in every process that loads the library; GNU `ld` never sets `DF_STATIC_TLS` to say so);
-* initial-exec, linked into an executable, needs the final `TPREL(S)` below `2 ^ 32`: GNU `ld`
-  relaxes the sequence there to `movz`/`movk` of the low 32 bits, even with `--no-relax`, without
-  a diagnostic (black box, 2.45.1 and 2.46). The checker refuses an offset it already shows to be
-  that large from the symbol's own section (`Interface.ieOverflowIssue`); the rest, which only
+* initial-exec, and the descriptor (`pic` code may be linked into an executable), linked into an
+  executable, need the final `TPREL(S)` below `2 ^ 32`: GNU `ld` relaxes the sequence there to
+  `movz`/`movk` of the low 32 bits, even with `--no-relax`, without a diagnostic (black box,
+  2.45.1 and 2.46; the descriptor, 2.42 and 2.46). The checker refuses an offset it already shows to be
+  that large from the symbol's own section (`Interface.tprelOverflowIssue`); the rest, which only
   the final link fixes (the alignment and placement of the other TLS sections, of this unit or
   other inputs, included), is a link-time assumption the user guarantees (docs/ASM-aarch64.md,
   "Platform assumption: initial-exec offsets");

@@ -923,7 +923,7 @@ that is not preemptible there (`!si.pre`): a definition of the unit, with any bi
 non-weak import with non-default visibility (hidden, protected or internal), which another
 regular object of the link must define. In an
 executable GNU `ld` rewrites the sequence to local-exec (`movz`/`movk` of the `TPREL`, as
-`ieOverflowIssue` says) for every name that resolves within it, without the GOT slot, so it
+`tprelOverflowIssue` says) for every name that resolves within it, without the GOT slot, so it
 links from a non-allocated section too. Black box, 2.42, 2.45.1 and 2.46, `-no-pie` and `-pie`:
 local, hidden, global and weak definitions, and hidden and default-visible imports defined by
 another regular object, link; an import a shared library defines fails (`relocation truncated
@@ -1732,18 +1732,22 @@ def tlsDefErrors (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
       | _ => (seen, es)).2
   secErrs ++ objErrs
 
-/-- Why an initial-exec access to `l` is refused when the unit shows its `TPREL` at least
-`2 ^ 32` (`tprelBound`, a lower bound): in an executable GNU `ld` rewrites the GOT load to
-`movz`/`movk` of the offset's low 32 bits, even with `--no-relax`, and does not diagnose the
-truncation (black box, 2.45.1 and 2.46: `tv` after 4 GiB of `.tbss` reads at `TP + 0x10`). -/
-def ieOverflowIssue (l : Kraken.Label) (b : Int) : String :=
-  s!"an initial-exec TLS reference to {repr l}, whose offset from the thread pointer is at least \
-    {b}, not below 2^32: GNU ld rewrites the sequence in an executable to movz/movk of the low \
-    32 bits (even with --no-relax), silently truncating it"
+/-- Why an initial-exec or descriptor access (`m`) to `l` is refused when the unit shows its
+`TPREL` at least `2 ^ 32` (`tprelBound`, a lower bound): in an executable GNU `ld` rewrites the
+GOT load, and the descriptor (TLSDESC to local-exec), to `movz`/`movk` of the offset's low 32
+bits, even with `--no-relax`, and does not diagnose the truncation (black box, 2.45.1 and 2.46:
+`tv` after 4 GiB of `.tbss` reads at `TP + 0x10`; for the descriptor, 2.42 and 2.46, `--pic`
+code linked with `-no-pie`, issue #156's review). A descriptor is accepted only under `pic`, but
+`pic` code may be linked into an executable, so the bound applies to it there too. -/
+def tprelOverflowIssue (m : TlsModel) (l : Kraken.Label) (b : Int) : String :=
+  s!"{if m == .initialExec then "an initial-exec TLS" else "a TLS descriptor"} reference to \
+    {repr l}, whose offset from the thread pointer is at least {b}, not below 2^32: GNU ld \
+    rewrites the sequence in an executable to movz/movk of the low 32 bits (even with \
+    --no-relax), silently truncating it"
 
 /-- The TLS errors at the instruction `i`, at index `ii` of section `s` (index `si`; `items`, its
-body): the code-model rule on its reference (`Check.tlsError?`), else, for initial-exec, that the
-offset the unit shows is below `2 ^ 32` (`tprelBound`, `ieOverflowIssue`), else, for a
+body): the code-model rule on its reference (`Check.tlsError?`), else, for initial-exec and a
+descriptor, that the offset the unit shows is below `2 ^ 32` (`tprelBound`, `tprelOverflowIssue`), else, for a
 descriptor, that the unit does not also reach its name by initial-exec (`IE`, `ieNames`;
 `descWithIeIssue`), and that it is in a TLS access sequence (`C`, `tlsSeqItems`); `items` is
 its assembled section (`streams`) and `j` its index there, for `tlsSeqIssue`. `iePic` allows
@@ -1764,9 +1768,10 @@ def tlsErrors (t : Target) (iePic : Bool) (N : Names) (L : Layout.Layout)
       (Check.tlsError? t.codeModel iePic (N.info t.codeModel s l) m).map fun k =>
         Error.reference pos s!"{txt}: {k.text N l}"
     let cm := cm.orElse fun _ =>
-      if m != .initialExec then none else
+      if m != .initialExec && m != .generalDynamic then none else
       (tprelBound N L l 0).bind fun b =>
-        if b ≥ 2 ^ 32 then some (Error.reference pos s!"{txt}: {ieOverflowIssue l b}") else none
+        if b ≥ 2 ^ 32 then some (Error.reference pos s!"{txt}: {tprelOverflowIssue m l b}")
+        else none
     -- No entry needed for local-exec, nor for initial-exec in an executable to a name that is
     -- not preemptible there, which GNU `ld` rewrites to local-exec (`ieExeExempt`).
     let cm := cm.orElse fun _ =>

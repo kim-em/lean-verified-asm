@@ -1,0 +1,35 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "lib_tv", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Llib_tv_end"}}}},
+    {"name": "tv", "binding": "global", "type": "tls_object", "definition": {"atLabel": {"size": {"bytes": 4}}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "lib_tv"},
+      {"cfi": {"op": "startproc"}},
+      {"instr": {"op": "STP", "size": 64, "src1": "x29", "src2": "x30", "dst": {"base": "sp", "imm": -16, "index": "pre"}}},
+      {"cfi": {"op": "defCfaOffset", "offset": 16}},
+      {"cfi": {"op": "offset", "reg": 29, "offset": -16}},
+      {"cfi": {"op": "offset", "reg": 30, "offset": -8}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x29", "src1": "sp", "src2": {"imm": 0}}},
+      {"comment": "GCC 15 -O2's fused descriptor read, of a tv 4 GiB into .tbss (issue #156's review: ld rewrites the descriptor in an executable to movz/movk of the offset's low 32 bits): the call, the thread pointer, the frame record reloaded, then a load at TP plus the offset"},
+      {"instr": {"op": "ADRP", "dst": "x0", "target": ["pg_hi21", {"sym": "tv", "modifier": "tlsdesc"}]}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x1", "src": {"base": "x0", "imm": ["lo12", {"sym": "tv", "modifier": "tlsdesc"}]}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x0", "src1": "x0", "src2": {"imm": ["lo12", {"sym": "tv", "modifier": "tlsdesc"}]}}},
+      {"instr": {"op": "BLR_tlsdesc", "sym": "tv", "target": "x1"}},
+      {"instr": {"op": "MRS", "dst": "x1", "sysreg": "tpidr_el0"}},
+      {"instr": {"op": "LDP", "size": 64, "dst1": "x29", "dst2": "x30", "src": {"base": "sp", "imm": 16, "index": "post"}}},
+      {"cfi": {"op": "restore", "reg": 30}},
+      {"cfi": {"op": "restore", "reg": 29}},
+      {"cfi": {"op": "defCfaOffset", "offset": 0}},
+      {"instr": {"op": "LDR", "size": 32, "dst": "w0", "src": {"base": "x1", "reg": "x0"}}},
+      {"comment": "return tv - 42 (never linked: the checker refuses the descriptor)"},
+      {"instr": {"op": "SUB_e", "size": 32, "dst": "w0", "src1": "w0", "src2": {"imm": 42}}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"cfi": {"op": "endproc"}},
+      {"label": ".Llib_tv_end"}
+    ]},
+    {"name": ".tbss", "items": [{"zero": 4294967296}, {"label": "tv"}, {"zero": 4}]}
+  ]
+}

@@ -1138,6 +1138,17 @@ def bigTbss (pad : Nat) : AArch64Asm.Section := { name := .tbss, items := [.zero
   tlsVerdicts (tprog (ie "tb") [bigTbss (2 ^ 32)] [tobj "tb" (b := .weak)]) == [true, true, false] &&
   !ok (tgtIe .pic) (tprog (ie "tb") [bigTbss (2 ^ 32)] [tobj "tb"]) &&
   ok (tgtIe .pic) (tprog (ie "tb") [bigTbss (2 ^ 32 - 24)] [tobj "tb"])
+-- The descriptor too (issue #156's review): `pic` code may be linked into an executable, where
+-- ld 2.42 and 2.46 rewrite the descriptor to movz/movk of the low 32 bits (`tv` 4 GiB into
+-- `.tbss` read at TP + 0x10). Refused at each of its four items under `pic`, with the bound;
+-- below `2^32` accepted; a weak definition, whose offset is the final link's, accepted.
+#guard tlsErrs (tgt .pic) (tprog (desc "tb") [bigTbss (2 ^ 32)] [tobj "tb"]) ==
+  ["adrp x0, :tlsdesc:tb", "ldr x1, [x0, :tlsdesc_lo12:tb]", "add x0, x0, :tlsdesc_lo12:tb",
+    ".tlsdesccall tb; blr x1"].zipIdx.map fun (t, k) =>
+    s!"sections[0].items[{k + 3}]: {t}: a TLS descriptor reference to \"tb\", whose offset from the thread pointer is at least 4294967312, not below 2^32: GNU ld rewrites the sequence in an executable to movz/movk of the low 32 bits (even with --no-relax), silently truncating it"
+#guard tlsVerdicts (tprog (desc "tb") [bigTbss (2 ^ 32 - 24)] [tobj "tb"]) == [false, false, true] &&
+  tlsVerdicts (tprog (desc "tb") [bigTbss (2 ^ 32 - 16)] [tobj "tb"]) == [false, false, false] &&
+  tlsVerdicts (tprog (desc "tb") [bigTbss (2 ^ 32)] [tobj "tb" (b := .weak)]) == [false, false, true]
 -- The bound accounts for the section's alignment (Codex's round 3): GNU ld places a 64-aligned
 -- TLS segment's first byte at TPREL 64, so `tb` at `2^32 - 32` of a 64-aligned `.tbss` links to
 -- TP+0x20 (black box, 2.42 and 2.46). Refused with the bound `2^32 + 32`; without the alignment

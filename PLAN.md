@@ -1167,8 +1167,12 @@ models are:
   the checker requires is only the instructions the linker may rewrite
   (the `adrp`/`ldr` pair, the descriptor's four); the `mrs` and the use of
   the offset (an `add`, or a compiler's fused load or store) are ordinary
-  code, and the rewritten instructions are proved to end in the same
-  state, or one the resolver's contract allows.
+  code, except one `mrs` between the initial-exec `adrp` and `ldr`, which
+  the sequence includes: it must write another register, and nothing may
+  branch to it. The rewritten instructions are proved to end in the same
+  state, or, for the descriptor, one that meets the resolver's register
+  contract. In an executable both rewrites keep only the offset's low 32
+  bits, so the checker refuses an offset it shows to be at least `2^32`.
   The resolver returns the symbol's offset from the
   thread pointer, not its address, so the block then adds the thread
   pointer. The resolver may clobber `x0`, `x1`, `x30` and NZCV and
