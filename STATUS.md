@@ -346,21 +346,28 @@
   refused before its operands are validated, and without formatting it into an error message
   before its operator is recognised (an array or object operator is refused by `propertyNames`
   and `const`, whose messages do not format it); a chain of binary operators fails no
-  condition. 4000 levels of `add` validate in 1.8 s on CPython 3.12 (from 6.1 s) and 0.20 s on
+  condition. 4000 levels of `add` validate in 1.9 s on CPython 3.12 (from 6.1 s) and 0.24 s on
   3.14 (from 1.19 s). `deep_nesting` counts the keywords applied, their nesting, the failing
   conditions and the expressions formatted per level against a minimal recursive schema's, the
   same on every Python and `jsonschema` version, instead of timing them, and tries every way of
-  refusing an array (2653 on the two targets) with a deep expression at each position, and
+  refusing an array (2667 on the two targets) with a deep expression at each position, and
   wide operators, operand lists and constant objects (1000 items or keys), which must make no
-  more errors or work than narrow ones. `dispatch_guards` holds every AArch64 operation to a
+  more work than narrow ones. `dispatch_guards` holds every AArch64 operation to a
   binary search's number of guards on its `op` (at most 8, budget 10). No scalar field of an
   AArch64 program, nor of the header, is formatted when given a deep array or object: every
   `enum`, `const` and `type` of the AArch64 branch comes after a non-formatting guard (`guard`),
   and its `oneOf`s are conditions (`a64Item` included, and copies of the shared definitions it
   uses); `container_fields` substitutes a 600-level array and object for every scalar of
-  4554 seeds. `A64JsonTests.missingForms` checks that the probes' seeds have every operand form
-  the decoder accepts (it found register offsets missing for `LDRSB`, `LDP`, `STP` and `LDPSW`
-  and an immediate offset for `LDRSH`, now in `allInstrs`; 11133 probes). Constant
+  every seed (8742 substitutions; instructions without registers, such as `BTI`, included).
+  The schema's cost contract (docs/ASM-aarch64.md) is stated: verdicts agree with the decoder;
+  first-error validation (`is_valid`) costs a constant per level and formats no non-empty array
+  or object, except once a constant array with a known operator and too few operands
+  (`minItems`); the full `iter_errors` tree of a refused input is not bounded. `deep_nesting`
+  and `container_fields` check that contract with `is_valid`. A constant object allows `label`
+  alone by an `if` (not `maxProperties`, whose error formats the object).
+  `A64JsonTests.missingForms` checks that the probes' seeds have every operand form the
+  decoder accepts, trying each form's operands of each register class (it found register
+  offsets missing for `LDRSB`, `LDP`, `STP` and `LDPSW` and an immediate offset for `LDRSH`, now in `allInstrs`; 11133 probes). Constant
   objects have negative fixtures on both targets (`const_obj_*.json`: empty, a modifier or a
   symbol alone, label and symbol, all three, an extra key). `tests/json/run.py` needs
   `jsonschema` 4.0 or later (checked at start-up; tested with 4.0.1, 4.17.3 and 4.26.0, on

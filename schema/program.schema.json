@@ -425,7 +425,6 @@
       },
       "additionalProperties": false,
       "minProperties": 1,
-      "maxProperties": 2,
       "dependentRequired": {
         "sym": [
           "modifier"
@@ -450,10 +449,17 @@
               "add",
               "sub"
             ]
+          },
+          true,
+          true,
+          {
+            "const": "3 items",
+            "not": {
+              "const": "3 items"
+            }
           }
         ],
-        "minItems": 3,
-        "maxItems": 3
+        "minItems": 3
       },
       "then": {
         "prefixItems": [
@@ -464,7 +470,17 @@
           {
             "$ref": "#/$defs/const"
           }
-        ]
+        ],
+        "if": {
+          "required": [
+            "label"
+          ]
+        },
+        "then": {
+          "propertyNames": {
+            "const": "label"
+          }
+        }
       },
       "else": {
         "if": {
@@ -487,8 +503,42 @@
           ]
         },
         "then": {
-          "minItems": 3,
-          "maxItems": 3
+          "if": {
+            "prefixItems": [
+              true,
+              true,
+              {
+                "const": "a scalar",
+                "not": {
+                  "const": "a scalar"
+                }
+              }
+            ]
+          },
+          "then": {
+            "minItems": 1,
+            "prefixItems": [
+              {
+                "const": "3 items",
+                "not": {
+                  "const": "3 items"
+                }
+              }
+            ]
+          },
+          "else": {
+            "prefixItems": [
+              true,
+              true,
+              true,
+              {
+                "const": "3 items",
+                "not": {
+                  "const": "3 items"
+                }
+              }
+            ]
+          }
         },
         "else": {
           "prefixItems": [
@@ -9439,7 +9489,6 @@
       },
       "additionalProperties": false,
       "minProperties": 1,
-      "maxProperties": 2,
       "dependentRequired": {
         "sym": [
           "modifier"
@@ -9469,8 +9518,18 @@
           ]
         },
         "then": {
-          "minItems": 3,
-          "maxItems": 3
+          "prefixItems": [
+            true,
+            true,
+            true,
+            {
+              "const": "3 items",
+              "not": {
+                "const": "3 items"
+              }
+            }
+          ],
+          "minItems": 3
         },
         "else": {
           "prefixItems": [
@@ -9489,10 +9548,16 @@
                 "lo12",
                 "hi12"
               ]
+            },
+            true,
+            {
+              "const": "2 items",
+              "not": {
+                "const": "2 items"
+              }
             }
           ],
-          "minItems": 2,
-          "maxItems": 2
+          "minItems": 2
         }
       },
       "then": {
@@ -9504,7 +9569,17 @@
           {
             "$ref": "#/$defs/a64Const"
           }
-        ]
+        ],
+        "if": {
+          "required": [
+            "label"
+          ]
+        },
+        "then": {
+          "propertyNames": {
+            "const": "label"
+          }
+        }
       },
       "else": {
         "if": {
@@ -9541,12 +9616,78 @@
             ]
           },
           "then": {
-            "minItems": 3,
-            "maxItems": 3
+            "if": {
+              "prefixItems": [
+                true,
+                true,
+                {
+                  "const": "a scalar",
+                  "not": {
+                    "const": "a scalar"
+                  }
+                }
+              ]
+            },
+            "then": {
+              "minItems": 1,
+              "prefixItems": [
+                {
+                  "const": "3 items",
+                  "not": {
+                    "const": "3 items"
+                  }
+                }
+              ]
+            },
+            "else": {
+              "prefixItems": [
+                true,
+                true,
+                true,
+                {
+                  "const": "3 items",
+                  "not": {
+                    "const": "3 items"
+                  }
+                }
+              ]
+            }
           },
           "else": {
-            "minItems": 2,
-            "maxItems": 2
+            "if": {
+              "prefixItems": [
+                true,
+                {
+                  "const": "a scalar",
+                  "not": {
+                    "const": "a scalar"
+                  }
+                }
+              ]
+            },
+            "then": {
+              "minItems": 1,
+              "prefixItems": [
+                {
+                  "const": "2 items",
+                  "not": {
+                    "const": "2 items"
+                  }
+                }
+              ]
+            },
+            "else": {
+              "prefixItems": [
+                true,
+                true,
+                {
+                  "const": "2 items",
+                  "not": {
+                    "const": "2 items"
+                  }
+                }
+              ]
+            }
           }
         },
         "else": {

@@ -2593,11 +2593,11 @@ operator: a failing condition raises exceptions, which CPython 3.14 too handles 
 proportional to the nesting), and no error message may format it. Then every way the decoder
 refuses an array (no operator; an operator that is not a string, or an unknown one; a known one
 with any other number of operands; a refused operand), with a deep expression at each position
-in turn and inside each operand position of a well-formed array, must be refused with as many
-keyword applications as with a one-level expression, formatting nothing before the operator is
-recognised (and staying within a recursion limit too low to format it), at most twice after.
-Wide forms (an operator, operands or a constant object of 1000 items or keys) must be refused
-with as many keyword applications and errors as narrow ones. And every operation must meet at
+in turn and inside each operand position of a well-formed array, must be refused by `is_valid`
+with as many keyword applications as with a one-level expression, formatting nothing before the
+operator is recognised (and staying within a recursion limit too low to format it), at most once
+after. Wide forms (an operator, operands or a constant object of 1000 items or keys) must be
+refused by `is_valid` with as many keyword applications as narrow ones, formatting none. And every operation must meet at
 most a binary search's number of guards on its `op` (`dispatch_guards`: 8 at most, against a
 budget of `log2` 136 rounded up, plus two), so a flat dispatch cannot come back unnoticed.
 
@@ -2613,9 +2613,32 @@ branch uses (`name`, `nat`, `cfi`, `sectionName`, `flags`, `symbol`, `definition
 as `a64…` for this, so x86-64's are unchanged. `container_fields` (in `tests/json/run.py`)
 replaces every scalar of one probe of each structure, and of every other item, section and
 header of the AArch64 programs and fixtures, by an array and by an object nested 600 levels
-deep: each must be refused without formatting it (its levels count their `repr`), with as many
-keyword applications as when it nests two levels, and under a recursion limit too low to
-format it.
+deep (instructions included, such as `BTI`'s `targets`, which has no register): `is_valid` must
+refuse each without formatting it (its levels count their `repr`), with as many keyword
+applications as when it nests two levels, and under a recursion limit too low to format it.
+
+**The cost contract.** For any input, the AArch64 branch (and x86-64's `const`) promises:
+
+* its verdict is the decoder's (the register probes and fixtures above);
+* first-error validation (`jsonschema`'s `is_valid`, or the first error of `iter_errors`)
+  applies a constant number of keywords per level of nesting, a small multiple of a minimal
+  recursive schema's (so its time is that schema's, times a constant: `jsonschema` itself is
+  super-linear in the depth on CPython 3.12), and formats no non-empty array or object into an
+  error message, with one exception: an array constant whose operator is known and that has too
+  few operands is formatted once, by `minItems`. JSON Schema sees that an item is missing only
+  by `minItems` or `contains`, which format the array, or by a condition that fails at every
+  level of a valid expression, which costs time quadratic in the depth (an exact-length variant
+  of `a64Const` took 4.2 times as long on an `add` chain 4000 deep under CPython 3.14). The one
+  formatting is linear in the array's size, not repeated per level;
+* nothing about the full error tree of a refused input (all of `iter_errors`, `ErrorTree`, or
+  `validate`, which picks the best of every error): `jsonschema` renders the instance into most
+  messages by design, and collecting every error of every alternative is a reporting
+  convenience whose size and rendering the schema does not bound. A caller that reports on
+  untrusted input should take the first error, or bound its own effort.
+
+`deep_nesting` and `container_fields` check exactly the second promise, with `is_valid`, and
+`register_probes` the first. `dispatch_guards` counts with every error collected, which bounds
+what a valid instruction meets under `is_valid` too.
 
 ## Testing on AArch64
 

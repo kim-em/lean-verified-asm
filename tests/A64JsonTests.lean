@@ -274,6 +274,11 @@ schema accepts exactly the probes that decode. -/
 def isRegName (s : String) : Bool :=
   (A64.zrwOf s).isSome || (A64.spOf .W64 s).isSome || (A64.spOf .W32 s).isSome
 
+/-- A register name's class: `sp`, `wsp`, `xzr` and `wzr` alone, and the others by width
+(`x` or `w`). -/
+def regClass (s : String) : String :=
+  if ["sp", "wsp", "xzr", "wzr"].contains s then s else (s.take 1).toString
+
 /-- The names a probe writes into a register position: each width's first and last register,
 register 31 as the stack pointer and as the zero register at each width, and `x31`, which is no
 register. -/
@@ -319,17 +324,20 @@ partial def skeleton : Json → Json
 /-- The form of an operand of the instruction `m`, as the register probes see it: where its
 register positions are, each a register name the decoder needs (`m` with it replaced by a name
 of no register does not decode: so not a symbol named `w0`). A register position becomes
-`"reg"` (the probes try every class of name in each), and every part without one is dropped
-(an object's field) or `null`. `rebuild` puts a value back in `m` at the operand's place. -/
-partial def form (m : Json) (rebuild : Json → Json) : Json → Json
+`mark` of its name (`"reg"` for the probes, which try every class of name in each), and every
+part without one is dropped (an object's field) or `null`. `rebuild` puts a value back in `m` at
+the operand's place. -/
+partial def form (m : Json) (rebuild : Json → Json) (mark : String → String) :
+    Json → Json
   | .str s =>
-    if isRegName s && !(A64.decInstr (rebuild (.str "q"))).toBool then .str "reg" else .null
+    if isRegName s && !(A64.decInstr (rebuild (.str "q"))).toBool then .str (mark s) else .null
   | .arr a =>
-    let fs := (List.range a.size).map fun i => form m (fun x => rebuild (.arr (a.set! i x))) a[i]!
+    let fs := (List.range a.size).map fun i =>
+      form m (fun x => rebuild (.arr (a.set! i x))) mark a[i]!
     if fs.all (· == .null) then .null else .arr fs.toArray
   | j@(.obj kvs) =>
     let fs := kvs.toList.filterMap fun (k, v) =>
-      match form m (fun x => rebuild (j.setObjVal! k x)) v with
+      match form m (fun x => rebuild (j.setObjVal! k x)) mark v with
       | .null => none
       | f => some (k, f)
     if fs.isEmpty then .null else Json.mkObj fs
@@ -351,11 +359,14 @@ an operand of that form, if `decInstr` decodes it and no seed of the same `op` a
 an operand of that form in that field. The decoder decides which forms each field takes, so
 the list needs no table of forms. For `A64JsonTests.seeds` it is empty (`missingForms`, which
 `failures` checks): `allInstrs` has every operand form of every operation, at each width, so
-the register probes reach every register position the decoder reads. -/
+the register probes reach every register position the decoder reads. The operands tried are
+one per form with each register position's class of name (`regClass`), not one per form: a
+form's first operand may name a register of the width a seed lacks (a `w` register for a
+64-bit `ADD`), so the other width's operand is kept until the decoder has judged both. -/
 def missingFormsOf (seeds : List Json) : List Json := Id.run do
   -- An instruction's operation and width, a field, and the form of `m`'s operand there.
   let key (m : Json) (k : String) : String :=
-    let f := form m (m.setObjVal! k ·) (m.getObjValD k)
+    let f := form m (m.setObjVal! k ·) (fun _ => "reg") (m.getObjValD k)
     s!"{(m.getObjValD "op").compress}/{(m.getObjValD "size").compress}/{k}/{f.compress}"
   let mut present : Std.HashSet String := {}
   let mut forms : Std.HashSet String := {}
@@ -365,7 +376,7 @@ def missingFormsOf (seeds : List Json) : List Json := Id.run do
     for (k, v) in operands j do
       present := present.insert (key j k)
       unless fields.contains k do fields := fields.push k
-      let f := (form j (j.setObjVal! k ·) v).compress
+      let f := (form j (j.setObjVal! k ·) regClass v).compress
       unless forms.contains f do
         forms := forms.insert f
         pool := pool.push v

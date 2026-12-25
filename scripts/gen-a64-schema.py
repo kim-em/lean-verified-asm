@@ -15,10 +15,17 @@ and `section` with the instruction and constant references replaced, and the oth
 definitions they use (and `symbol`) as `a64…`, and sets the top-level `properties` and
 `if`/`then`/`else`. Every `oneOf` of the AArch64 branch becomes conditions that apply one
 alternative (`by_flat`, `by_key`, `no_oneof`), and every keyword that could format an array or
-object comes after a guard that refuses one without formatting it (`guard`), so that no
-AArch64 program is formatted into an error message whole. It also writes x86-64's `const`, from
-the same `const_schema` as `a64Const` (so both stay a small multiple of a minimal schema's
-validation time at every depth). Everything else in the file is left as it is.
+object comes after a guard that refuses one without formatting it (`guard`). It also writes
+x86-64's `const`, from the same `const_schema` as `a64Const`. Everything else in the file is
+left as it is.
+
+The cost contract (docs/ASM-aarch64.md, "JSON on AArch64"), for any input: the verdict is the
+decoder's; first-error validation (`is_valid`, the first error of `iter_errors`) applies a
+constant number of keywords per level, a small multiple of a minimal recursive schema's, and
+formats no non-empty array or object, except once an array constant with a known operator and
+too few operands (`const_schema`'s `minItems`: JSON Schema has no cheaper way to see a missing
+item); and nothing about the size or rendering of the full error tree of a refused input
+(`jsonschema` renders the instance into most messages by design).
 The file is written as `json.dumps(indent=2, ensure_ascii=False)` plus a newline, the format it
 has. `--check` (run by tests/json/run.py, in every mode) regenerates in memory and compares the
 text, so it also fails when x86-64's `item` or `section` changed and the AArch64 copies were not
@@ -170,7 +177,7 @@ def const_schema(description, modifiers, self_ref, unary, g=lambda s: s):
 
     There is no `oneOf` over the forms: each form is described by keywords that apply to one JSON
     type only and ignore the others (`minimum` for integers, `pattern` for strings, `properties`,
-    `minProperties` and the `dependent…` keywords for objects, `minItems`, `maxItems` and an
+    `minProperties` and the `dependent…` keywords for objects, `minItems`, `prefixItems` and an
     `if` for arrays), so validating an operator's array creates no failed alternative (Python's
     `jsonschema` formats the whole failing instance into each error message, which made a `oneOf`
     quadratic in the depth, and trying several recursive alternatives exponential), and each
@@ -183,9 +190,10 @@ def const_schema(description, modifiers, self_ref, unary, g=lambda s: s):
     depth there).
     `tests/json/run.py` (`deep_nesting`) counts the keywords applied and their nesting per
     level against a minimal schema's. An object is a label or a symbol with its modifier: of
-    the three keys, `dependentRequired` makes each of `sym` and `modifier` need the other, so
-    one or two keys (`minProperties`, `maxProperties`) are `label`, or `sym` and `modifier`.
-    (Not `dependentSchemas`, which `jsonschema` 4.0 applies to an integer, and fails on.)"""
+    the three keys, `dependentRequired` makes each of `sym` and `modifier` need the other, and
+    `label` allows no other key (an `if` in the `then` below, which every value but a malformed
+    array reaches: not `maxProperties`, whose error formats the object, nor `dependentSchemas`,
+    which `jsonschema` 4.0 applies to an integer, and fails on)."""
     ref = lambda n: {"$ref": f"#/$defs/{n}"}
     s = {
         "description": description + " An integer, {\"label\": l}, {\"sym\": l, \"modifier\": m}, "
@@ -196,7 +204,7 @@ def const_schema(description, modifiers, self_ref, unary, g=lambda s: s):
         "pattern": "^(before_current_instruction|after_current_instruction)(?![\\s\\S])",
         "properties": {"label": ref("name"), "sym": ref("name"),
                        "modifier": g({"enum": modifiers})},
-        "additionalProperties": False, "minProperties": 1, "maxProperties": 2,
+        "additionalProperties": False, "minProperties": 1,
         "dependentRequired": {"sym": ["modifier"], "modifier": ["sym"]}}
     binary = ["add", "sub"]
     # An array is checked in three steps, each only once the one before holds, so that no error
@@ -207,7 +215,7 @@ def const_schema(description, modifiers, self_ref, unary, g=lambda s: s):
     # 1. `if` the array is a well-formed operation (`shape`: a known operator and exactly its
     #    arity), `then` its operands are validated, the only recursion;
     # 2. otherwise, `if` the operator is known (or the array is empty), `then` the length is
-    #    checked against the operator's arity (`arity`), whose error formats the array once;
+    #    refused (`arity`), without formatting the array;
     # 3. otherwise the operator alone is refused (`operator`), formatting it only if it is not
     #    an array or object.
     # `jsonschema` applies every alternative of a `oneOf` (as `a64Item`'s) to the end, collecting
@@ -223,6 +231,12 @@ def const_schema(description, modifiers, self_ref, unary, g=lambda s: s):
     # condition, though: applied in full, `propertyNames` makes an error of every key. Step 3
     # refuses an array or object operator (one `flat` does not hold of) by one `const`, one
     # error that does not format it, and anything else by the `enum`.
+    # A length is checked without formatting the array where JSON Schema allows it: too many
+    # items by `never` on the item past the last (`prefixItems`), and too few, once the length
+    # is known to be wrong (`arity`), by `never` on the operator. Only `shape`'s `minItems`
+    # formats an array, one with a known operator and too few operands: no other keyword fails
+    # on a missing item, and a condition that did (an item checked absent) would fail at every
+    # level of a valid expression, which `jsonschema` takes quadratic time over (below).
     # `shape` asks `if` the operator is binary (`then` three items, `else` a unary operator and
     # two): it fails for a unary operator, and a failing condition costs `jsonschema` an
     # exception raised inside the generators it is nested in, in time proportional to their
@@ -231,19 +245,31 @@ def const_schema(description, modifiers, self_ref, unary, g=lambda s: s):
     flat = FLAT
     known = lambda names: {**flat, "enum": names}
     operator = {"if": flat, "then": {"enum": binary + unary}, "else": refuse("an operator")}
+    never = lambda what: {"const": what, "not": {"const": what}}
+
+    def exactly(names, n):
+        """A condition: an operator of `names` (any, if `None`: already checked) and `n`
+        items."""
+        first = True if names is None else known(names)
+        return {"prefixItems": [first] + [True] * (n - 1) + [never(f"{n} items")],
+                "minItems": n}
+
+    def arity(n):
+        """Refuses an array whose operator takes `n` items, which it has not."""
+        return {"if": {"prefixItems": [True] * (n - 1) + [NEVER]},
+                "then": {"minItems": 1, "prefixItems": [never(f"{n} items")]},
+                "else": {"prefixItems": [True] * n + [never(f"{n} items")]}}
     if unary:
-        shape = {"if": {"prefixItems": [known(binary)]},
-                 "then": {"minItems": 3, "maxItems": 3},
-                 "else": {"prefixItems": [known(unary)], "minItems": 2, "maxItems": 2}}
-        arity = {"if": {"prefixItems": [{"enum": binary}]},
-                 "then": {"minItems": 3, "maxItems": 3},
-                 "else": {"minItems": 2, "maxItems": 2}}
+        shape = {"if": {"prefixItems": [known(binary)]}, "then": exactly(None, 3),
+                 "else": exactly(unary, 2)}
+        length = {"if": {"prefixItems": [{"enum": binary}]}, "then": arity(3), "else": arity(2)}
     else:
-        shape = {"prefixItems": [known(binary)], "minItems": 3, "maxItems": 3}
-        arity = {"minItems": 3, "maxItems": 3}
+        shape = exactly(binary, 3)
+        length = arity(3)
     s.update({"if": shape,
-              "then": {"prefixItems": [True, ref(self_ref), ref(self_ref)]},
-              "else": {"if": {"prefixItems": [known(binary + unary)]}, "then": arity,
+              "then": {"prefixItems": [True, ref(self_ref), ref(self_ref)],
+                       "if": {"required": ["label"]}, "then": {"propertyNames": {"const": "label"}}},
+              "else": {"if": {"prefixItems": [known(binary + unary)]}, "then": length,
                        "else": {"prefixItems": [operator]}}})
     return s
 
