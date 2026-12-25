@@ -241,12 +241,10 @@ def Program.symInfo {A : Arch} (p : Program A) (cm : CodeModel) (sec : SectionNa
 
 /-! ## Linker-created entries -/
 
-/-- **Linker-created entries come from allocated sections only.** GNU `ld` makes the GOT slots,
-the initial-exec slots, the general- and local-dynamic GOT pairs and the TLS descriptors of a
-link from the relocations of its allocated sections only (bfd's `_bfd_elf_link_check_relocs`
-skips the others: "we don't allow them to create GOT or PLT entries"), so a reference from a
-non-allocated section that needs one has none unless an allocated reference of the link creates
-it. Black box, 2.46, with no such allocated reference: on x86-64 a `@GOTPCREL` load fails `ld`
+/-- **Linker-created entries come from allocated sections only.** A reference from a
+non-allocated section that needs a GOT slot, an initial-exec slot, a general- or local-dynamic
+GOT pair or a TLS descriptor gets none from GNU `ld` when no allocated reference of the link
+needs the same entry. Black box, 2.46, with no such allocated reference: on x86-64 a `@GOTPCREL` load fails `ld`
 under `-shared`, `-pie` and `-no-pie` with an internal error (`elf64-x86-64.c:3727`), and so do
 an `@gottpoff` load and a general-dynamic sequence (`:4714`); on AArch64 a GOT load
 fails an assertion under every code model, and the initial-exec and descriptor loads fail
