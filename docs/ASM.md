@@ -1346,9 +1346,9 @@ included, for both targets: `"target"` selects the sections' item schema, x86-64
 the same local constraints as the decoder where JSON Schema can say them (an `int` item's size
 is 1, 2, 4 or 8, with the value range of that size; on AArch64, a register's width against the
 instruction's `size`). It does not check x86-64 register widths, symbol resolution or operand
-legality; those are the decoder's and the checker's. CI validates (with
-Python's `jsonschema`) every fixture and every generated program against it, and runs the Lean
-decoder and checker on every fixture (`tests/json/run.py`): the valid fixtures must pass both,
+legality; those are the decoder's and the checker's. CI validates (with Python's `jsonschema`,
+4.0 or later) every fixture and every generated program against it, and runs the Lean decoder
+and checker on every fixture (`tests/json/run.py`): the valid fixtures must pass both,
 and each invalid one must fail with its expected error, whether the schema catches it or only
 the decoder or checker can. The AArch64 fixtures (`tests/json/aarch64/`) are validated the same
 way and decoded by `lake test`; there `valid/` means decodable, not accepted, and the CLI is

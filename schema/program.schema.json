@@ -330,6 +330,7 @@
       },
       "additionalProperties": false,
       "minProperties": 1,
+      "maxProperties": 2,
       "dependentRequired": {
         "sym": [
           "modifier"
@@ -337,11 +338,6 @@
         "modifier": [
           "sym"
         ]
-      },
-      "dependentSchemas": {
-        "label": {
-          "maxProperties": 1
-        }
       },
       "minItems": 3,
       "maxItems": 3,
@@ -354,7 +350,8 @@
             ]
           }
         ],
-        "minItems": 3
+        "minItems": 3,
+        "maxItems": 3
       },
       "then": {
         "prefixItems": [
@@ -376,7 +373,8 @@
             ]
           }
         ],
-        "minItems": 3
+        "minItems": 3,
+        "maxItems": 3
       }
     },
     "addr": {
@@ -9172,6 +9170,7 @@
       },
       "additionalProperties": false,
       "minProperties": 1,
+      "maxProperties": 2,
       "dependentRequired": {
         "sym": [
           "modifier"
@@ -9179,11 +9178,6 @@
         "modifier": [
           "sym"
         ]
-      },
-      "dependentSchemas": {
-        "label": {
-          "maxProperties": 1
-        }
       },
       "minItems": 2,
       "maxItems": 3,
@@ -9199,7 +9193,8 @@
           ]
         },
         "then": {
-          "minItems": 3
+          "minItems": 3,
+          "maxItems": 3
         },
         "else": {
           "prefixItems": [
@@ -9211,6 +9206,7 @@
               ]
             }
           ],
+          "minItems": 2,
           "maxItems": 2
         }
       },
@@ -9237,7 +9233,8 @@
           ]
         },
         "then": {
-          "minItems": 3
+          "minItems": 3,
+          "maxItems": 3
         },
         "else": {
           "prefixItems": [
@@ -9249,6 +9246,7 @@
               ]
             }
           ],
+          "minItems": 2,
           "maxItems": 2
         }
       }

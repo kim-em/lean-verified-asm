@@ -73,12 +73,21 @@ Either prints how many checks it left out.
 Numbers are read exactly (`decimal.Decimal`, not binary floats), and the schema's `integer`
 accepts an integral decimal (`3.0`, `30e-1`) as the Lean decoder does.
 
+Needs Python's `jsonschema` 4.0 or later (the first with draft 2020-12; `JSONSCHEMA_MIN`, checked
+at start-up); tested with 4.0.1, 4.17.3 (the last before `referencing`) and 4.26.0, on CPython
+3.12 and 3.14.
+
 Usage: tests/json/run.py [--no-native | --no-exec]
   (from anywhere; needs `lake build lean-verified-asm json-gen` first)
 """
 import decimal, json, os, re, resource, signal, subprocess, sys, tempfile, time
 
 import jsonschema
+from importlib.metadata import version as package_version
+
+# The oldest `jsonschema` with draft 2020-12 (`Draft202012Validator`); the schema avoids the
+# keywords that version mishandles (`dependentSchemas` on a non-object).
+JSONSCHEMA_MIN = (4, 0)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HERE = os.path.join(ROOT, "tests", "json")
@@ -594,14 +603,16 @@ def deep_nesting(v):
     - a valid program creates no error on such an array, and at most one per level: one where
       the operator is unary, none where it is binary (a chain of `add`s, the deep form real
       programs write, then validates in linear time on CPython 3.14).
-    Counted with `jsonschema` 4.26 (the same on CPython 3.12 and 3.14), per level: `reference`
-    applies 6 to 9 keywords and nests 2; the schema applies 3.3 to 3.9 times as many, nested 1.5
+    Counted with `jsonschema` 4.0.1, 4.17.3 and 4.26.0 (the same on each, and on CPython 3.12
+    and 3.14), per level: `reference`
+    applies 6 to 9 keywords and nests 2; the schema applies 3.5 to 4.1 times as many, nested 1.5
     times as deep, with a failing condition for a unary operator only; the schema before #70
     applied 3.8 to 5 times as many, nested twice as deep, which `NEST` refuses, with a failing
     condition for a binary operator too. A malformed array whose operand nests `DEPTHS[-1]`
-    levels deep (an unknown operator, or a unary or binary operator with the other's arity)
-    must be refused with as many applications as with the operand 0: the operands are
-    validated only once the operator and the length are known good."""
+    levels deep (an unknown operator, a unary or binary operator with the other's arity, or a
+    binary operator with an operand too many) must be refused with as many applications as with
+    the operand 0: the operands are validated only once the operator and the exact length are
+    known good."""
     DEPTHS, NEST, CALLS = [100, 200, 300], 1.75, 6.0
     sys.setrecursionlimit(max(sys.getrecursionlimit(), 100000))
     reference = {"$ref": "#/$defs/e", "$defs": {"e": {
@@ -687,14 +698,18 @@ def deep_nesting(v):
             rows.append(f"{name} {calls:g}/{nest:g}/{errs:g} ({ref_calls:g}/{ref_nest:g})")
     print(f"json: deep nesting, keyword applications/nesting/errors per level (the reference "
           f"schema's): {', '.join(rows)}")
-    deep = chain(DEPTHS[-1], lambda e: ["lo12", e])
+    # A valid operand of each target, `DEPTHS[-1]` levels deep.
+    deep = {a64: chain(DEPTHS[-1], lambda e: ["lo12", e]),
+            x86: chain(DEPTHS[-1], lambda e: ["add", e, 1])}
     for name, outer, wrap in [
             ("an unknown operator", lambda e: ["frob", e], a64),
             ("a unary operator with two operands", lambda e: ["lo12", e, 1], a64),
             ("a binary operator with one operand", lambda e: ["add", e], a64),
+            ("a binary operator with three operands", lambda e: ["add", e, 1, 2], a64),
             ("x86-64, an unknown operator", lambda e: ["frob", e, 1], x86),
-            ("x86-64, one operand", lambda e: ["add", e], x86)]:
-        ok, calls, _, _, _ = measure(schema_v, wrap(outer(deep)))
+            ("x86-64, one operand", lambda e: ["add", e], x86),
+            ("x86-64, three operands", lambda e: ["add", e, 1, 2], x86)]:
+        ok, calls, _, _, _ = measure(schema_v, wrap(outer(deep[wrap])))
         ok0, calls0, _, _, _ = measure(schema_v, wrap(outer(0)))
         if ok or ok0:
             fail(f"deep nesting: {name} passes the schema")
@@ -760,6 +775,11 @@ def main():
     if args:
         MODE = args[0][2:]
         print(f"json: mode {MODE}")
+    have = package_version("jsonschema")
+    if tuple(int(x) for x in re.findall(r"\d+", have)[:2]) < JSONSCHEMA_MIN:
+        print(f"tests/json/run.py: needs jsonschema {'.'.join(map(str, JSONSCHEMA_MIN))} or "
+              f"later, found {have}", file=sys.stderr)
+        return 2
     stderr_selftest()
     # The schema's AArch64 branch is what scripts/gen-a64-schema.py generates.
     c = run([sys.executable, os.path.join(ROOT, "scripts", "gen-a64-schema.py"), "--check"])

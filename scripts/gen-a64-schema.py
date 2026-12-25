@@ -45,9 +45,10 @@ def const_schema(description, modifiers, self_ref, unary):
     generators it is nested in (so even a minimal recursive schema takes time quadratic in the
     depth there).
     `tests/json/run.py` (`deep_nesting`) counts the keywords applied and their nesting per
-    level against a minimal schema's. An object is a label (`dependentSchemas`: `label` is the
-    only key) or a symbol with its modifier (`dependentRequired`: each of `sym` and `modifier`
-    needs the other), and not empty."""
+    level against a minimal schema's. An object is a label or a symbol with its modifier: of
+    the three keys, `dependentRequired` makes each of `sym` and `modifier` need the other, so
+    one or two keys (`minProperties`, `maxProperties`) are `label`, or `sym` and `modifier`.
+    (Not `dependentSchemas`, which `jsonschema` 4.0 applies to an integer, and fails on.)"""
     ref = lambda n: {"$ref": f"#/$defs/{n}"}
     s = {
         "description": description + " An integer, {\"label\": l}, {\"sym\": l, \"modifier\": m}, "
@@ -57,12 +58,11 @@ def const_schema(description, modifiers, self_ref, unary):
         # `(?![\\s\\S])`, not `$`: Python's `re` (jsonschema) lets `$` match before a final newline.
         "pattern": "^(before_current_instruction|after_current_instruction)(?![\\s\\S])",
         "properties": {"label": ref("name"), "sym": ref("name"), "modifier": {"enum": modifiers}},
-        "additionalProperties": False, "minProperties": 1,
-        "dependentRequired": {"sym": ["modifier"], "modifier": ["sym"]},
-        "dependentSchemas": {"label": {"maxProperties": 1}}}
+        "additionalProperties": False, "minProperties": 1, "maxProperties": 2,
+        "dependentRequired": {"sym": ["modifier"], "modifier": ["sym"]}}
     binary = ["add", "sub"]
     # The operands are validated only in the `then` of an `if` whose condition (`shape`) is that
-    # the operator is known and the length is its arity: `jsonschema` applies the alternatives
+    # the operator is known and the length is exactly its arity: `jsonschema` applies the alternatives
     # of a `oneOf` (as `a64Item`'s) by collecting every error, so an operand schema beside the
     # operator check would be applied, recursively, to the operands of an array whose operator
     # is unknown. With unary operators, `shape` asks `if` the operator is binary (`then` three
@@ -74,10 +74,10 @@ def const_schema(description, modifiers, self_ref, unary):
     # in time proportional to their number on CPython 3.12 and 3.14 alike: a chain of `add`s,
     # the deep form real programs write, raises none. A malformed array fails `shape` again in
     # `else`, with its error.
-    binary_shape = {"prefixItems": [{"enum": binary}], "minItems": 3}
+    binary_shape = {"prefixItems": [{"enum": binary}], "minItems": 3, "maxItems": 3}
     if unary:
-        shape = {"if": {"prefixItems": [{"enum": binary}]}, "then": {"minItems": 3},
-                 "else": {"prefixItems": [{"enum": unary}], "maxItems": 2}}
+        shape = {"if": {"prefixItems": [{"enum": binary}]}, "then": {"minItems": 3, "maxItems": 3},
+                 "else": {"prefixItems": [{"enum": unary}], "minItems": 2, "maxItems": 2}}
     else:
         shape = binary_shape
     s.update({"minItems": 2 if unary else 3, "maxItems": 3,

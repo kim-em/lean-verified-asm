@@ -261,9 +261,9 @@ every register position: a width-dependent register at each `size`, a fixed-widt
 base, an extended or index register. `registerProbes` is every instruction of `allInstrs`, and
 every one with a shifted register `lsl #0` spelled as its bare name (`bareShifts`, the form
 `encInstr` never writes), with one register name changed (at any depth) to one of `probeNames`,
-or with its `size` changed to the other width, each with whether `decInstr` decodes it. `json-gen` writes them as
-`a64-register-probes.json`, and `tests/json/run.py` checks that the schema accepts exactly the
-probes that decode. -/
+or with its `size` changed to the other width, each with whether `decInstr` decodes it.
+`json-gen` writes them as `a64-register-probes.json`, and `tests/json/run.py` checks that the
+schema accepts exactly the probes that decode. -/
 
 /-- Whether `s` names a general-purpose register in some position: `x0` … `x30`, `w0` … `w30`,
 `sp`, `wsp`, `xzr` or `wzr`. -/
