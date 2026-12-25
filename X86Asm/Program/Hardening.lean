@@ -19,27 +19,41 @@ its caller pushed. `shstkIssues` decides whether the bit may be set, so it is so
 conservative: whenever it cannot establish compatibility it reports an issue. It is kept small:
 a form it cannot justify simply turns the bit off (SHSTK is an opt-in optimisation). It is an
 abstract interpretation of `%rsp` (`St`: the depth `d = CFA - %rsp` or a lower bound `lo`, the
-frame pointer, the intact stack marks, the canary slot, a bounded register) over each code
-section (its entries concatenated in program order, as `as` does), from every function entry at
-`d = 8`, with a fixed point at labels. The rules, all of them refusals when they do not hold,
-are listed in `docs/ASM-x86_64.md` ("Hardening"): only the frame's own moves of `%rsp`
-(`stackEffect`); `ret` and direct tail calls at `d = 8`; no store that may overlap the
-return-address slot (`memWrites`, `mayHit`), and no `pop` to memory, register-offset bit-string
-store or store at a narrow address size (`unmodelledStore`); no write of `%rsp` at a narrow
-address size; marks only from fully modelled stores; no `lea` that may point into the slot and
-no copy of `%rsp` while it may point at it; no calls to local code labels that are not function
-entries; no indirect calls (a call through a name's GOT slot, `call *f@GOTPCREL(%rip)`, counts as
-a direct call to `f`) and no indirect jumps at all (so no switch tables); no reference to
-a code label other than by a direct branch or call, `leaq f(%rip)`, `movq $f` (non-PIC) or
-`.quad f` of a function entry `f` (`codeRefIssues`); every call forgets every mark (the callee
-may write the caller's outgoing arguments); fall-through into an entry marker only at `d = 8`;
-and no executed bytes, words or zeros other than the TLS general-dynamic padding. Reachability
-(`Scan.live`) is tracked apart from the state: a reachable point whose facts are lost is not
-treated as unreachable.
+frame pointer, the intact stack marks, the canary slot, a bounded register, the frame addresses
+derived from `%rsp` and the frame pointer in registers and frame cells (`Val`), whether frame
+memory or vector registers may hold a frame address it lost, whether the direction flag is
+clear, and the callee-saved registers known to hold their entry values) over each code section
+(its entries concatenated in program order, as `as` does), from every function entry at `d = 8`,
+with a fixed point at labels. The rules, all of them refusals when they do not hold, are listed
+in `docs/ASM-x86_64.md` ("Hardening"): only the frame's own moves of `%rsp` (`stackEffect`);
+`ret` and direct tail calls at `d = 8`, with the callee-saved registers restored and the
+direction flag clear; no store of the footprint (explicit, `push`/`call`, `stos`/`movs`) that
+may overlap the return-address slot through an address the check follows (`slotIssues`,
+`St.addrView`, `St.locMisses`), and no `pop` to memory, register-offset bit-string store or
+store at a narrow address size (`unmodelledStore`); no write of `%rsp` at a narrow address
+size; marks only from fully modelled stores; no `lea` or other derivation of a frame address
+that may point into the slot and no copy of `%rsp` while it may point at it; no store through,
+store of, or call passing a frame address at an offset the check lost (`Val.frameAny`); no calls
+to local code labels that are not function entries; no indirect calls (a call through a name's
+GOT slot, `call *f@GOTPCREL(%rip)`, counts as a direct call to `f`) and no indirect jumps at all
+(so no switch tables); no reference to a code label other than by a direct branch or call,
+`leaq f(%rip)`, `movq $f` (non-PIC) or `.quad f` of a function entry `f` (`codeRefIssues`);
+every call forgets every mark (the callee may write the caller's outgoing arguments);
+fall-through into an entry marker only at `d = 8`; and no executed bytes, words or zeros other
+than the TLS general-dynamic padding. Reachability (`Scan.live`) is tracked apart from the state:
+a reachable point whose facts are lost is not treated as unreachable.
 
-A store through a pointer register other than `%rsp` and the frame pointer is not followed:
-one that hits the return address is a memory-safety bug (an overflow), which the shadow stack
-catches at run time by faulting at the `ret`.
+Losing precision never makes a frame address trusted: a frame address joined with a different
+one is kept as the set of them (`Val.frames`), with a runtime offset as its anchor
+(`Val.frameIdx`), and otherwise as a frame address at an unknown offset (`Val.frameAny`), which
+is refused wherever it would leave the check's view. What is trusted is only what never came
+from a frame address of this function, and runtime offsets: a store through a pointer derived
+from no frame address (an argument, a value a callee leaves, a load from memory the check does
+not follow) is an object pointer's, and a runtime index or string count keeps an access inside
+the object at its anchor. One that hits the return address is a memory-safety bug (an
+overflow), which the shadow stack catches at run time by faulting at the `ret`.
+`X86Asm.Program.HardeningSound` proves what the slot rules give in an accepted program
+(`shstkIssues_nil_slotSafe`).
 
 **The stack protector** (`protectorIssues`, for `--stack-protector`). The prologue must save
 the guard in a frame slot (`movq %fs:0x28, %r; movq %r, m`, tracked like the depth: forgotten
@@ -56,8 +70,8 @@ arguments); bytes it cannot interpret are an issue when reached and forget the g
 and the saved canary, an unmodelled store forgets the canary, and a code label
 `__stack_chk_fail` defined in the program is an ordinary function, not the failure call. It also
 follows `Jump.tableChecked`'s exact dispatch (`dispatch`, `tableIndex`) into its cases, reports
-every other reachable indirect jump (an indirect tail call is made as `call` + `ret`), and losing the
-stack facts on a reachable path is an issue. The shadow-stack refusals that do not depend on
+every other reachable indirect jump (an indirect tail call is made as `call` + `ret`), and losing
+the stack facts on a reachable path is an issue. The shadow-stack refusals that do not depend on
 the state (indirect jumps and calls, unnamed or local-label call targets, unmodelled stores)
 are syntactic (`syntaxIssues`), over every instruction of every code section.
 -/
@@ -89,7 +103,7 @@ theorem writes_sound [Kraken.Labels] [SymbolResolver] (i : Instr) (s : MachineDa
 
 /-- The memory operands the instruction writes explicitly, with their sizes: the explicit
 stores of its footprint (`Footprint.effects`). String stores write through `%rdi` and
-`push`/`call` below `%rsp`; neither is listed (see `shstkStep`). Nor are the footprint's
+`push`/`call` below `%rsp`; neither is listed (see `slotIssues`). Nor are the footprint's
 dynamically addressed stores, whose operand is not the address written (`pop` to an address from
 `%rsp`, and the bit-string stores with a register bit offset): `unmodelledStore` refuses every
 one of them, and every `pop` to memory, wherever it is. -/
@@ -116,6 +130,80 @@ inductive Loc where
   | sp (o : Int)
   deriving DecidableEq, Repr, Inhabited
 
+/-- The location `k` bytes further. -/
+def Loc.add : Loc → Int → Loc
+  | .cfa c, k => .cfa (c + k)
+  | .sp o, k => .sp (o + k)
+
+/-- What the check knows a register, or a frame cell, to hold:
+* `frame l`: exactly the frame address `l`;
+* `frames ls`: one of the frame addresses `ls` (two paths with different frame addresses joined;
+  at most `maxFrames`);
+* `frameIdx l`: the frame address `l` plus an offset known only at run time (an index register, a
+  register added to it, and any constants added after); the memory-safety premise is that an
+  access through it stays inside the object at `l` (see the module documentation);
+* `frameAny`: perhaps a frame address, at an offset the check has lost (frame addresses joined
+  with ones at runtime offsets, more than `maxFrames` of them, arithmetic it does not follow, a
+  load from frame memory that may hold one): the check refuses a store through it, and its
+  escape to a callee or to other memory;
+* `const k`: the 64-bit constant `k` (below `2 ^ 64`).
+
+A register with no value in the state holds nothing this function derived from `%rsp` or the
+frame pointer; one joined with such a value on another path (or with a constant) keeps its
+frame value, since a store through the other path's value is the premise's. -/
+inductive Val where
+  | frame (l : Loc)
+  | frames (ls : List Loc)
+  | frameIdx (l : Loc)
+  | frameAny
+  | const (k : Nat)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The value may be a frame address. -/
+def Val.frameish : Val → Bool
+  | .const _ => false
+  | _ => true
+
+/-- The most frame addresses a `Val.frames` keeps. -/
+def maxFrames : Nat := 8
+
+/-- The frame addresses an exact value may be. -/
+def Val.locs : Val → Option (List Loc)
+  | .frame l => some [l]
+  | .frames ls => some ls
+  | _ => none
+
+/-- The value that is one of the frame addresses `ls`: `frame` for one, `frames` for up to
+`maxFrames`, else lost. -/
+def Val.ofLocs (ls : List Loc) : Val :=
+  match ls with
+  | [l] => .frame l
+  | ls => if ls.length ≤ maxFrames then .frames ls else .frameAny
+
+/-- What the check knows of a memory operand's address (`St.addrView`): its frame location
+(`loc`), or one of several (`locs`); a frame address plus a runtime offset (`indexed`, at the
+anchor `l`: the premise is that the access stays in the object at `l`); a frame address it cannot
+locate (`inexact`: `%rsp` or the frame pointer with an index, a segment or a non-constant
+displacement, or a register holding `Val.frameAny`); or no frame address of this function
+(`other`). -/
+inductive View where
+  | loc (l : Loc)
+  | locs (ls : List Loc)
+  | indexed (l : Loc)
+  | inexact
+  | other
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The AT&T name of a 64-bit register. -/
+def reg64Name : Reg64 → String
+  | .rax => "%rax" | .rbx => "%rbx" | .rcx => "%rcx" | .rdx => "%rdx"
+  | .rsi => "%rsi" | .rdi => "%rdi" | .rsp => "%rsp" | .rbp => "%rbp"
+  | .r8 => "%r8" | .r9 => "%r9" | .r10 => "%r10" | .r11 => "%r11"
+  | .r12 => "%r12" | .r13 => "%r13" | .r14 => "%r14" | .r15 => "%r15"
+
+/-- The callee-saved general-purpose registers (System V ABI) other than `%rsp`. -/
+def calleeSaved : List Reg64 := [.rbx, .rbp, .r12, .r13, .r14, .r15]
+
 /-- What is known of the stack at a program point (see the module documentation). -/
 structure St where
   /-- `CFA - %rsp`, when known. -/
@@ -133,10 +221,28 @@ structure St where
   /-- A register known to hold an unsigned value below a bound (the taken side of
   `cmpq $N, %r; jb`). -/
   bound : Option (Reg64 × Nat) := none
+  /-- The registers other than `%rsp` (and `%rbp` while it is the frame pointer) known to hold a
+  value (`Val`, `St.derive`). -/
+  vals : List (Reg64 × Val) := []
+  /-- The 8-byte frame cells `CFA + c` that may hold a frame address, with what they hold, as
+  `(c, v)` (`v.frameish`). -/
+  cells : List (Int × Val) := []
+  /-- Frame memory outside `cells` may hold a frame address (one was stored where the check does
+  not record it). Memory below the red zone always may (a signal frame). -/
+  frameTaint : Bool := false
+  /-- A vector register may hold a frame address. -/
+  vecTaint : Bool := false
+  /-- The direction flag is known clear (at a function entry, after a call and after `cld`). -/
+  dfClear : Bool := true
+  /-- The callee-saved registers known to hold their values at the function's entry. -/
+  live : List Reg64 := []
+  /-- Frame cells `CFA + c` known to hold the entry value of a callee-saved register, as
+  `(r, c)`. -/
+  copies : List (Reg64 × Int) := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- The state at a function entry. -/
-def St.entry : St := { d := some 8, lo := some 8 }
+def St.entry : St := { d := some 8, lo := some 8, live := calleeSaved }
 
 /-- A known depth. -/
 def St.atD (st : St) (k : Nat) : St := { st with d := some k, lo := some k }
@@ -150,6 +256,10 @@ def St.atOrAboveSp (st : St) (c : Int) : Bool :=
   | some k, _ => -(k : Int) ≤ c
   | none, some l => -(l : Int) ≤ c
   | none, none => false
+
+/-- The cell at `CFA + c` is known to be in the live frame or its red zone (at or above
+`%rsp - 128`), which no signal frame overwrites (System V ABI). -/
+def St.inRedZone (st : St) (c : Int) : Bool := st.atOrAboveSp (c + 128)
 
 /-- The constant value of an expression. -/
 def constNat (e : ConstExpr) : Option Int := (X86.constValue e).map (·.toInt)
@@ -177,31 +287,157 @@ def slotLoc (st : St) (a : AddrExpr) : Option Loc :=
   | some c => some (.cfa c)
   | none => if st.d.isNone then (baseDisp a .rsp).map .sp else none
 
-/-- The write of `n` bytes at `a` may hit the 8-byte frame cell at `CFA + c`: from `%rsp` at a
-known depth when it overlaps; at an unknown depth unless it lies wholly below the cell for every
-depth the lower bound allows; with no bound, always; from the frame pointer when it overlaps; and
-whenever `%rsp` (or `%rbp` as frame pointer) is the base of an address that is not a constant
-displacement. Writes through other registers are not followed. -/
-def mayHit (st : St) (a : AddrExpr) (n : Nat) (c : Int) : Bool :=
-  (usesBase a .rsp &&
-    match baseDisp a .rsp with
-    | none => true
-    | some off => match st.d, st.lo with
-      | some k, _ => overlaps8 off n ((k : Int) + c)
-      | none, some l => !(off + n ≤ (l : Int) + c)
-      | none, none => true) ||
-  (st.fp && usesBase a .rbp &&
-    match baseDisp a .rbp with
-    | none => true
-    | some off => overlaps8 off n (16 + c))
+/-- Where `%rsp` points: `CFA - d` at a known depth, else `%rsp + 0`. -/
+def St.spLoc (st : St) : Loc :=
+  match st.d with
+  | some k => .cfa (-(k : Int))
+  | none => .sp 0
 
-/-- `mayHit` for a cell at a location; a cell relative to `%rsp` may be hit by any write from
-the frame pointer. -/
-def mayHitLoc (st : St) (a : AddrExpr) (n : Nat) : Loc → Bool
-  | .cfa c => mayHit st a n c
-  | .sp o => (usesBase a .rsp && match baseDisp a .rsp with
-      | some off => overlaps8 off n o
-      | none => true) || (st.fp && usesBase a .rbp)
+/-- What the check knows `r` holds: `%rsp` its own location, the frame pointer `CFA - 16`, any
+other register its entry in `vals`. -/
+def St.regVal (st : St) (r : Reg64) : Option Val :=
+  if r == .rsp then some (.frame st.spLoc)
+  else if r == .rbp && st.fp then some (.frame (.cfa (-16)))
+  else st.vals.lookup r
+
+/-- The frame address `r` is known to hold exactly, if any. -/
+def St.regFrame (st : St) (r : Reg64) : Option Loc :=
+  match st.regVal r with
+  | some (.frame l) => some l
+  | _ => none
+
+/-- `r` may hold a frame address. -/
+def St.frameishReg (st : St) (r : Reg64) : Bool := (st.regVal r).any Val.frameish
+
+/-- `r` holds a frame address the check has lost track of. -/
+def St.lostReg (st : St) (r : Reg64) : Bool := st.regVal r == some .frameAny
+
+/-- `r` is `%rsp` or the frame pointer. -/
+def St.isFrameReg (st : St) (r : Reg64) : Bool := r == .rsp || (r == .rbp && st.fp)
+
+/-- What the check knows of the address `a` (see `View`). Its anchor is the frame address in its
+base register, or in its index register at scale 1 (with a base holding none). A base holding a
+known frame address, with no index, no segment and a constant displacement, is located exactly;
+with an index as well, it is `indexed` (but `%rsp` and the frame pointer with an index are
+`inexact`, as is a segment, a non-constant displacement, two frame addresses or
+`Val.frameAny`). Through a frame address at a runtime offset (`Val.frameIdx`) the anchor stays
+that of its object, whatever the displacement. An address with no frame address in its
+registers is `other`. -/
+def St.addrView (st : St) (a : AddrExpr) : View :=
+  let bv : Option Val := match a.base with
+    | some (.reg b) => (st.regVal b).filter Val.frameish
+    | _ => none
+  let iv : Option Val := match a.idx with
+    | some x => (st.regVal x.reg).filter Val.frameish
+    | none => none
+  let bFrame := match a.base with
+    | some (.reg b) => st.isFrameReg b
+    | _ => false
+  let unit := match a.idx with
+    | some x => x.scale == .W8
+    | none => false
+  match bv, iv, constNat a.disp with
+  | none, none, _ => .other
+  | some (.frame l), none, some k =>
+    if !a.seg.isNone then .inexact
+    else if a.idx.isNone then .loc (l.add k)
+    else if bFrame then .inexact
+    else .indexed (l.add k)
+  | some (.frames ls), none, some k =>
+    if a.seg.isNone && a.idx.isNone then .locs (ls.map (·.add k)) else .inexact
+  | some (.frameIdx l), none, some _ => if a.seg.isNone then .indexed l else .inexact
+  | none, some (.frame l), some k => if a.seg.isNone && unit then .indexed (l.add k) else .inexact
+  | none, some (.frameIdx l), some _ => if a.seg.isNone && unit then .indexed l else .inexact
+  | _, _, _ => .inexact
+
+/-- The bound on the frame offsets and sizes the check compares (`2 ^ 62`): within it, the
+comparison of integers is the comparison of 64-bit addresses (nothing wraps around). -/
+def offBound : Int := 2 ^ 62
+
+/-- **The `n` bytes at `l` miss the return-address slot** `[CFA - 8, CFA)`, for every depth the
+state allows: at `CFA + c` when they do not overlap it; at `%rsp + o` at a known depth `k` as at
+`CFA + (o - k)`; at an unknown depth when they lie wholly below the slot for every depth at least
+the lower bound (with no lower bound, never). Offsets and the size must be within `offBound`. -/
+def St.locMisses (st : St) (l : Loc) (n : Nat) : Bool :=
+  (n : Int) < offBound &&
+  match l with
+  | .cfa c => -offBound < c && c < offBound && !overlaps8 c n (-8)
+  | .sp o => match st.d, st.lo with
+    | some k, _ => -offBound < o - k && o - k < offBound && !overlaps8 (o - k) n (-8)
+    | none, some lo => -offBound < o && o + n + 8 ≤ (lo : Int)
+    | none, none => false
+
+/-- A store of `n` bytes with address view `v` misses the return-address slot: located exactly
+and missing it (`locMisses`); an `indexed` one whose `n` bytes at its anchor miss it (the runtime
+offset is the premise's); or through no frame address of this function (`View.other`, the
+pointers the check does not follow: see the module documentation). An inexact frame address may
+hit it. -/
+def St.viewMisses (st : St) : View → Nat → Bool
+  | .loc l, n | .indexed l, n => st.locMisses l n
+  | .locs ls, n => ls.all (st.locMisses · n)
+  | .inexact, _ => false
+  | .other, _ => true
+
+/-- `viewMisses` for the explicit store of `n` bytes at `a`. -/
+def St.storeMisses (st : St) (a : AddrExpr) (n : Nat) : Bool := st.viewMisses (st.addrView a) n
+
+/-- A write of `n` bytes at `l` may hit the 8-byte frame cell at `cell`: two cells at the CFA
+when they overlap; a write at an unknown depth unless it lies wholly below the cell for every
+depth the lower bound allows (with no bound, always); two cells relative to `%rsp` when they
+overlap; a cell relative to `%rsp` and one relative to the CFA always. -/
+def St.locMayHit (st : St) (l : Loc) (n : Nat) : Loc → Bool
+  | .cfa c => match l with
+    | .cfa c' => overlaps8 c' n c
+    | .sp o => match st.d, st.lo with
+      | some k, _ => overlaps8 (o - k) n c
+      | none, some lo => !(o + n ≤ (lo : Int) + c)
+      | none, none => true
+  | .sp o => match l with
+    | .sp o' => overlaps8 o' n o
+    | .cfa _ => true
+
+/-- A write of `n` bytes with view `v` may hit a frame cell (`hitsCell`), or a register save, mark
+or canary slot (`hitsSave`): at a known location by `locMayHit`; an `indexed` write any cell but
+no save slot (a runtime offset stays in the object at its anchor, and a save slot is in no
+object); an inexact write any. A write through no frame address hits neither: under the premise
+it stays in an object of the caller's, a callee's or the heap, or is an in-bounds write of data
+derived from no frame address of this function (see `St.storeAt`). -/
+def St.hitsCell (st : St) (v : View) (n : Nat) (cell : Loc) : Bool :=
+  match v with
+  | .loc l => st.locMayHit l n cell
+  | .locs ls => ls.any (st.locMayHit · n cell)
+  | .indexed _ | .inexact => true
+  | .other => false
+
+@[inherit_doc St.hitsCell]
+def St.hitsSave (st : St) (v : View) (n : Nat) (cell : Loc) : Bool :=
+  match v with
+  | .loc l => st.locMayHit l n cell
+  | .locs ls => ls.any (st.locMayHit · n cell)
+  | .inexact => true
+  | .indexed _ | .other => false
+
+/-- The write of `n` bytes at `a` may hit the save slot at `cell` (`St.hitsSave`). -/
+def mayHitLoc (st : St) (a : AddrExpr) (n : Nat) (cell : Loc) : Bool :=
+  st.hitsSave (st.addrView a) n cell
+
+/-- `mayHitLoc` for the cell at `CFA + c`. -/
+def mayHit (st : St) (a : AddrExpr) (n : Nat) (c : Int) : Bool := mayHitLoc st a n (.cfa c)
+
+/-- The `n` bytes read at `a` may hold a frame address: frame memory that may (a cell it may
+overlap, `frameTaint`, below the red zone), at a known location or not. Memory reached through no
+frame address of this function holds none this function can rely on (the premise). -/
+def St.memFrameish (st : St) (a : AddrExpr) (n : Nat) : Bool :=
+  let at_ (l : Loc) : Bool :=
+    let live := match l with
+      | .cfa c => st.inRedZone c
+      | .sp o => -128 ≤ o
+    st.frameTaint || !live || st.cells.any fun (c, _) => st.locMayHit l n (.cfa c)
+  match st.addrView a with
+  | .loc l => at_ l
+  | .locs ls => ls.any at_
+  | .indexed _ | .inexact => st.frameTaint || !st.cells.isEmpty
+  | .other => false
 
 /-- How an instruction moves `%rsp` for the code after it: not at all (`some 0`, a `call`
 included), by a known amount (the depth grows by it), or unknown (`none`). -/
@@ -219,9 +455,260 @@ def rspDelta (i : Instr) : Option Int :=
 /-- `%r` as a 64-bit register operand. -/
 def isReg64 {w : Width} (r : Reg w) (x : Reg64) : Bool := w == .W64 && r.base == x
 
-/-- The marks intact after a write of `n` bytes at `a`. -/
-def St.dropMarks (st : St) (a : AddrExpr) (n : Nat) : List Mark :=
-  st.marks.filter fun m => !mayHit st a n m.slot
+/-- **The effect of a store of `n` bytes with view `v`** on what is known of the frame, where
+`data` says whether the bytes stored may hold a frame address (and the caller does not record
+them as a cell):
+* a frame cell overwritten exactly is forgotten; one the store may hit otherwise may now hold a
+  frame address at an unknown offset (`Val.frameAny`);
+* a store of data that may hold a frame address through no frame address of this function may
+  write any cell (an alias of a local), so every cell may hold one;
+* frame memory outside the cells may hold a frame address after a store of such data
+  (`frameTaint`);
+* the marks, the canary and the register copies it may hit (`hitsSave`) are forgotten.
+
+A store of other data through no frame address of this function keeps the cells: if it
+overwrites one through an alias, what the cell then holds was derived from no frame address of
+this function, and a store through it is the premise's, whatever the check believes the cell
+holds. -/
+def St.storeAt (st : St) (v : View) (n : Nat) (data : Bool) : St :=
+  let exact (c : Int) : Bool := v == .loc (.cfa c) && n == 8
+  let cells := st.cells.filterMap fun (c, x) =>
+    if !st.hitsCell v n (.cfa c) then some (c, x)
+    else if exact c then none
+    else some (c, .frameAny)
+  let cells := if v == .other && data then cells.map fun (c, _) => (c, .frameAny) else cells
+  { st with
+    cells, frameTaint := st.frameTaint || data
+    marks := st.marks.filter fun m => !st.hitsSave v n (.cfa m.slot)
+    canary := match st.canary with
+      | some c => if st.hitsSave v n c then none else some c
+      | none => none
+    copies := st.copies.filter fun (_, c) => !st.hitsSave v n (.cfa c) }
+
+/-- Forget everything known of frame memory (after a store the check does not model). -/
+def St.forgetFrame (st : St) : St :=
+  { st with marks := [], canary := none, copies := [], frameTaint := true,
+            cells := st.cells.map fun (c, _) => (c, .frameAny) }
+
+/-- The 64-bit value of `k` (below `2 ^ 64`). -/
+def wrap64 (k : Int) : Nat := (k % 2 ^ 64).toNat
+
+/-- A 64-bit value as a signed offset. -/
+def toSigned (k : Nat) : Int := if k < 2 ^ 63 then k else (k : Int) - 2 ^ 64
+
+/-- `v + w` (`none`: a value derived from no frame address, not known): a frame address plus a
+constant is exact, plus an unknown value one at a runtime offset (`Val.frameIdx`), whose anchor,
+its object's, a constant does not move; two frame addresses are lost. -/
+def Val.add : Option Val → Option Val → Option Val
+  | some (.const a), some (.const b) => some (.const (wrap64 (a + b)))
+  | some (.frame l), some (.const k) | some (.const k), some (.frame l) =>
+    some (.frame (l.add (toSigned k)))
+  | some (.frameIdx l), some (.const _) | some (.const _), some (.frameIdx l) =>
+    some (.frameIdx l)
+  | some (.frames ls), some (.const k) | some (.const k), some (.frames ls) =>
+    some (.frames (ls.map (·.add (toSigned k))))
+  | some (.frame l), none | some (.frameIdx l), none | none, some (.frame l)
+  | none, some (.frameIdx l) => some (.frameIdx l)
+  | some (.const _), none | none, some (.const _) | none, none => none
+  | _, _ => some .frameAny
+
+/-- `v - w`, as `Val.add`: a frame address minus a constant is exact, minus an unknown value an
+`indexed` one; a value minus a frame address is lost. -/
+def Val.sub : Option Val → Option Val → Option Val
+  | some (.const a), some (.const b) => some (.const (wrap64 ((a : Int) - b)))
+  | some (.frame l), some (.const k) => some (.frame (l.add (-toSigned k)))
+  | some (.frameIdx l), some (.const _) => some (.frameIdx l)
+  | some (.frames ls), some (.const k) => some (.frames (ls.map (·.add (-toSigned k))))
+  | some (.frame l), none | some (.frameIdx l), none => some (.frameIdx l)
+  | some (.const _), none | none, some (.const _) | none, none => none
+  | _, _ => some .frameAny
+
+/-- The value of a 64-bit source operand (`none`: derived from no frame address, not known); a
+load that may hold a frame address is lost. -/
+def St.srcVal (st : St) : Operand .W64 → Option Val
+  | .imm e => (constNat e).map (.const ∘ wrap64)
+  | .regOrMem (.reg q) => st.regVal q.base
+  | .regOrMem (.mem a) => if st.memFrameish a 8 then some .frameAny else none
+
+/-- `(%r)`. -/
+def atReg (r : Reg64) : AddrExpr := { base := some (.reg r), idx := none }
+
+/-- **The value an instruction leaves in the one register it writes**, when the check computes
+it exactly (from the state before it): a 64-bit `lea` (`frame`, `frameIdx` or `frameAny` by the
+address's view), a 64-bit register copy, a constant (`movq $k`, `movl $k`, `xor` of a register with
+itself), a 64-bit `add`, `sub`, `inc` or `dec` (`Val.add`, `Val.sub`), and a 64-bit load or `pop`
+from a frame cell (`cells`). The register written is never `%rsp` (its moves are
+`frameEffect`'s). Every other register write is `St.srcFrameish`'s. -/
+def St.derive (st : St) (i : Instr) : Option (Reg64 × Val) :=
+  let cell (a : AddrExpr) : Option Val := match st.addrView a with
+    | .loc (.cfa c) => st.cells.lookup c
+    | _ => none
+  let res : Option (Reg64 × Val) := match i with
+    | .regular as .W64 (.lea r a) _ =>
+      if as == Width.W64 then match st.addrView a with
+        | .loc l => some (r.base, Val.frame l)
+        | .locs ls => some (r.base, Val.frames ls)
+        | .indexed l => some (r.base, Val.frameIdx l)
+        | .inexact => some (r.base, Val.frameAny)
+        | .other => none
+      else none
+    | .regular _ .W64 (.mov (.reg r) (.regOrMem (.reg q))) _ => (st.regVal q.base).map (r.base, ·)
+    | .regular .W64 .W64 (.mov (.reg r) (.regOrMem (.mem a))) _ => (cell a).map (r.base, ·)
+    | .regular .W64 .W64 (.pop (.reg r)) _ => (cell (atReg .rsp)).map (r.base, ·)
+    | .regular _ .W64 (.mov (.reg r) (.imm e)) _ => (constNat e).map fun k => (r.base, .const (wrap64 k))
+    | .regular _ .W32 (.mov (.reg r) (.imm e)) _ =>
+      (constNat e).map fun k => (r.base, .const (wrap64 k % 2 ^ 32))
+    | .regular _ .W64 (.xor (.reg r) (.regOrMem (.reg q))) _
+    | .regular _ .W32 (.xor (.reg r) (.regOrMem (.reg q))) _ =>
+      if r == q then some (r.base, .const 0) else none
+    | .regular _ .W64 (.add (.reg r) o) _ =>
+      (Val.add (st.regVal r.base) (st.srcVal o)).map (r.base, ·)
+    | .regular _ .W64 (.sub (.reg r) o) _ =>
+      (Val.sub (st.regVal r.base) (st.srcVal o)).map (r.base, ·)
+    | .regular _ .W64 (.inc (.reg r)) _ =>
+      (Val.add (st.regVal r.base) (some (.const 1))).map (r.base, ·)
+    | .regular _ .W64 (.dec (.reg r)) _ =>
+      (Val.sub (st.regVal r.base) (some (.const 1))).map (r.base, ·)
+    | _ => none
+  match res with
+  | some (r, v) => if r == Reg64.rsp then none else some (r, v)
+  | none => none
+
+/-- The general-purpose registers and memory (address, size) whose contents an operation's
+results may be computed from: its sources, a read-modify-write destination, and the implicit
+operands. Memory operands' address registers are not sources (but `lea`'s are). -/
+def opSources {w : Width} (op : Operation w) : List Reg64 × List (AddrExpr × Nat) :=
+  let rm {w : Width} : RegOrMem w → List Reg64 × List (AddrExpr × Nat)
+    | .reg r => ([r.base], [])
+    | .mem a => ([], [(a, w.bytes)])
+  let od {w : Width} : Operand w → List Reg64 × List (AddrExpr × Nat)
+    | .regOrMem x => rm x
+    | .imm _ => ([], [])
+  let cnt : ShiftCountExpr → List Reg64
+    | .cl => [.rcx]
+    | .imm8 _ => []
+  let cat (a b : List Reg64 × List (AddrExpr × Nat)) := (a.1 ++ b.1, a.2 ++ b.2)
+  let regs (rs : List Reg64) : List Reg64 × List (AddrExpr × Nat) := (rs, [])
+  let addrRegs (a : AddrExpr) : List Reg64 :=
+    (match a.base with | some (.reg b) => [b] | _ => []) ++ (a.idx.map (·.reg)).toList
+  match op with
+  | .mov _ s | .push s => od s
+  | .movsx _ s | .movzx _ s => rm s
+  | .pop _ => ([], [(atReg .rsp, 8)])
+  | .leave => ([], [(atReg .rbp, 8)])
+  | .cmovcc _ r s => cat (regs [r.base]) (rm s)
+  | .cbw | .cwd => regs [.rax]
+  | .movs _ => ([], [(atReg .rsi, w.bytes)])
+  | .stos _ => regs [.rax]
+  | .lea _ a => regs (addrRegs a)
+  | .add d s | .adc d s | .sub d s | .sbb d s | .and d s | .or d s | .xor d s | .bts d s
+  | .btr d s | .btc d s => cat (rm d) (od s)
+  | .adcx r s | .adox r s | .tzcnt r s | .lzcnt r s | .bsf r s | .bsr r s | .popcnt r s =>
+    cat (regs [r.base]) (rm s)
+  | .inc d | .dec d | .neg d | .not d => rm d
+  | .mul s | .imul1 s | .div s | .idiv s => cat (regs [.rax, .rdx]) (rm s)
+  | .mulx _ _ s => cat (regs [.rdx]) (rm s)
+  | .imul _ s1 s2 => cat (rm s1) (od s2)
+  | .shl d c | .shr d c | .sar d c | .rol d c | .ror d c | .rcl d c | .rcr d c =>
+    cat (rm d) (regs (cnt c))
+  | .shld d s c | .shrd d s c => cat (rm d) (regs (s.base :: cnt c))
+  | .bswap r => regs [r.base]
+  | .xchg d s | .xadd d s => cat (rm d) (regs [s.base])
+  | .cmpxchg d s => cat (rm d) (regs [s.base, .rax])
+  | .cmpxchg16b a => ([.rax, .rdx, .rbx, .rcx], [(a, 16)])
+  | .rorx _ s _ => rm s
+  | .shlx _ s c | .shrx _ s c | .sarx _ s c => cat (rm s) (regs [c.base])
+  | .setcc .. | .cmp .. | .test .. | .bt .. | .cld | .std | .jcc .. | .jrcxz _ | .jmp ..
+  | .call .. | .ret | .ud2 | .hlt | .endbr64 | .nop _ | .nopalign .. | .prefetch .. | .mfence =>
+    ([], [])
+
+/-- The general-purpose registers and memory a vector operation reads (its vector sources are
+`St.vecTaint`'s). Listed in full, as `Footprint.avxEffects`. -/
+def avxSources {w : AvxWidth} (op : AvxOperation w) : List Reg64 × List AddrExpr :=
+  let am {w : AvxWidth} : AvxRegOrMem w → List AddrExpr
+    | .mem a => [a]
+    | .avx _ => []
+  let rm {n : Width} : RegOrMem n → List Reg64 × List AddrExpr
+    | .reg r => ([r.base], [])
+    | .mem a => ([], [a])
+  match op with
+  | .movups _ s | .vmovups _ s | .movaps _ s | .vmovaps _ s | .movapd _ s | .vmovdqa _ s
+  | .movdqu _ s | .movdqa _ s | .vmovdqu _ s | .vmovdqu32 _ s | .vmovdqa32 _ s | .movss _ s
+  | .movsd _ s => ([], am s)
+  | .subps d s | .addps d s | .andps d s | .andpd d s | .andnps d s | .andnpd d s | .orps d s
+  | .orpd d s | .xorps d s | .xorpd d s | .paddd d s | .pand d s | .pandn d s | .por d s
+  | .pxor d s | .pshufb d s | .sha256rnds2 d s | .sha256msg1 d s | .sha256msg2 d s
+  | .pshufd d s _ | .palignr d s _ | .pblendw d s _ | .vprord d s _ | .vpsrld d s _ =>
+    ([], am d ++ am s)
+  | .movIn _ _ s | .vmovIn _ _ s | .cvtsi2ss _ _ s | .cvtsi2sd _ _ s => rm s
+  | .movOut .. | .vmovOut .. | .movq .. | .vmovq .. | .vzeroupper => ([], [])
+  | .addss _ s | .addsd _ s | .subss _ s | .subsd _ s | .mulss _ s | .mulsd _ s | .divss _ s
+  | .divsd _ s | .sqrtss _ s | .sqrtsd _ s | .minss _ s | .minsd _ s | .maxss _ s | .maxsd _ s
+  | .cvtss2sd _ s | .cvtsd2ss _ s | .ucomiss _ s | .ucomisd _ s | .comiss _ s | .comisd _ s
+  | .cvttss2si _ _ s | .cvttsd2si _ _ s => ([], am s)
+  | .vfmadd132ss _ _ s | .vfmadd132sd _ _ s | .vfmadd213ss _ _ s | .vfmadd213sd _ _ s
+  | .vfmadd231ss _ _ s | .vfmadd231sd _ _ s | .vfmsub132ss _ _ s | .vfmsub132sd _ _ s
+  | .vfmsub213ss _ _ s | .vfmsub213sd _ _ s | .vfmsub231ss _ _ s | .vfmsub231sd _ _ s
+  | .vfnmadd132ss _ _ s | .vfnmadd132sd _ _ s | .vfnmadd213ss _ _ s | .vfnmadd213sd _ _ s
+  | .vfnmadd231ss _ _ s | .vfnmadd231sd _ _ s | .vfnmsub132ss _ _ s | .vfnmsub132sd _ _ s
+  | .vfnmsub213ss _ _ s | .vfnmsub213sd _ _ s | .vfnmsub231ss _ _ s | .vfnmsub231sd _ _ s =>
+    ([], am s)
+  | .vpaddd d s1 s2 | .vpshufb d s1 s2 | .vpermi2q d s1 s2 | .vpermi2d d s1 s2
+  | .vpternlogd d s1 s2 _ => ([], am d ++ am s1 ++ am s2)
+  | .vshufps _ s1 s2 _ => ([], am s1 ++ am s2)
+  | .vinserti64x4 _ s1 s2 _ => ([], am s1 ++ am s2)
+
+/-- **What an instruction computes may hold a frame address** (a register it writes, or the data
+it stores), by its sources (`opSources`, `avxSources`) in the state before it: a register that
+may hold one, memory that may (`memFrameish`), a vector register (`vecTaint`, for a vector
+operation), or, for an 8- or 16-bit operation, a register it writes (whose other bytes it keeps).
+`lost` asks the same of a frame address the check has lost track of (`Val.frameAny`): a register
+holding one, or memory that may hold one (anything in frame memory but an exact cell). -/
+def St.srcFrameish (st : St) (i : Instr) (lost : Bool := false) : Bool :=
+  let reg (r : Reg64) : Bool := if lost then st.lostReg r else st.frameishReg r
+  let mem (a : AddrExpr) (n : Nat) : Bool := st.memFrameish a n &&
+    (!lost || !(match st.addrView a with
+      | .loc (.cfa c) => n == 8 && (st.cells.lookup c).any (· != .frameAny)
+      | _ => false))
+  match i with
+  | .regular _ w op _ =>
+    let (rs, ms) := opSources op
+    let narrow := w == .W8 || w == .W16
+    let strs := match op with
+      | .movs true => (st.regVal .rsi).any Val.frameish && (st.frameTaint || !st.cells.isEmpty)
+      | _ => false
+    rs.any reg || ms.any (fun (a, n) => mem a n) || strs || (narrow && (writes i).any reg)
+  | .avx _ _ op =>
+    let (rs, ms) := avxSources op
+    st.vecTaint || rs.any reg || ms.any (mem · 64)
+
+/-- **The view and size of a string store** (`stos`, `movs`) through `%rdi`: through a known frame
+address with a known count `k` (one without `rep`, the constant in `%rcx` with it), its whole
+sweep, `[%rdi, %rdi + e k)` with the direction flag known clear, else the sweeps in both
+directions, located exactly (one element at each of several frame addresses, `locs`, without
+`rep`); with an unknown count, the first element `[%rdi, %rdi + e)` as an
+`indexed` store (the rest of the sweep is the premise's), where `e` is the element size; through
+a frame address plus a runtime offset, its first element, `indexed`; through a lost one,
+`inexact`; through no frame address, `other`. `none` for any other instruction. -/
+def St.stringView (st : St) (i : Instr) : Option (View × Nat) :=
+  match i with
+  | .regular _ w (.stos rep) _ | .regular _ w (.movs rep) _ =>
+    let e := w.bytes
+    match st.regVal .rdi with
+    | some (.frame l) =>
+      let count : Option Nat :=
+        if rep then (match st.regVal .rcx with | some (.const k) => some k | _ => none) else some 1
+      match count with
+      | some k =>
+        if k == 0 then some (.loc l, e)
+        else if st.dfClear then some (.loc l, e * k)
+        else some (.loc (l.add (-((e * (k - 1) : Nat) : Int))), e * (2 * k - 1))
+      | none => some (.indexed l, e)
+    | some (.frames ls) => if rep then some (.inexact, e) else some (.locs ls, e)
+    | some (.frameIdx l) => some (.indexed l, e)
+    | some .frameAny => some (.inexact, e)
+    | _ => some (.other, e)
+  | _ => none
 
 /-- The effect of an instruction that writes `%rsp` (or `%rbp`) on the state: the new state, or
 why it is not a frame operation. Instructions that write neither keep the depth. -/
@@ -248,7 +735,12 @@ def frameEffect (st : St) (i : Instr) : Except String St :=
         if l < 16 then .error "pops at an unknown depth that may be the return address" else
         .ok { (st.unknownD (some (l - 8))) with fp := (if isRbp then false else st.fp) }
       | none, none => .error "pops at an unknown stack depth"
-    | .leave => if st.fp then .ok { St.entry with canary := none } else .error "leave without a frame pointer"
+    | .leave =>
+      -- (What is known of the other registers and of frame memory is unchanged.)
+      if st.fp then
+        .ok { st with d := some 8, lo := some 8, fp := false, rbpSaved := false, marks := [],
+                      canary := none, bound := none }
+      else .error "leave without a frame pointer"
     | .sub (.reg r) src =>
       if !isReg64 r .rsp then generic st i else
       match src with
@@ -538,18 +1030,69 @@ def branchTarget : Instr → Option (Kraken.Label × Bool)
 return. -/
 def stackChkFail : Kraken.Label := "__stack_chk_fail"
 
-/-- The join of two states reaching the same point, field by field; `none` when they conflict
-(a different frame-pointer state, or different depths without a frame pointer). -/
+/-- The join of two values a register (or cell) may hold on two paths (`none`: no value known,
+derived from no frame address of this function): equal values are kept; a frame address plus a
+runtime offset covers the same frame address; different frame addresses are kept as the set of
+them (`Val.ofLocs`, up to `maxFrames`); any other pair of values that may be frame addresses may be
+a frame address at an unknown offset (`Val.frameAny`); two different constants are forgotten. A
+value that may be a frame address on one path, and nothing or a constant on the other, is kept:
+the register holds it, or a value derived from no frame address, a store through which is the
+premise's whatever the check believes (as after a call). -/
+def Val.join : Option Val → Option Val → Option Val
+  | some a, some b =>
+    if a == b then some a
+    else match a.locs, b.locs with
+      | some xs, some ys => some (Val.ofLocs (xs ++ ys).eraseDups)
+      | _, _ => match a, b with
+        | .frame l, .frameIdx l' | .frameIdx l, .frame l' =>
+          if l == l' then some (.frameIdx l) else some .frameAny
+        | .const _, .const _ => none
+        | .const _, v | v, .const _ => some v
+        | _, _ => some .frameAny
+  | some a, none | none, some a => if a.frameish then some a else none
+  | none, none => none
+
+/-- The join of two states reaching the same point, field by field (the facts both have); `none`
+when they conflict (a different frame-pointer state, or different depths without a frame
+pointer). A value relative to `%rsp` that both have holds after the join, whatever `%rsp` is.
+What registers and cells may hold is joined by `Val.join`, so a frame address on either path is
+never forgotten. -/
 def join (a b : St) : Option St :=
   if a.fp != b.fp || a.rbpSaved != b.rbpSaved then none
   else if a.d != b.d && !a.fp then none
-  else some {
-    d := if a.d == b.d then a.d else none
-    lo := match a.lo, b.lo with | some x, some y => some (min x y) | _, _ => none
-    fp := a.fp, rbpSaved := a.rbpSaved
-    marks := a.marks.filter (b.marks.contains ·)
-    canary := if a.canary == b.canary then a.canary else none
-    bound := if a.bound == b.bound then a.bound else none }
+  else
+    let regs := (a.vals.map (·.1) ++ b.vals.map (·.1)).eraseDups
+    let vals := regs.filterMap fun r => (Val.join (a.vals.lookup r) (b.vals.lookup r)).map (r, ·)
+    -- (Frame memory outside the cells may hold a lost frame address when `frameTaint`.)
+    let cell (s : St) (c : Int) : Option Val :=
+      match s.cells.lookup c with
+      | some v => some v
+      | none => if s.frameTaint then some .frameAny else none
+    let cs := (a.cells.map (·.1) ++ b.cells.map (·.1)).eraseDups
+    let cells := cs.filterMap fun c => (Val.join (cell a c) (cell b c)).map (c, ·)
+    some {
+      d := if a.d == b.d then a.d else none
+      lo := match a.lo, b.lo with | some x, some y => some (min x y) | _, _ => none
+      fp := a.fp, rbpSaved := a.rbpSaved
+      marks := a.marks.filter (b.marks.contains ·)
+      canary := if a.canary == b.canary then a.canary else none
+      bound := if a.bound == b.bound then a.bound else none
+      vals, cells
+      frameTaint := a.frameTaint || b.frameTaint
+      vecTaint := a.vecTaint || b.vecTaint
+      dfClear := a.dfClear && b.dfClear
+      live := a.live.filter (b.live.contains ·)
+      copies := a.copies.filter (b.copies.contains ·) }
+
+/-- The state at a function entry reached by falling through from `s` (at `d = 8`): what the
+fall-through path knows joined with what a call to the entry knows (`Val.join` with nothing: the
+values that may be frame addresses are kept), the direction flag joined, and the callee-saved
+registers holding their (new) entry values. -/
+def St.entryFrom (s : St) : St :=
+  let vals := s.vals.filter (·.2.frameish)
+  let vals := if s.fp then (.rbp, .frame (.cfa (-16))) :: vals.filter (·.1 != .rbp) else vals
+  { St.entry with vals, cells := s.cells, frameTaint := s.frameTaint, vecTaint := s.vecTaint,
+                  dfClear := s.dfClear }
 
 /-- A label's incoming state: `none` while nothing is known, `some none` on a conflict. -/
 abbrev In := Option (Option St)
@@ -711,7 +1254,7 @@ theorem mem_memWrites {i : Instr} {aw : Width} {a : AddrExpr} {n : Nat}
 
 /-- Every dynamically addressed store of the footprint is refused (`unmodelledStore`): with
 `mem_memWrites`, every store of the footprint but the implicit ones (`push`, `call`, `movs`,
-`stos`, which `shstkStep` treats itself) is seen by the check. -/
+`stos`, which `slotIssues` treats itself) is seen by the check. -/
 theorem unmodelledStore_of_dynamic {i : Instr} {aw : Width} {a : AddrExpr} {what : String}
     (h : Footprint.MemWrite.dynamic aw a what ∈ (Footprint.effects i).mems) :
     (unmodelledStore i).isSome := by
@@ -737,8 +1280,92 @@ def untrackedJumpKind : Instr → Option String
   | .regular _ _ (.jmp _ _) _ => some "an indirect jump"
   | _ => none
 
+/-- An instruction that pushes (`push`, `call`): an implicit 8-byte store just below `%rsp`. -/
+def pushes (i : Instr) : Bool :=
+  (i matches .regular _ _ (.push _) _) || (i matches .regular _ _ (.call ..) _)
+
+/-- The issue of an address that may be in the return-address slot. -/
+def takesSlot : String := "takes an address that may be in the return-address slot"
+
+/-- The instruction writes memory back unchanged: `or`, `xor`, `add` or `sub` of zero (the stack
+probe `orq $0, (%rsp)`). -/
+def storesSame : Instr → Bool
+  | .regular _ _ (.or (.mem _) (.imm e)) _ | .regular _ _ (.xor (.mem _) (.imm e)) _
+  | .regular _ _ (.add (.mem _) (.imm e)) _ | .regular _ _ (.sub (.mem _) (.imm e)) _ =>
+    constNat e == some 0
+  | _ => false
+
+/-- The argument registers (System V ABI). -/
+def argRegs : List Reg64 := [.rdi, .rsi, .rdx, .rcx, .r8, .r9]
+
+/-- **The refusals about the return-address slot** of the instruction `i` at the state `st`
+(`docs/ASM-x86_64.md`, "Hardening", rules 3 and 5), every store first:
+* a `push` or `call` whose 8 bytes below `%rsp` may hit the slot (at no known lower bound on the
+  depth);
+* an explicit store (`memWrites`) that may hit it (`St.storeMisses`: located exactly, or at the
+  anchor of an indexed address, and overlapping it; or at an inexact frame address, a lost one
+  included);
+* a string store whose view (`St.stringView`) may hit it, in the same way;
+* a copy of `%rsp` while it may point at the slot (`copiesRsp`);
+* a 64-bit `lea` from a frame address that may be in the slot, from `%rsp` or the frame pointer
+  inexactly, or at a narrow address size, and any other value the check derives (`St.derive`)
+  that may be in the slot: so no address of the slot is ever taken, by any route the check
+  follows;
+* the escape of a frame address the check has lost track of (`Val.frameAny`), where a store
+  through it would be the premise's: in an argument register at a call (but to
+  `__stack_chk_fail`, which takes none), or stored through no frame address of this function.
+
+The scan reports them (`scanPass`, with the stores the footprint reports:
+`slotIssues_nil_slotSafe`). -/
+def slotIssues (st : St) (i : Instr) : List String :=
+  let push := if pushes i && !st.locMisses (st.spLoc.add (-8)) 8 then
+      ["pushes at an unknown stack depth"] else []
+  let store := if (memWrites i).any (fun (a, n) => !st.storeMisses a n) then
+      ["writes the return-address slot, or may (a frame address at an unknown depth or offset)"]
+    else []
+  let str := match st.stringView i with
+    | some (v, n) => if st.viewMisses v n then []
+      else ["a string store through %rdi may write the return-address slot"]
+    | none => []
+  let copy := if copiesRsp i && st.mayBeAtSlot then
+      ["copies %rsp while it may point at the return address"] else []
+  let lea := match i with
+    | .regular as .W64 (.lea r a) _ =>
+      if isReg64 r .rsp then [] else
+      match st.addrView a with
+      | .other => []
+      | .loc l | .indexed l => if as == .W64 && st.locMisses l 1 then [] else [takesSlot]
+      | .locs ls => if as == .W64 && ls.all (st.locMisses · 1) then [] else [takesSlot]
+      | .inexact =>
+        if (match a.base with | some (.reg b) => st.isFrameReg b | _ => false) then [takesSlot]
+        else []
+    | _ => []
+  let derived := if copiesRsp i || (i matches .regular _ _ (.lea ..) _) then [] else
+    match st.derive i with
+    | some (_, .frame l) | some (_, .frameIdx l) => if st.locMisses l 1 then []
+      else ["derives a pointer that may be into the return-address slot"]
+    | some (_, .frames ls) => if ls.all (st.locMisses · 1) then []
+      else ["derives a pointer that may be into the return-address slot"]
+    | _ => []
+  -- (`__stack_chk_fail` takes no argument.)
+  let callsOut := match i with
+    | .regular as _ (.call t _) _ => callTarget as t != some stackChkFail
+    | _ => false
+  let escape := if callsOut && argRegs.any st.lostReg then
+      ["passes a frame address the check has lost track of to a callee"] else []
+  let other := (memWrites i).any (fun (a, _) => st.addrView a == .other) ||
+    (st.stringView i).any (·.1 == .other)
+  let leak := if other && st.srcFrameish i (lost := true) then
+      ["stores a frame address the check has lost track of where it does not follow it"] else []
+  push ++ store ++ str ++ copy ++ lea ++ derived ++ escape ++ leak
+
+/-- The caller-saved general-purpose registers (System V ABI): a call may leave anything in
+them. -/
+def callerSaved : List Reg64 := [.rax, .rcx, .rdx, .rsi, .rdi, .r8, .r9, .r10, .r11]
+
 /-- One instruction at a known state `st` (shadow-stack part; the protector automaton is
-`protStep`). -/
+`protStep`). The refusals about the return-address slot are `slotIssues`, which `scanPass`
+reports. -/
 def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Scan) (st : St)
     (i : Instr) : Scan :=
   let err (sc : Scan) (w : String) : Scan := { sc with issues := sc.issues.push (pos, w) }
@@ -751,37 +1378,53 @@ def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Sca
   let untracked (sc : Scan) (w : String) : Scan :=
     if cx.prot then { sc with prot := sc.prot.push (pos, untrackedJump w) } else sc
   let local_ (l : Kraken.Label) := defs.contains l && !cx.entries.contains l
-  -- Implicit pushes (`push`, `call`) write below `%rsp`: they cannot hit the return address
-  -- when the depth is bounded below.
   let isCall := i matches .regular _ _ (.call ..) _
-  let pushes := (i matches .regular _ _ (.push _) _) || isCall
-  let sc := if pushes && st.lo.isNone then err sc "pushes at an unknown stack depth" else sc
-  -- (Unmodelled stores are refused syntactically: `syntaxIssues`.)
-  -- An unmodelled store may have hit any mark or the canary.
-  let st := if (unmodelledStore i).isSome then { st with marks := [], canary := none } else st
-  -- Explicit stores.
-  let ws := memWrites i
-  let sc := if ws.any (fun (a, n) => mayHit st a n (-8)) then
-      err sc "writes the return-address slot, or may (a frame address at an unknown depth)"
-    else sc
-  -- Copies of the return-address slot's address.
-  let sc := if copiesRsp i && st.mayBeAtSlot then
-      err sc "copies %rsp while it may point at the return address" else sc
-  let sc := match i with
-    | .regular as .W64 (.lea r a) _ =>
-      if isReg64 r .rsp then sc
-      else if (usesBase a .rsp || (st.fp && usesBase a .rbp)) &&
-          (as != .W64 || mayHit st a 1 (-8)) then
-        err sc "takes an address that may be in the return-address slot"
-      else sc
-    | _ => sc
-  -- Canary and marks after the stores.
-  let st := ws.foldl (init := st) fun st (a, n) =>
-    { st with marks := st.dropMarks a n,
-              canary := match st.canary with
-                | some c => if mayHitLoc st a n c then none else some c
-                | none => none }
-  -- A push writes below `%rsp`: only cells known to be at or above `%rsp` survive. A call may
+  let pushes := pushes i
+  let st0 := st
+  -- Whether the data the instruction stores may hold a frame address (its sources).
+  let data := st0.srcFrameish i
+  -- (Unmodelled stores are refused syntactically: `syntaxIssues`.) One may have hit anything.
+  let st := if (unmodelledStore i).isSome then st.forgetFrame else st
+  -- A 64-bit store of a register that may hold a frame address into a frame cell located from
+  -- the CFA, in the live frame or its red zone, is recorded as the cell's value; so is a push
+  -- (at a known depth) of one; a callee-saved register's entry value stored there is recorded
+  -- as its copy.
+  let record : Option (Int × Option Val × Option Reg64) := match i with
+    | .regular .W64 .W64 (.mov (.mem a) (.regOrMem (.reg r))) _ =>
+      match st0.addrView a with
+      | .loc (.cfa c) =>
+        if st0.inRedZone c then
+          some (c, (st0.regVal r.base).filter Val.frameish,
+            if calleeSaved.contains r.base && st0.live.contains r.base then some r.base else none)
+        else none
+      | _ => none
+    | .regular _ .W64 (.push s) _ =>
+      match st0.d with
+      | some k =>
+        let c := -((k : Int) + 8)
+        match s with
+        | .regOrMem (.reg r) =>
+          some (c, (st0.regVal r.base).filter Val.frameish,
+            if calleeSaved.contains r.base && st0.live.contains r.base then some r.base else none)
+        | _ => some (c, if data then some .frameAny else none, none)
+      | none => none
+    | _ => none
+  let data := data && record.isNone
+  -- A string store: what it writes (`stringView`).
+  let st := match st0.stringView i with
+    | some (v, n) => st.storeAt v n data
+    | none => st
+  -- Explicit stores, and the 8 bytes a push or call writes below `%rsp` (a call's return address
+  -- holds no frame address).
+  let st := if storesSame i then st else
+    (memWrites i).foldl (init := st) fun st (a, n) => st.storeAt (st0.addrView a) n data
+  let st := if pushes then st.storeAt (.loc (st0.spLoc.add (-8))) 8 (data && !isCall) else st
+  let st := match record with
+    | some (c, v, cp) =>
+      { st with cells := (match v with | some v => (c, v) :: st.cells | none => st.cells)
+                copies := (match cp with | some r => (r, c) :: st.copies | none => st.copies) }
+    | none => st
+  -- A push writes below `%rsp`: only marks known to be at or above `%rsp` survive. A call may
   -- also write the caller's outgoing stack arguments, at and above `%rsp`, so it forgets every
   -- mark (the canary slot is kept: an overwrite is what the canary check detects).
   let keepCanary (st : St) := match st.canary with
@@ -789,15 +1432,31 @@ def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Sca
     | some (.sp o) => if 0 ≤ o then some (.sp o) else none
     | none => none
   let st := if isCall && !cx.prot then { st with marks := [], canary := keepCanary st }
+    else if isCall then { st with canary := keepCanary st }
     else if pushes then
       { st with marks := st.marks.filter (st.atOrAboveSp ·.slot), canary := keepCanary st }
     else st
+  -- The contract a function keeps when it returns, or tail-calls another function: the
+  -- callee-saved registers hold their entry values, and the direction flag is clear (System V
+  -- ABI). Every caller relies on it (`call` below).
+  let contract (sc : Scan) : Scan :=
+    let sc := match calleeSaved.filter (!st.live.contains ·) with
+      | [] => sc
+      | rs => err sc s!"returns with {", ".intercalate (rs.map reg64Name)} not \
+          known to hold its value at the function's entry"
+    if st.dfClear then sc else err sc "returns with the direction flag not known clear"
   match i with
   | .regular _ _ .ret _ =>
     let sc := if st.d == some 8 then sc else err sc "ret with the return address not at %rsp"
-    { sc with cur := none }
+    { (contract sc) with cur := none }
   | .regular as _ (.call t _) _ =>
-    let st := { st with bound := none }
+    -- The callee returns with the callee-saved registers and a clear direction flag (`contract`:
+    -- checked at every return of a function of the program, and the System V ABI's for one
+    -- outside it). It may leave anything in the caller-saved registers, so each holds what it
+    -- held or what the callee computed; the latter is derived from no frame address of this
+    -- function (the premise), so a store through it is the premise's whatever the check believes
+    -- the register holds, and the values are kept.
+    let st := { st with bound := none, dfClear := true }
     -- (Calls to unnamed addresses, to local non-entry labels and indirect calls are refused
     -- syntactically for the shadow stack: `syntaxIssues`.) The protector scan does not follow
     -- a call into local code that is not a function entry, which would run the code there at
@@ -825,7 +1484,7 @@ def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Sca
       let sc :=
         if local_ l then sc.jumpTo l stJ
         else if cx.entries.contains l || !cx.code.contains l then
-          if st.d == some 8 then sc
+          if st.d == some 8 then contract sc
           else err sc s!"jumps to {repr l} (a tail call) with the return address not at %rsp"
         else err sc s!"jumps to {repr l}, a label of another section"
       if cond then { sc with cur := some st } else { sc with cur := none }
@@ -857,38 +1516,83 @@ def shstkStep (cx : Ctx) (defs : Std.HashSet Kraken.Label) (pos : Pos) (sc : Sca
     match stackEffect st i with
     | .error w => err { sc with cur := none } w
     | .ok st' =>
-      -- A mark whose slot the move of `%rsp` left below `%rsp` is dropped: the slot is no
-      -- longer in the live frame (a signal frame may overwrite it), so a release from it would
-      -- restore a stale depth.
-      let st' := { st' with marks := st'.marks.filter (st'.atOrAboveSp ·.slot) }
-      -- Marks; facts about registers the instruction writes are dropped.
+      -- A mark whose slot the move of `%rsp` left below `%rsp` is dropped: the slot is no longer
+      -- in the live frame (a signal frame may overwrite it), so a release from it would restore a
+      -- stale depth. So is a cell or copy below the red zone (memory there may hold anything:
+      -- `memFrameish`).
+      let st' := { st' with marks := st'.marks.filter (st'.atOrAboveSp ·.slot),
+                            cells := st'.cells.filter (st'.inRedZone ·.1),
+                            copies := st'.copies.filter (st'.inRedZone ·.2) }
+      -- A mark from `movq %rsp, m`: only a fully modelled store: 64-bit address size, base
+      -- `%rsp` at a known depth or the frame pointer, no index, no segment (`slotCfa`), into a
+      -- slot known to be at or above `%rsp` (one below it is outside the live frame: a signal
+      -- frame may overwrite it before the release).
       let st' := match i with
         | .regular .W64 .W64 (.mov (.mem a) (.regOrMem (.reg r))) _ =>
-          -- Only a fully modelled store: 64-bit address size, base `%rsp` at a known depth or
-          -- the frame pointer, no index, no segment (`slotCfa`), into a slot known to be at or
-          -- above `%rsp` (one below it is outside the live frame: a signal frame may overwrite
-          -- it before the release).
-          if isReg64 r .rsp then match slotCfa st a with
+          if isReg64 r .rsp then match slotCfa st0 a with
             | some c =>
               if st'.atOrAboveSp c then
-                { st' with marks := ⟨c, st.d, st.lo⟩ :: st'.marks.filter (·.slot != c) }
+                { st' with marks := ⟨c, st0.d, st0.lo⟩ :: st'.marks.filter (·.slot != c) }
               else { st' with marks := st'.marks.filter (·.slot != c) }
             | none => st'
           else st'
         | _ => st'
-      -- A canary located from `%rsp` follows `%rsp`; with a known depth it is located from
-      -- the CFA.
+      -- A canary located from `%rsp` follows `%rsp`, and so does a value relative to it; with a
+      -- known depth they are located from the CFA. A value relative to `%rsp` after a move by an
+      -- unknown amount is lost.
+      let follow (l : Loc) : Option Loc := match l with
+        | .sp o => match rspDelta i, st'.d with
+          | some δ, some k => some (.cfa (o + δ - k))
+          | some δ, none => some (.sp (o + δ))
+          | none, _ => none
+        | .cfa c => some (.cfa c)
       let st' := match st'.canary with
-        | some (.sp o) => match rspDelta i, st'.d with
-          | some δ, some k => { st' with canary := some (.cfa (o + δ - k)) }
-          | some δ, none => { st' with canary := some (.sp (o + δ)) }
-          | none, _ => { st' with canary := none }
+        | some (.sp o) => { st' with canary := follow (.sp o) }
         | _ => st'
       let w := writes i
       let st' := match st'.bound with
         | some (r, _) => if w.contains r then { st' with bound := none } else st'
         | none => st'
-      { sc with cur := some st' }
+      -- Values: those relative to `%rsp` follow it; a written register gets its derived value
+      -- (`St.derive`, from the state before the instruction), else `Val.frameAny` when what the
+      -- instruction computes may hold a frame address (`St.srcFrameish`), else none. The frame
+      -- pointer is never in `vals`.
+      let vals := st'.vals.filterMap fun (r, v) =>
+        if w.contains r then none
+        else match v with
+          | .frame l => some (r, (follow l).elim .frameAny .frame)
+          | .frames ls => some (r, (ls.mapM follow).elim .frameAny .frames)
+          | .frameIdx l => some (r, (follow l).elim .frameAny .frameIdx)
+          | v => some (r, v)
+      let derived := st0.derive i
+      let srcF := st0.srcFrameish i
+      let vals := w.filter (· != .rsp) |>.foldl (init := vals) fun vals r =>
+        match derived with
+        | some (r', v) => if r' == r then (r, v) :: vals
+          else if srcF then (r, .frameAny) :: vals else vals
+        | none => if srcF then (r, .frameAny) :: vals else vals
+      let vals := if st'.fp then vals.filter (·.1 != .rbp) else vals
+      -- A vector operation may move a frame address into a vector register.
+      let vecTaint := st'.vecTaint || ((i matches .avx ..) && srcF)
+      -- The callee-saved registers: one written holds its entry value again only when it is
+      -- loaded, 64 bits, from the cell holding its copy (`pop`, `movq m, %r`, `leave` for
+      -- `%rbp`).
+      let restored (r : Reg64) : Bool :=
+        let from_ (a : AddrExpr) : Bool := match st0.addrView a with
+          | .loc (.cfa c) => st0.copies.contains (r, c)
+          | _ => false
+        match i with
+        | .regular .W64 .W64 (.pop (.reg q)) _ => q.base == r && from_ (atReg .rsp)
+        | .regular .W64 .W64 (.mov (.reg q) (.regOrMem (.mem a))) _ => q.base == r && from_ a
+        | .regular .W64 .W64 .leave _ => r == .rbp && st0.fp && st0.copies.contains (.rbp, -16)
+        | _ => false
+      let live := calleeSaved.filter fun r =>
+        if w.contains r then restored r else st'.live.contains r
+      -- The direction flag: `cld` clears it, `std` sets it.
+      let dfClear := match (Footprint.effects i).df with
+        | some b => !b
+        | none => st'.dfClear
+      { sc with cur := some { st' with vals, vecTaint, live, dfClear } }
 
 /-- One instruction of the protector automaton, at state `st` (if known). -/
 def protStep (fails : Std.HashSet Kraken.Label) (pos : Pos) (sc : Scan) (st : Option St)
@@ -934,13 +1638,33 @@ def tlsPadding (items : Array Item) (ii : Nat) (b : ByteArray) : Bool :=
     (X86.nextNonComment items (ii + 1)).any (X86.tlsSequenceAt items · .tlsgd)) ||
   (b == Emit.gdInfix && (X86.prevNonComment items ii).any (X86.tlsSequenceAt items · .tlsgd))
 
+/-- The issues about the return-address slot (`slotIssues`) of the item `it` at `pos`, with `sc`
+the scan before it: those of an instruction at a known state. -/
+def slotIssuesAt (sc : Scan) (pos : Pos) (it : Item) : List (Pos × String) :=
+  match it, sc.cur with
+  | .kraken (.instr i), some st => (slotIssues st i).map (pos, ·)
+  | _, _ => []
+
 /-- One pass over a code section (`items`, its entries concatenated), with `labelIn`, the joined
-states of the jumps to each label found by the previous pass. -/
+states of the jumps to each label found by the previous pass. The issues about the return-address
+slot (`slotIssuesAt`, at the state before each instruction) are collected beside the scan and
+appended to its issues. -/
 def scanPass (cx : Ctx) (items : Array (Pos × Item)) (defs : Std.HashSet Kraken.Label)
     (fails : Std.HashSet Kraken.Label) (labelIn : Std.HashMap Kraken.Label In) : Scan :=
-  let plain := items.map (·.2)
-  items.zipIdx.foldl (init := ({} : Scan)) fun sc ((pos, it), ii) =>
-    let sc' := item sc pos it ii plain
+  let (sc, slot) := items.zipIdx.foldl (init := (({} : Scan), (#[] : Array (Pos × String))))
+    (pairStep cx defs fails labelIn (items.map (·.2)))
+  { sc with issues := sc.issues ++ slot }
+where
+  /-- One item: the scan's step, and the slot issues at the state before it. -/
+  pairStep (cx : Ctx) (defs fails : Std.HashSet Kraken.Label)
+      (labelIn : Std.HashMap Kraken.Label In) (plain : Array Item) :
+      Scan × Array (Pos × String) → (Pos × Item) × Nat → Scan × Array (Pos × String)
+    | (sc, slot), ((pos, it), ii) =>
+      (step cx defs fails labelIn plain sc pos it ii,
+        slot ++ (slotIssuesAt sc pos it).toArray)
+  step (cx : Ctx) (defs fails : Std.HashSet Kraken.Label) (labelIn : Std.HashMap Kraken.Label In)
+      (plain : Array Item) (sc : Scan) (pos : Pos) (it : Item) (ii : Nat) : Scan :=
+    let sc' := item cx defs fails labelIn sc pos it ii plain
     -- Stack facts lost on a reachable path (an unsupported move of `%rsp`, a conflicting join):
     -- a protector issue too, with the shadow-stack issue's reason when there is one here.
     if sc'.live && sc'.cur.isNone && !(sc.live && sc.cur.isNone) then
@@ -950,9 +1674,8 @@ def scanPass (cx : Ctx) (items : Array (Pos × Item)) (defs : Std.HashSet Kraken
         | none => "the stack facts are lost here"
       { sc' with prot := sc'.prot.push (pos, s!"the check cannot follow the stack ({w})") }
     else sc'
-where
-  item (sc : Scan) (pos : Pos) (it : Item) (ii : Nat) (plain : Array Item) :
-      Scan :=
+  item (cx : Ctx) (defs fails : Std.HashSet Kraken.Label) (labelIn : Std.HashMap Kraken.Label In)
+      (sc : Scan) (pos : Pos) (it : Item) (ii : Nat) (plain : Array Item) : Scan :=
     let err (sc : Scan) (w : String) : Scan := { sc with issues := sc.issues.push (pos, w) }
     -- Bytes the scan does not interpret: the protector facts are forgotten.
     let forget (sc : Scan) : Scan :=
@@ -961,14 +1684,21 @@ where
     -- Reached bytes: an issue for both checks, and nothing is known of the stack after them.
     let reached (sc : Scan) (w : String) : Scan :=
       { (forget sc) with issues := sc.issues.push (pos, w), prot := sc.prot.push (pos, w),
-                         cur := some { d := none, lo := none } }
+                         cur := some { d := none, lo := none, dfClear := false,
+                                       frameTaint := true, vecTaint := true,
+                                       vals := (Footprint.allReg64.filter (· != .rsp)).map
+                                         (·, .frameAny) } }
+    -- A function entry: its state when called, joined with the fall-through's
+    -- (`St.entryFrom`).
     let entry (sc : Scan) : Scan :=
-      let sc := match sc.cur, sc.live with
-        | some s, true => if s.d == some 8 then sc
-          else err sc "falls through into a function entry with the return address not at %rsp"
-        | none, true => err sc "falls through into a function entry with the stack facts lost"
-        | _, false => sc
-      { sc with cur := some St.entry, live := true, recent := [], guardReg := none, cmp := none,
+      let (sc, st) := match sc.cur, sc.live with
+        | some s, true => if s.d == some 8 then (sc, s.entryFrom)
+          else (err sc "falls through into a function entry with the return address not at %rsp",
+            St.entry)
+        | none, true => (err sc "falls through into a function entry with the stack facts lost",
+            St.entry)
+        | _, false => (sc, St.entry)
+      { sc with cur := some st, live := true, recent := [], guardReg := none, cmp := none,
                 chk := .none }
     match it with
     | .cfi .startproc => entry sc
@@ -1161,15 +1891,16 @@ def syntaxIssue (cx : Ctx) (i : Instr) : Option String :=
       else some "an indirect call (its target is not known to be a function entry)"
   | _ => unmodelledStore i
 
+/-- The syntactic refusals of the instructions of a code section (its entries concatenated). -/
+def groupSyntaxIssues (cx : Ctx) (items : Array (Pos × Item)) : List (Pos × String) :=
+  items.toList.filterMap fun (pos, it) => match it with
+    | .kraken (.instr i) => (syntaxIssue cx i).map (pos, ·)
+    | _ => none
+
+/-- `syntaxIssue` over every instruction of every code section, read as the scan reads them
+(`codeGroups`). -/
 def syntaxIssues (p : Program) (cx : Ctx) : List (Pos × String) :=
-  let out := p.sections.zipIdx.foldl (init := (#[] : Array (Pos × String))) fun out (s, si) =>
-    if !s.name.isCode then out else
-    s.items.zipIdx.foldl (init := out) fun out (it, ii) => match it with
-      | .kraken (.instr i) => match syntaxIssue cx i with
-        | some w => out.push (Pos.item si ii, w)
-        | none => out
-      | _ => out
-  out.toList
+  (codeGroups p).flatMap (groupSyntaxIssues cx)
 
 /-- The final scans of the code sections. -/
 def scans (p : Program) (prot : Bool) : List Scan :=

@@ -492,6 +492,207 @@ def run : T Unit := do
       movq %rdi, 8(%rbp)
       popq %rbp
       ret ⸩) "writes the return-address slot")
+  -- (#238) Frame addresses derived from `%rsp` and the frame pointer are followed, with their
+  -- offsets: in registers (`lea`, copies, constants added), in frame cells (a spill and its
+  -- reload) and as the destination of a string store.
+  check "shstk: write return address through a derived pointer" (refuses (raw "g" ⸨prog|
+      leaq -16(%rsp), %rdi
+      movq %rax, 16(%rdi)
+      ret ⸩) "writes the return-address slot")
+  check "shstk: rep stos over the return address" (refuses (raw "g" ⸨prog|
+      subq $64, %rsp
+      movq %rsp, %rdi
+      movl $80, %ecx
+      rep stosb
+      addq $64, %rsp
+      ret ⸩) "a string store through %rdi may write the return-address slot")
+  check "shstk: rep stos up to the return address" (why (raw "g" ⸨prog|
+      subq $64, %rsp
+      movq %rsp, %rdi
+      movl $8, %ecx
+      xorl %eax, %eax
+      rep stosq
+      addq $64, %rsp
+      ret ⸩) == [])
+  check "shstk: rep stos of an unknown count from below the slot" (why (raw "g" ⸨prog|
+      subq $64, %rsp
+      movq %rsp, %rdi
+      movq %rsi, %rcx
+      rep stosb
+      addq $64, %rsp
+      ret ⸩) == [])
+  check "shstk: store below the slot through a derived pointer" (why (raw "g" ⸨prog|
+      leaq -16(%rsp), %rdi
+      movq %rax, (%rdi)
+      movq %rax, 8(%rdi)
+      ret ⸩) == [])
+  check "shstk: a constant added through a register" (refuses (raw "g" ⸨prog|
+      leaq -16(%rsp), %rdi
+      movq $16, %rcx
+      addq %rcx, %rdi
+      ret ⸩) "derives a pointer that may be into the return-address slot")
+  check "shstk: a write through a pointer moved by a constant" (refuses (raw "g" ⸨prog|
+      leaq -16(%rsp), %rdi
+      addq $8, %rdi
+      movq %rax, 8(%rdi)
+      ret ⸩) "writes the return-address slot")
+  check "shstk: lea from a derived pointer into the slot" (refuses (raw "g" ⸨prog|
+      leaq -16(%rsp), %rax
+      leaq 16(%rax), %rcx
+      ret ⸩) "takes an address that may be in the return-address slot")
+  check "shstk: a runtime offset from a derived pointer, checked at its anchor" (why (raw "g" ⸨prog|
+      leaq -16(%rsp), %rax
+      leaq (%rax,%rdx), %rcx
+      movb %dl, (%rcx)
+      movb %dl, 8(%rax,%rdx)
+      ret ⸩) == [])
+  check "shstk: a runtime offset from an anchor in the slot" (refuses (raw "g" ⸨prog|
+      leaq -16(%rsp), %rax
+      movb %dl, 16(%rax,%rdx)
+      ret ⸩) "writes the return-address slot")
+  check "shstk: write return address through a copy of the frame pointer" (refuses (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      movq %rbp, %rax
+      movq %rdi, 8(%rax)
+      popq %rbp
+      ret ⸩) "writes the return-address slot")
+  check "shstk: write return address through a spilled pointer" (refuses (raw "g" ⸨prog|
+      subq $24, %rsp
+      movq %rsp, %rax
+      movq %rax, 8(%rsp)
+      movq 8(%rsp), %rcx
+      movq %rdx, 24(%rcx)
+      addq $24, %rsp
+      ret ⸩) "writes the return-address slot")
+  check "shstk: a callee-saved derived pointer survives a call" (refuses (raw "g" (⸨prog|
+      pushq %rbx
+      leaq -8(%rsp), %rbx ⸩ ++ ⸨prog| call ext ⸩ ++ ⸨prog|
+      movq %rax, 16(%rbx)
+      popq %rbx
+      ret ⸩)) "writes the return-address slot")
+  check "shstk: a sweep up from above the slot" (why (raw "g" ⸨prog|
+      leaq 8(%rsp), %rdi
+      movl $2, %ecx
+      rep stosq
+      ret ⸩) == [])
+  check "shstk: after std, a sweep is checked in both directions" (refuses (raw "g" ⸨prog|
+      std
+      leaq 8(%rsp), %rdi
+      movl $2, %ecx
+      rep stosq
+      cld
+      ret ⸩) "a string store through %rdi may write the return-address slot")
+  -- (#238, review) Losing precision never makes a frame address untracked: different frame
+  -- addresses joined, a store of one through another pointer (which may alias a cell), a fall-
+  -- through entry, and the contract a callee keeps.
+  check "shstk: different frame addresses joined" (refuses (raw "g" ⸨prog|
+      leaq -16(%rsp), %rdi
+      testq %rsi, %rsi
+      je .L1
+      leaq -24(%rsp), %rdi
+    .L1:
+      movq %rax, 16(%rdi)
+      ret ⸩) "writes the return-address slot, or may")
+  check "shstk: a frame address joined with an argument is still checked" (refuses (raw "g" ⸨prog|
+      testq %rsi, %rsi
+      je .L1
+      leaq -16(%rsp), %rdi
+    .L1:
+      movq %rax, 16(%rdi)
+      ret ⸩) "writes the return-address slot")
+  check "shstk: a frame address joined with a constant is still checked" (refuses (raw "g" ⸨prog|
+      xorl %edi, %edi
+      testq %rsi, %rsi
+      je .L1
+      leaq -16(%rsp), %rdi
+    .L1:
+      movq %rax, 16(%rdi)
+      ret ⸩) "writes the return-address slot")
+  check "shstk: frame addresses joined are passed to a callee" (why (raw "g" (⸨prog|
+      subq $8, %rsp
+      leaq -16(%rsp), %rdi
+      testq %rsi, %rsi
+      je .L1
+      leaq -24(%rsp), %rdi
+    .L1: ⸩ ++ callExt ++ ⸨prog|
+      addq $8, %rsp
+      ret ⸩)) == [])
+  check "shstk: a lost frame address passed to a callee" (refuses (raw "g" (⸨prog|
+      subq $8, %rsp
+      leaq -16(%rsp), %rdi
+      addq %rcx, %rdi
+      testq %rsi, %rsi
+      je .L1
+      leaq -24(%rsp), %rdi
+    .L1: ⸩ ++ callExt ++ ⸨prog|
+      addq $8, %rsp
+      ret ⸩)) "passes a frame address the check has lost track of to a callee")
+  check "shstk: a lost frame address stored where the check does not follow" (refuses (raw "g" ⸨prog|
+      leaq -16(%rsp), %rax
+      addq %rcx, %rax
+      testq %rsi, %rsi
+      je .L1
+      leaq -24(%rsp), %rax
+    .L1:
+      movq %rax, (%rdx)
+      ret ⸩) "stores a frame address the check has lost track of")
+  check "shstk: a frame address stored through an alias forgets the cells" (refuses (raw "g" ⸨prog|
+      subq $24, %rsp
+      movq %rsp, %rax
+      movq %rax, 8(%rsp)
+      leaq 16(%rsp), %rdx
+      movq %rdx, (%rdi)
+      movq 8(%rsp), %rcx
+      movq %rbx, 8(%rcx)
+      addq $24, %rsp
+      ret ⸩) "writes the return-address slot, or may")
+  check "shstk: other data stored through an alias keeps the cells" (why (raw "g" ⸨prog|
+      subq $24, %rsp
+      movq %rsp, %rax
+      movq %rax, 8(%rsp)
+      movq $0, (%rdi)
+      movq 8(%rsp), %rcx
+      movq %rbx, (%rcx)
+      addq $24, %rsp
+      ret ⸩) == [])
+  check "shstk: a fall-through entry keeps the direction flag" (refuses
+    (prog1 "g" ([.kraken (.label "g")] ++ kr ⸨prog| std ⸩ ++ [.cfi .startproc] ++ kr ⸨prog|
+      leaq 8(%rsp), %rdi
+      movl $2, %ecx
+      rep stosq
+      cld
+      ret ⸩)) "a string store through %rdi may write the return-address slot")
+  check "shstk: a fall-through entry keeps frame addresses" (refuses
+    (prog1 "g" ([.kraken (.label "g")] ++ kr ⸨prog| leaq -16(%rsp), %rdi ⸩ ++
+      [.cfi .startproc] ++ kr ⸨prog|
+      movq %rax, 16(%rdi)
+      ret ⸩)) "writes the return-address slot")
+  check "shstk: a return with a callee-saved register clobbered" (refuses (raw "g" ⸨prog|
+      movq %rdi, %rbx
+      ret ⸩) "returns with %rbx not known to hold its value at the function's entry")
+  check "shstk: a callee-saved register restored from its copy" (why (raw "g" ⸨prog|
+      subq $24, %rsp
+      movq %rbx, 8(%rsp)
+      movq %rdi, %rbx
+      movq 8(%rsp), %rbx
+      addq $24, %rsp
+      ret ⸩) == [])
+  check "shstk: a copy of a callee-saved register overwritten" (refuses (raw "g" ⸨prog|
+      pushq %rbx
+      movq %rdi, %rbx
+      movq $0, (%rsp)
+      popq %rbx
+      ret ⸩) "returns with %rbx not known to hold its value at the function's entry")
+  check "shstk: a return with the direction flag set" (refuses (raw "g" ⸨prog|
+      std
+      ret ⸩) "returns with the direction flag not known clear")
+  check "shstk: a caller-saved derived pointer after a call is still checked" (refuses (raw "g" (⸨prog|
+      subq $8, %rsp
+      leaq -8(%rsp), %rdi ⸩ ++ callExt ++ ⸨prog|
+      movq %rax, 16(%rdi)
+      addq $8, %rsp
+      ret ⸩)) "writes the return-address slot")
   check "shstk: add past the return address" (refuses (raw "g" ⸨prog| addq $8, %rsp; ret ⸩)
     "above the return address")
   check "shstk: leave without frame pointer" (refuses (raw "g" ⸨prog| leave; ret ⸩) "leave without a frame pointer")
