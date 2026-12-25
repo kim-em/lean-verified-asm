@@ -11,22 +11,37 @@ public import X86Asm.Program.Hardening
 
 What the slot rules of `X86Asm.Program.Hardening` (`slotIssues`) prove about an accepted program.
 The check interprets `%rsp` abstractly (`St`): the CFA minus `%rsp`, the frame pointer, and the
-frame addresses it follows in registers and frame cells. `St.Concrete st cfa r` says those facts
-hold of concrete registers `r` when the CFA is `cfa`.
+frame addresses it follows in registers and frame cells. `St.Concrete st cfa r` says the register
+facts hold of concrete registers `r` when the CFA is `cfa`.
 
 * `slotIssues_nil_slotSafe`: an instruction with no slot issue, and no unmodelled store, has
   every store of its footprint (`Footprint.effects`) `SlotSafe` at the state the scan reached it
   with.
-* `St.storeMisses_sound`, `St.pushMisses_sound`, `St.locMisses_sound`: under the facts, a
-  `SlotSafe` store writes no byte of the slot `[CFA - 8, CFA)` (`InSlot`), unless it goes
-  through a pointer the check does not follow (`View.other`).
+* `St.storeMisses_sound`, `St.pushMisses_sound`, `St.locMisses_sound`: under the facts, an
+  explicit `SlotSafe` store or a `push` writes no byte of the slot `[CFA - 8, CFA)` (`InSlot`);
+  an indexed store's anchor misses it; otherwise the store goes through no frame address of this
+  function (`View.other`).
 * `shstkIssues_nil_slotSafe`: in a program `shstkIssues` accepts, every instruction the scan
   reaches with known facts, in every code section, satisfies the above at the scan's state.
 
-The premise, as for the rest of the check, is that the tracked facts hold of the run (they are
-the abstract interpretation's invariant, not proved here against the semantics), and that stores
-through pointers the check does not follow (arguments, loads from untracked memory, runtime
-offsets and string counts) stay inside the objects they address.
+What is proved is that every store of an accepted program's footprint passes the check's scan
+predicate at the scan's state, and what that predicate means for explicit stores and pushes under
+the register facts. What is assumed, not proved here against the semantics:
+
+* the tracked facts hold of the run: the depth, the frame pointer and the register `Val`s
+  (`St.Concrete`), and the facts `St.Concrete` does not state (the frame cells, the taint flags,
+  the direction flag, the callee-saved copies); they are the abstract interpretation's invariant;
+* a string store (`stos`, `movs`) writes the bytes `St.stringView` describes: with the direction
+  flag clear (`St.dfClear`), `n` bytes upward from `%rdi` for a known count, or inside the object
+  at `%rdi`'s anchor for an unknown one; `SlotSafe` says those bytes pass `St.viewMisses`;
+* the trust premise for what the check does not follow: a runtime offset (an index register, a
+  register added to a pointer, a string count) keeps an access inside the object at its anchor,
+  and no object contains the slot or a register save slot; a pointer derived from no frame address
+  of this function (an argument, a value a callee leaves, a load from memory the check does not
+  follow) is an object pointer; and a callee writes the caller's frame only in its stack arguments
+  and through pointers it was passed. Losing precision never puts a frame address in that class:
+  a frame address at an unknown offset (`Val.frameAny`) cannot be stored through, stored where the
+  check does not follow, or passed to a callee.
 -/
 
 open Kraken.X64
@@ -42,44 +57,58 @@ def Loc.eval (cfa rsp : BitVec 64) : Loc → BitVec 64
   | .cfa c => cfa + BitVec.ofInt 64 c
   | .sp o => rsp + BitVec.ofInt 64 o
 
-/-- The value a `Val` denotes. -/
-def Val.eval (cfa rsp : BitVec 64) : Val → BitVec 64
-  | .frame l => l.eval cfa rsp
-  | .const k => BitVec.ofNat 64 k
+/-- The 64-bit value `x` is one the `Val` allows, where `obj` is the class of values derived from
+no frame address of this function (the premise's object pointers): the frame address, or one of
+the frame addresses, or a value of `obj` (the check keeps a frame address joined with such a value,
+since a store through it is the premise's); the constant; anything for a frame address at an
+offset the check does not know. -/
+def Val.holds (obj : BitVec 64 → Prop) (cfa rsp x : BitVec 64) : Val → Prop
+  | .frame l => x = l.eval cfa rsp ∨ obj x
+  | .frames ls => (∃ l ∈ ls, x = l.eval cfa rsp) ∨ obj x
+  | .const k => x = BitVec.ofNat 64 k
+  | .frameIdx _ | .frameAny => True
 
 /-- **The facts `st` hold of concrete registers `r` with the CFA `cfa`**: `%rsp` is `d` below the
 CFA (and at least `lo` below it), without wrapping around; the frame pointer is `CFA - 16`; every
-register in `vals` holds its value. The CFA is in the lower half of the address space, as every
-user-space stack on x86-64 Linux is. -/
-structure St.Concrete (st : St) (cfa : BitVec 64) (r : Reg64s) : Prop where
+register in `vals` holds a value its `Val` allows (`Val.holds obj`). The CFA is in the lower half
+of the address space, as every user-space stack on x86-64 Linux is. -/
+structure St.Concrete (st : St) (obj : BitVec 64 → Prop) (cfa : BitVec 64) (r : Reg64s) : Prop where
   cfa_lt : cfa.toNat < 2 ^ 63
   depth : ∀ k, st.d = some k → (r.get64 .rsp).toNat + k = cfa.toNat
   lower : ∀ l, st.lo = some l → (r.get64 .rsp).toNat + l ≤ cfa.toNat
   fp : st.fp = true → r.get64 .rbp = cfa - 16
-  vals : ∀ x v, st.vals.lookup x = some v → r.get64 x = v.eval cfa (r.get64 .rsp)
+  vals : ∀ x v, st.vals.lookup x = some v → v.holds obj cfa (r.get64 .rsp) (r.get64 x)
 
 theorem Loc.eval_add (cfa rsp : BitVec 64) (l : Loc) (k : Int) :
     (l.add k).eval cfa rsp = l.eval cfa rsp + BitVec.ofInt 64 k := by
   cases l <;> simp [Loc.add, Loc.eval, BitVec.ofInt_add, BitVec.add_assoc]
 
-theorem St.regVal_eval {st : St} {cfa : BitVec 64} {r : Reg64s} (h : st.Concrete cfa r)
-    {x : Reg64} {v : Val} (hv : st.regVal x = some v) : r.get64 x = v.eval cfa (r.get64 .rsp) := by
+/-- `%rsp` is at the location the check gives it. -/
+theorem St.spLoc_eval {st : St} {cfa : BitVec 64} {r : Reg64s} {obj : BitVec 64 → Prop}
+    (h : st.Concrete obj cfa r) : r.get64 .rsp = st.spLoc.eval cfa (r.get64 .rsp) := by
+  have hc := cfa.isLt
+  simp only [St.spLoc]
+  cases hd : st.d with
+  | some k =>
+    have := h.depth k hd
+    simp only [Loc.eval]
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_add, BitVec.toNat_ofInt]
+    simp only [Width.bits, Nat.reducePow] at *
+    omega
+  | none => simp [Loc.eval]
+
+theorem St.regVal_eval {st : St} {cfa : BitVec 64} {r : Reg64s} {obj : BitVec 64 → Prop}
+    (h : st.Concrete obj cfa r)
+    {x : Reg64} {v : Val} (hv : st.regVal x = some v) :
+    v.holds obj cfa (r.get64 .rsp) (r.get64 x) := by
   have hc := cfa.isLt
   unfold St.regVal at hv
   cases x
   case rsp =>
     simp (config := { decide := true }) only [↓reduceIte, Option.some.injEq] at hv
     subst hv
-    simp only [Val.eval, St.spLoc]
-    cases hd : st.d with
-    | some k =>
-      have := h.depth k hd
-      simp only [Loc.eval]
-      apply BitVec.eq_of_toNat_eq
-      rw [BitVec.toNat_add, BitVec.toNat_ofInt]
-      simp only [Width.bits, Nat.reducePow] at *
-      omega
-    | none => simp [Loc.eval]
+    exact .inl (St.spLoc_eval h)
   case rbp =>
     cases hfp : st.fp
     · simp (config := { decide := true }) only [hfp, Bool.and_false, Bool.false_eq_true,
@@ -88,7 +117,8 @@ theorem St.regVal_eval {st : St} {cfa : BitVec 64} {r : Reg64s} (h : st.Concrete
     · simp (config := { decide := true }) only [hfp, ↓reduceIte,
         Option.some.injEq] at hv
       subst hv
-      simp only [Val.eval, Loc.eval, h.fp hfp]
+      left
+      simp only [Loc.eval, h.fp hfp]
       apply BitVec.eq_of_toNat_eq
       rw [BitVec.toNat_add, BitVec.toNat_ofInt, BitVec.toNat_sub]
       have h16 : (16 : BitVec 64).toNat = 16 := rfl
@@ -99,8 +129,10 @@ theorem St.regVal_eval {st : St} {cfa : BitVec 64} {r : Reg64s} (h : st.Concrete
     simp (config := { decide := true }) only [↓reduceIte] at hv
     exact h.vals _ v hv
 
-theorem St.regFrame_eval {st : St} {cfa : BitVec 64} {r : Reg64s} (h : st.Concrete cfa r)
-    {x : Reg64} {l : Loc} (hl : st.regFrame x = some l) : r.get64 x = l.eval cfa (r.get64 .rsp) := by
+theorem St.regFrame_eval {st : St} {cfa : BitVec 64} {r : Reg64s} {obj : BitVec 64 → Prop}
+    (h : st.Concrete obj cfa r)
+    {x : Reg64} {l : Loc} (hl : st.regFrame x = some l) :
+    r.get64 x = l.eval cfa (r.get64 .rsp) ∨ obj (r.get64 x) := by
   unfold St.regFrame at hl
   split at hl
   · rename_i l' hv
@@ -143,7 +175,8 @@ theorem Loc.eval_eq (cfa rsp : BitVec 64) (l : Loc) (t : Nat) :
 
 /-- **`locMisses` is sound**: under the facts, none of the `n` bytes at a location the check finds
 missing the slot is in it. -/
-theorem St.locMisses_sound {st : St} {cfa : BitVec 64} {r : Reg64s} (h : st.Concrete cfa r)
+theorem St.locMisses_sound {st : St} {cfa : BitVec 64} {r : Reg64s} {obj : BitVec 64 → Prop}
+    (h : st.Concrete obj cfa r)
     {l : Loc} {n : Nat} (hm : st.locMisses l n = true) :
     ∀ t < n, ¬ InSlot cfa (l.eval cfa (r.get64 .rsp) + BitVec.ofNat 64 t) := by
   intro t ht
@@ -212,45 +245,67 @@ theorem constNat_interp [Kraken.Labels] [SymbolResolver] {e : ConstExpr} {k : In
   obtain ⟨v, hv, rfl⟩ := h
   rw [constValue_interp hv]
 
+/-- What an address the check locates exactly is: a base register holding a known frame address,
+no index, no segment and a constant displacement. -/
+theorem St.addrView_loc {st : St} {a : AddrExpr} {l : Loc} (hv : st.addrView a = .loc l) :
+    ∃ b lb k, a.base = some (.reg b) ∧ st.regFrame b = some lb ∧ a.idx = none ∧ a.seg = none ∧
+      constNat a.disp = some k ∧ l = lb.add k := by
+  obtain ⟨base, idx, disp, seg⟩ := a
+  rcases base with _ | ⟨b⟩ | _
+  all_goals
+    rcases idx with _ | ⟨x, sc⟩ <;> rcases seg with _ | _ <;> rcases hk : constNat disp with _ | k
+  all_goals simp only [St.addrView, hk] at hv
+  all_goals (repeat' split at hv) <;> simp_all [St.regFrame]
+
 /-- **An address the check locates is the address Kraken computes** (at the 64-bit address
 size). -/
 theorem St.addrView_interp [Kraken.Labels] [SymbolResolver] {st : St} {cfa : BitVec 64}
-    {r : Reg64s} (h : st.Concrete cfa r) {a : AddrExpr} {l : Loc} (hv : st.addrView a = .loc l)
+    {r : Reg64s} {obj : BitVec 64 → Prop} (h : st.Concrete obj cfa r) {a : AddrExpr} {l : Loc}
+    (hv : st.addrView a = .loc l)
     (p : Std.Rco _root_.Int64) :
-    @AddrExpr.interp _ _ ⟨.W64⟩ a r p = l.eval cfa (r.get64 .rsp) := by
+    @AddrExpr.interp _ _ ⟨.W64⟩ a r p = l.eval cfa (r.get64 .rsp) ∨
+      ∃ b, a.base = some (.reg b) ∧ obj (r.get64 b) := by
+  obtain ⟨b, lb, k, hb, hf, hi, -, hk, rfl⟩ := St.addrView_loc hv
+  rcases St.regFrame_eval h hf with he | ho
+  · left
+    obtain ⟨base, idx, disp, seg⟩ := a
+    simp only at hb hi hk
+    subst hb hi
+    simp only [AddrExpr.interp]
+    rw [Loc.eval_add, ← he, constNat_interp hk]
+    simp [BitVec.toAddressSize, BitVec.take, BitVec.ofInt_add, BitVec.signed]
+  · exact .inr ⟨b, hb, ho⟩
+
+/-- What an address the check locates at one of several frame addresses is: a base register
+holding one of them, no index, no segment and a constant displacement. -/
+theorem St.addrView_locs {st : St} {a : AddrExpr} {ls' : List Loc}
+    (hv : st.addrView a = .locs ls') :
+    ∃ b ls k, a.base = some (.reg b) ∧ st.regVal b = some (.frames ls) ∧ a.idx = none ∧
+      a.seg = none ∧ constNat a.disp = some k ∧ ls' = ls.map (·.add k) := by
   obtain ⟨base, idx, disp, seg⟩ := a
-  cases base with
-  | none => simp [St.addrView] at hv
-  | some br =>
-    cases br with
-    | rip => simp [St.addrView] at hv
-    | reg b =>
-      cases hf : st.regFrame b with
-      | none => simp [St.addrView, hf] at hv
-      | some lb =>
-        cases hk : constNat disp with
-        | none =>
-          simp only [St.addrView, hf, hk] at hv
-          split at hv <;> cases hv
-        | some k =>
-          cases idx with
-          | some _ =>
-            simp only [St.addrView, hf, hk, Option.isNone_some, Bool.false_and,
-              Bool.false_eq_true, ↓reduceIte] at hv
-            split at hv <;> cases hv
-          | none =>
-            cases seg with
-            | some _ =>
-              simp only [St.addrView, hf, hk, Option.isNone_some, Option.isNone_none,
-                Bool.and_false, Bool.false_eq_true, ↓reduceIte] at hv
-              split at hv <;> cases hv
-            | none =>
-              simp only [St.addrView, hf, hk, Option.isNone_none, Bool.and_self, ↓reduceIte,
-                View.loc.injEq] at hv
-              subst hv
-              simp only [AddrExpr.interp]
-              rw [Loc.eval_add, ← St.regFrame_eval h hf, constNat_interp hk]
-              simp [BitVec.toAddressSize, BitVec.take, BitVec.ofInt_add, BitVec.signed]
+  rcases base with _ | ⟨b⟩ | _
+  all_goals
+    rcases idx with _ | ⟨x, sc⟩ <;> rcases seg with _ | _ <;> rcases hk : constNat disp with _ | k
+  all_goals simp only [St.addrView, hk] at hv
+  all_goals (repeat' split at hv) <;> simp_all
+
+/-- **An address the check locates at one of several frame addresses is one of them** (at the
+64-bit address size). -/
+theorem St.addrView_locs_interp [Kraken.Labels] [SymbolResolver] {st : St} {cfa : BitVec 64}
+    {r : Reg64s} {obj : BitVec 64 → Prop} (h : st.Concrete obj cfa r) {a : AddrExpr} {ls : List Loc}
+    (hv : st.addrView a = .locs ls) (p : Std.Rco _root_.Int64) :
+    (∃ l ∈ ls, @AddrExpr.interp _ _ ⟨.W64⟩ a r p = l.eval cfa (r.get64 .rsp)) ∨
+      ∃ b, a.base = some (.reg b) ∧ obj (r.get64 b) := by
+  obtain ⟨b, ls₀, k, hb, hf, hi, -, hk, rfl⟩ := St.addrView_locs hv
+  obtain ⟨l, hl, he⟩ | ho := St.regVal_eval h hf
+  case inr => exact .inr ⟨b, hb, ho⟩
+  refine .inl ⟨l.add k, List.mem_map_of_mem hl, ?_⟩
+  obtain ⟨base, idx, disp, seg⟩ := a
+  simp only at hb hi hk
+  subst hb hi
+  simp only [AddrExpr.interp]
+  rw [Loc.eval_add, ← he, constNat_interp hk]
+  simp [BitVec.toAddressSize, BitVec.take, BitVec.ofInt_add, BitVec.signed]
 
 /-- A string store (`stos`, `movs`). -/
 def isStringStore : Instr → Bool
@@ -310,11 +365,10 @@ theorem mem_implicit {i : Instr} {s : String}
         Footprint.Effects.gpr, Footprint.Effects.fl, Footprint.Effects.vec]
 
 /-- **What the check establishes of one store of the footprint** of `i` at the state `st`: an
-explicit store misses the return-address slot (`St.storeMisses`: located exactly and missing it,
-or not through `%rsp`, the frame pointer or a frame address the check knows, the pointers it does
-not follow); there is no dynamically addressed store; the 8 bytes a `push` or `call` writes below
-`%rsp` miss it; and a string store through a known frame address misses it over the bytes it is
-checked over (`St.stringRange`), or `%rdi` holds no frame address the check knows. -/
+explicit store passes `St.storeMisses` (located exactly, or at the anchor of an indexed address,
+and missing the slot; or through no frame address of this function); there is no dynamically
+addressed store; the 8 bytes a `push` or `call` writes below `%rsp` miss it; and a string store
+passes `St.viewMisses` with its view and size (`St.stringView`). -/
 def St.SlotSafe (st : St) (i : Instr) : Footprint.MemWrite → Prop
   | .addr _ a n => st.storeMisses a n = true
   | .dynamic .. => False
@@ -323,23 +377,10 @@ def St.SlotSafe (st : St) (i : Instr) : Footprint.MemWrite → Prop
     | .regular _ _ (.push _) _ | .regular _ _ (.call ..) _ =>
       st.locMisses (st.spLoc.add (-8)) 8 = true
     | .regular .W64 _ (.stos _) _ | .regular .W64 _ (.movs _) _ =>
-      match st.stringRange i with
-      | some (l, n) => st.locMisses l n = true
-      | none => st.regFrame .rdi = none
+      match st.stringView i with
+      | some (v, n) => st.viewMisses v n = true
+      | none => False
     | _ => False
-
-theorem stringRange_none {st : St} {i : Instr} (hs : isStringStore i = true)
-    (h : st.stringRange i = none) : st.regFrame .rdi = none := by
-  cases i with
-  | regular aw w op lk =>
-    cases op <;> simp [isStringStore] at hs <;>
-    · cases hf : st.regFrame .rdi with
-      | none => rfl
-      | some l =>
-        revert h
-        simp only [St.stringRange, hf]
-        split <;> (try split) <;> (try split) <;> simp
-  | avx => simp [isStringStore] at hs
 
 /-- **The check refuses every store of the footprint that may write the return-address slot**:
 with no slot issue (`slotIssues`) and no unmodelled store (`unmodelledStore`, refused
@@ -348,7 +389,7 @@ syntactically), every store the footprint of `i` reports (`Footprint.effects`) i
 theorem slotIssues_nil_slotSafe {st : St} {i : Instr} (h : slotIssues st i = [])
     (hu : unmodelledStore i = none) : ∀ m ∈ (Footprint.effects i).mems, st.SlotSafe i m := by
   simp only [slotIssues, List.append_eq_nil_iff] at h
-  obtain ⟨⟨⟨⟨⟨hpush, hstore⟩, hstr⟩, -⟩, -⟩, -⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨hpush, hstore⟩, hstr⟩, -⟩, -⟩, -⟩, -⟩, -⟩ := h
   intro m hm
   cases m with
   | addr aw a n =>
@@ -384,42 +425,63 @@ theorem slotIssues_nil_slotSafe {st : St} {i : Instr} (h : slotIssues st i = [])
             Footprint.opEffects] at hu
           simp only [St.SlotSafe]
           split
-          · rename_i l n hr
+          · rename_i v n hr
             simp only [hr] at hstr
             split at hstr
             · rename_i hl
               exact hl
             · cases hstr
           · rename_i hr
-            exact stringRange_none (by simp [isStringStore]) hr
+            revert hr
+            simp only [St.stringView]
+            repeat' split
+            all_goals simp
       | avx => simp [isStringStore] at hs
 
 /-! ### What `SlotSafe` means for the bytes written -/
 
 /-- An explicit store that is `SlotSafe` (at the 64-bit address size) writes none of the slot's
-bytes, under the facts, unless the check does not follow its address (`View.other`: neither
-`%rsp`, nor the frame pointer, nor a frame address the check knows at an exact offset). -/
+bytes, under the facts, when the check locates it (at one frame address, or one of several); when
+it is `indexed`, the bytes at its anchor
+miss the slot (the runtime offset is the premise's); otherwise the check does not follow its
+address (`View.other`: no register in it holds a frame address of this function). -/
 theorem St.storeMisses_sound [Kraken.Labels] [SymbolResolver] {st : St} {cfa : BitVec 64}
-    {r : Reg64s} (h : st.Concrete cfa r) {a : AddrExpr} {n : Nat}
+    {r : Reg64s} {obj : BitVec 64 → Prop} (h : st.Concrete obj cfa r) {a : AddrExpr} {n : Nat}
     (hs : st.storeMisses a n = true) (p : Std.Rco _root_.Int64) :
     (∀ t < n, ¬ InSlot cfa (@AddrExpr.interp _ _ ⟨.W64⟩ a r p + BitVec.ofNat 64 t)) ∨
+      (∃ b, a.base = some (.reg b) ∧ obj (r.get64 b)) ∨
+      (∃ l, st.addrView a = .indexed l ∧
+        ∀ t < n, ¬ InSlot cfa (l.eval cfa (r.get64 .rsp) + BitVec.ofNat 64 t)) ∨
       st.addrView a = .other := by
   unfold St.storeMisses at hs
-  split at hs
-  · rename_i l hl
-    left
-    rw [St.addrView_interp h hl]
-    exact St.locMisses_sound h hs
-  · cases hs
-  · rename_i hl
-    exact .inr hl
+  cases hl : st.addrView a with
+  | loc l =>
+    rw [hl] at hs
+    rcases St.addrView_interp h hl p with he | ho
+    · left
+      rw [he]
+      exact St.locMisses_sound h hs
+    · exact .inr (.inl ho)
+  | locs ls =>
+    rw [hl] at hs
+    rcases St.addrView_locs_interp h hl p with ⟨l, hm, he⟩ | ho
+    · left
+      rw [he]
+      simp only [St.viewMisses, List.all_eq_true] at hs
+      exact St.locMisses_sound h (hs l hm)
+    · exact .inr (.inl ho)
+  | indexed l =>
+    rw [hl] at hs
+    exact .inr (.inr (.inl ⟨l, rfl, St.locMisses_sound h hs⟩))
+  | inexact => rw [hl] at hs; cases hs
+  | other => exact .inr (.inr (.inr rfl))
 
 /-- The 8 bytes a `push` or `call` writes below `%rsp`, when `SlotSafe`, are not in the slot. -/
-theorem St.pushMisses_sound {st : St} {cfa : BitVec 64} {r : Reg64s} (h : st.Concrete cfa r)
+theorem St.pushMisses_sound {st : St} {cfa : BitVec 64} {r : Reg64s} {obj : BitVec 64 → Prop}
+    (h : st.Concrete obj cfa r)
     (hs : st.locMisses (st.spLoc.add (-8)) 8 = true) :
     ∀ t < 8, ¬ InSlot cfa (r.get64 .rsp - 8 + BitVec.ofNat 64 t) := by
-  have hsp : r.get64 .rsp = st.spLoc.eval cfa (r.get64 .rsp) :=
-    St.regVal_eval (v := .frame st.spLoc) h (by simp (config := {decide := true}) [St.regVal])
+  have hsp := St.spLoc_eval h
   have := St.locMisses_sound h hs
   rw [Loc.eval_add, ← hsp] at this
   have h8 : BitVec.ofInt 64 (-8) = -8 := rfl
@@ -527,7 +589,9 @@ return-address slot**: for every code section (`codeGroups`) there are label sta
 scan converged to) such that, at every instruction the scan reaches with known stack facts, every
 store of the instruction's footprint is `SlotSafe` there (`St.storeMisses_sound`,
 `St.pushMisses_sound`, `St.locMisses_sound`: under the facts, none of its bytes is in the slot,
-except through a pointer the check does not follow). -/
+except through a pointer derived from no frame address of this function). This is a statement
+about the scan predicate: it assumes the tracked facts hold of the run, and that a string store
+writes the bytes `St.stringView` describes (see the module doc). -/
 theorem shstkIssues_nil_slotSafe {p : Program} {cm : VerifiedAsm.CodeModel} (h : shstkIssues p cm = []) :
     ∀ items ∈ codeGroups p, ∃ labelIn : Std.HashMap Kraken.Label In,
       ∀ (k : Nat) (hk : k < items.size) (i : Instr) (st : St),

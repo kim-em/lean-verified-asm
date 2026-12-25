@@ -2826,15 +2826,20 @@ this library at `076f3f98` (the milestone-13 split):
 ## Notes for consumers
 
 - **The shadow-stack check follows frame addresses derived from `%rsp` (issue #238).**
-  Breaking for programs `shstkIssues` accepted: a store that may write the return-address slot
-  through a register or frame cell known to hold a frame address (`leaq -16(%rsp), %rdi; movq
-  %rax, 16(%rdi)`), a `stos`/`movs` whose bytes from a followed `%rdi` may reach the slot (a
-  constant `rep` count; both directions unless the direction flag is known clear), and a
-  derivation (`lea`, `add`, `sub`) of a frame address that may point into the slot are now
-  refused. The harness and the lvcc corpus are unaffected. `Hardening.mayHit` and `mayHitLoc`
-  keep their signatures and also follow derived addresses (`St.addrView`). `St` gains `vals`, `cells` and `dfClear`; the slot refusals moved from `shstkStep` to
-  `slotIssues`, and `syntaxIssues` iterates `codeGroups`. No theorem statement changes; new
-  module `X86Asm.Program.HardeningSound` with `Hardening.shstkIssues_nil_slotSafe`,
+  Breaking for programs `shstkIssues` accepted. Now refused: a store that may write the
+  return-address slot through a register or frame cell that may hold a frame address
+  (`leaq -16(%rsp), %rdi; movq %rax, 16(%rdi)`, also through a set of frame addresses joined
+  from several paths, or at a runtime offset's anchor); a `stos`/`movs` whose bytes from a
+  followed `%rdi` may reach the slot; a derivation (`lea`, `add`, `sub`) of a frame address that
+  may point into the slot; a store through, store of, or call passing a frame address at an
+  offset the check lost (`Val.frameAny`); and a `ret` or tail call with a callee-saved register
+  not known to hold its entry value or the direction flag not known clear. The harness is
+  unaffected; 27 of the 616 lvcc corpus files (pointer-heavy intake tests and the Cerberus
+  provenance tests) lose the SHSTK bit. `Hardening.mayHit` and `mayHitLoc` keep their
+  signatures and also follow derived addresses (`St.addrView`). `St` gains `vals`, `cells`,
+  `frameTaint`, `vecTaint`, `dfClear`, `live` and `copies`; the slot refusals moved from
+  `shstkStep` to `slotIssues`, and `syntaxIssues` iterates `codeGroups`. No theorem statement
+  changes; new module `X86Asm.Program.HardeningSound` with `Hardening.shstkIssues_nil_slotSafe`,
   `slotIssues_nil_slotSafe`, `St.storeMisses_sound`, `St.pushMisses_sound` and
   `St.locMisses_sound`.
 
