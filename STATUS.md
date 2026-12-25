@@ -230,7 +230,11 @@
   once, in `VerifiedAsm/Program/Rules.lean`, and the checker decides them; the module
   documentation of `WellFormed.lean` states this criterion. The item pass appends every
   fragment's errors to one array (`Check.itemErrorsTR`, by `@[csimp]`). Instruction forms
-  are still stated as `Arch.instrIssues i = []` (issue #233).
+  are `Arch.InstrFormOk i`, proved equivalent to `Arch.instrIssues i = []`
+  (`Arch.instrIssues_eq_nil_iff`): on x86-64 the declarative `X86.InstrFormOk` (branch
+  `instr-form-ok`, issue #233: the special cases, the address size, and each operand
+  constant's shape, modifier placement, `@tpoff`/`@dtpoff` field and psABI TLS form); on
+  AArch64 still `instrIssues i = []` (the rest of #233).
 
 - **Inline-asm templates** (branch `inline-asm-48`, issue #48; `docs/ASM-x86_64.md`, "Inline
   assembly"). `X86Asm.InlineAsm.parseTemplate template clobbers features` (pure and total)
@@ -2738,6 +2742,15 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **`Arch` has two new required fields, `InstrFormOk` and `instrIssues_eq_nil_iff` (issue
+  #233).** Breaking for code that builds an `Arch` record, or updates `instrIssues` in one (`{
+  x86_64 with instrIssues := … }` no longer compiles on its own, since the equivalence would
+  not hold). The minimal migration states the form predicate as the diagnostics:
+  `InstrFormOk i := instrIssues i = []` (with the record's `instrIssues`) and
+  `instrIssues_eq_nil_iff _ := Iff.rfl`, as `aarch64` does for now. `X86Asm.Elf.isDirectBranch`
+  is now `X86Asm.X86.isDirectBranch`, and `X86Asm.Elf.addrSize` is `X86Asm.X86.addrWidth`
+  (also `X86Asm.X86.isNarrowLea`, which `CodeModel.lean` used to define a second time, is
+  defined once in `X86.lean`).
 - **No GOT, PLT or TLS reference from a non-allocated section on x86-64, and no
   linker-created entry on either architecture (issue #154).** Breaking for programs the checker
   accepted: `X86Asm.check` (and `Program.checkLink`) now refuses every GOT, PLT and TLS reference

@@ -198,7 +198,7 @@ and `as` then emits the `67` prefix, which has no effect there; the encoder drop
 (`Encode.normAddr`), so it is put back here: after a `notrack` (`3E`) prefix, else first. -/
 def encodeAs (i : Instr) (bs : BranchSize) : Except EncodeError Fragment := do
   let f ← encode i bs
-  let aw := match i with | .regular aw .. | .avx aw .. => aw
+  let aw := X86.addrWidth i
   let n ← lower i
   if aw == .W32 && n.addr == .W64 then
     let (pre, rest) := if f.bytes.head? == some 0x3e then ([0x3e], f.bytes.drop 1) else ([], f.bytes)
@@ -212,10 +212,6 @@ accepts some forms the encoder does not have, such as label differences in immed
 def cannotEncode (i : Instr) (e : EncodeError) : String :=
   s!"cannot encode {X86.printInstr i}: {e}; the object writer cannot write this \
     instruction, use the `as` path (`print`, `--emit=asm`) for this program"
-
-/-- The address size of an instruction. -/
-def addrSize : Instr → Width
-  | .regular aw .. | .avx aw .. => aw
 
 /-- The memory operand of an instruction as the encoder lowers it (`Encode.lower`), if it has
 one (an instruction has at most one), with the constant displacement as written, before the
@@ -296,13 +292,6 @@ def relaxCandidate : Instr → Option (Kraken.Label × Int)
   | .regular _ _ (.jcc _ l) _ => some (l, 0)
   | .regular _ _ (.jmp (.rel (.sub t .after_current_instruction)) _) _ => X86.labelAddend t
   | _ => none
-
-/-- A direct `call`/`jmp`/`jcc` (whose `R_X86_64_PC32` becomes `R_X86_64_PLT32` against a
-global, weak or undefined symbol). -/
-def isDirectBranch : Instr → Bool
-  | .regular _ _ (.jcc ..) _ | .regular _ _ (.jmp (.rel _) _) _
-  | .regular _ _ (.call (.rel _) _) _ => true
-  | _ => false
 
 /-- The branch size of a non-relaxable instruction: a `jmp` to a constant displacement `k` is
 short when `-128 ≤ k < 128`, as the printer writes it; everything else near. -/
@@ -720,10 +709,10 @@ def assemble (a : Asm) (p : Program) : Except String Assembled := do
               bytes := Encode.patch bytes f.offset (Encode.leBytes f.kind.bytes v)
             else
               pending := pending.push { sec := si, offset := o + f.offset, fixup := f,
-                                        branch := isDirectBranch i }
+                                        branch := X86.isDirectBranch i }
           | none =>
             pending := pending.push { sec := si, offset := o + f.offset, fixup := f,
-                                      branch := isDirectBranch i }
+                                      branch := X86.isDirectBranch i }
         buf := buf.pushList bytes
       | .kraken (.label _) => pure ()
       | .kraken (.byteArray b) => buf := buf ++ b

@@ -413,6 +413,39 @@ def mov32 (a : AddrExpr) : Instr := .regular .W32 .W64 (.mov (.reg .rax) (.regOr
   [("t", true)]
 #guard X86.instrRefs (op (.jcc .e "l")) == ["l"]
 
+-- `X86.InstrFormOk` is proved from its rules, field by field, without `instrIssues`.
+open X86 in
+example : InstrFormOk (op (.call (.rel (after (.sym .plt "f"))) false)) where
+  special := trivial
+  addressSize := .inl rfl
+  shapes := by
+    simp [op, after, instrConsts, operation, target, ConstFormOk, isTarget, constMods,
+      BranchModifierOk]
+  fields := by
+    simp [op, after, instrConsts, operation, target, FieldOk, FieldModOk, constMods, Ctx.Signed32]
+  tls := by simp [op, after, TlsFormsOk, instrConsts, operation, target]
+open X86 in
+example : InstrFormOk (op (.mov (.reg .rax) (.regOrMem (ripMem (after (.sym .gottpoff "t")))))) where
+  special := trivial
+  addressSize := .inl rfl
+  shapes := by
+    simp [op, after, instrConsts, operation, rm, operand, ripMem, addr, ConstFormOk, isTarget,
+      constMods, ModifierPlaced, SymModifier.pcRelative]
+  fields := by
+    simp [op, after, instrConsts, operation, rm, operand, ripMem, addr, FieldOk, FieldModOk,
+      constMods, SymModifier.pcRelative]
+  tls := by
+    simp [op, after, TlsFormsOk, TlsModOk, instrConsts, operation, rm, operand, ripMem, addr,
+      constMods]
+    decide
+-- An 8-bit `cbw` fails the special-case rule.
+example : ¬ X86.InstrFormOk (.regular .W64 .W8 .cbw false) := fun h => h.special rfl
+-- The public predicate is decidable, as `X86.InstrFormOk` and through `x86_64`.
+example : X86.InstrFormOk (op (.nop 1)) := by decide
+example : x86_64.InstrFormOk (op (.call (.rel (after (.sym .plt "f"))) false)) := by decide
+example : ¬ x86_64.InstrFormOk (.regular .W32 .W64 (.nop 1) false) := by decide
+example : ¬ x86_64.InstrFormOk (.regular .W64 .W32 .leave false) := by decide
+
 /-! ## Data words with modifiers -/
 
 #guard printItems .data [Item.symModified 8 .tpoff "t" 4, Item.symModified 4 .dtpoff "t" 0,

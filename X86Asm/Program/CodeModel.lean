@@ -371,18 +371,12 @@ def atomOf (t : ConstExpr) : Option (Kraken.Label × Option SymModifier × Int) 
   | none, some (m, l, a) => some (l, some m, a)
   | none, none => none
 
-/-- A `lea` into a 16- or 32-bit register: it keeps only the low bits of the address, so `as`
-emits its displacement as an unsigned field (`R_X86_64_32`, as for `X86.fieldIssues`). -/
-def isNarrowLea : Instr → Bool
-  | .regular _ .W16 (.lea ..) _ | .regular _ .W32 (.lea ..) _ => true
-  | _ => false
-
 /-- The field of a non-PC-relative operand constant: displacements are signed 32 bits at a
 64-bit address size (except in a `lea` into a 16- or 32-bit register, `narrow`) and
-zero-extended otherwise; immediates of 64-bit operations are signed 32 bits, and the others
+zero-extended otherwise (`signedDisp`); immediates of 64-bit operations are signed 32 bits, and the others
 their operand's width (`imm8`: 8 bits). -/
 def ctxField (aw : Width) (narrow : Bool := false) : Ctx → Field
-  | .disp | .absMem => .abs 4 (aw == .W64 && !narrow)
+  | .disp | .absMem => .abs 4 (signedDisp aw narrow)
   | .imm .W64 => .abs 4 true
   | .imm .W32 => .abs 4 false
   | .imm .W16 => .abs 2 false
@@ -405,7 +399,7 @@ def ctxRef (aw : Width) (narrow : Bool := false) : Ctx × ConstExpr → Option R
 
 /-- The references of an instruction. -/
 def instrRefList (i : Instr) : List Ref :=
-  let aw := match i with | .regular aw .. | .avx aw .. => aw
+  let aw := X86.addrWidth i
   let br := match i with
     | .regular _ _ (.jcc _ l) _ =>
       [{ sym := l, mod := none, field := .pcrel 4, inCode := true, branch := true }]
@@ -793,7 +787,7 @@ def Program.checkCodeModel (p : Program) (cm : CodeModel) (iePic : Bool := false
       -- so there the difference must be provably non-negative.
       let foldedRange : List CheckError := match it with
         | .kraken (.instr i) =>
-          let aw := match i with | .regular aw .. | .avx aw .. => aw
+          let aw := X86.addrWidth i
           (X86.instrConsts i).filterMap fun
             | (c, .sub (.label a) (.label b)) =>
               if diffFits cums bounds defs (X86.ctxField aw (X86.isNarrowLea i) c) a b

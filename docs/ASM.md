@@ -84,6 +84,8 @@ structure Arch where
   instrDiffs : Instr → List (Kraken.Label × Kraken.Label)  -- label differences `a - b` in operands
   maxInstrSize : Nat                        -- bound on an instruction's length (15 on x86-64)
   instrIssues : Instr → List FormIssue      -- why printInstr would be unfaithful (empty: fine)
+  InstrFormOk : Instr → Prop                -- the faithful forms, as a proposition
+  instrIssues_eq_nil_iff : ∀ i, instrIssues i = [] ↔ InstrFormOk i
   wordShape : Nat → Const → Option WordShape  -- what a data word is (none: unsupported)
   printInstr : Instr → String
   printWord : Nat → Const → String          -- `.long e`, …
@@ -554,7 +556,8 @@ satisfies:
   as for `.cfi_def_cfa_offset`). Comments are allowed in every section, with one line of
   printable text (`badComment`).
 * **Instructions.** `Arch.instrIssues` is empty (`form issue`, an architecture's own issues
-  `form (.arch what)`; on x86-64 see
+  `form (.arch what)`), that is, the instruction is in `Arch.InstrFormOk`
+  (`Arch.instrIssues_eq_nil_iff`; on x86-64 `X86.InstrFormOk`, see
   [`ASM-x86_64.md`](ASM-x86_64.md), "x86-64 instruction and data forms"); in a label difference `a - b` in an operand (`Arch.instrDiffs`) both labels are
   defined in the same section (`diffSections`). Whether a value fits its operand field is
   encodability, the encoder's check.
