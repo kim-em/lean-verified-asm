@@ -230,8 +230,10 @@
   gaps of Kraken's parser). `checkClobbers items outputs clobbers` checks the writes (GCC
   register names at every width, `cc`/`flags`, `memory` for every store, `redzone` for stores
   exactly in `[%rsp-128, %rsp)`, and for every store of a block that names `%rsp` or `%rbp`; `%rsp`
-  never; DF restored after `std`) against a syntactic write set (`InlineAsm.effects`),
-  validated under Kraken's semantics in `lake test`, not proved. The flags: `implicitCc`
+  never; DF restored after `std`) against a syntactic write set (`Footprint.effects`, shared
+  with the hardening scan since issue #155), whose general-purpose registers are proved
+  against Kraken's semantics (`Footprint.effects_gprs`) and the rest validated under them in
+  `lake test`. The flags: `implicitCc`
   (issue #59; CLI `--implicit-cc`) counts them as clobbered by every block, as GCC does on x86;
   the default is the strict reading (a flag write needs `cc`), since a block accepted strictly
   is safe for any consumer. Either way a flag read that is not set on every path to it (set

@@ -780,8 +780,10 @@ IA1. **Missing instructions common in inline asm:** `pause`, `lfence`, `sfence` 
      recommended forms (`nopw 0(%rax,%rax,1)`, which compilers emit as `.p2align` padding, has
      no `Operation`).
 IA9. **No footprint lemma:** nothing in Kraken states which registers, flags and memory an
-     instruction's semantics may write, so `InlineAsm.effects` is syntactic and validated by
-     running each instruction under `Executable.step` (`tests/InlineAsmTests.lean`).
+     instruction's semantics may write, so `Footprint.effects` is syntactic. Its
+     general-purpose registers are proved here, case by case over Kraken's semantics
+     (`Footprint.effects_gprs`); the rest is validated by running each instruction under
+     `Executable.step` (`tests/InlineAsmTests.lean`).
 
 IA2–IA8 described Kraken's run-time AT&T parser (`Kraken.X64.Parser.parse`), which the first
 version of the inline-asm layer used and which is no longer used outside the differential test

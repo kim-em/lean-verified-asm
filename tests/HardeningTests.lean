@@ -657,6 +657,91 @@ def run : T Unit := do
       movq %rax, 8(%rsp)
       leave
       ret ⸩) "writes the return-address slot, or may")
+  -- A write of `%ch` writes `%rcx` (issue #155): the bound on `%rcx` is lost.
+  check "shstk: bound lost to a write of %ch" (refuses (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, -48(%rbp)
+      cmpq $4096, %rcx
+      jb .Lsub
+      jmp .Lrel
+    .Lsub:
+      movb $1, %ch
+      subq %rcx, %rsp
+    .Lrel:
+      movq -48(%rbp), %rsp
+      movq %rax, 8(%rsp)
+      leave
+      ret ⸩)
+    "writes the return-address slot, or may")
+  -- The implicit writes are Kraken's, no wider (issue #155): `stos` without `rep` keeps `%rcx`,
+  -- `cmpxchg` keeps `%rdx`, `cqto` keeps `%rax` and `mulb` keeps `%rdx`, so the bound survives
+  -- each.
+  check "shstk: bound kept across stosb" (why (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, -48(%rbp)
+      cmpq $4096, %rcx
+      jb .Lsub
+      jmp .Lrel
+    .Lsub:
+      stosb
+      subq %rcx, %rsp
+    .Lrel:
+      movq -48(%rbp), %rsp
+      movq %rax, 8(%rsp)
+      leave
+      ret ⸩) == [])
+  check "shstk: bound kept across cmpxchg" (why (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, -48(%rbp)
+      cmpq $4096, %rdx
+      jb .Lsub
+      jmp .Lrel
+    .Lsub:
+      cmpxchgq %rbx, (%rdi)
+      subq %rdx, %rsp
+    .Lrel:
+      movq -48(%rbp), %rsp
+      movq %rax, 8(%rsp)
+      leave
+      ret ⸩) == [])
+  check "shstk: bound kept across cqto" (why (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, -48(%rbp)
+      cmpq $4096, %rax
+      jb .Lsub
+      jmp .Lrel
+    .Lsub:
+      cqto
+      subq %rax, %rsp
+    .Lrel:
+      movq -48(%rbp), %rsp
+      movq %rax, 8(%rsp)
+      leave
+      ret ⸩) == [])
+  check "shstk: bound kept across mulb" (why (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, -48(%rbp)
+      cmpq $4096, %rdx
+      jb .Lsub
+      jmp .Lrel
+    .Lsub:
+      mulb %cl
+      subq %rdx, %rsp
+    .Lrel:
+      movq -48(%rbp), %rsp
+      movq %rax, 8(%rsp)
+      leave
+      ret ⸩) == [])
   -- An unbounded subtraction may move `%rsp` anywhere, above the mark's slot included: the
   -- mark is dropped and the release restores an unknown depth.
   check "shstk: release after an unbounded subtraction" (refuses (raw "g" ⸨prog|

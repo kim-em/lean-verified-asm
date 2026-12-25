@@ -6,6 +6,7 @@ module
 
 public import X86Asm.Program.LandingPads
 public import X86Asm.Program.CodeModel
+public import X86Asm.Program.FootprintSound
 
 /-!
 # Hardening checks: shadow-stack compatibility and the stack-protector shape
@@ -70,101 +71,31 @@ open Kraken.X64
 
 /-! ## Registers and memory an instruction writes -/
 
-/-- The 64-bit register a register operand belongs to (`none` for `%ah`–`%dh`, which belong to
-`%rax`–`%rdx`, never `%rsp`/`%rbp`). -/
-def reg64 {w : Width} : Reg w → Option Reg64
-  | .low r _ => some r
-  | _ => none
+/-- Every general-purpose register the instruction may write: the general-purpose registers of
+its footprint (`Footprint.effects`; an 8-, 16- or 32-bit register names its whole register,
+`%ah`–`%dh` name `%rax`–`%rdx`). -/
+def writes (i : Instr) : List Reg64 := (Footprint.effects i).gprs
 
-/-- The explicit destination of an operation, if any (register or memory). -/
-def dst {w : Width} : Operation w → Option (RegOrMem w)
-  | .mov d _ | .movsx d _ | .movzx d _ | .pop d | .setcc _ d | .add d _ | .adc d _
-  | .sub d _ | .sbb d _ | .and d _ | .not d | .or d _ | .xor d _ | .shl d _ | .shr d _
-  | .sar d _ | .shld d _ _ | .shrd d _ _ | .rol d _ | .ror d _ | .rcl d _ | .rcr d _
-  | .bts d _ | .btr d _ | .btc d _ | .xchg d _ | .xadd d _ | .cmpxchg d _ => some d
-  | .inc d | .dec d | .neg d => some d
-  | .cmovcc _ r _ | .lea r _ | .adcx r _ | .adox r _ | .bswap r | .tzcnt r _ | .lzcnt r _
-  | .bsf r _ | .bsr r _ | .popcnt r _ | .rorx r _ _ | .shlx r _ _ | .shrx r _ _
-  | .sarx r _ _ => some (.reg r)
-  | .imul (some d) _ _ => some d
-  | .imul none s _ => some s
-  | _ => none
+/-- `writes` is sound against Kraken's semantics (`Footprint.effects_gprs`): every state the
+instruction passes on, to the next instruction or a jump target, agrees with the state before it
+on every general-purpose register outside `writes i`. -/
+theorem writes_sound [Kraken.Labels] [SymbolResolver] (i : Instr) (s : MachineData)
+    (p : Std.Rco Int64) (next : MachineData → _root_.Effects)
+    (jmp : Int64 → MachineData → _root_.Effects) (post : _root_.MachineState → Prop)
+    (hn : ∀ s', Footprint.Agree (writes i) s.regs s'.regs → Footprint.Every post (next s'))
+    (hj : ∀ a s', Footprint.Agree (writes i) s.regs s'.regs → Footprint.Every post (jmp a s')) :
+    Footprint.Every post (i.interp s p next jmp) :=
+  Footprint.effects_gprs i s p next jmp post hn hj
 
-/-- The registers an operation writes besides its explicit destination. -/
-def otherWrites {w : Width} : Operation w → List Reg64
-  | .xchg _ s | .xadd _ s => (reg64 s).toList
-  | .mulx hi lo _ => (reg64 hi).toList ++ (reg64 lo).toList
-  | .cmpxchg _ _ | .cmpxchg16b _ => [.rax, .rdx]
-  | .mul _ | .imul1 _ | .div _ | .idiv _ | .cwd => [.rax, .rdx]
-  | .cbw => [.rax]
-  | .movs _ => [.rsi, .rdi, .rcx]
-  | .stos _ => [.rdi, .rcx]
-  | .push _ | .pop _ | .call .. | .ret => [.rsp]
-  | .leave => [.rsp, .rbp]
-  | _ => []
-
-/-- Every general-purpose register the instruction may write. -/
-def writes : Instr → List Reg64
-  | .regular _ _ op _ =>
-    (match dst op with | some (.reg r) => (reg64 r).toList | _ => []) ++ otherwise op
-  | .avx _ _ op => match op with
-    | .movOut _ (.reg r) _ | .vmovOut _ (.reg r) _ => (reg64 r).toList
-    | .cvttss2si _ r _ | .cvttsd2si _ r _ => (reg64 r).toList
-    -- Every other vector operation writes only vector registers, memory and (`ucomiss`,
-    -- `ucomisd`, `comiss`, `comisd`) the status flags. Listed in full, so that a new Kraken
-    -- operation must be classified here.
-    | .movups .. | .vmovups .. | .movaps .. | .vmovaps .. | .movapd .. | .vmovdqa .. | .subps ..
-    | .addps .. | .andps .. | .andpd .. | .andnps .. | .andnpd .. | .orps .. | .orpd ..
-    | .xorps .. | .xorpd .. | .movdqu .. | .movdqa .. | .paddd .. | .pand .. | .pandn ..
-    | .por .. | .pxor .. | .pshufb .. | .pshufd .. | .palignr .. | .pblendw .. | .movIn ..
-    | .movOut .. | .vmovIn .. | .vmovOut .. | .movq .. | .movss .. | .movsd .. | .addss ..
-    | .addsd .. | .subss .. | .subsd .. | .mulss .. | .mulsd .. | .divss .. | .divsd ..
-    | .sqrtss .. | .sqrtsd .. | .minss .. | .minsd .. | .maxss .. | .maxsd .. | .cvtss2sd ..
-    | .cvtsd2ss .. | .ucomiss .. | .ucomisd .. | .comiss .. | .comisd .. | .cvtsi2ss ..
-    | .cvtsi2sd .. | .vmovdqu .. | .vmovq .. | .vzeroupper .. | .sha256rnds2 .. | .sha256msg1 ..
-    | .sha256msg2 .. | .vmovdqu32 .. | .vmovdqa32 .. | .vpaddd .. | .vprord .. | .vpsrld ..
-    | .vpternlogd .. | .vpshufb .. | .vshufps .. | .vpermi2q .. | .vpermi2d ..
-    | .vfmadd132ss .. | .vfmadd132sd .. | .vfmadd213ss .. | .vfmadd213sd ..
-    | .vfmadd231ss .. | .vfmadd231sd .. | .vfmsub132ss .. | .vfmsub132sd ..
-    | .vfmsub213ss .. | .vfmsub213sd .. | .vfmsub231ss .. | .vfmsub231sd ..
-    | .vfnmadd132ss .. | .vfnmadd132sd .. | .vfnmadd213ss .. | .vfnmadd213sd ..
-    | .vfnmadd231ss .. | .vfnmadd231sd .. | .vfnmsub132ss .. | .vfnmsub132sd ..
-    | .vfnmsub213ss .. | .vfnmsub213sd .. | .vfnmsub231ss .. | .vfnmsub231sd ..
-    | .vinserti64x4 .. => []
-where otherwise {w : Width} (op : Operation w) : List Reg64 := otherWrites op
-
-/-- The first operand of a vector operation when it is a destination. -/
-def avxDst {w : AvxWidth} : AvxOperation w → Option (AvxRegOrMem w)
-  | .movups d _ | .vmovups d _ | .movaps d _ | .vmovaps d _ | .movapd d _ | .vmovdqa d _
-  | .subps d _ | .addps d _ | .andps d _ | .andpd d _ | .andnps d _ | .andnpd d _
-  | .orps d _ | .orpd d _ | .xorps d _ | .xorpd d _ | .movdqu d _ | .movdqa d _
-  | .paddd d _ | .pand d _ | .pandn d _ | .por d _ | .pxor d _ | .pshufb d _
-  | .pshufd d _ _ | .palignr d _ _ | .pblendw d _ _ | .vmovdqu d _
-  | .vmovdqu32 d _ | .vmovdqa32 d _ | .vpaddd d _ _ | .vprord d _ _ | .vpsrld d _ _
-  | .vpternlogd d _ _ _ | .vpshufb d _ _ | .vshufps d _ _ _ | .vpermi2q d _ _
-  | .vpermi2d d _ _ | .vinserti64x4 d _ _ _ => some d
-  | _ => none
-
-/-- The memory destination of the 128-bit-only vector operations, with its size: `movss` 4
-bytes, `movsd` 8, the SHA instructions 16. -/
-def avxDst128 {w : AvxWidth} : AvxOperation w → Option (AddrExpr × Nat)
-  | .movss (.mem a) _ => some (a, 4)
-  | .movsd (.mem a) _ => some (a, 8)
-  | .sha256rnds2 (.mem a) _ | .sha256msg1 (.mem a) _ | .sha256msg2 (.mem a) _ => some (a, 16)
-  | _ => none
-
-/-- The memory operands the instruction writes explicitly, with their sizes. String stores
-write through `%rdi` and `push`/`call` below `%rsp`; neither is listed (see `shstkStep`). -/
-def memWrites : Instr → List (AddrExpr × Nat)
-  | .regular _ w op _ =>
-    (match dst op with | some (.mem a) => [(a, w.bytes)] | _ => []) ++
-    (match op with | .cmpxchg16b a => [(a, 16)] | _ => [])
-  | .avx _ aw op =>
-    (match op with
-      | .movOut n (.mem a) _ | .vmovOut n (.mem a) _ => [(a, n.bytes)]
-      | _ => []) ++
-    (match avxDst op with | some (.mem a) => [(a, aw.bytes)] | _ => []) ++
-    (avxDst128 op).toList
+/-- The memory operands the instruction writes explicitly, with their sizes: the explicit
+stores of its footprint (`Footprint.effects`). String stores write through `%rdi` and
+`push`/`call` below `%rsp`; neither is listed (see `shstkStep`). Nor are the dynamically
+addressed stores, `pop` to an address from `%rsp` and the bit-string stores with a register bit
+offset, which `unmodelledStore` refuses. -/
+def memWrites (i : Instr) : List (AddrExpr × Nat) :=
+  (Footprint.effects i).mems.filterMap fun
+    | .addr _ a n => some (a, n)
+    | .dynamic .. | .implicit _ => none
 
 /-! ## The abstract state -/
 
@@ -278,14 +209,14 @@ def rspDelta (i : Instr) : Option Int :=
   | .regular _ .W64 (.push _) _ => some 8
   | .regular _ .W64 (.pop _) _ => some (-8)
   | .regular _ .W64 (.sub (.reg r) (.imm e)) _ =>
-    if reg64 r == some .rsp then constNat e else if (writes i).contains .rsp then none else some 0
+    if r.base == .rsp then constNat e else if (writes i).contains .rsp then none else some 0
   | .regular _ .W64 (.add (.reg r) (.imm e)) _ =>
-    if reg64 r == some .rsp then (constNat e).map (- ·) else if (writes i).contains .rsp then none else some 0
+    if r.base == .rsp then (constNat e).map (- ·) else if (writes i).contains .rsp then none else some 0
   | .regular _ _ (.call ..) _ => some 0
   | _ => if (writes i).contains .rsp then none else some 0
 
 /-- `%r` as a 64-bit register operand. -/
-def isReg64 {w : Width} (r : Reg w) (x : Reg64) : Bool := w == .W64 && reg64 r == some x
+def isReg64 {w : Width} (r : Reg w) (x : Reg64) : Bool := w == .W64 && r.base == x
 
 /-- The marks intact after a write of `n` bytes at `a`. -/
 def St.dropMarks (st : St) (a : AddrExpr) (n : Nat) : List Mark :=
@@ -329,10 +260,9 @@ def frameEffect (st : St) (i : Instr) : Except String St :=
         if !st.fp then .error "subtracts a register from %rsp without a frame pointer" else
         -- With `%q` known below a bound (`cmpq $N, %q; jb`), `%rsp` moves down by less than
         -- `N`; otherwise it may move anywhere.
-        match st.bound, reg64 q with
-        | some (b, _), some q' => if b == q' && isReg64 q q' then .ok (st.unknownD st.lo)
-            else .ok (st.unknownD none)
-        | _, _ => .ok (st.unknownD none)
+        match st.bound with
+        | some (b, _) => if isReg64 q b then .ok (st.unknownD st.lo) else .ok (st.unknownD none)
+        | none => .ok (st.unknownD none)
       | .regOrMem (.mem _) => .error "subtracts memory from %rsp"
     | .add (.reg r) (.imm e) =>
       if !isReg64 r .rsp then generic st i else
@@ -505,10 +435,10 @@ def dispatch (i : Instr) (recent : List Instr) : Option (Kraken.Label × Bool ×
       else none
     | _, _ => none
   | .regular _ _ (.jmp (.reg r) nt) _, a :: l :: e :: j :: c :: _ =>
-    match reg64 r, e with
-    | some idx, .regular _ _ (.lea t ea) _ =>
-      match reg64 t, ea.disp with
-      | some tmp, .sub (.label jt) _ =>
+    match r.base, e with
+    | idx, .regular _ _ (.lea t ea) _ =>
+      match t.base, ea.disp with
+      | tmp, .sub (.label jt) _ =>
         if idx != .rsp && tmp != .rsp && tmp != idx && i == tcRegJmp idx nt &&
           a == tcAdd idx tmp && l == tcLoad idx tmp && e == tcRipLea jt tmp then
           (boundsCheck idx j c).map (jt, false, ·)
@@ -645,8 +575,8 @@ def isGuard (a : AddrExpr) : Bool :=
 
 /-- The comparison with the guard: `xorq %fs:0x28, %r` or `cmpq %fs:0x28, %r`, giving `r`. -/
 def guardCompare : Instr → Option Reg64
-  | .regular .W64 .W64 (.xor (.reg r) (.regOrMem (.mem a))) _ => if isGuard a then reg64 r else none
-  | .regular .W64 .W64 (.cmp (.reg r) (.regOrMem (.mem a))) _ => if isGuard a then reg64 r else none
+  | .regular .W64 .W64 (.xor (.reg r) (.regOrMem (.mem a))) _ => if isGuard a then some r.base else none
+  | .regular .W64 .W64 (.cmp (.reg r) (.regOrMem (.mem a))) _ => if isGuard a then some r.base else none
   | _ => none
 
 /-- A call to the runtime's `__stack_chk_fail`, direct, through the PLT or through the GOT
@@ -941,10 +871,10 @@ def protStep (fails : Std.HashSet Kraken.Label) (pos : Pos) (sc : Scan) (st : Op
     (i : Instr) : Scan :=
   let chk : Chk := match i, sc.chk with
     | .regular .W64 .W64 (.mov (.reg r) (.regOrMem (.mem a))) _, _ =>
-      match st, reg64 r with
-      | some st, some x =>
-        if isReg64 r x && st.canary.isSome && slotLoc st a == st.canary then .loaded x else .none
-      | _, _ => .none
+      match st with
+      | some st =>
+        if st.canary.isSome && slotLoc st a == st.canary then .loaded r.base else .none
+      | none => .none
     | _, .loaded x => if guardCompare i == some x then .compared else .none
     | .regular _ _ (.jcc .nz l) _, .compared => if fails.contains l then .checked else .none
     | _, .checked => if epilogueInstr i then .checked else .none
@@ -1070,13 +1000,13 @@ where
         isFailCall cx.localFail i
       let guardReg := match i with
         | .regular .W64 .W64 (.mov (.reg r) (.regOrMem (.mem a))) _ =>
-          if isGuard a then reg64 r else none
+          if isGuard a then some r.base else none
         | _ => none
       let cmp := match i with
         | .regular _ .W64 (.cmp (.reg r) (.imm e)) _ =>
-          match reg64 r, constNat e with
-          | some x, some n => if isReg64 r x && n ≥ 0 then some (x, n.toNat) else none
-          | _, _ => none
+          match constNat e with
+          | some n => if n ≥ 0 then some (r.base, n.toNat) else none
+          | none => none
         | _ => none
       { sc' with recent := (i :: sc.recent).take 5, guardReg, cmp, live := sc.live && !stops }
     | .kraken (.byteArray b) =>
