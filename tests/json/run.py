@@ -82,6 +82,10 @@ Two reduced modes, for a machine that is not x86-64 (the AArch64 CI job; PLAN.md
   `binutils-x86-64-linux-gnu` through symbolic links with the native names.
 Either prints how many checks it left out.
 
+`--no-schema-probes` (with either mode or none) leaves out the schema's probe and cost checks
+(`register_probes`, `dispatch_guards`, `container_fields`, `deep_nesting`), which depend on
+neither the mode nor `LXA_PEEPHOLE`: CI runs them once, in the first step that runs this script.
+
 Numbers are read exactly (`decimal.Decimal`, not binary floats), and the schema's `integer`
 accepts an integral decimal (`3.0`, `30e-1`) as the Lean decoder does.
 
@@ -89,10 +93,11 @@ Needs Python's `jsonschema` 4.17.3 or later (`JSONSCHEMA_MIN`, checked at start-
 4.17.3 (the last before `referencing`) and 4.26.0, on CPython
 3.11, 3.12 and 3.14.
 
-Usage: tests/json/run.py [--no-native | --no-exec]
+Usage: tests/json/run.py [--no-native | --no-exec] [--no-schema-probes]
   (from anywhere; needs `lake build lean-verified-asm json-gen` first)
 """
-import decimal, glob, json, os, re, resource, signal, subprocess, sys, tempfile, time
+import concurrent.futures, decimal, glob, json, multiprocessing, os, re, resource, signal
+import subprocess, sys, tempfile, time
 
 import jsonschema
 from importlib.metadata import version as package_version
@@ -874,20 +879,44 @@ def deep_nesting(v):
                      f"keyword applications ({calls0} when {NARROW} wide) and is formatted "
                      f"{formats} time(s)")
 
+# The register probes being checked (`register_probes`): the instruction schema's validator and
+# the probes, for the forked workers (`wrong_probes`).
+_probes = None
+# The most processes `register_probes` uses, and the probes each is given at a time.
+PROBE_WORKERS = 8
+PROBE_CHUNK = 20000
+
+
+def wrong_probes(chunk):
+    """The indices, in `chunk` (a range of `_probes`), of the probes the schema and the decoder
+    disagree on."""
+    instr_v, probes = _probes
+    return [i for i in range(*chunk)
+            if instr_v.is_valid(probes[i]["instr"]) != probes[i]["decodes"]]
+
+
 def register_probes(v, path, instr):
     """The schema's instructions (`instr`: `a64Instr` or x86-64's `instr`, which the target
-    selects, as the fixtures and generated programs check) refuse exactly the register names
-    (and widths) the decoder refuses (issues #70 and #231): every probe of `path`
-    (`a64-register-probes.json`, `A64JsonTests.registerProbes`, or `x86-register-probes.json`,
-    `JsonTests.registerProbes`: an instruction of every constructor, operand form and
-    combination of widths, itself, with one register name changed, at any depth, or with a
-    width field changed) passes the instruction's schema if and only if `decInstr` decodes it.
-    Returns the number of probes."""
+    selects, as the fixtures and generated programs check) refuse exactly what the decoder
+    refuses (issues #70 and #231): every probe of `path` (`a64-register-probes.json`,
+    `A64JsonTests.registerProbes`, or `x86-register-probes.json`, `JsonTests.registerProbes`:
+    an instruction of every constructor, operand form and combination of widths, with and
+    without the decoder's defaults, itself or with one mutation, `JsonProbes.probesOf`: a
+    register name or width changed, a key removed or added, or a scalar set to another value of
+    its domain) passes the instruction's schema if and only if `decInstr` decodes it. Returns
+    the number of probes."""
+    global _probes
     name = os.path.basename(path)[:-len(".json")]
     with open(path) as f:
         probes = load_exact(f)
-    instr_v = type(v)({"$ref": f"#/$defs/{instr}", "$defs": v.schema["$defs"]})
-    wrong = [p for p in probes if instr_v.is_valid(p["instr"]) != p["decodes"]]
+    _probes = (type(v)({"$ref": f"#/$defs/{instr}", "$defs": v.schema["$defs"]}), probes)
+    # Split across processes (forked: they share the probes), `PROBE_CHUNK` probes at a time.
+    chunks = [(i, min(i + PROBE_CHUNK, len(probes))) for i in range(0, len(probes), PROBE_CHUNK)]
+    workers = min(os.cpu_count() or 1, PROBE_WORKERS)
+    with concurrent.futures.ProcessPoolExecutor(
+            workers, mp_context=multiprocessing.get_context("fork")) as pool:
+        wrong = [probes[i] for w in pool.map(wrong_probes, chunks) for i in w]
+    _probes = None
     if not any(p["decodes"] for p in probes) or all(p["decodes"] for p in probes):
         fail(f"{name}: {len(probes)} probes, not both verdicts among them")
     for p in wrong[:5]:
@@ -1156,12 +1185,17 @@ def write_failures(tmp):
 def main():
     global MODE
     args = sys.argv[1:]
-    if args not in ([], ["--no-native"], ["--no-exec"]):
-        print("usage: tests/json/run.py [--no-native | --no-exec]", file=sys.stderr)
+    probes = "--no-schema-probes" not in args
+    args = [a for a in args if a != "--no-schema-probes"]
+    if args not in ([], ["--no-native"], ["--no-exec"]) or len(sys.argv) - 1 > len(args) + 1:
+        print("usage: tests/json/run.py [--no-native | --no-exec] [--no-schema-probes]",
+              file=sys.stderr)
         return 2
     if args:
         MODE = args[0][2:]
         print(f"json: mode {MODE}")
+    if not probes:
+        print("json: without the schema's probe and cost checks")
     have = package_version("jsonschema")
     if tuple(int(x) for x in re.findall(r"\d+", have)[:3]) < JSONSCHEMA_MIN:
         print(f"tests/json/run.py: needs jsonschema {'.'.join(map(str, JSONSCHEMA_MIN))} or "
@@ -1180,7 +1214,8 @@ def main():
         for fn in sorted(os.listdir(os.path.join(HERE, d))):
             if fn.endswith(".json") and f"{d}/{fn}" not in listed:
                 fail(f"{d}/{fn} has no case in cases.json")
-    deep_nesting(v)
+    if probes:
+        deep_nesting(v)
     nschema = 0
     for c in cases:
         want = c.get("schema", True)
@@ -1221,17 +1256,20 @@ def main():
             errs = sorted(v.iter_errors(doc), key=lambda e: list(e.path))
             if errs:
                 fail(f'generated a64-all-instrs: schema: {errs[0].message[:200]} at {list(errs[0].path)}')
-            nprobes = register_probes(v, os.path.join(gen, "a64-register-probes.json"), "a64Instr")
-            xprobes = register_probes(v, os.path.join(gen, "x86-register-probes.json"), "instr")
-            guards, budget = dispatch_guards(v, gen, "a64Instr", "a64-all-instrs.json")
-            xguards, xbudget = dispatch_guards(v, gen, "instr", "all-instrs.json")
-            ncontainers, xcontainers = container_fields(v, gen)
             print(f"json: {len(cases)} fixture cases, {na64} AArch64 fixture cases, "
-                  f"{len(index)} generated programs, {nprobes} AArch64 and {xprobes} x86-64 "
-                  f"register probes, at most {guards} dispatch guards per AArch64 instruction "
-                  f"(budget {budget}) and {xguards} per x86-64 one (budget {xbudget}), "
-                  f"{ncontainers} AArch64 and {xcontainers} x86-64 deep containers in scalar "
-                  f"fields refused unformatted")
+                  f"{len(index)} generated programs")
+            if probes:
+                nprobes = register_probes(v, os.path.join(gen, "a64-register-probes.json"),
+                                          "a64Instr")
+                xprobes = register_probes(v, os.path.join(gen, "x86-register-probes.json"),
+                                          "instr")
+                guards, budget = dispatch_guards(v, gen, "a64Instr", "a64-all-instrs.json")
+                xguards, xbudget = dispatch_guards(v, gen, "instr", "all-instrs.json")
+                ncontainers, xcontainers = container_fields(v, gen)
+                print(f"json: {nprobes} AArch64 and {xprobes} x86-64 register probes, at most "
+                      f"{guards} dispatch guards per AArch64 instruction (budget {budget}) and "
+                      f"{xguards} per x86-64 one (budget {xbudget}), {ncontainers} AArch64 and "
+                      f"{xcontainers} x86-64 deep containers in scalar fields refused unformatted")
     for kind, n in sorted(skipped.items()):
         print(f"json: {MODE}: left out {kind} for {n} program(s)")
     if failures:

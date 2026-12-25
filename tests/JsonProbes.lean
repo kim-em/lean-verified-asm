@@ -7,24 +7,35 @@ import Lean.Data.Json
 /-!
 # Register probes for a JSON instruction decoder
 
-`tests/json/run.py` checks that the JSON Schema accepts exactly the register names the Lean
-decoder accepts, in every register position of every instruction, by running it on *register
-probes*: instructions whose verdict the decoder gives. This module builds them for a target
-described by a `Spec` (its decoder, its register names and its width fields), so that both
-targets (`JsonTests` for x86-64, `A64JsonTests` for AArch64) build them the same way:
+`tests/json/run.py` checks that the JSON Schema accepts exactly the instructions the Lean
+decoder accepts, by running it on *probes*: instructions whose verdict the decoder gives. This
+module builds them for a target described by a `Spec` (its decoder, its register names and its
+width fields), so that both targets (`JsonTests` for x86-64, `A64JsonTests` for AArch64) build
+them the same way: a fixed set of mutation operators applied to every seed, one per probe, each
+probe judged by the decoder, so that no target lists the axes its schema may get wrong.
 
-* `seedsOf`: the target's instructions, each at every other combination of its width fields'
-  values, with registers the decoder accepts there (`rewidths`), each of those with keys the
-  decoder defaults left out, at any depth (`omissions`: forms the encoder never writes), and the
-  operand forms these lack that the decoder accepts (`missingFormsOf`, found by trying each
-  seed's operands in every other seed's fields: the decoder decides which forms each field
-  takes, so no table of forms is needed). A form is the operand's full shape (`form`): its JSON
-  kinds, keys, register positions and enumeration values. Each target's `failures` requires
-  `missingFormsOf` of the seeds to be empty;
-* `probesOf`: for each operand field of a seed in each context (the widths, the optional fields
-  present, the operand's form), the seed itself, the seed with one register name of the operand
-  changed to one of the target's `probeNames`, or one width field changed to another of its
-  values, each probe once, with whether the decoder decodes it.
+The seeds (`seedsOf`): the target's instructions, each at every other combination of its width
+fields' values, with registers the decoder accepts there (`rewidths`), and the operand forms
+these lack that the decoder accepts (`missingFormsOf`, found by trying each seed's operands in
+every other seed's fields: the decoder decides which forms each field takes, so no table of forms
+is needed). A form is the operand's full shape (`form`): its JSON kinds, keys, register positions
+and enumeration values. Each target's `failures` requires `missingFormsOf` of the seeds to be
+empty.
+
+The operators (`probesOf`), each applied once per probe:
+1. a register name changed, at any depth, to each other of the target's `probeNames`
+   (`regMutants`), or a width field changed to each other value it takes (`widthFlips`);
+2. a key removed, at any depth;
+3. a key added, at any depth: each key an object at that level has in some seed, with a value it
+   has there and each other value of its domain but the integers, and one key no seed has;
+4. a scalar that is not a register name set to each other value of its key's domain (`corpusOf`):
+   the enumeration values, Booleans and `null` the key has in the seeds, and the integers the
+   decoder accepts there, from `-1` to `intRange` (a shift, an amount, a scale, a bit number),
+   with one below the least and one above the greatest;
+5. the decoder's default omissions (`withOmissions`): the seeds, after the transplanted operands,
+   with keys of one object left out each way the decoder still decodes, and with every key it can
+   leave out left out at once, at both levels (the instruction's and its operands'), so that each
+   of operators 1 to 4 meets the omitted defaults too, without a product of operators.
 -/
 
 open Lean
@@ -160,37 +171,37 @@ def product {α : Type} : List (List α) → List (List α)
   | [] => [[]]
   | xs :: l => xs.flatMap fun x => (product l).map (x :: ·)
 
+/-- An instruction's context: the values of its fixed keys (the mnemonic and every width
+field). -/
+def context (j : Json) : String := (spec.fixedKeys.map fun k => (j.getObjValD k).compress).toString
+
 /-- `j` at every other combination of the values of its width fields (all the fields it has,
 together: `movIn`'s `vsize` and `srcSize`, `movsx`'s `size` and `srcSize`), with register names
 the decoder accepts there: each position the same register at one of the combination's widths
 (`rename`), its own name, or a representative of each class (`representatives`), the first
 assignment, in that order, that decodes (`assign`). A combination no assignment decodes at is
-left out. The encoder's instructions have most operations at one width; these give every
-operation every combination of widths it takes, with registers of the widths it needs. -/
-def rewidths (j : Json) : List Json :=
+left out, and so is one whose context (`context`) `wanted` refuses. The encoder's instructions
+have most operations at one width; these give every operation every combination of widths it
+takes, with registers of the widths it needs. -/
+def rewidths (wanted : String → Bool := fun _ => true) (j : Json) : List Json :=
   let fields := spec.widths.filter fun (k, _) => (j.getObjValAs? Nat k).toBool
   let current := fields.map fun (k, _) => (j.getObjValAs? Nat k).toOption
   (product (fields.map (·.2))).filterMap fun c =>
     if c.map some == current then none else
     let j' := (fields.zip c).foldl (fun j ((k, _), v) => j.setObjVal! k (toJson v)) j
+    if !wanted (context spec j') then none else
     let cands (s : String) := (c.filterMap (spec.rename s ·) ++ s :: representatives spec).eraseDups
     assign spec cands j'
 
-/-- `base`, each at every other combination of widths (`rewidths`), and each of those with keys
-the decoder defaults left out (`omissions`), each once. -/
+/-- `base` and each at every other combination of widths (`rewidths`), each once. -/
 def variantsOf (base : List Json) : List Json := Id.run do
   let mut seen : Std.HashSet String := {}
   let mut out := #[]
-  let base := base ++ base.flatMap (rewidths spec)
-  for j in base ++ base.flatMap (omissions spec) do
+  for j in base ++ base.flatMap (rewidths spec (fun _ => true)) do
     unless seen.contains j.compress do
       seen := seen.insert j.compress
       out := out.push j
   return out.toList
-
-/-- An instruction's context: the values of its fixed keys (the mnemonic and every width
-field). -/
-def context (j : Json) : String := (spec.fixedKeys.map fun k => (j.getObjValD k).compress).toString
 
 /-- The contexts and operand forms the decoder accepts that `seeds` lack: each seed at each
 combination of widths that no seed has, if some registers decode there (`rewidths`); and for one
@@ -222,10 +233,11 @@ def missingFormsOf (seeds : List Json) : List Json := Id.run do
         forms := forms.insert f
         pool := pool.push v
   let mut out := #[]
-  -- The contexts the seeds lack: each seed at another combination of widths, if the decoder
-  -- decodes it there with some registers (`rewidths`).
-  for j in reps do
-    for m in rewidths spec j do
+  -- The contexts the seeds lack: each seed (every one, not one per context: another seed of
+  -- the same context may reach a combination the first cannot) at another combination of
+  -- widths that no seed has, if the decoder decodes it there with some registers (`rewidths`).
+  for j in seeds do
+    for m in rewidths spec (fun c => !contexts.contains c) j do
       unless contexts.contains (context spec m) do
         contexts := contexts.insert (context spec m)
         out := out.push m
@@ -239,41 +251,197 @@ def missingFormsOf (seeds : List Json) : List Json := Id.run do
             out := out.push m
   return out.toList
 
-/-- The instructions the probes start from: `variantsOf base`, and the operand forms it lacks
-that the decoder accepts (`missingFormsOf`), so that every operation has every operand form in
-every field at every combination of widths without the target listing them: the decoder
-decides. `missingFormsOf` of the result is empty (each target's `failures` checks it). -/
-def seedsOf (base : List Json) : List Json :=
-  let s := variantsOf spec base
-  s ++ missingFormsOf spec s
+/-- An instruction's class: its context, its keys and the form of each operand with register
+classes (`form`, `regClass`). Seeds of one class are the same to the schema and the decoder
+but for register numbers and the values of constants, so the probes take one of each. -/
+def classOf (j : Json) : String :=
+  let ops := (operands spec j).map fun (k, v) =>
+    (k, form spec (j.setObjVal! k ·) spec.regClass v)
+  s!"{context spec j}/{(Json.mkObj ops).compress}"
 
-/-- The register probes of `seeds`, each probe once, with whether each decodes. For each seed
-and operand field, unless a seed already gave it with the same context, the same set of
-top-level keys, and an operand there of the same form with classes (`form`, `regClass`: its
-full shape, enumeration values such as a writeback mode included): the seed itself, which
-decodes, the seed with one register name of that operand changed to each other of
-`probeNames` (`regMutants`), and the seed with one width field changed (`widthFlips`). So a
-register position is probed in every context that could change its verdict: the instruction's
-widths, which optional fields it has, and the operand's own form, fields and enumeration
-values. -/
-def probesOf (seeds : List Json) : List (Json × Bool) := Id.run do
+/-- One instruction of each class among `l`, in order. -/
+def byClass (l : List Json) : List Json := Id.run do
+  let mut seen : Std.HashSet String := {}
+  let mut out := #[]
+  for j in l do
+    unless seen.contains (classOf spec j) do
+      seen := seen.insert (classOf spec j)
+      out := out.push j
+  return out.toList
+
+/-- `j` with every key the decoder lets it leave out left out, at every level at once (the
+instruction's own defaults with its operands'): keys are dropped one at a time, outermost first,
+each while the decoder still decodes the result. -/
+partial def leastOf (j : Json) : Json :=
+  let drops := (objectsIn id j).mapIdx fun i (o, put) =>
+    let keys := if i == 0 then (operands spec j).map (·.1) else o.map (·.1)
+    keys.map fun k => put (Json.mkObj (o.filter (·.1 != k)))
+  match drops.flatten.find? spec.decodes with
+  | some m => leastOf m
+  | none => j
+
+/-- The default omissions of `l`: each instruction with keys of one of its objects left out,
+each way the decoder decodes (`omissions`), and with every key it can leave out left out at
+every level at once (`leastOf`), so a transplanted operand (`missingFormsOf`) meets the
+instruction's omitted defaults too; one of each class (`classOf`). -/
+def withOmissions (l : List Json) : List Json :=
+  byClass spec (l ++ l.flatMap (omissions spec) ++ l.map (leastOf spec))
+
+/-- The instructions the probes start from: `variantsOf base`, the operand forms and contexts
+it lacks that the decoder accepts (`missingFormsOf`), and all of these with the decoder's
+defaults left out (`withOmissions`: those of each object, and all at once), one of each class
+(`classOf`). So every operation has every operand form in every field at every combination of
+widths, with and without its defaults, without the target listing them: the decoder decides.
+`missingFormsOf` of the result is empty (each target's `failures` checks it). -/
+def seedsOf (base : List Json) : List Json :=
+  let s := byClass spec (variantsOf spec base)
+  withOmissions spec (s ++ missingFormsOf spec s)
+
+/-- What the probes need of a set of seeds, beyond the target: the keys each instruction or
+operand object has somewhere (with a value of each, not `null` where one is not), and each
+key's small domain of scalars. -/
+structure Corpus where
+  /-- The instruction keys, but `op`, each with a value. -/
+  top : List (String × Json)
+  /-- The keys of operand objects, each with a value. -/
+  nested : List (String × Json)
+  /-- For each key, its small domain of scalars (not register names): see `corpusOf`. -/
+  domains : List (String × List Json)
+
+/-- The most values a key's scalars other than integers may have to be enumerated
+(`Corpus.domains`): an enumeration (condition codes, AArch64's prefetch operations), a Boolean
+or `null`, not a symbol or label name. -/
+def domainMax : Nat := 32
+
+/-- The integers the decoder is asked about at each integer key (`intDomain`): `-1` to this.
+Every bounded field (a shift, an amount, a scale, a bit number, an address size, `nzcv`) is
+within it, and so is a value just past each end. -/
+def intRange : Nat := 65
+
+/-- The integers of `-1 … intRange` the decoder accepts at the key `k` of the object `o` (put
+back in its instruction by `put`), as the values of the domain they show: all of them if at most
+`domainMax`, else the least and the greatest; with the integers one below the least and one
+above the greatest (just out of range). -/
+def intDomain (o : List (String × Json)) (put : Json → Json) (k : String) : List Int :=
+  let set (n : Int) := put (Json.mkObj (o.map fun (k', y) => (k', if k' == k then toJson n else y)))
+  let ok := ((List.range (intRange + 2)).map fun (i : Nat) => (i : Int) - 1).filter
+    (spec.decodes ∘ set)
+  match ok.head?, ok.getLast? with
+  | some lo, some hi => (if ok.length ≤ domainMax then ok else [lo, hi]) ++ [lo - 1, hi + 1]
+  | _, _ => []
+
+/-- The corpus of `seeds`. A key's domain is its scalars in the seeds that are not integers, if at
+most `domainMax`, with the integers the decoder accepts there (`intDomain`) in one seed of each
+object context (the instruction's context, the object's place in it and its keys) that has an
+integer at that key: so a value one context accepts is tried in each other (a move-wide's `shift`
+of 48, which the 64-bit seeds take, in the 32-bit ones). -/
+def corpusOf (seeds : List Json) : Corpus := Id.run do
+  let mut top : Array (String × Json) := #[]
+  let mut nested : Array (String × Json) := #[]
+  let mut doms : Std.HashMap String (Array Json) := {}
+  let mut ints : Std.HashMap String (Std.HashSet Int) := {}
   let mut classes : Std.HashSet String := {}
+  let add (l : Array (String × Json)) (k : String) (v : Json) :=
+    match l.findIdx? (·.1 == k) with
+    | none => l.push (k, v)
+    | some i => if l[i]!.2 == .null && v != .null then l.set! i (k, v) else l
+  for j in seeds do
+    let ctx := context spec j
+    let objs := objectsIn id j
+    for h : i in [:objs.length] do
+      let (o, put) := objs[i]
+      let cl := s!"{ctx}{i}/{o.map (·.1)}"
+      let fresh := !classes.contains cl
+      classes := classes.insert cl
+      for (k, v) in o do
+        if k == "op" then continue
+        if i == 0 then top := add top k v else nested := add nested k v
+        let other := match v with
+          | .arr _ | .obj _ | .num _ => false
+          | .str s => !spec.isRegName s
+          | _ => true
+        if other then
+          let d := doms.getD k #[]
+          unless d.contains v || d.size > domainMax do doms := doms.insert k (d.push v)
+        if v matches .num _ && fresh && !spec.fixedKeys.contains k then
+          ints := ints.insert k ((intDomain spec o put k).foldl (·.insert ·) (ints.getD k {}))
+  let keys := (doms.toList.map (·.1) ++ ints.toList.map (·.1)).eraseDups
+  let domains := keys.map fun k =>
+    let d := doms.getD k #[]
+    let other := if d.size > domainMax then [] else d.toList
+    let is := ((ints.getD k {}).toList.mergeSort (· ≤ ·)).map toJson
+    (k, other ++ is)
+  return { top := top.toList, nested := nested.toList, domains }
+
+/-- The path of keys and indices from an instruction to each of its objects (`objectsIn`'s
+order). -/
+partial def objectPaths (path : String) : Json → List String
+  | .obj kvs => path :: kvs.toList.flatMap fun (k, v) => objectPaths (path ++ "/" ++ k) v
+  | .arr a => (List.range a.size).flatMap fun i => objectPaths (path ++ "/" ++ toString i) a[i]!
+  | _ => []
+
+/-- The key mutations of the object `o` (put back in its instruction by `put`) at level `top` or
+nested (operators 2 to 4 of `probesOf`). -/
+def keyMutations (c : Corpus) (top : Bool) (o : List (String × Json)) (put : Json → Json) :
+    List Json :=
+  let set (k : String) (x : Json) :=
+    put (Json.mkObj (o.map fun (k', y) => (k', if k' == k then x else y)))
+  -- 2. a key removed.
+  let removed := o.filterMap fun (k, _) =>
+    if k == "op" then none else some (put (Json.mkObj (o.filter (·.1 != k))))
+  -- 3. a key added: each key an object of this level has somewhere, with a value it has and
+  -- each other value of its domain but the integers (`null`, a Boolean, an enumeration value);
+  -- and one key no object has.
+  let added := ((if top then c.top else c.nested) ++ [("unknownKey", (Json.num 0 : Json))]).flatMap
+    fun (k, v) => if o.any (·.1 == k) then [] else
+      (v :: ((c.domains.lookup k).getD []).filter (!· matches .num _)).eraseDups.map fun x =>
+        put (Json.mkObj (o ++ [(k, x)]))
+  -- 4. a scalar (not a register name) set to each other value of its key's domain.
+  let values := o.flatMap fun (k, v) =>
+    let isScalar := match v with
+      | .arr _ | .obj _ => false
+      | .str s => !spec.isRegName s
+      | _ => true
+    if spec.fixedKeys.contains k || !isScalar then [] else
+    ((c.domains.lookup k).getD []).filterMap fun x => if x == v then none else some (set k x)
+  removed ++ added ++ values
+
+/-- The probes of `seeds` (`seedsOf`), each probe once, with whether each decodes: the seeds
+themselves and the results of operators 1 to 4 of the module's list (operator 5 is in the seeds).
+Operator 1 is applied to the first seed of each register context (its context, its top-level
+keys, the field and the form of the operand there, with register classes, `form`), and operators
+2 to 4 to each object of the first seed of each object context (the instruction's context, the
+object's path from the instruction, and its keys): so every register position, key and domain
+value is tried in every context that could change its verdict, and the probes are not a product of
+contexts and operators. -/
+def probesOf (seeds : List Json) : List (Json × Bool) := Id.run do
+  let c := corpusOf spec seeds
+  let mut regClasses : Std.HashSet String := {}
+  let mut objClasses : Std.HashSet String := {}
   let mut seen : Std.HashSet String := {}
   let mut out := #[]
   for j in seeds do
+    let ctx := context spec j
     let keys := match j with
       | .obj kvs => kvs.toList.map (fun (p : String × Json) => p.1)
       | _ => []
+    let mut ms : Array Json := #[]
     for (k, v) in operands spec j do
-      let f := form spec (j.setObjVal! k ·) spec.regClass v
-      let c := s!"{context spec j}/{keys}/{k}/{f.compress}"
-      if classes.contains c then continue
-      classes := classes.insert c
-      for m in j :: widthFlips spec j ++ (regMutants spec v).map (j.setObjVal! k ·) do
-        let key := m.compress
-        unless seen.contains key do
-          seen := seen.insert key
-          out := out.push (m, spec.decodes m)
+      let cl := s!"{ctx}/{keys}/{k}/{(form spec (j.setObjVal! k ·) spec.regClass v).compress}"
+      unless regClasses.contains cl do
+        regClasses := regClasses.insert cl
+        ms := ms ++ (j :: widthFlips spec j ++ (regMutants spec v).map (j.setObjVal! k ·)).toArray
+    let objs := objectsIn id j
+    for (path, (o, put)) in (objectPaths "" j).zip objs do
+      let cl := s!"{ctx}{path}/{o.map (·.1)}"
+      unless objClasses.contains cl do
+        objClasses := objClasses.insert cl
+        ms := ms ++ (keyMutations spec c (path == "") o put).toArray
+    for m in ms do
+      let key := m.compress
+      unless seen.contains key do
+        seen := seen.insert key
+        out := out.push (m, spec.decodes m)
   return out.toList
 
 /-- Probes as `json-gen` writes them: `[{"instr": …, "decodes": …}, …]`. -/

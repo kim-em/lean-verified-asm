@@ -2559,7 +2559,9 @@ and integer ranges. It checks against `size` what the decoder does: the width of
 that has the instruction's width, a shifted register's included (`w…`, `wzr` and `wsp` at 32,
 `x…`, `xzr` and `sp` at 64), and the move-wide shift (32 and 48 only at 64); an extended or
 index register's name gives its own width. `tests/json/run.py` checks that the schema accepts
-exactly what the decoder decodes (`a64-register-probes.json`, from `json-gen`); the instructions
+exactly what the decoder decodes (`a64-register-probes.json`, from `json-gen`, with the
+probes' mutation operators of [`ASM.md`](ASM.md), "The schema": `index` added to a register
+offset, a move-wide's `shift` of 48 at 32 bits); the instructions
 the probes start from (`A64JsonTests.seeds`: the encoder's, a shifted register `lsl #0` as its
 bare name, and fields the decoder defaults left out, such as a move-wide's `shift` and an index
 register's `extend` and `amount`) have every operand form the decoder accepts in every field of

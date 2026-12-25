@@ -78,7 +78,8 @@ jobs:
 
       - name: JSON fixtures, schema and CLI
         # Schema validation of the fixtures and of generated programs (Python `jsonschema`), the
-        # CLI on every fixture (exit codes, errors, determinism, `as`, line tables, IBT note).
+        # CLI on every fixture (exit codes, errors, determinism, `as`, line tables, IBT note), and
+        # the schema's probe and cost checks, the only step that runs them.
         run: lake build json-gen && python3 tests/json/run.py
 
       - name: Inline-asm corpus
@@ -181,10 +182,11 @@ jobs:
         # objects of the optimised programs, and `tests/elf/compare.py` compares each with
         # `as`'s object for the optimised source. The encoding oracle has no programs to
         # optimise; the atomics comparison with gcc (`compare.sh`) checks the generator's text,
-        # not a program's behaviour, so it runs only above.
+        # not a program's behaviour, so it runs only above. The schema's probe and cost checks
+        # do not depend on `--peephole`: they ran in "JSON fixtures, schema and CLI".
         run: |
           export LXA_PEEPHOLE=1
-          python3 tests/json/run.py
+          python3 tests/json/run.py --no-schema-probes
           tests/data-oracle.sh quick
           tests/elf/run.sh quick
 
@@ -389,8 +391,10 @@ jobs:
 
       - name: "AArch64: JSON schema and decoder"
         # tests/json/run.py with nothing x86-64: the schema, the CLI's exit codes and stderr on
-        # every fixture, no output on failure, deterministic source and objects.
-        run: lake build json-gen && python3 tests/json/run.py --no-native
+        # every fixture, no output on failure, deterministic source and objects. The schema's
+        # probe and cost checks are pure Python over the generated probes, the same on every
+        # machine: they ran in the build job's "JSON fixtures, schema and CLI".
+        run: lake build json-gen && python3 tests/json/run.py --no-native --no-schema-probes
 
       - name: "AArch64: JSON text path with x86-64 binutils"
         # tests/json/run.py but linking and running: every output assembled with x86-64 `as`,
@@ -399,7 +403,7 @@ jobs:
           : "${LXA_X86_BIN:?set LXA_X86_BIN to a directory of x86-64 binutils under their native names}"
           export PATH=$LXA_X86_BIN:$PATH
           as --version | head -1
-          lake build json-gen && python3 tests/json/run.py --no-exec
+          lake build json-gen && python3 tests/json/run.py --no-exec --no-schema-probes
 
       - name: "AArch64: ABI probe tables"
         # The GCC probe results of tests/aarch64/abi/ (milestone 17): the compilers agree outside

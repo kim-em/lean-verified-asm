@@ -1427,13 +1427,20 @@ promises, for both targets:
 
 `register_probes` (in `tests/json/run.py`) and the fixtures check the first promise: the schema
 accepts exactly what the decoder decodes, on every instruction constructor, operand form and
-combination of widths, itself, with each register position changed to each class of name, and
-with each width field changed: `a64-register-probes.json` and `x86-register-probes.json`, from
-`json-gen` (`tests/JsonProbes.lean`, with each target's register names in
-`tests/A64JsonTests.lean` and `tests/JsonTests.lean`). An operand's form, by which the seeds
-are checked complete and the probes chosen, is its full shape: its JSON kinds, keys, register
-positions and enumeration values (a writeback mode, a shift count's `"cl"`), with constants and
-numbers as one value. `deep_nesting` and
+combination of widths, with and without the decoder's defaults (of one object, and of all at
+once), itself and under each of a fixed set of mutation operators, one per probe: each register
+position changed to each class of name, each width field changed, each key removed, each key
+added (one the level has somewhere, with each of its enumeration values, and one no object has),
+and each scalar set to each value of its domain (the enumeration values, Booleans and `null` the
+key has, and the integers from -1 to 65 the decoder accepts there, with one past each end):
+`a64-register-probes.json` and `x86-register-probes.json`, from `json-gen`
+(`tests/JsonProbes.lean`, with each target's register names in `tests/A64JsonTests.lean` and
+`tests/JsonTests.lean`). An operand's form, by which the seeds are checked complete and the
+probes chosen, is its full shape: its JSON kinds, keys, register positions and enumeration
+values (a writeback mode, a shift count's `"cl"`), with constants and numbers as one value.
+`register_probes` splits the probes across up to 8 processes. CI runs these checks, and
+`deep_nesting`, `container_fields` and `dispatch_guards`, once (`--no-schema-probes` leaves them
+out of the other runs of `run.py`). `deep_nesting` and
 `container_fields` check the second with `is_valid`, counting work rather than timing it
 (Python's `jsonschema` is itself super-linear in the nesting depth: it nests a generator per
 keyword and level, and CPython runs a generator in time proportional to how many it is nested
