@@ -271,7 +271,7 @@ def run : T Unit := do
       ("indirect call", ⸨prog| call *%rax ⸩, "an indirect call"),
       ("pop to memory", ⸨prog| popq (%rdi) ⸩, "pops to memory"),
       ("local call", ⸨prog| call .Lx ⸩, "a code label that is not a function entry"),
-      ("bit-string store", ⸨prog| btsq %rax, (%rdi) ⸩, "a bit-string store"),
+      ("bit-string store", ⸨prog| btsq %rax, (%rdi) ⸩, "bit string with a register index"),
       ("32-bit stos", [.instr (.regular .W32 .W8 (.stos false) false)], "a string store"),
       ("32-bit rep stos", [.instr (.regular .W32 .W64 (.stos true) false)], "a string store"),
       ("32-bit movs", [.instr (.regular .W32 .W32 (.movs false) false)], "a string store"),
@@ -552,7 +552,12 @@ def run : T Unit := do
       subq $32, %rsp
       btsq %rax, 16(%rsp)
       addq $32, %rsp
-      ret ⸩) "a bit-string store to memory with a register bit offset")
+      ret ⸩) "a dynamically addressed store (bit string with a register index)")
+  -- Through any register (issue #155, round 2): `memWrites` omits the footprint's dynamic
+  -- stores, and `unmodelledStore_of_dynamic` is why that loses none.
+  check "shstk: bit-string store through %rdi with a register offset" (refuses (raw "g" ⸨prog|
+      btsq %rcx, (%rdi)
+      ret ⸩) "a dynamically addressed store (bit string with a register index)")
   check "shstk: bit-string store with an immediate offset" (why (raw "g" ⸨prog|
       subq $32, %rsp
       btsq $3, 16(%rsp)
@@ -657,6 +662,91 @@ def run : T Unit := do
       movq %rax, 8(%rsp)
       leave
       ret ⸩) "writes the return-address slot, or may")
+  -- A write of `%ch` writes `%rcx` (issue #155): the bound on `%rcx` is lost.
+  check "shstk: bound lost to a write of %ch" (refuses (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, -48(%rbp)
+      cmpq $4096, %rcx
+      jb .Lsub
+      jmp .Lrel
+    .Lsub:
+      movb $1, %ch
+      subq %rcx, %rsp
+    .Lrel:
+      movq -48(%rbp), %rsp
+      movq %rax, 8(%rsp)
+      leave
+      ret ⸩)
+    "writes the return-address slot, or may")
+  -- The implicit writes are Kraken's, no wider (issue #155): `stos` without `rep` keeps `%rcx`,
+  -- `cmpxchg` keeps `%rdx`, `cqto` keeps `%rax` and `mulb` keeps `%rdx`, so the bound survives
+  -- each.
+  check "shstk: bound kept across stosb" (why (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, -48(%rbp)
+      cmpq $4096, %rcx
+      jb .Lsub
+      jmp .Lrel
+    .Lsub:
+      stosb
+      subq %rcx, %rsp
+    .Lrel:
+      movq -48(%rbp), %rsp
+      movq %rax, 8(%rsp)
+      leave
+      ret ⸩) == [])
+  check "shstk: bound kept across cmpxchg" (why (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, -48(%rbp)
+      cmpq $4096, %rdx
+      jb .Lsub
+      jmp .Lrel
+    .Lsub:
+      cmpxchgq %rbx, (%rdi)
+      subq %rdx, %rsp
+    .Lrel:
+      movq -48(%rbp), %rsp
+      movq %rax, 8(%rsp)
+      leave
+      ret ⸩) == [])
+  check "shstk: bound kept across cqto" (why (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, -48(%rbp)
+      cmpq $4096, %rax
+      jb .Lsub
+      jmp .Lrel
+    .Lsub:
+      cqto
+      subq %rax, %rsp
+    .Lrel:
+      movq -48(%rbp), %rsp
+      movq %rax, 8(%rsp)
+      leave
+      ret ⸩) == [])
+  check "shstk: bound kept across mulb" (why (raw "g" ⸨prog|
+      pushq %rbp
+      movq %rsp, %rbp
+      subq $48, %rsp
+      movq %rsp, -48(%rbp)
+      cmpq $4096, %rdx
+      jb .Lsub
+      jmp .Lrel
+    .Lsub:
+      mulb %cl
+      subq %rdx, %rsp
+    .Lrel:
+      movq -48(%rbp), %rsp
+      movq %rax, 8(%rsp)
+      leave
+      ret ⸩) == [])
   -- An unbounded subtraction may move `%rsp` anywhere, above the mark's slot included: the
   -- mark is dropped and the release restores an unknown depth.
   check "shstk: release after an unbounded subtraction" (refuses (raw "g" ⸨prog|

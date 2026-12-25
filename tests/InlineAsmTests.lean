@@ -23,11 +23,15 @@ import Lean.Data.Json
   SSE and FMA operations the encoder accepts, at several widths and operand forms) is run for one step
   of `Executable.step` from `LXA_INLINE_STATES` (default 200) pseudo-random states each, and
   every general-purpose register, vector register, the status flags, the direction flag, the
-  segment bases, memory and the program counter that change must be in `InlineAsm.effects`
+  segment bases, memory and the program counter that change must be in `Footprint.effects`
   (memory: every changed byte inside the declared explicit stores, at the addresses computed
   in the state, or for dynamic and implicit stores only some store declared, which is enough
   since every such store needs `"memory"`; the program counter: only a branch may leave the
-  fall-through); and `InlineAsm.flagUse` (`flagProblems`): changing the flags an instruction
+  fall-through); conversely, every general-purpose register of the write set must change in
+  some run of an instruction that completes one (the runs include `directed` states, so that a
+  write made only on a condition random states almost never meet is witnessed), unless its
+  operands make that impossible (`unchangeable`), so that the set is no wider than the semantics; and `InlineAsm.flagUse`
+  (`flagProblems`): changing the flags an instruction
   does not read changes nothing but the flags, nor those it sets, nor a flag that stays defined
   when that flag is kept, and neither those it sets nor those that stay defined vary with the
   resolution of Kraken's nondeterminism (as a flag the semantics leaves undefined does). Runs that fault (a load outside the filled window, a division error, an
@@ -40,7 +44,7 @@ import Lean.Data.Json
 
 namespace InlineAsmTests
 
-open X86Asm X86Asm.InlineAsm VerifiedAsm
+open X86Asm X86Asm.InlineAsm X86Asm.Footprint VerifiedAsm
 open BlockInvariantsTests (G rand below stepOnce fill gpr allGprs allMms randFlags randZmm toU64)
 
 abbrev T := StateT (Array String) IO
@@ -639,11 +643,13 @@ def extra : List String :=
     "rep stosl", "leal 4(%rsi,%rdi,8), %r10d", "leaw (%rax), %bx", "adcl $3, (%rdi)",
     "sbbb %al, %ah", "andw $0xff0, %cx", "orb $1, (%rsi)", "xorq (%rsi), %r11", "incw %dx",
     "decb (%rdi)", "negb %bh", "cmpq $5, (%rdi)", "testb $1, %al", "mulb %cl", "imulb %dl",
-    "divb %cl", "idivw %cx", "imulw (%rsi), %ax", "notb (%rdi)", "shlb $3, %al", "shrw %cl, %dx",
+    "divb %cl", "idivw %cx", "idivb %cl", "movb $1, %ch", "movb %al, %dh", "imulw (%rsi), %ax", "notb (%rdi)", "shlb $3, %al", "shrw %cl, %dx",
     "sarl $31, (%rdi)", "rclq $1, %rax", "rcrb %cl, %bl", "rolq $13, %r12", "rorw %cl, (%rsi)",
     "shldl %cl, %ebx, %eax", "shrdw $3, %ax, (%rdi)", "bswap %r12d", "bsfw %cx, %dx",
     "btw %ax, %cx", "btrl $4, (%rdi)", "btcq %rax, %rbx", "xchgb %al, %ah", "xchgw %cx, (%rsi)",
-    "xaddb %al, %bl", "cmpxchgb %cl, (%rdi)", "cmpxchgq %rcx, %rdx", "rorxq $5, %rax, %rbx",
+    "xaddb %al, %bl", "cmpxchgb %cl, (%rdi)", "cmpxchgq %rcx, %rdx",
+    "cmpxchgq %rax, %rdx", "cmpxchgw %ax, %dx", "cmpxchgl %eax, %edx", "cmpxchgq %rax, %rax",
+    "cmpxchgl %eax, %eax", "cmpxchgb %al, %ah", "rorxq $5, %rax, %rbx",
     "shlxl %ecx, %eax, %edx", "shrxq %rcx, (%rsi), %r8", "sarxq %rdx, %rax, %r9", "cld", "std",
     "ret", "nop", "jmp *%rax", "call *%rcx",
     "mfence", "prefetcht1 (%rsi)", "prefetcht2 8(%rdi)", "tzcntw %ax, %cx", "lzcntq (%rsi), %rax",
@@ -668,7 +674,9 @@ def extra : List String :=
     "cmovbew %cx, %dx", "sbbq $1, %rax", "adcxq %rax, %rbx", "bsrq %rax, %rbx",
     "cmpxchg16b (%rdi)", "sarw $16, %ax", "sarb $31, %cl", "shrb $8, %al", "rclb $0, %al",
     "rcrb $18, %al", "rcrw $17, %ax", "rclw $16, %dx", "rcll $31, %eax", "rolw $16, %ax",
-    "rorb $0, %al", "shldl $0, %eax, %ebx", "shrdw $16, %cx, %dx", "rcll %cl, %eax",
+    "rorb $0, %al", "shlq $0, %rbx", "shrq $64, %rax", "rolq $0, %rdx", "shldw $0, %cx, %bx",
+    "shrdq $64, %rax, %rbx", "shll $0, %ecx", "xchgw %ax, %ax", "xchgl %eax, %eax",
+    "shldl $0, %eax, %ebx", "shrdw $16, %cx, %dx", "rcll %cl, %eax",
     "rolq %cl, %rax", "sarl %cl, %edx", "btsl $5, %eax", "incb %al", "imulq %rcx",
     "bsfl %eax, %ecx", "tzcntl %eax, %ecx", "adoxq %rax, %rbx", "divl %ecx",
     -- Shifts and rotates by `%cl` at every width, for the flags that stay defined.
@@ -713,7 +721,7 @@ open Kraken.X64 in
 with the declared byte ranges overwritten by their bytes in `s'` must be `s'.dmem`. With a
 dynamic or implicit store, or an address `effAddr` cannot compute, only whether memory
 changed at all is checked (the clobber check asks `"memory"` for every such store). -/
-def memOk (s s' : MachineData) (mems : List InlineAsm.MemWrite) : Bool :=
+def memOk (s s' : MachineData) (mems : List Footprint.MemWrite) : Bool :=
   if s.dmem == s'.dmem then true
   else if mems.isEmpty then false
   else
@@ -730,9 +738,9 @@ def memOk (s s' : MachineData) (mems : List InlineAsm.MemWrite) : Bool :=
       expected == s'.dmem
 
 open Kraken.X64 in
-/-- One step of `i` from `s`, and what changed that `effects i` does not allow. `none`: the
-step faulted (skipped). -/
-def stepProblems (i : Instr) (s : MachineData) : Option (List String) :=
+/-- One step of `i` from `s`: what changed that `effects i` does not allow, and the
+general-purpose registers that changed. `none`: the step faulted (skipped). -/
+def stepRun (i : Instr) (s : MachineData) : Option (List String × List Reg64) :=
   let p : _root_.Program := [.instr i, .instr (.regular .W64 .W64 (.nop 1) false)]
   let e := p.fakeLayout
   match stepOnce e { data := s, pc := e.startAddr } with
@@ -740,7 +748,7 @@ def stepProblems (i : Instr) (s : MachineData) : Option (List String) :=
   | .ok st =>
     let s' := st.data
     let eff := effects i
-    some <|
+    some <| (·, allGprs.filter fun r => gpr s r != gpr s' r) <|
       (allGprs.filterMap fun r =>
         if gpr s r != gpr s' r && !eff.gprs.contains r then some s!"{reprStr r} changed" else none) ++
       (allMms.filterMap fun r =>
@@ -754,6 +762,10 @@ def stepProblems (i : Instr) (s : MachineData) : Option (List String) :=
       (if memOk s s' eff.mems then [] else ["memory changed outside the declared stores"]) ++
       (if st.pc != e.addrOf 1 && !eff.branch then ["the program counter left the fall-through"]
        else [])
+
+/-- What changed in one step of `i` from `s` that `effects i` does not allow (`stepRun`). -/
+def stepProblems (i : Instr) (s : MachineData) : Option (List String) :=
+  (stepRun i s).map (·.1)
 
 open Kraken.X64 in
 /-- `s`'s flags, with those outside `keep` from `other`. -/
@@ -845,6 +857,54 @@ def randState : G MachineData := do
   return { regs, zmms, status := ← randFlags, df := (← below 2) == 0, fsBase := base,
            gsBase := base + 256, dmem := d }
 
+open Kraken.X64 in
+/-- A general-purpose register of `effects i` that no run of `i` can change, by what the
+instruction's operands are rather than by chance (the no-wider check exempts it): only ever the
+base register of a register destination that the instruction writes back unchanged, and never
+for a 32-bit operand, whose write clears the upper half. These are an `xchg` of a register with
+itself; a `cmpxchg` whose source is the accumulator (its destination is then written only
+with its own value); a shift or a double shift by an immediate whose masked count is 0; and a
+rotate by an immediate that is a multiple of its period (the width, plus one through the carry;
+only the masked count 0 for 64-bit operands). -/
+def unchangeable (i : Instr) (r : Reg64) : Bool :=
+  match i with
+  | .regular _ w op _ =>
+    w != .W32 &&
+    let masked (c : ShiftCountExpr) : Option Nat :=
+      match c with
+      | .imm8 e => (X86.constValue e).map fun v =>
+        v.toInt.toNat % 256 &&& (if w == .W64 then 63 else 31)
+      | .cl => none
+    let rot (carry : Bool) (c : ShiftCountExpr) :=
+      (masked c).any (· % (w.bits + if carry then 1 else 0) == 0)
+    let shift (c : ShiftCountExpr) := masked c == some 0
+    match op with
+    | .xchg (.reg q) q' => q == q' && r == q.base
+    -- With the accumulator as the source, the destination is written only when it equals the
+    -- accumulator, with the accumulator: unchanged. (With `%ah`–`%dh` as the destination its
+    -- base is the accumulator's, which a failed comparison writes.)
+    | .cmpxchg (.reg q) (.low .rax _) =>
+      r == q.base && (q.base != .rax || q matches .low .rax _)
+    | .rol (.reg q) c | .ror (.reg q) c => r == q.base && rot false c
+    | .rcl (.reg q) c | .rcr (.reg q) c => r == q.base && rot true c
+    | .shl (.reg q) c | .shr (.reg q) c | .sar (.reg q) c
+    | .shld (.reg q) _ c | .shrd (.reg q) _ c => r == q.base && shift c
+    | _ => false
+  | .avx .. => false
+
+open Kraken.X64 in
+/-- The directed states `semanticTests` also runs `i` from: for a `cmpxchg` with a register
+destination `.low d _` and source `.low t _`, `s` with the accumulator equal to the destination
+and, unless the source is one of the two, the source different from it, so that the write of
+the destination (made only on equality, which random states almost never give) is witnessed. -/
+def directed (i : Instr) (s : MachineData) : List MachineData :=
+  match i with
+  | .regular _ _ (.cmpxchg (.reg (.low d _)) (.low t _)) _ =>
+    let regs := s.regs.set64 .rax (s.regs.get64 d)
+    let regs := if t == .rax || t == d then regs else regs.set64 t (regs.get64 d + 1)
+    [{ s with regs }]
+  | _ => []
+
 def statesPerInstr : IO Nat := do
   return ((← IO.getEnv "LXA_INLINE_STATES").bind String.toNat?).getD 200
 
@@ -865,12 +925,14 @@ def semanticTests : T Unit := do
       if !(X86.instrRefs i).isEmpty then continue
       let mut ran := 0
       let mut bad : List String := []
+      let mut changed : List Reg64 := []
       for _ in [0:n] do
         let (s, seed') := randState.run seed
         seed := seed'
-        match stepProblems i s with
-        | none => pure ()
-        | some ps => ran := ran + 1; bad := bad ++ ps
+        for s in s :: directed i s do
+          match stepRun i s with
+          | none => pure ()
+          | some (ps, rs) => ran := ran + 1; bad := bad ++ ps; changed := changed ++ rs
         let ((other, h), seed') := (do return (← randFlags, ← rand)).run seed
         seed := seed'
         if let some ps := flagProblems i s other h then bad := bad ++ ps
@@ -879,6 +941,10 @@ def semanticTests : T Unit := do
       let exempt :=
         (match i with | .regular _ _ .ud2 _ | .regular _ _ .hlt _ => true | _ => false)
       check s!"semantics: {shown}" (ran > 0 || exempt) "never completed a step"
+      let unseen := (effects i).gprs.eraseDups.filter fun r =>
+        !changed.contains r && !unchangeable i r
+      check s!"semantics, no wider: {shown}" (unseen.isEmpty || ran == 0)
+        s!"{unseen.map reprStr} never changed"
   check "semantics: instruction count" (count > 200) s!"{count}"
 
 /-- The counts in `%cl` a shift or rotate of operand width `w` is run at: every masked count (0

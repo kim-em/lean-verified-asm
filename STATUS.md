@@ -230,8 +230,10 @@
   gaps of Kraken's parser). `checkClobbers items outputs clobbers` checks the writes (GCC
   register names at every width, `cc`/`flags`, `memory` for every store, `redzone` for stores
   exactly in `[%rsp-128, %rsp)`, and for every store of a block that names `%rsp` or `%rbp`; `%rsp`
-  never; DF restored after `std`) against a syntactic write set (`InlineAsm.effects`),
-  validated under Kraken's semantics in `lake test`, not proved. The flags: `implicitCc`
+  never; DF restored after `std`) against a syntactic write set (`Footprint.effects`, shared
+  with the hardening scan since issue #155), whose general-purpose registers are proved
+  against Kraken's semantics (`Footprint.effects_gprs`) and the rest validated under them in
+  `lake test`. The flags: `implicitCc`
   (issue #59; CLI `--implicit-cc`) counts them as clobbered by every block, as GCC does on x86;
   the default is the strict reading (a flag write needs `cc`), since a block accepted strictly
   is safe for any consumer. Either way a flag read that is not set on every path to it (set
@@ -2822,6 +2824,24 @@ this library at `076f3f98` (the milestone-13 split):
   `v4.38.0-rc1` tag, and its `v4.37.0` tag does not build on rc1.
 
 ## Notes for consumers
+
+- **The instruction write set moved to `X86Asm.Footprint` (issue #155).** Breaking for code
+  naming it: `X86Asm.InlineAsm.effects`, `opEffects`, `avxEffects`, `Effects` and `MemWrite`
+  (and `mmIndex`, `avxIndex`, `allReg64`) are now `X86Asm.Footprint.effects` and so on, in
+  `X86Asm.Program.Footprint`; `InlineAsm.reg64Of` is gone (use Kraken's `Reg.base`), and
+  `MemWrite.needs` is now `InlineAsm.memNeeds`. No aliases: nothing has shipped.
+  `Hardening.writes` and `Hardening.memWrites` now come from the same footprint, so the
+  classifier sees writes of `%ah`–`%dh` and no longer adds registers Kraken does not write.
+  Removed from `X86Asm.Hardening`: `reg64` (use `Reg.base`), `dst`, `otherWrites`, `avxDst`
+  and `avxDst128` (use `Footprint.effects`). `Hardening.memWrites` lists only the footprint's
+  explicit stores (`MemWrite.addr`): it now omits the dynamically addressed ones, the
+  bit-string stores to memory with a register bit offset (it returned the operand for
+  `btsq %rcx, (%rdi)`, now `[]`) and `pop` to an address from `%rsp`, whose operand is not the
+  address written. `unmodelledStore` refuses every such store, now derived from the footprint
+  (`unmodelledStore_of_dynamic`; message "a dynamically addressed store (...): it may write
+  any address"); callers that need every store should use `Footprint.effects`.
+  No theorem statement changes; new: `Footprint.effects_gprs`, `Hardening.writes_sound`,
+  `Hardening.mem_memWrites` and `Hardening.unmodelledStore_of_dynamic`.
 
 - **No GOT, PLT or TLS reference from a non-allocated section on x86-64, and no
   linker-created entry on either architecture (issue #154).** Breaking for programs the checker
