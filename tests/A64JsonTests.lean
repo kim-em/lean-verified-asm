@@ -355,18 +355,25 @@ def subsets {α : Type} : List α → List (List α)
   | [] => [[]]
   | x :: l => let s := subsets l; s ++ s.map (x :: ·)
 
-/-- `j` with some keys of one of its fields that is an object left out, each way that
-`decInstr` still decodes: the decoder's defaults (an index register's omitted `extend` and
-`amount`, an immediate's `shift`, an address's `imm` and `index`, …), which `encInstr` never
-leaves out. -/
+/-- `j` with some of its operand keys, or some keys of one of its fields that is an object,
+left out, each way that `decInstr` still decodes: the decoder's defaults (a move-wide's
+`shift`, an index register's omitted `extend` and `amount`, an immediate's `shift`, an
+address's `imm` and `index`, …), which `encInstr` never leaves out. -/
 def omissions (j : Json) : List Json :=
+  let drop (o : List (String × Json)) (ks : List String) :=
+    Json.mkObj (o.filter fun (k', _) => !ks.contains k')
+  let decodes (m : Json) := (A64.decInstr m).toBool
   match j with
-  | .obj kvs => kvs.toList.flatMap fun (k, v) =>
+  | .obj kvs =>
+    let top := (subsets ((operands j).map (·.1))).filterMap fun ks =>
+      let m := drop kvs.toList ks
+      if !ks.isEmpty && decodes m then some m else none
+    top ++ kvs.toList.flatMap fun (k, v) =>
       match v with
       | .obj o =>
         (subsets (o.toList.map (·.1))).filterMap fun ks =>
-          let m := j.setObjVal! k (Json.mkObj (o.toList.filter fun (k', _) => !ks.contains k'))
-          if !ks.isEmpty && (A64.decInstr m).toBool then some m else none
+          let m := j.setObjVal! k (drop o.toList ks)
+          if !ks.isEmpty && decodes m then some m else none
       | _ => []
   | _ => []
 

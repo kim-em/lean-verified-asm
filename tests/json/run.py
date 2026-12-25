@@ -777,9 +777,11 @@ def deep_nesting(v):
             f, n = f.f_back, n + 1
         return n
     cases = 0
-    for target, name, binary, unary in [
-            ("aarch64", "a64Const", ["add", "sub"], ["pg_hi21", "lo12", "hi12"]),
-            ("x86_64", "const", ["add", "sub"], [])]:
+    # Each target's operators, and a modifier it accepts (so that a symbol object reaches the
+    # checks of its keys).
+    for target, name, binary, unary, mod in [
+            ("aarch64", "a64Const", ["add", "sub"], ["pg_hi21", "lo12", "hi12"], "got"),
+            ("x86_64", "const", ["add", "sub"], [], "PLT")]:
         const_v = cls({"$ref": f"#/$defs/{name}", "$defs": v.schema["$defs"]})
         step = (lambda e: Deep(["lo12", e])) if unary else (lambda e: Deep(["add", e, 1]))
         e_one, e_deep = chain(1, step), chain(DEPTHS[-1], step)
@@ -833,9 +835,9 @@ def deep_nesting(v):
                              f"{'accepted' if ok else 'formatted'}")
         # Objects of no constant form, one with a deep value under an unknown key: refused by
         # their keys, formatting no value.
-        for doc in [DeepDict(sym="s", modifier="got", x=e_deep), DeepDict(label="l", x=e_deep),
-                    DeepDict(x=e_deep), DeepDict(label="l", sym="s", modifier="got"),
-                    DeepDict(label="l", sym="s"), DeepDict(modifier="got"), DeepDict()]:
+        for doc in [DeepDict(sym="s", modifier=mod, x=e_deep), DeepDict(label="l", x=e_deep),
+                    DeepDict(x=e_deep), DeepDict(label="l", sym="s", modifier=mod),
+                    DeepDict(label="l", sym="s"), DeepDict(modifier=mod), DeepDict()]:
             cases += 1
             ok, _, _, _, got = measure(const_v, doc)
             if ok or got:
@@ -850,15 +852,16 @@ def deep_nesting(v):
     # per item or key before the first error.
     WIDE, NARROW = 1000, 4
     keys = lambda n, **kw: DeepDict(**kw, **{f"k{i}": 0 for i in range(n)})
-    wide = [lambda n: Deep([keys(n), 0, 0]), lambda n: Deep([keys(n), 0]),
+    wide = lambda mod: [lambda n: Deep([keys(n), 0, 0]), lambda n: Deep([keys(n), 0]),
             lambda n: Deep([Deep([0] * n), 0, 0]), lambda n: Deep(["frob"] + [0] * n),
             lambda n: Deep([3] + [0] * n), lambda n: Deep(["add"] + [0] * n),
             lambda n: Deep(["lo12"] + [0] * n), lambda n: keys(n), lambda n: keys(n, label="l"),
-            lambda n: keys(n, sym="s", modifier="got"), lambda n: Deep(["add", keys(n), 0]),
+            lambda n: keys(n, sym="s", modifier=mod), lambda n: Deep(["add", keys(n), 0]),
             lambda n: Deep(["sub", 0, Deep([keys(n), 0, 0])])]
     x86_const = cls({"$ref": "#/$defs/const", "$defs": v.schema["$defs"]})
-    for where, wrap, validator in (("a64", a64, schema_v), ("x86", lambda e: e, x86_const)):
-        for form in wide:
+    for where, wrap, validator, mod in (("a64", a64, schema_v, "got"),
+                                        ("x86", lambda e: e, x86_const, "PLT")):
+        for form in wide(mod):
             ok, calls, _, _, formats = measure(validator, wrap(form(WIDE)))
             ok0, calls0, _, _, _ = measure(validator, wrap(form(NARROW)))
             what = json.dumps(form(2)).replace("0, 0]", "0, ...]").replace('"k1": 0}', '...}')

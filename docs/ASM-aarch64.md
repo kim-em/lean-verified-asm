@@ -2564,8 +2564,8 @@ name gives its own width. `tests/json/run.py` checks that the schema accepts exa
 decoder decodes, on every instruction constructor with each register position changed to each
 class of name, and with the other `size` (`a64-register-probes.json`, from `json-gen`); the
 instructions they start from (`A64JsonTests.seeds`: the encoder's, a shifted register `lsl #0`
-as its bare name, and fields the decoder defaults left out, such as an index register's
-`extend` and `amount`) have every operand form the decoder accepts in every field of
+as its bare name, and fields the decoder defaults left out, such as a move-wide's `shift` and
+an index register's `extend` and `amount`) have every operand form the decoder accepts in every field of
 every operation at each width (`A64JsonTests.missingForms`, which finds the forms by trying
 each seen operand in each field against the decoder). The
 operations with the same fields share one schema, and `a64Instr` finds an instruction's by a

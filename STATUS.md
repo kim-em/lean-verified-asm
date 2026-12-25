@@ -337,31 +337,31 @@
   #70; docs/ASM-aarch64.md, "JSON on AArch64"): the schema's `aarch64` branch checks a
   register's width against `size` as the decoder does (`a64Reg32Sp`, `a64ShiftReg32`/`64`; an
   extended or index register still has either width), so `invalid/width_mismatch.json` now fails
-  the schema too. `tests/json/run.py` compares the schema's verdict with the decoder's on 29167
+  the schema too. `tests/json/run.py` compares the schema's verdict with the decoder's on 29224
   register probes (`A64JsonTests.registerProbes`, via `json-gen`; shifted registers also as bare
-  names, and fields the decoder defaults, such as an index's `extend`, left out). Operations
-  with the same fields share one schema, found by a binary search on `op` (59 schemas for 136
-  operations, 5 to 7 guards): 10,000 `NOP`s validate in 2.1 s, from 14.7 s. `a64Const` and
-  x86-64's `const` have fewer keywords per level, no `allOf`, and their operands under one `if`
-  on the operator and the exact length, so a malformed array is refused before its operands are
-  validated, and without formatting it into an error message before its operator is recognised
-  (an array or object operator is refused by `propertyNames` and `const`, whose messages do not
-  format it); a chain of binary operators fails no condition. 4000 levels of `add` validate in
-  1.9 s on CPython 3.12 (from 6.1 s) and 0.24 s on 3.14 (from 1.19 s). `deep_nesting` counts the
-  keywords applied, their nesting, the failing conditions and the expressions formatted per
-  level against a minimal recursive schema's, the same on every Python and `jsonschema` version,
-  instead of timing them, and tries every way of refusing an array (2667 on the two targets)
-  with a deep expression at each position, and wide operators, operand lists and constant
-  objects (1000 items or keys), which must make no more work than narrow ones. `dispatch_guards`
-  holds every instruction of `a64-all-instrs.json`, under `is_valid`, to a binary search's
-  number of guards on its `op` (at most 8, budget 10). No scalar field of an AArch64 program,
-  nor of the header, is formatted when given a deep array or object: every `enum`, `const` and
-  `type` of the AArch64 branch comes after a non-formatting guard (`guard`), and its `oneOf`s
-  are conditions (`a64Item` included, and copies of the shared definitions it uses);
-  `container_fields` substitutes a 600-level array and object for every scalar of every seed
-  (11892 substitutions; instructions without registers, such as `BTI`, included, and constants
-  validated directly against x86-64's `const`, whose `label`, `sym` and `modifier` are now
-  guarded, and the whole document, whose root `type` is guarded). The schema's cost contract
+  names, and fields the decoder defaults, such as a move-wide's `shift` or an index's `extend`,
+  left out). Operations with the same fields share one schema, found by a binary search on `op`
+  (59 schemas for 136 operations, 5 to 7 guards): 10,000 `NOP`s validate in 2.1 s, from 14.7 s.
+  `a64Const` and x86-64's `const` have fewer keywords per level, no `allOf`, and their operands
+  under one `if` on the operator and the exact length, so a malformed array is refused before
+  its operands are validated, and without formatting it into an error message before its
+  operator is recognised (an array or object operator is refused by `propertyNames` and `const`,
+  whose messages do not format it); a chain of binary operators fails no condition. 4000 levels
+  of `add` validate in 1.9 s on CPython 3.12 (from 6.1 s) and 0.24 s on 3.14 (from 1.19 s).
+  `deep_nesting` counts the keywords applied, their nesting, the failing conditions and the
+  expressions formatted per level against a minimal recursive schema's, the same on every Python
+  and `jsonschema` version, instead of timing them, and tries every way of refusing an array
+  (2667 on the two targets) with a deep expression at each position, and wide operators, operand
+  lists and constant objects (1000 items or keys), which must make no more work than narrow
+  ones. `dispatch_guards` holds every instruction of `a64-all-instrs.json`, under `is_valid`, to
+  a binary search's number of guards on its `op` (at most 8, budget 10). No scalar field of an
+  AArch64 program, nor of the header, is formatted when given a deep array or object: every
+  `enum`, `const` and `type` of the AArch64 branch comes after a non-formatting guard (`guard`),
+  and its `oneOf`s are conditions (`a64Item` included, and copies of the shared definitions it
+  uses); `container_fields` substitutes a 600-level array and object for every scalar of every
+  seed (11892 substitutions; instructions without registers, such as `BTI`, included, and
+  constants validated directly against x86-64's `const`, whose `label`, `sym` and `modifier` are
+  now guarded, and the whole document, whose root `type` is guarded). The schema's cost contract
   (docs/ASM-aarch64.md) is stated: verdicts agree with the decoder; first-error validation
   (`is_valid`) applies a constant number of keywords per level (a count, not a time) and formats
   no non-empty array or object, except once a constant array with a known operator and too few
