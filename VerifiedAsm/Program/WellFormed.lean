@@ -543,9 +543,19 @@ instance (p : Program A) (n : String) (sec : SectionName) (sz : SymSize) :
     Decidable (SizeOk p n sec sz) := by
   cases sz <;> unfold SizeOk <;> infer_instance
 
-/-- What the symbol pass requires of one symbol: a valid name, not reserved, not a local label
-(`.L…`), not a section name (`Program.symbolSectionNames`); default visibility if local; and, by
-its definition:
+/-- What the symbol pass requires of a symbol's name, binding and visibility, with the section
+names `secNames`: a valid name, not reserved, not a local label (`.L…`), not one of `secNames`;
+default visibility if local. -/
+def SymNameOk (secNames : List String) (s : Symbol) : Prop :=
+  validName s.name = true ∧ s.name ∉ reservedNames ∧ isLocalLabel s.name = false ∧
+    s.name ∉ secNames ∧ (s.binding = .local → s.visibility = .default)
+
+instance (secNames : List String) (s : Symbol) : Decidable (SymNameOk secNames s) := by
+  unfold SymNameOk; infer_instance
+
+/-- What the symbol pass requires of one symbol: its name, binding and visibility as `SymNameOk`
+requires, with the names no symbol may take (`Program.symbolSectionNames`); and, by its
+definition:
 
 * undefined: not local;
 * common: no label of its name, not weak, an `object`, with an acceptable size
@@ -554,8 +564,7 @@ its definition:
   alignment `2 ^ k` has `k ≤ maxLog2Align` and is established before the label
   (`LabelAligned`), and the size is acceptable (`SizeOk`). -/
 def SymbolOk (p : Program A) (s : Symbol) : Prop :=
-  validName s.name = true ∧ s.name ∉ reservedNames ∧ isLocalLabel s.name = false ∧
-  s.name ∉ p.symbolSectionNames ∧ (s.binding = .local → s.visibility = .default) ∧
+  SymNameOk p.symbolSectionNames s ∧
   match s.definition with
   | none => s.binding ≠ .local
   | some (.common size align) =>
@@ -1252,7 +1261,7 @@ theorem itemErrorsAt_eq_nil (nfiles : Nat) (sec : SectionName) (pos : Pos) (it :
     | zero n => simp
     | loc f l c => simp
     | cfi c =>
-      cases c <;> simp [CfiOperandsOk, Int32Ok, cfiOffsets, cfiCfaOffsets,
+      cases c <;> simp [cfiErrors, CfiOperandsOk, Int32Ok, cfiOffsets, cfiCfaOffsets,
         Option.ne_none_iff_isSome, and_assoc]
     | comment t => simp
     | comm l => simp
@@ -1555,12 +1564,6 @@ theorem sizeLabel_iff {p : Program A} (h : p.labelNames.Nodup) {n e : String} {d
 
 /-! ## The symbol table -/
 
-/-- What the symbol pass requires of a symbol's name, binding and visibility, with the section
-names `secNames`. -/
-def SymNameOk (secNames : List String) (s : Symbol) : Prop :=
-  validName s.name = true ∧ s.name ∉ reservedNames ∧ isLocalLabel s.name = false ∧
-    s.name ∉ secNames ∧ (s.binding = .local → s.visibility = .default)
-
 theorem symbolStep_snd_eq_nil (secNames : List String) (defs : Std.HashMap String LabelDef)
     (syms : Std.HashMap String Symbol) (s : Symbol) (i : Nat) :
     (symbolStep secNames defs syms (s, i)).2 = [] ↔ syms.contains s.name = false ∧
@@ -1658,10 +1661,9 @@ theorem symScan_get (secNames : List String) (defs : Std.HashMap String LabelDef
 theorem symbolOk_iff {p : Program A} (h : p.labelNames.Nodup) (pos : Pos) (s : Symbol) :
     SymbolOk p s ↔ SymNameOk (p.symbolSectionNames) s ∧
       definitionErrors (labelDefs p).1 pos s = [] := by
-  unfold SymbolOk SymNameOk
-  simp only [and_assoc, labelAligned_iff]
-  refine and_congr_right fun _ => and_congr_right fun _ => and_congr_right fun _ =>
-    and_congr_right fun _ => and_congr_right fun _ => ?_
+  unfold SymbolOk
+  simp only [labelAligned_iff]
+  refine and_congr_right fun _ => ?_
   have hnd : ((labelRecords p).map (·.1)).Nodup := by rw [labelRecords_names]; exact h
   rcases s with ⟨n, b, v, t, _ | ⟨sz, k⟩ | ⟨size, align⟩⟩
   · cases b <;> simp [definitionErrors]

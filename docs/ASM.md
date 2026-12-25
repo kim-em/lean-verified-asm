@@ -589,7 +589,9 @@ satisfies:
   (`Arch.instrPlainRefs`): in `movq $t@tpoff, t(%rax)` the displacement is a plain reference
   (`as` makes it an ordinary `R_X86_64_32S`), whatever the immediate says.
 * **Symbols.** Valid (`invalidSymbolName`), unique (`duplicateSymbol`), not local labels
-  (`localLabelSymbol`), not section names (`symbolIsSectionName`); local symbols are defined
+  (`localLabelSymbol`), not section names, counting `.note.GNU-stack` and
+  `.note.gnu.property`, which the printer emits, even when the program has no such section
+  (`symbolIsSectionName`); local symbols are defined
   here (`localUndefined`) and have default visibility (`localVisibility`). A symbol defined at
   a label: the label exists (`missingLabel`); its type matches its section — `function` in a
   non-TLS code section, `tlsObject` exactly in TLS sections (`typeSectionMismatch`); its

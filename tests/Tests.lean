@@ -396,10 +396,26 @@ def deepCheckTests : TestM Unit := do
   check "check: one fragment of many labels" p.check.isEmpty s!"{p.check.length} errors"
   check "WellFormed: one fragment of many labels" (decide p.WellFormed)
 
+/-- The structural checker on names of at least 300000 characters, on a dedicated thread (a
+default-size stack, unlike `main`'s): a valid name that needs quotes, under a relocation
+modifier (`ModifierNameOk`), and a file name (`FileNameOk`). The per-character checks must be
+loops: a derived decider that recursed once per character (`List.decidableBAll`) overflowed an
+8 MiB thread stack on such a name in a review harness. The test exercises that path; this host's
+dedicated threads have stacks large enough that it passed with the old decider too. -/
+def longNameTests : TestM Unit := do
+  let n := max 300000 (((← IO.getEnv "LXA_TEST_NAME").bind String.toNat?).getD 0)
+  let name := String.ofList (List.replicate n 'a') ++ " b"
+  let file := String.ofList (List.replicate n 'f')
+  let p : X86Asm.Program :=
+    { sections := [⟨.data, [Item.symModified 4 .got name 0]⟩], symbols := [{ name }],
+      files := [file] }
+  let t := Task.spawn (prio := .dedicated) fun _ => p.check.length
+  check "check: long quoted name and file name on a thread" (t.get == 0) s!"{t.get} errors"
+
 end DeepCheck
 
 def main : IO UInt32 := do
-  let ((), failures) ← (cliTests *> encodingTests *> frameTests *> deepCheckTests).run #[]
+  let ((), failures) ← (cliTests *> encodingTests *> frameTests *> deepCheckTests *> longNameTests).run #[]
   let ((), callFailures) ← CallTests.run.run #[]
   let ((), abiFailures) ← A64AbiTsvTests.run.run #[]
   let ((), builtinFailures) ← BuiltinTests.run_.run #[]

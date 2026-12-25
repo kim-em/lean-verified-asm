@@ -83,8 +83,8 @@ stated formally as `Program.WellFormed` (`VerifiedAsm.Program.WellFormed`), and
   section or a `tlsObject` symbol) appears only under a TLS modifier or in a label difference,
   in each operand where it appears (`Arch.instrPlainRefs`).
 * **Symbols.** Names are valid, unique, not reserved, not local labels (`.L…`), and not section
-  names. Local
-  symbols have default visibility and are defined here. A symbol defined at a label has exactly
+  names (`Program.symbolSectionNames`: the program's, the standard ones, and `.note.GNU-stack`
+  and `.note.gnu.property`, which the printer emits). Local symbols have default visibility and are defined here. A symbol defined at a label has exactly
   one such label; its type matches its section (`function` in a code section, `tlsObject`
   exactly in TLS sections); its alignment is at most `2 ^ maxLog2Align` and, if more
   than one byte, is established by an alignment item before the label, with only labels, `.loc`, CFI, comments,
@@ -342,6 +342,43 @@ theorem scanInto_eq {σ α : Type} (step : σ → α → σ × List CheckError) 
     apply Array.ext'
     simp
 
+/-- `scan` with a step `stepInto` that appends its errors to the accumulator itself. -/
+def scanWith {σ α : Type} (stepInto : σ → α → Array CheckError → σ × Array CheckError) :
+    σ → List α → Array CheckError → σ × Array CheckError
+  | s, [], acc => (s, acc)
+  | s, x :: xs, acc =>
+    let r := stepInto s x acc
+    scanWith stepInto r.1 xs r.2
+
+theorem scanWith_eq {σ α : Type} (step : σ → α → σ × List CheckError)
+    (stepInto : σ → α → Array CheckError → σ × Array CheckError)
+    (h : ∀ s x acc, stepInto s x acc = ((step s x).1, acc ++ (step s x).2)) (s : σ) (xs : List α)
+    (acc : Array CheckError) :
+    scanWith stepInto s xs acc = ((scan step s xs).1, acc ++ (scan step s xs).2) := by
+  induction xs generalizing s acc with
+  | nil => simp [scanWith, scan]
+  | cons x xs ih =>
+    simp only [scanWith, scan, h, ih, Prod.mk.injEq, true_and]
+    apply Array.ext'
+    simp
+
+/-- Push `e` if `b`. -/
+@[inline] def pushIf (acc : Array CheckError) (b : Bool) (e : CheckError) : Array CheckError :=
+  if b then acc.push e else acc
+
+theorem pushIf_eq (acc : Array CheckError) (b : Bool) (e : CheckError) :
+    pushIf acc b e = acc ++ (if b then [e] else []) := by
+  unfold pushIf; cases b <;> simp
+
+theorem foldl_into {α : Type} (f : α → List CheckError)
+    (g : Array CheckError → α → Array CheckError) (hg : ∀ acc x, g acc x = acc ++ f x) :
+    ∀ (l : List α) (acc : Array CheckError), l.foldl g acc = acc ++ l.flatMap f
+  | [], acc => by simp
+  | x :: l, acc => by
+    rw [List.foldl_cons, hg, foldl_into f g hg l]
+    apply Array.ext'
+    simp
+
 /-- `scan` through an accumulator (`scanInto`). -/
 def scanTR {σ α : Type} (step : σ → α → σ × List CheckError) (s : σ) (xs : List α) :
     σ × List CheckError :=
@@ -448,6 +485,43 @@ def cfiCfaOffsets : CfiDirective → List Int
   | .defCfa _ o | .defCfaOffset o => [o]
   | _ => []
 
+/-- The errors of a CFI directive `c` at `pos` that do not depend on the directives before it, in
+a section that is code if `code`. -/
+def cfiErrors (A : Arch) (code : Bool) (pos : Pos) (c : CfiDirective) : List CheckError :=
+  (if !code then [⟨pos, .cfiOutsideCode⟩] else []) ++
+  c.regs.flatMap (fun r =>
+    (if !decide (CfiRegOk r) then [⟨pos, .badCfiRegister r⟩] else []) ++
+    (if A.cfiRaStateReg == some r then [⟨pos, .cfiRaStateRegister r⟩] else [])) ++
+  (if c == .negateRaState && A.cfiRaStateReg.isNone then [⟨pos, .cfiNegateRaState⟩] else []) ++
+  (cfiOffsets c).flatMap (fun o =>
+    if !decide (Int32Ok o) then [⟨pos, .badCfiOffset o⟩] else []) ++
+  (cfiCfaOffsets c).flatMap (fun o =>
+    if !decide (CfaOffsetAligned A o) then [⟨pos, .badCfiOffset o⟩] else [])
+
+/-- `cfiErrors` pushed into the accumulator `acc`. -/
+def cfiErrorsInto (A : Arch) (code : Bool) (pos : Pos) (c : CfiDirective)
+    (acc : Array CheckError) : Array CheckError :=
+  let acc := pushIf acc (!code) ⟨pos, .cfiOutsideCode⟩
+  let acc := c.regs.foldl (init := acc) fun acc r =>
+    pushIf (pushIf acc (!decide (CfiRegOk r)) ⟨pos, .badCfiRegister r⟩)
+      (A.cfiRaStateReg == some r) ⟨pos, .cfiRaStateRegister r⟩
+  let acc := pushIf acc (c == .negateRaState && A.cfiRaStateReg.isNone) ⟨pos, .cfiNegateRaState⟩
+  let acc := (cfiOffsets c).foldl (init := acc) fun acc o =>
+    pushIf acc (!decide (Int32Ok o)) ⟨pos, .badCfiOffset o⟩
+  (cfiCfaOffsets c).foldl (init := acc) fun acc o =>
+    pushIf acc (!decide (CfaOffsetAligned A o)) ⟨pos, .badCfiOffset o⟩
+
+theorem cfiErrorsInto_eq (A : Arch) (code : Bool) (pos : Pos) (c : CfiDirective)
+    (acc : Array CheckError) : cfiErrorsInto A code pos c acc = acc ++ cfiErrors A code pos c := by
+  unfold cfiErrorsInto cfiErrors
+  simp only [pushIf_eq]
+  rw [foldl_into _ _ (fun _ _ => rfl), foldl_into _ _ (fun _ _ => rfl),
+    foldl_into (fun r => (if !decide (CfiRegOk r) then [(⟨pos, .badCfiRegister r⟩ : CheckError)]
+      else []) ++ (if A.cfiRaStateReg == some r then [⟨pos, .cfiRaStateRegister r⟩] else []))
+      _ (fun _ _ => by apply Array.ext'; simp)]
+  apply Array.ext'
+  simp
+
 /-- The errors of an item that do not depend on the items before it, in a section named `sec`
 (`code` and `nobits` its `isCode` and `isNobits`, computed once per fragment) of a program with
 `nfiles` files. -/
@@ -464,16 +538,7 @@ def itemErrorsAt (A : Arch) (nfiles : Nat) (code nobits : Bool) (sec : SectionNa
     (if !sec.takesLines then [⟨pos, .locOutsideCode⟩] else []) ++
     (if !decide (LocFileOk nfiles f) then [⟨pos, .badLocFile f⟩] else []) ++
     (if !decide (LocLineOk l c) then [⟨pos, .badLocLine⟩] else [])
-  | .cfi c =>
-    (if !code then [⟨pos, .cfiOutsideCode⟩] else []) ++
-    c.regs.flatMap (fun r =>
-      (if !decide (CfiRegOk r) then [⟨pos, .badCfiRegister r⟩] else []) ++
-      (if A.cfiRaStateReg == some r then [⟨pos, .cfiRaStateRegister r⟩] else [])) ++
-    (if c == .negateRaState && A.cfiRaStateReg.isNone then [⟨pos, .cfiNegateRaState⟩] else []) ++
-    (cfiOffsets c).filterMap (fun o =>
-      if !decide (Int32Ok o) then some ⟨pos, .badCfiOffset o⟩ else none) ++
-    (cfiCfaOffsets c).filterMap (fun o =>
-      if !decide (CfaOffsetAligned A o) then some ⟨pos, .badCfiOffset o⟩ else none)
+  | .cfi c => cfiErrors A code pos c
   | .comment t => if !commentOk t then [⟨pos, .badComment t⟩] else []
   | _ => []
 
@@ -514,6 +579,38 @@ def cfiStep (A : Arch) (pos : Pos) (ii : Nat) (st : CfiScan) (c : CfiDirective) 
   let st' := if r.1.open_.isSome then { r.1 with cfa := Cfi.step r.1.cfa c } else r.1
   (st', relErrs ++ r.2)
 
+/-- `cfiStep` pushing its errors into the accumulator `acc`. -/
+def cfiStepInto (A : Arch) (pos : Pos) (ii : Nat) (st : CfiScan) (c : CfiDirective)
+    (acc : Array CheckError) : CfiScan × Array CheckError :=
+  let acc :=
+    if st.open_.isSome && c.isRelative then
+      match Cfi.resolve st.cfa.cfa c with
+      | .defCfaOffset o => pushIf acc (!decide (Int32Ok o ∧ CfaOffsetAligned A o)) ⟨pos, .badCfiOffset o⟩
+      | .offset _ o => pushIf acc (!decide (Int32Ok o ∧ CfiOffsetAligned A o)) ⟨pos, .badCfiOffset o⟩
+      | _ => acc
+    else acc
+  let r : CfiScan × Array CheckError := match c, st.open_ with
+    | .startproc, none =>
+      ({ open_ := some ii, depth := 0, cfa := { cfa := A.cfiInitialCfaOffset } }, acc)
+    | .startproc, some _ => (st, acc.push ⟨pos, .cfiUnbalanced⟩)
+    | .endproc, some _ => ({ st with open_ := none }, acc)
+    | _, none => (st, acc.push ⟨pos, .cfiUnbalanced⟩)
+    | .rememberState, some _ => ({ st with depth := st.depth + 1 }, acc)
+    | .restoreState, some _ =>
+      if st.depth == 0 then (st, acc.push ⟨pos, .cfiRestoreWithoutRemember⟩)
+      else ({ st with depth := st.depth - 1 }, acc)
+    | .offset _ o, some _ => (st, pushIf acc (!decide (CfiOffsetAligned A o)) ⟨pos, .badCfiOffset o⟩)
+    | _, some _ => (st, acc)
+  let st' := if r.1.open_.isSome then { r.1 with cfa := Cfi.step r.1.cfa c } else r.1
+  (st', r.2)
+
+theorem cfiStepInto_eq (A : Arch) (pos : Pos) (ii : Nat) (st : CfiScan) (c : CfiDirective)
+    (acc : Array CheckError) :
+    cfiStepInto A pos ii st c acc = ((cfiStep A pos ii st c).1, acc ++ (cfiStep A pos ii st c).2) := by
+  obtain ⟨o, d, cfa⟩ := st
+  cases o <;> cases c <;> simp only [cfiStepInto, cfiStep, pushIf_eq] <;>
+    (try split) <;> (try split) <;> (try split) <;> simp_all <;> (apply Array.ext' <;> simp)
+
 /-- One item of the item pass, in fragment `si` of a section named `sec` (`code`, `nobits`: see
 `itemErrorsAt`). -/
 def itemStep (A : Arch) (nfiles : Nat) (code nobits : Bool) (sec : SectionName) (si : Nat)
@@ -526,6 +623,32 @@ def itemStep (A : Arch) (nfiles : Nat) (code nobits : Bool) (sec : SectionName) 
       let r := cfiStep A pos ii st c
       (r.1, e ++ r.2)
     | _ => (st, e)
+
+/-- `itemStep` pushing its errors into the accumulator `acc`. -/
+def itemStepInto (A : Arch) (nfiles : Nat) (code nobits : Bool) (sec : SectionName) (si : Nat)
+    (st : CfiScan) : Item A × Nat → Array CheckError → CfiScan × Array CheckError
+  | (it, ii), acc =>
+    let pos := Pos.item si ii
+    match it with
+    | .cfi c =>
+      let acc := pushIf acc (nobits && !decide (Item.AllowedInNobits (.cfi c : Item A)))
+        ⟨pos, .itemInNobits⟩
+      cfiStepInto A pos ii st c (cfiErrorsInto A code pos c acc)
+    | _ => (st, acc ++ itemErrorsAt A nfiles code nobits sec pos it)
+
+theorem itemStepInto_eq (A : Arch) (nfiles : Nat) (code nobits : Bool) (sec : SectionName)
+    (si : Nat) (st : CfiScan) (x : Item A × Nat) (acc : Array CheckError) :
+    itemStepInto A nfiles code nobits sec si st x acc =
+      ((itemStep A nfiles code nobits sec si st x).1,
+        acc ++ (itemStep A nfiles code nobits sec si st x).2) := by
+  obtain ⟨it, ii⟩ := x
+  cases it with
+  | cfi c =>
+    simp only [itemStepInto, itemStep, itemErrorsAt, cfiStepInto_eq, cfiErrorsInto_eq, pushIf_eq,
+      Prod.mk.injEq, true_and]
+    apply Array.ext'
+    simp
+  | _ => rfl
 
 /-- The item errors of fragment `si`, `s`, of a program with `nfiles` files. -/
 def sectionItemErrors (A : Arch) (nfiles : Nat) (s : Section A) (si : Nat) : List CheckError :=
@@ -550,7 +673,7 @@ def sectionItemErrorsInto (A : Arch) (nfiles : Nat) (s : Section A) (si : Nat)
     (acc : Array CheckError) : Array CheckError :=
   let acc := if s.name.flags.merge && !mergeContentsOk s.name s.items then
     acc.push ⟨.section si, .mergeContents s.name.name⟩ else acc
-  let r := scanInto (itemStep A nfiles s.name.isCode s.name.isNobits s.name si)
+  let r := scanWith (itemStepInto A nfiles s.name.isCode s.name.isNobits s.name si)
     { cfa := { cfa := A.cfiInitialCfaOffset } } s.items.zipIdx acc
   match r.1.open_ with
   | some ii => r.2.push ⟨.item si ii, .cfiUnbalanced⟩
@@ -560,7 +683,7 @@ theorem sectionItemErrorsInto_eq (A : Arch) (nfiles : Nat) (s : Section A) (si :
     (acc : Array CheckError) :
     sectionItemErrorsInto A nfiles s si acc = acc ++ sectionItemErrors A nfiles s si := by
   unfold sectionItemErrorsInto sectionItemErrors
-  simp only [scanInto_eq]
+  simp only [scanWith_eq _ _ (itemStepInto_eq A nfiles _ _ _ si)]
   apply Array.ext'
   split <;> split <;> simp_all
 

@@ -258,9 +258,13 @@ def ModifierNameOk (A : Arch) (l : String) : Prop :=
   isPlain l = true ∨ isDollarPlain l = true ∨
     (A.quotesInstrNames = true ∧ ∀ c ∈ l.toList, c ≠ ',' ∧ c ≠ ';')
 
--- One pass over the characters.
-instance (l : String) : Decidable (ModifierNameOk A l) := by
-  unfold ModifierNameOk; infer_instance
+/-- Decided by one loop over the characters (`List.any`, tail-recursive: a derived decider for
+`∀ c ∈ l.toList`, `List.decidableBAll`, recurses once per character). -/
+instance (l : String) : Decidable (ModifierNameOk A l) :=
+  decidable_of_iff (isPlain l || isDollarPlain l ||
+      (A.quotesInstrNames && !l.toList.any fun c => c == ',' || c == ';')) (by
+    simp only [ModifierNameOk, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true',
+      List.any_eq_false, beq_iff_eq, not_or, or_assoc])
 
 /-- **A name an instruction may refer to**: a plain name (`Names.isPlain`), or, when the printer
 quotes names (`Arch.quotesInstrNames`, x86-64), one not ending in `\` (GNU `as` 2.41 and 2.46
@@ -272,8 +276,10 @@ instance (l : String) : Decidable (InstrNameOk A l) := by unfold InstrNameOk; in
 
 /-! ## Data words and files -/
 
-/-- **A value bounded by `bound` fits a word of `n` bytes that `as` computes** (signed, to be
-safe; words of 8 bytes or more always fit). -/
+/-- **The checker's fit test for a word of `n` bytes that `as` computes**, with a value bounded
+by `bound`: words of 8 bytes or more are exempt (the test does not apply, and the predicate holds
+whatever `bound` is, so it does not say the value is representable); a narrower word needs
+`bound` below `2 ^ (8 * n - 1)` (signed, to be safe). -/
 def WordFits (n bound : Nat) : Prop := 8 ≤ n ∨ bound < 2 ^ (8 * n - 1)
 
 instance (n bound : Nat) : Decidable (WordFits n bound) := by
@@ -283,7 +289,9 @@ instance (n bound : Nat) : Decidable (WordFits n bound) := by
 splits a name at its last `/`, and an empty basename ends the table), without NUL. -/
 def FileNameOk (f : String) : Prop := f ≠ "" ∧ ¬ f.endsWith "/" ∧ '\x00' ∉ f.toList
 
-instance (f : String) : Decidable (FileNameOk f) := by
-  unfold FileNameOk; infer_instance
+/-- Decided by tail-recursive tests (`List.contains`). -/
+instance (f : String) : Decidable (FileNameOk f) :=
+  decidable_of_iff (!f.isEmpty && !f.endsWith "/" && !f.toList.contains '\x00') (by
+    simp [FileNameOk, and_assoc])
 
 end VerifiedAsm
