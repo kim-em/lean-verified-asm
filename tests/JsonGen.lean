@@ -12,9 +12,11 @@ Writes every generated sample program of `JsonTests.samples` as `DIR/<name>.json
 `DIR/index.json` listing them with their CLI flags and whether they pass `check`, for
 `tests/json/run.py` (schema validation, and the CLI on the checkable ones). It also writes the
 AArch64 program `DIR/a64-all-instrs.json` (`A64JsonTests.allProgram`, every constructor of
-Kraken's AArch64 `Operation`), which `run.py` validates against the schema. It is not in
-`index.json`, whose programs the x86-64 harnesses run through the CLI (`scripts/golden.sh`,
-`tests/comment-probe.sh`): the CLI does not run AArch64 programs yet.
+Kraken's AArch64 `Operation`), which `run.py` validates against the schema, and
+`DIR/a64-register-probes.json` (`A64JsonTests.registerProbesJson`), whose schema verdicts
+`run.py` compares with the decoder's. Neither is in `index.json`, whose programs the x86-64
+harnesses run through the CLI (`scripts/golden.sh`, `tests/comment-probe.sh`): the CLI does not
+run AArch64 programs yet.
 -/
 
 open X86Asm VerifiedAsm JsonTests Lean
@@ -32,5 +34,7 @@ def main (args : List String) : IO UInt32 := do
   let .ok text := A64JsonTests.allProgram.encodeJsonString
     | IO.eprintln "json-gen: a64-all-instrs: cannot print"; return 1
   IO.FS.writeFile (System.FilePath.mk dir / "a64-all-instrs.json") text
+  IO.FS.writeFile (System.FilePath.mk dir / "a64-register-probes.json")
+    (A64JsonTests.registerProbesJson.compress ++ "\n")
   IO.FS.writeFile (System.FilePath.mk dir / "index.json") ((Json.arr index).pretty ++ "\n")
   return 0

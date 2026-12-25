@@ -335,6 +335,53 @@
   they are compared byte for byte with `as` whatever form the encoder selects, unit tests of
   bytes and relocation offsets, `ElfTests`, and the displacement sweep, whose accepted object is
   byte-identical to `as`'s with identical relocations.
+- **AArch64 schema: register widths and validation cost** (branch `json-schema-precision`, issue
+  #70; docs/ASM-aarch64.md, "JSON on AArch64"): the schema's `aarch64` branch checks a
+  register's width against `size` as the decoder does (`a64Reg32Sp`, `a64ShiftReg32`/`64`; an
+  extended or index register still has either width), so `invalid/width_mismatch.json` now fails
+  the schema too. `tests/json/run.py` compares the schema's verdict with the decoder's on 29224
+  register probes (`A64JsonTests.registerProbes`, via `json-gen`; shifted registers also as bare
+  names, and fields the decoder defaults, such as a move-wide's `shift` or an index's `extend`,
+  left out). Operations with the same fields share one schema, found by a binary search on `op`
+  (59 schemas for 136 operations, 5 to 7 guards): 10,000 `NOP`s validate in 2.1 s, from 14.7 s.
+  `a64Const` and x86-64's `const` have fewer keywords per level, no `allOf`, and their operands
+  under one `if` on the operator and the exact length, so a malformed array is refused before
+  its operands are validated, and without formatting it into an error message before its
+  operator is recognised (an array or object operator is refused by `propertyNames` and `const`,
+  whose messages do not format it); a chain of binary operators fails no condition. 4000 levels
+  of `add` validate in 1.9 s on CPython 3.12 (from 6.1 s) and 0.24 s on 3.14 (from 1.19 s).
+  `deep_nesting` counts the keywords applied, their nesting, the failing conditions and the
+  expressions formatted per level against a minimal recursive schema's, the same on every Python
+  and `jsonschema` version, instead of timing them, and tries every way of refusing an array
+  (2667 on the two targets) with a deep expression at each position, and wide operators, operand
+  lists and constant objects (1000 items or keys), which must make no more work than narrow
+  ones. `dispatch_guards` holds every instruction of `a64-all-instrs.json`, under `is_valid`, to
+  a binary search's number of guards on its `op` (at most 8, budget 10). No scalar field of an
+  AArch64 program, nor of the header, is formatted when given a deep array or object: every
+  `enum`, `const` and `type` of the AArch64 branch comes after a non-formatting guard (`guard`),
+  and its `oneOf`s are conditions (`a64Item` included, and copies of the shared definitions it
+  uses); `container_fields` substitutes a 600-level array and object for every scalar of every
+  seed (11892 substitutions; instructions without registers, such as `BTI`, included, and
+  constants validated directly against x86-64's `const`, whose `label`, `sym` and `modifier` are
+  now guarded, and the whole document, whose root `type` is guarded). The schema's cost contract
+  (docs/ASM-aarch64.md) is stated: verdicts agree with the decoder; first-error validation
+  (`is_valid`) applies a constant number of keywords per level (a count, not a time) and formats
+  no non-empty array or object, except once a constant array with a known operator and too few
+  operands (`minItems`), which can therefore raise `RecursionError` for an operand nested past
+  what `repr` reaches; the full `iter_errors` tree of a refused input is not bounded.
+  `deep_nesting` and `container_fields` check that contract with `is_valid`. A constant object
+  allows `label` alone by an `if` (not `maxProperties`, whose error formats the object).
+  `A64JsonTests.missingForms` checks that the probes' seeds have every operand form the decoder
+  accepts, trying each form's operands of each register class (it found register offsets missing
+  for `LDRSB`, `LDP`, `STP` and `LDPSW` and an immediate offset for `LDRSH`, now in
+  `allInstrs`). Constant objects have negative fixtures on both targets (`const_obj_*.json`:
+  empty, a modifier or a symbol alone, label and symbol, all three, an extra key).
+  `tests/json/run.py` needs `jsonschema` 4.0 or later (checked at start-up; tested with 4.0.1,
+  4.17.3 and 4.26.0, on CPython 3.11, 3.12 and 3.14). The decoder's `fixed` takes the operands'
+  decoder as a function, as `sized` does, and the shared field decoders (`cond`, `key`, `order`,
+  `atomicOp`) are functions too, so no operand is decoded before the key check. x86-64's schema
+  still checks no register width, has the flat `allOf` (1.8 ms per instruction), and formats a
+  deep array or object given for a scalar (its `oneOf`s and `enum`s; #231).
 - **Relative CFI directives and comment items** (branch `cfi-comment`, issue #33; on top of
   13.3):
   - **`CfiDirective.adjustCfaOffset delta` and `relOffset reg off`** (`.cfi_adjust_cfa_offset`,

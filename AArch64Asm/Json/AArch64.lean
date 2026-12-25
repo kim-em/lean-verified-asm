@@ -778,7 +778,10 @@ section
 variable (j : Json)
 
 /-- Decode the operation named `m` from the instruction object `j`, with its width: `"size"` for
-the constructors that take it, the constructor's own otherwise. -/
+the constructors that take it, the constructor's own otherwise. The fields are checked first:
+`sized` and `fixed` take the operands' decoder as a function, and every operand decoder they
+share (`zr`, `cond`, `key`, `order`, …) is a function too, so an object with an unknown field
+fails before any operand is decoded. -/
 def decOperation (m : String) : Except String Instr :=
   let keys (ks : List String) := checkKeys j ("op" :: ks)
   let sized (ks : List String) (f : (w : RegWidth) → Except String (Operation w)) :
@@ -786,16 +789,16 @@ def decOperation (m : String) : Except String Instr :=
     keys ("size" :: ks)
     let w ← fieldAs j "size" decWidth
     return ⟨w, ← f w⟩
-  let fixed (w : RegWidth) (ks : List String) (x : Except String (Operation w)) :
+  let fixed (w : RegWidth) (ks : List String) (f : Unit → Except String (Operation w)) :
       Except String Instr := do
     keys ks
-    return ⟨w, ← x⟩
+    return ⟨w, ← f ()⟩
   let zr (k : String) (w : RegWidth) := fieldAs j k (decZr w)
   let sp (k : String) (w : RegWidth) := fieldAs j k (decSp w)
   let cst (k : String) := fieldAs j k decConst
   let num (k : String) := fieldAs j k getNat
-  let cond := fieldAs j "cond" (getEnum condTable "condition code")
-  let key := fieldAs j "key" (getEnum keyTable "key")
+  let cond (_ : Unit) := fieldAs j "cond" (getEnum condTable "condition code")
+  let key (_ : Unit) := fieldAs j "key" (getEnum keyTable "key")
   let addr (k : String) := fieldAs j k decAddr
   let uaddr (k : String) := fieldAs j k decUnscaled
   let load (f : (w : RegWidth) → RegOrZr w → AddrExpr → Operation w) :=
@@ -807,13 +810,13 @@ def decOperation (m : String) : Except String Instr :=
   let storeU (f : (w : RegWidth) → RegOrZr w → UnscaledAddrExpr → Operation w) :=
     sized ["src", "dst"] fun w => do return f w (← zr "src" w) (← uaddr "dst")
   let load32 (f : RegOrZr .W32 → AddrExpr → Operation .W32) :=
-    fixed .W32 ["dst", "src"] do return f (← zr "dst" .W32) (← addr "src")
+    fixed .W32 ["dst", "src"] fun _ => do return f (← zr "dst" .W32) (← addr "src")
   let loadU32 (f : RegOrZr .W32 → UnscaledAddrExpr → Operation .W32) :=
-    fixed .W32 ["dst", "src"] do return f (← zr "dst" .W32) (← uaddr "src")
+    fixed .W32 ["dst", "src"] fun _ => do return f (← zr "dst" .W32) (← uaddr "src")
   let store32 (f : RegOrZr .W32 → AddrExpr → Operation .W32) :=
-    fixed .W32 ["src", "dst"] do return f (← zr "src" .W32) (← addr "dst")
+    fixed .W32 ["src", "dst"] fun _ => do return f (← zr "src" .W32) (← addr "dst")
   let storeU32 (f : RegOrZr .W32 → UnscaledAddrExpr → Operation .W32) :=
-    fixed .W32 ["src", "dst"] do return f (← zr "src" .W32) (← uaddr "dst")
+    fixed .W32 ["src", "dst"] fun _ => do return f (← zr "src" .W32) (← uaddr "dst")
   let arithE (f : (w : RegWidth) → RegOrSp w → RegOrSp w → ExtOrImmReg → Operation w) :=
     sized ["dst", "src1", "src2"] fun w => do
       return f w (← sp "dst" w) (← sp "src1" w) (← fieldAs j "src2" decExtOrImm)
@@ -834,11 +837,11 @@ def decOperation (m : String) : Except String Instr :=
   let rr (f : (w : RegWidth) → RegOrZr w → RegOrZr w → Operation w) :=
     sized ["dst", "src"] fun w => do return f w (← zr "dst" w) (← zr "src" w)
   let mulHigh (f : RegOrZr .W64 → RegOrZr .W64 → RegOrZr .W64 → Operation .W64) :=
-    fixed .W64 ["dst", "src1", "src2"] do
+    fixed .W64 ["dst", "src1", "src2"] fun _ => do
       return f (← zr "dst" .W64) (← zr "src1" .W64) (← zr "src2" .W64)
   let mulLong
       (f : RegOrZr .W64 → RegOrZr .W32 → RegOrZr .W32 → RegOrZr .W64 → Operation .W64) :=
-    fixed .W64 ["dst", "src1", "src2", "src3"] do
+    fixed .W64 ["dst", "src1", "src2", "src3"] fun _ => do
       return f (← zr "dst" .W64) (← zr "src1" .W32) (← zr "src2" .W32) (← zr "src3" .W64)
   let bitfield (f : (w : RegWidth) → RegOrZr w → RegOrZr w → Nat → Nat → Operation w) :=
     sized ["dst", "src", "immr", "imms"] fun w => do
@@ -848,37 +851,37 @@ def decOperation (m : String) : Except String Instr :=
       return f w (← zr "dst" w) (← cst "imm") (← fieldD j "shift" .LSL0 (decMovShift w))
   let csel (f : (w : RegWidth) → RegOrZr w → RegOrZr w → RegOrZr w → CondCode → Operation w) :=
     sized ["dst", "src1", "src2", "cond"] fun w => do
-      return f w (← zr "dst" w) (← zr "src1" w) (← zr "src2" w) (← cond)
+      return f w (← zr "dst" w) (← zr "src1" w) (← zr "src2" w) (← cond ())
   let ccmpReg (f : (w : RegWidth) → RegOrZr w → RegOrZr w → Nat → CondCode → Operation w) :=
     sized ["src1", "src2", "nzcv", "cond"] fun w => do
-      return f w (← zr "src1" w) (← zr "src2" w) (← num "nzcv") (← cond)
+      return f w (← zr "src1" w) (← zr "src2" w) (← num "nzcv") (← cond ())
   let ccmpImm (f : (w : RegWidth) → RegOrZr w → Nat → Nat → CondCode → Operation w) :=
     sized ["src1", "imm", "nzcv", "cond"] fun w => do
-      return f w (← zr "src1" w) (← num "imm") (← num "nzcv") (← cond)
+      return f w (← zr "src1" w) (← num "imm") (← num "nzcv") (← cond ())
   let adr (f : RegOrZr .W64 → ConstExpr → Operation .W64) :=
-    fixed .W64 ["dst", "target"] do return f (← zr "dst" .W64) (← cst "target")
+    fixed .W64 ["dst", "target"] fun _ => do return f (← zr "dst" .W64) (← cst "target")
   let branch (f : ConstExpr → Operation .W64) :=
-    fixed .W64 ["target"] do return f (← cst "target")
+    fixed .W64 ["target"] fun _ => do return f (← cst "target")
   let branchReg (f : RegOrZr .W64 → Operation .W64) :=
-    fixed .W64 ["target"] do return f (← zr "target" .W64)
+    fixed .W64 ["target"] fun _ => do return f (← zr "target" .W64)
   let cb (f : (w : RegWidth) → RegOrZr w → ConstExpr → Operation w) :=
     sized ["reg", "target"] fun w => do return f w (← zr "reg" w) (← cst "target")
   let tb (f : (w : RegWidth) → RegOrZr w → Nat → ConstExpr → Operation w) :=
     sized ["reg", "bit", "target"] fun w => do
       return f w (← zr "reg" w) (← num "bit") (← cst "target")
-  let keyed (f : PACKey → Operation .W64) := fixed .W64 ["key"] do return f (← key)
-  let imm16 (f : Nat → Operation .W64) := fixed .W64 ["imm"] do return f (← num "imm")
+  let keyed (f : PACKey → Operation .W64) := fixed .W64 ["key"] fun _ => do return f (← key ())
+  let imm16 (f : Nat → Operation .W64) := fixed .W64 ["imm"] fun _ => do return f (← num "imm")
   let base (k : String) := fieldAs j k decBase
-  let order := fieldAs j "order" (getEnum atomicOrderTable "ordering")
-  let atomicOp := fieldAs j "operation" (getEnum atomicOpTable "atomic operation")
+  let order (_ : Unit) := fieldAs j "order" (getEnum atomicOrderTable "ordering")
+  let atomicOp (_ : Unit) := fieldAs j "operation" (getEnum atomicOpTable "atomic operation")
   let loadB (f : (w : RegWidth) → RegOrZr w → BaseAddrExpr → Operation w) :=
     sized ["dst", "src"] fun w => do return f w (← zr "dst" w) (← base "src")
   let loadB32 (f : RegOrZr .W32 → BaseAddrExpr → Operation .W32) :=
-    fixed .W32 ["dst", "src"] do return f (← zr "dst" .W32) (← base "src")
+    fixed .W32 ["dst", "src"] fun _ => do return f (← zr "dst" .W32) (← base "src")
   let storeB (f : (w : RegWidth) → RegOrZr w → BaseAddrExpr → Operation w) :=
     sized ["src", "dst"] fun w => do return f w (← zr "src" w) (← base "dst")
   let storeB32 (f : RegOrZr .W32 → BaseAddrExpr → Operation .W32) :=
-    fixed .W32 ["src", "dst"] do return f (← zr "src" .W32) (← base "dst")
+    fixed .W32 ["src", "dst"] fun _ => do return f (← zr "src" .W32) (← base "dst")
   let loadPair (f : (w : RegWidth) → RegOrZr w → RegOrZr w → BaseAddrExpr → Operation w) :=
     sized ["dst1", "dst2", "src"] fun w => do
       return f w (← zr "dst1" w) (← zr "dst2" w) (← base "src")
@@ -886,7 +889,7 @@ def decOperation (m : String) : Except String Instr :=
     sized ["status", "src", "dst"] fun w => do
       return f w (← zr "status" .W32) (← zr "src" w) (← base "dst")
   let storeEx32 (f : RegOrZr .W32 → RegOrZr .W32 → BaseAddrExpr → Operation .W32) :=
-    fixed .W32 ["status", "src", "dst"] do
+    fixed .W32 ["status", "src", "dst"] fun _ => do
       return f (← zr "status" .W32) (← zr "src" .W32) (← base "dst")
   let storeExPair
       (f : (w : RegWidth) → RegOrZr .W32 → RegOrZr w → RegOrZr w → BaseAddrExpr → Operation w) :=
@@ -894,11 +897,11 @@ def decOperation (m : String) : Except String Instr :=
       return f w (← zr "status" .W32) (← zr "src1" w) (← zr "src2" w) (← base "dst")
   let atomic32 (f : AtomicOp → AtomicOrder → RegOrZr .W32 → RegOrZr .W32 → BaseAddrExpr →
       Operation .W32) :=
-    fixed .W32 ["operation", "order", "src", "dst", "addr"] do
-      return f (← atomicOp) (← order) (← zr "src" .W32) (← zr "dst" .W32) (← base "addr")
+    fixed .W32 ["operation", "order", "src", "dst", "addr"] fun _ => do
+      return f (← atomicOp ()) (← order ()) (← zr "src" .W32) (← zr "dst" .W32) (← base "addr")
   let cas32 (f : AtomicOrder → RegOrZr .W32 → RegOrZr .W32 → BaseAddrExpr → Operation .W32) :=
-    fixed .W32 ["order", "cmp", "new", "addr"] do
-      return f (← order) (← zr "cmp" .W32) (← zr "new" .W32) (← base "addr")
+    fixed .W32 ["order", "cmp", "new", "addr"] fun _ => do
+      return f (← order ()) (← zr "cmp" .W32) (← zr "new" .W32) (← base "addr")
   match m with
   | "LDR" => sized ["dst", "src"] fun w => do
       return .LDR (← zr "dst" w) (← fieldAs j "src" decAddrOrLit)
@@ -921,10 +924,11 @@ def decOperation (m : String) : Except String Instr :=
   | "STURH" => storeU32 .STURH
   | "LDRSH" => load @Operation.LDRSH
   | "LDURSH" => loadU @Operation.LDURSH
-  | "LDRSW" => fixed .W64 ["dst", "src"] do
+  | "LDRSW" => fixed .W64 ["dst", "src"] fun _ => do
       return .LDRSW (← zr "dst" .W64) (← fieldAs j "src" decAddrOrLit)
-  | "LDURSW" => fixed .W64 ["dst", "src"] do return .LDURSW (← zr "dst" .W64) (← uaddr "src")
-  | "LDPSW" => fixed .W64 ["dst1", "dst2", "src"] do
+  | "LDURSW" => fixed .W64 ["dst", "src"] fun _ => do
+      return .LDURSW (← zr "dst" .W64) (← uaddr "src")
+  | "LDPSW" => fixed .W64 ["dst1", "dst2", "src"] fun _ => do
       return .LDPSW (← zr "dst1" .W64) (← zr "dst2" .W64) (← addr "src")
   | "ADD_e" => arithE @Operation.ADD_e
   | "ADD_s" => shifted @Operation.ADD_s
@@ -969,7 +973,8 @@ def decOperation (m : String) : Except String Instr :=
   | "RBIT" => rr @Operation.RBIT
   | "REV" => rr @Operation.REV
   | "REV16" => rr @Operation.REV16
-  | "REV32" => fixed .W64 ["dst", "src"] do return .REV32 (← zr "dst" .W64) (← zr "src" .W64)
+  | "REV32" => fixed .W64 ["dst", "src"] fun _ => do
+      return .REV32 (← zr "dst" .W64) (← zr "src" .W64)
   | "EXTR" => sized ["dst", "src1", "src2", "lsb"] fun w => do
       return .EXTR (← zr "dst" w) (← zr "src1" w) (← zr "src2" w) (← num "lsb")
   | "MOVZ" => movWide @Operation.MOVZ
@@ -990,10 +995,11 @@ def decOperation (m : String) : Except String Instr :=
   | "ADR" => adr .ADR
   | "ADRP" => adr .ADRP
   | "B" => branch .B
-  | "B_cond" => fixed .W64 ["cond", "target"] do return .B_cond (← cond) (← cst "target")
+  | "B_cond" => fixed .W64 ["cond", "target"] fun _ => do
+      return .B_cond (← cond ()) (← cst "target")
   | "BL" => branch .BL
   | "BLR" => branchReg .BLR
-  | "BLR_tlsdesc" => fixed .W64 ["sym", "target"] do
+  | "BLR_tlsdesc" => fixed .W64 ["sym", "target"] fun _ => do
       return .BLR_tlsdesc (← fieldAs j "sym" getStr) (← zr "target" .W64)
   | "BR" => branchReg .BR
   | "RET" => branchReg .RET
@@ -1003,19 +1009,19 @@ def decOperation (m : String) : Except String Instr :=
   | "TBZ" => tb @Operation.TBZ
   | "TBNZ" => tb @Operation.TBNZ
   | "NOP" => sized [] fun _ => return .NOP
-  | "PRFM" => fixed .W64 ["prfop", "addr"] do
+  | "PRFM" => fixed .W64 ["prfop", "addr"] fun _ => do
       return .PRFM (← fieldAs j "prfop" (getEnum prefetchTable "prefetch operation")) (← addr "addr")
-  | "BTI" => fixed .W64 ["targets"] do
+  | "BTI" => fixed .W64 ["targets"] fun _ => do
       return .BTI (← fieldAs j "targets" (getEnum btiTable "BTI target"))
   | "PACISP" => keyed .PACISP
   | "AUTISP" => keyed .AUTISP
-  | "MRS" => fixed .W64 ["dst", "sysreg"] do
+  | "MRS" => fixed .W64 ["dst", "sysreg"] fun _ => do
       return .MRS (← zr "dst" .W64) (← fieldAs j "sysreg" (getEnum sysRegTable "system register"))
   | "BRK" => imm16 .BRK
   | "UDF" => imm16 .UDF
-  | "DMB" => fixed .W64 ["opt"] do
+  | "DMB" => fixed .W64 ["opt"] fun _ => do
       return .DMB (← fieldAs j "opt" (getEnum barrierTable "barrier option"))
-  | "CLREX" => fixed .W64 [] (return .CLREX)
+  | "CLREX" => fixed .W64 [] fun _ => return .CLREX
   | "LDAR" => loadB @Operation.LDAR
   | "LDARB" => loadB32 .LDARB
   | "LDARH" => loadB32 .LDARH
@@ -1042,15 +1048,15 @@ def decOperation (m : String) : Except String Instr :=
   | "STXP" => storeExPair @Operation.STXP
   | "STLXP" => storeExPair @Operation.STLXP
   | "ATOMIC" => sized ["operation", "order", "src", "dst", "addr"] fun w => do
-      return .ATOMIC (← atomicOp) (← order) (← zr "src" w) (← zr "dst" w) (← base "addr")
+      return .ATOMIC (← atomicOp ()) (← order ()) (← zr "src" w) (← zr "dst" w) (← base "addr")
   | "ATOMICB" => atomic32 .ATOMICB
   | "ATOMICH" => atomic32 .ATOMICH
   | "CAS" => sized ["order", "cmp", "new", "addr"] fun w => do
-      return .CAS (← order) (← zr "cmp" w) (← zr "new" w) (← base "addr")
+      return .CAS (← order ()) (← zr "cmp" w) (← zr "new" w) (← base "addr")
   | "CASB" => cas32 .CASB
   | "CASH" => cas32 .CASH
   | "CASP" => sized ["order", "cmp1", "cmp2", "new1", "new2", "addr"] fun w => do
-      return .CASP (← order) (← zr "cmp1" w) (← zr "cmp2" w) (← zr "new1" w) (← zr "new2" w)
+      return .CASP (← order ()) (← zr "cmp1" w) (← zr "cmp2" w) (← zr "new1" w) (← zr "new2" w)
         (← base "addr")
   | _ => .error s!"unknown instruction {quoteUser m}"
 

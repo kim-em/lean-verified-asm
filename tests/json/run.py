@@ -40,7 +40,14 @@
 3. Generates the sample programs (`lake exe json-gen`), validates every one against the schema,
    and runs the CLI on those that should pass `check`, assembling and comparing repeat runs
    (and the direct object, as in 2). The AArch64 program `a64-all-instrs` (every constructor of
-   Kraken's AArch64 `Operation`) is validated against the schema only.
+   Kraken's AArch64 `Operation`) is validated against the schema only, and each of the AArch64
+   register probes (`a64-register-probes.json`) must pass the schema if and only if the decoder
+   decodes it (`register_probes`). Every instruction of `a64-all-instrs` must meet at most a
+   binary search's number of guards on its `op` under `is_valid` (`dispatch_guards`). Every
+   scalar field of the AArch64 programs (one probe of each structure, every item, section and
+   header) and of constants validated directly against x86-64's `const` and `a64Const`, and
+   the whole document, replaced by a deeply nested array or object, must be refused by
+   `is_valid` without formatting it or validating it in depth (`container_fields`).
 4. The AArch64 fixtures (`tests/json/aarch64/{valid,invalid}`, listed in
    `tests/json/aarch64/cases.json`): each is validated against the schema's `aarch64` branch, and
    passes or fails as its case says, and the CLI runs on it with `--target=aarch64`: a fixture
@@ -49,8 +56,16 @@
    (or the case's `stderr`) on stderr. (The Lean decoder's verdict on each, and its error
    message, are checked by `lake test`: `tests/A64JsonTests.lean`.) The end-to-end programs of
    `tests/aarch64/e2e/` must be valid against the schema too (`tests/aarch64/e2e.sh` runs them).
-5. Deep nesting: constants nested 2000 levels deep validate in at most 16 times the time a
-   minimal recursive schema takes on them, for both targets (`deep_nesting`).
+5. Deep nesting: validating a constant does a constant amount of work per level, within a
+   small factor of a minimal recursive schema's (counted, not timed), for both targets, and a
+   malformed array, in every way the decoder refuses one, is refused before its operands are
+   validated and without formatting them before its operator is recognised, and a wide one
+   (an operator, operands or a constant object of 1000 items or keys) with as much work as a
+   narrow one (`deep_nesting`). Steps 3 and 5 check the schema's cost contract
+   (docs/ASM-aarch64.md, "JSON on AArch64"): first-error validation (`is_valid`) applies a
+   constant number of keywords per level and formats no non-empty array or object (but a
+   constant with too few operands, once); the full error tree of a refused program is outside
+   it.
 6. Output failures: writing to `/dev/full` (the flush fails; also with `--emit=obj`) and past a file-size limit with
    `SIGXFSZ` ignored (the write fails) exit 5. (With the default disposition the limit kills
    the process with `SIGXFSZ`; that is not tested.)
@@ -70,12 +85,21 @@ Either prints how many checks it left out.
 Numbers are read exactly (`decimal.Decimal`, not binary floats), and the schema's `integer`
 accepts an integral decimal (`3.0`, `30e-1`) as the Lean decoder does.
 
+Needs Python's `jsonschema` 4.0 or later (the first with draft 2020-12; `JSONSCHEMA_MIN`, checked
+at start-up); tested with 4.0.1, 4.17.3 (the last before `referencing`) and 4.26.0, on CPython
+3.11, 3.12 and 3.14.
+
 Usage: tests/json/run.py [--no-native | --no-exec]
   (from anywhere; needs `lake build lean-verified-asm json-gen` first)
 """
-import decimal, json, os, re, resource, signal, subprocess, sys, tempfile, time
+import decimal, glob, json, os, re, resource, signal, subprocess, sys, tempfile, time
 
 import jsonschema
+from importlib.metadata import version as package_version
+
+# The oldest `jsonschema` with draft 2020-12 (`Draft202012Validator`); the schema avoids the
+# keywords that version mishandles (`dependentSchemas` on a non-object).
+JSONSCHEMA_MIN = (4, 0)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HERE = os.path.join(ROOT, "tests", "json")
@@ -565,32 +589,112 @@ def aarch64_fixtures(v, tmp):
 
 
 def deep_nesting(v):
-    """Validating deeply nested constant expressions costs no more than validating them against
-    a minimal recursive schema, up to a constant factor. A program whose constant nests 2000
-    levels deep (unary and binary AArch64 operators, and x86-64's `add`) is validated against
-    the schema, and its constant alone against `reference` (any integer, string or array of
-    them), and the test fails if the first takes more than 16 times as long as the second.
+    """Validating deeply nested constant expressions does a constant amount of work per level,
+    within a small factor of a minimal recursive schema's, `reference` (any integer, string or
+    array of them), and a malformed array is refused without validating its operands.
 
-    The bound is relative, not a wall-clock limit, so that a loaded machine does not fail the
-    test (#94, as #91 did for the link oracle): each time is the fastest of three runs, the two
-    validations alternate, and both run in the same process and validator class. It is not a
-    ratio between depths: `jsonschema` itself is super-linear in the nesting depth (4.26 takes
-    4 to 5 times as long at 2000 levels as at 1000, for the reference schema too), so a depth
-    ratio cannot tell this schema from a quadratic one. Measured with `jsonschema` 4.26 the
-    schema takes 4 to 8 times as long as the reference. A schema whose failed alternatives
-    (`oneOf`) format the rest of the expression in their error messages, as an earlier draft
-    of the AArch64 branch did, takes 32 to 48 times as long (6 to 9 s); one that tries every
-    recursive alternative on each operand takes time exponential in the depth."""
+    The test counts work rather than timing it, so that neither a loaded machine nor the
+    Python version moves it (#94, as #91 did for the link oracle; #70, where a time ratio grew
+    differently on CPython 3.12 and 3.14). `jsonschema` applies each keyword of a schema by a
+    generator, and these nest once per level of the instance. CPython 3.12 runs a generator in
+    time proportional to the number of generators it is nested in (so `reference` is quadratic
+    too); 3.14 no longer does, but on both an exception raised inside nested generators takes
+    time proportional to their number, and a failing condition (an `if` that does not hold, a
+    failed alternative) closes its generators by raising one in each. `counted(cls)` is the
+    validator class `cls` with every keyword counted: how many are applied, how deeply their
+    generators nest and how many errors they create (on a valid program, each is a failing
+    condition); and the test's expressions are `Deep` arrays, which count how often an error
+    message formats one (all of it: a `oneOf`, or a failing condition on an array's length,
+    doing so at every level is quadratic, and on CPython 3.11 a deep enough one raises
+    `RecursionError`). For a program whose constant nests `DEPTHS` levels deep (unary and
+    binary AArch64 operators, both mixed, and x86-64's `add`), and that constant alone against
+    `reference`, validated by `is_valid` (first-error validation, the case the schema's cost
+    contract covers: docs/ASM-aarch64.md, "JSON on AArch64"):
+    - the applications, the nesting and the errors grow by the same amount from each depth to
+      the next (a constant per level);
+    - per level, the nesting is at most `NEST` times `reference`'s, and the applications at most
+      `CALLS` times;
+    - no error message formats the expression, and there is at most one error per level: one
+      where the operator is unary, none where it is binary (a chain of `add`s, the deep form
+      real programs write, then validates in linear time on CPython 3.14).
+    Counted with `jsonschema` 4.0.1, 4.17.3 and 4.26.0 (the same on each, and on CPython 3.11,
+    3.12 and 3.14), per level: `reference` applies 6 to 9 keywords and nests 2; the schema
+    applies 3.9 to 4.3 times as many, nested 1.5 times as deep, with a failing condition for a
+    unary operator only; the schema before #70 applied 3.8 to 5 times as many, nested twice as
+    deep, which `NEST` refuses, with a failing condition for a binary operator too.
+
+    Then every way of refusing an array is tried, with a deep expression at each position
+    (below): each must be refused by `is_valid` without validating its operands, formatting no
+    non-empty array or object before the operator is recognised, and at most once after (too
+    few operands: `minItems`, the one exception the contract states). Last, wide forms (an
+    operator, operands or an object of `WIDE` items or keys) must be refused by `is_valid` with
+    as many keyword applications as when `NARROW` wide, formatting none. The full error tree
+    (`iter_errors`) of a refused program is not checked: the contract makes no promise of its
+    size or rendering."""
+    DEPTHS, NEST, CALLS = [100, 200, 300], 1.75, 6.0
     sys.setrecursionlimit(max(sys.getrecursionlimit(), 100000))
-    reference = type(v)({"$ref": "#/$defs/e", "$defs": {"e": {
-        "type": ["integer", "string", "array"], "items": {"$ref": "#/$defs/e"}}}})
+    reference = {"$ref": "#/$defs/e", "$defs": {"e": {
+        "type": ["integer", "string", "array"], "items": {"$ref": "#/$defs/e"}}}}
+    count = {}
+
+    def counted(cls):
+        def wrap(fn):
+            def keyword(validator, value, instance, schema):
+                count["calls"] += 1
+                count["depth"] += 1
+                count["nest"] = max(count["nest"], count["depth"])
+                try:
+                    for e in fn(validator, value, instance, schema) or ():
+                        # A new error (its keyword not yet recorded by `iter_errors`).
+                        if repr(e.validator) == "<unset>":
+                            count["errors"] += 1
+                        yield e
+                finally:
+                    count["depth"] -= 1
+            return keyword
+        return jsonschema.validators.extend(
+            cls, validators={k: wrap(f) for k, f in cls.VALIDATORS.items()})
+    cls = counted(type(v))
+    schema_v, reference_v = cls(v.schema), cls(reference)
+
+    class Deep(list):
+        """An array of the tests' constants, counting how often an error message formats one
+        (not counting those it holds, nor an empty one)."""
+        def __repr__(self):
+            if count["formatting"] or not self:
+                return list.__repr__(self)
+            count["formats"] += 1
+            count["formatting"] = True
+            try:
+                return list.__repr__(self)
+            finally:
+                count["formatting"] = False
+
+    class DeepDict(dict):
+        """An object of the tests' constants, counting as `Deep` does."""
+        def __repr__(self):
+            if count["formatting"] or not self:
+                return dict.__repr__(self)
+            count["formats"] += 1
+            count["formatting"] = True
+            try:
+                return dict.__repr__(self)
+            finally:
+                count["formatting"] = False
+
+    def measure(validator, doc):
+        """Whether `doc` is valid (`is_valid`, which stops at the first error: the schema's
+        cost contract, docs/ASM-aarch64.md), with the keywords applied, their nesting, the
+        errors created and the arrays and objects formatted."""
+        count.update(calls=0, depth=0, nest=0, errors=0, formats=0, formatting=False)
+        ok = validator.is_valid(doc)
+        return ok, count["calls"], count["nest"], count["errors"], count["formats"]
 
     def prog(target, instr):
         return {"format": "lean-verified-asm", "version": 1, "target": target,
                 "sections": [{"name": ".text", "items": [{"instr": instr}]}]}
 
-    def chain(n, f):
-        e = 0
+    def chain(n, f, e=0):
         for _ in range(n):
             e = f(e)
         return e
@@ -599,34 +703,402 @@ def deep_nesting(v):
         return prog("aarch64", {"op": "B", "target": e})
 
     def x86(e):
-        return prog("x86_64", {"op": "jmp", "size": 64, "target": {"rel": e}})
-    timings = []
-    for name, e, wrap in [
-            ("aarch64 lo12", chain(2000, lambda e: ["lo12", e]), a64),
-            ("aarch64 add", chain(2000, lambda e: ["add", e, 1]), a64),
-            ("aarch64 mixed", chain(1000, lambda e: ["sub", 4, ["hi12", e]]), a64),
-            ("x86_64 add", chain(2000, lambda e: ["add", e, 1]), x86)]:
-        doc = wrap(e)
-        ok, ref_ok, t, r = True, True, None, None
-        # CPU time of this thread, so time spent descheduled on a loaded machine counts
-        # towards neither measurement.
-        for _ in range(3):
-            t0 = time.thread_time()
-            ok = v.is_valid(doc) and ok
-            t1 = time.thread_time()
-            ref_ok = reference.is_valid(e) and ref_ok
-            t2 = time.thread_time()
-            t = t1 - t0 if t is None else min(t, t1 - t0)
-            r = t2 - t1 if r is None else min(r, t2 - t1)
-        if not ok:
-            fail(f"deep nesting ({name}): the schema refuses it")
-        elif not ref_ok:
-            fail(f"deep nesting ({name}): the reference schema refuses it")
-        elif t > 16 * r:
-            fail(f"deep nesting ({name}): validation took {t:.2f} s, {t / r:.1f} times the "
-                 f"reference schema's {r:.2f} s (limit 16)")
-        timings.append(f"{name} {t:.2f} s ({t / r:.1f}x)")
-    print(f"json: deep nesting against the reference schema: {', '.join(timings)}")
+        # A `word`, not a jump's `rel`: the jump target's `oneOf` formats the target (its
+        # register alternative's `enum` fails), once per operand, whatever the depth.
+        return {"format": "lean-verified-asm", "version": 1, "target": "x86_64",
+                "sections": [{"name": ".data", "items": [{"word": {"size": 8, "value": e}}]}]}
+    rows = []
+    for name, step, levels, errors, wrap in [
+            ("aarch64 lo12", lambda e: Deep(["lo12", e]), 1, 1, a64),
+            ("aarch64 add", lambda e: Deep(["add", e, 1]), 1, 0, a64),
+            ("aarch64 mixed", lambda e: Deep(["sub", 4, Deep(["hi12", e])]), 2, 1, a64),
+            ("x86_64 add", lambda e: Deep(["add", e, 1]), 1, 0, x86)]:
+        got = []
+        for depth in DEPTHS:
+            e = chain(depth // levels, step)
+            ok, calls, nest, errs, formats = measure(schema_v, wrap(e))
+            ref_ok, ref_calls, ref_nest, _, _ = measure(reference_v, e)
+            if not ok or not ref_ok:
+                fail(f"deep nesting ({name}, {depth} levels): "
+                     f"{'the schema' if not ok else 'the reference schema'} refuses it")
+                break
+            if formats:
+                fail(f"deep nesting ({name}, {depth} levels): {formats} error message(s) "
+                     f"formatting the expression")
+            got.append((calls, nest, ref_calls, ref_nest, errs))
+        else:
+            steps = [tuple(b - a for a, b in zip(x, y)) for x, y in zip(got, got[1:])]
+            if any(st != steps[0] for st in steps):
+                fail(f"deep nesting ({name}): not a constant amount of work per level: "
+                     f"{got} at {DEPTHS} levels")
+                continue
+            calls, nest, ref_calls, ref_nest, errs = (x / (DEPTHS[1] - DEPTHS[0])
+                                                      for x in steps[0])
+            if nest > NEST * ref_nest or calls > CALLS * ref_calls:
+                fail(f"deep nesting ({name}): per level, {calls:g} keyword applications nested "
+                     f"{nest:g} deep, against the reference schema's {ref_calls:g} and "
+                     f"{ref_nest:g} (limits {CALLS} and {NEST} times)")
+            if errs > errors:
+                fail(f"deep nesting ({name}): {errs:g} failing condition(s) per level of a valid "
+                     f"expression (limit {errors})")
+            rows.append(f"{name} {calls:g}/{nest:g}/{errs:g} ({ref_calls:g}/{ref_nest:g})")
+    print(f"json: deep nesting, keyword applications/nesting/errors per level (the reference "
+          f"schema's): {', '.join(rows)}")
+    # Every way the decoder (`decConst`) refuses an array: it accepts exactly `[op, a, b]` with
+    # `op` a binary operator and `[op, a]` with `op` a unary one (AArch64's), whose operands it
+    # accepts. Otherwise there is no operator (`[]`); the operator is not a string (a scalar, or
+    # an array or object, nested or not); it is an unknown string (on x86-64, AArch64's unary
+    # operators too); it is known, with another number of operands (too few, the other class's
+    # arity, too many); or the array is well formed and an operand is refused. `pre` are arrays
+    # refused before their operator is recognised, `post` after (the operator known, the length
+    # wrong), each with an expression `e` in turn at each operand position (and in the operator,
+    # if an array or object), and `nested` puts each of them at each operand position of a
+    # well-formed array (its other operand 0). With `e` nesting `DEPTHS[-1]` levels deep, each is
+    # refused with as many keyword applications as with `e` 0 (no operand of a refused array is
+    # validated), formatting no array holding `e` (`pre`, and `post` with too many operands), or
+    # at most once (`post` with too few: `shape`'s `minItems`), and for `pre` under a recursion
+    # limit too low to format `e`.
+    # Last, a well-formed array with an operand that no constant is, the other operand `e`, is
+    # refused without formatting.
+    bad_ops = [3, -1, 1.5, True, None, {}, [], {"label": "l"}, ["lo12", 0], "frob", "ADD",
+               "an operator", "before_current_instruction"]
+    bad_operands = ["x", 1.5, True, None, {}, {"sym": "s"}, {"label": "l", "sym": "s"}]
+
+    def holes(op, n):
+        """`[op]` and `n` operands, `e` at each position in turn and 0 elsewhere."""
+        if n == 0:
+            return [lambda e: [op]]
+        return [lambda e, i=i: [op] + [e if j == i else 0 for j in range(n)]
+                for i in range(n)]
+
+    def stack_depth():
+        f, n = sys._getframe(), 0
+        while f:
+            f, n = f.f_back, n + 1
+        return n
+    cases = 0
+    # Each target's operators, and a modifier it accepts (so that a symbol object reaches the
+    # checks of its keys).
+    for target, name, binary, unary, mod in [
+            ("aarch64", "a64Const", ["add", "sub"], ["pg_hi21", "lo12", "hi12"], "got"),
+            ("x86_64", "const", ["add", "sub"], [], "PLT")]:
+        const_v = cls({"$ref": f"#/$defs/{name}", "$defs": v.schema["$defs"]})
+        step = (lambda e: Deep(["lo12", e])) if unary else (lambda e: Deep(["add", e, 1]))
+        e_one, e_deep = chain(1, step), chain(DEPTHS[-1], step)
+        arity = {op: 2 if op in binary else 1 for op in binary + unary}
+        pre = [lambda e: []] + [
+            f for op in bad_ops + [u for u in ["pg_hi21", "lo12", "hi12"] if u not in unary]
+            for n in range(5) for f in holes(op, n)] + [
+            lambda e: [e], lambda e: [e, 0], lambda e: [e, 0, 0], lambda e: [["add", e], 0, 0],
+            lambda e: [{"k": e}, 0]]
+        # With its formatting budget: once for too few operands (`minItems`), none for too many.
+        post = [(f, int(n < arity[op])) for op in binary + unary
+                for n in ((0, 1, 3, 4) if op in binary else (0, 2, 3, 4)) for f in holes(op, n)]
+        outer = [g for op in arity for g in holes(op, arity[op])]
+        forms = [("refused before its operator is recognised", f, 0, True) for f in pre] + \
+                [("refused after its operator is recognised", f, k, False) for f, k in post]
+        forms += [(f"{what}, as an operand", lambda e, f=f, g=g: g(f(e)), formats, low)
+                  for what, f, formats, low in forms for g in outer]
+        for what, form, formats, low in forms:
+            cases += 1
+            shallow = json.dumps(form("e"))
+            ok0, calls0, _, _, _ = measure(const_v, form(e_one))
+            ok, calls, _, _, got = measure(const_v, form(e_deep))
+            if ok0 or ok:
+                fail(f"deep nesting ({target}): {shallow} passes the schema")
+            elif calls != calls0:
+                fail(f"deep nesting ({target}): {shallow} ({what}) is refused after "
+                     f"validating its operands ({calls} keyword applications with a deep "
+                     f"operand, {calls0} with one level)")
+            elif got > formats:
+                fail(f"deep nesting ({target}): {shallow} ({what}) formats an array "
+                     f"holding its deep operand {got} time(s) (limit {formats})")
+            elif low:
+                limit = sys.getrecursionlimit()
+                sys.setrecursionlimit(stack_depth() + DEPTHS[-1] // 2)
+                try:
+                    measure(const_v, form(e_deep))
+                except RecursionError:
+                    fail(f"deep nesting ({target}): {shallow} ({what}) recurses "
+                         f"into its deep operand")
+                finally:
+                    sys.setrecursionlimit(limit)
+        for op, n in arity.items():
+            for bad in bad_operands:
+                for i in range(n):
+                    cases += 1
+                    doc = [op] + [bad if j == i else e_deep for j in range(n)]
+                    ok, _, _, _, got = measure(const_v, doc)
+                    if ok or got:
+                        fail(f"deep nesting ({target}): [{json.dumps(op)}, ...] with the operand "
+                             f"{json.dumps(bad)} at {i + 1} is "
+                             f"{'accepted' if ok else 'formatted'}")
+        # Objects of no constant form, one with a deep value under an unknown key: refused by
+        # their keys, formatting no value.
+        for doc in [DeepDict(sym="s", modifier=mod, x=e_deep), DeepDict(label="l", x=e_deep),
+                    DeepDict(x=e_deep), DeepDict(label="l", sym="s", modifier=mod),
+                    DeepDict(label="l", sym="s"), DeepDict(modifier=mod), DeepDict()]:
+            cases += 1
+            ok, _, _, _, got = measure(const_v, doc)
+            if ok or got:
+                fail(f"deep nesting ({target}): the object {sorted(doc)} is "
+                     f"{'accepted' if ok else 'formatted'}")
+    print(f"json: deep nesting, {cases} malformed constants refused without validating or "
+          f"formatting their deep operands")
+    # Wide rather than deep: an operator, an operand list or a constant object `WIDE` items or
+    # keys wide must be refused, in an AArch64 program (on x86-64, `const` alone: the x86-64
+    # `item` is a `oneOf`, #231), with as many keyword applications as the same
+    # form `NARROW` wide, formatting none of its arrays and objects: no keyword applies a schema
+    # per item or key before the first error.
+    WIDE, NARROW = 1000, 4
+    keys = lambda n, **kw: DeepDict(**kw, **{f"k{i}": 0 for i in range(n)})
+    wide = lambda mod: [lambda n: Deep([keys(n), 0, 0]), lambda n: Deep([keys(n), 0]),
+            lambda n: Deep([Deep([0] * n), 0, 0]), lambda n: Deep(["frob"] + [0] * n),
+            lambda n: Deep([3] + [0] * n), lambda n: Deep(["add"] + [0] * n),
+            lambda n: Deep(["lo12"] + [0] * n), lambda n: keys(n), lambda n: keys(n, label="l"),
+            lambda n: keys(n, sym="s", modifier=mod), lambda n: Deep(["add", keys(n), 0]),
+            lambda n: Deep(["sub", 0, Deep([keys(n), 0, 0])])]
+    x86_const = cls({"$ref": "#/$defs/const", "$defs": v.schema["$defs"]})
+    for where, wrap, validator, mod in (("a64", a64, schema_v, "got"),
+                                        ("x86", lambda e: e, x86_const, "PLT")):
+        for form in wide(mod):
+            ok, calls, _, _, formats = measure(validator, wrap(form(WIDE)))
+            ok0, calls0, _, _, _ = measure(validator, wrap(form(NARROW)))
+            what = json.dumps(form(2)).replace("0, 0]", "0, ...]").replace('"k1": 0}', '...}')
+            if ok or ok0:
+                fail(f"wide constants ({where}): {what} passes the schema")
+            elif calls != calls0 or formats:
+                fail(f"wide constants ({where}): {what}, {WIDE} wide, takes {calls} "
+                     f"keyword applications ({calls0} when {NARROW} wide) and is formatted "
+                     f"{formats} time(s)")
+
+def register_probes(v, path):
+    """The schema's `aarch64` branch refuses exactly the register names the decoder refuses
+    (issue #70): every probe of `a64-register-probes.json` (`A64JsonTests.registerProbes`: an
+    instruction of every constructor with one register name, at any depth, or its `size`
+    changed) passes the schema if and only if `decInstr` decodes it. Returns the number of
+    probes."""
+    with open(path) as f:
+        probes = load_exact(f)
+    wrong = []
+    for p in probes:
+        doc = {"format": "lean-verified-asm", "version": 1, "target": "aarch64",
+               "sections": [{"name": ".text", "items": [{"instr": p["instr"]}]}]}
+        if v.is_valid(doc) != p["decodes"]:
+            wrong.append(p)
+    if not any(p["decodes"] for p in probes) or all(p["decodes"] for p in probes):
+        fail(f"a64-register-probes: {len(probes)} probes, not both verdicts among them")
+    for p in wrong[:5]:
+        fail(f'a64-register-probes: the schema {"refuses" if p["decodes"] else "accepts"} '
+             f'{json.dumps(p["instr"], default=str)}, which the decoder '
+             f'{"decodes" if p["decodes"] else "refuses"}')
+    if len(wrong) > 5:
+        fail(f"a64-register-probes: {len(wrong) - 5} more probes where the schema and the "
+             f"decoder disagree")
+    return len(probes)
+
+
+def container_fields(v, gen):
+    """No scalar field of an AArch64 program is formatted, or validated in depth, when it is
+    given a deeply nested array or object instead (issue #70): Python's `jsonschema` formats
+    the instance into the message of nearly every failing keyword, and the schema's AArch64
+    branch refuses a container where a scalar goes before any such keyword
+    (`gen-a64-schema.py`, `guard`). The seeds are one decoding register probe per structure
+    (`a64-register-probes.json`, every operand form of every operation at each width:
+    `A64JsonTests.missingForms`), and every item (instructions included, such as `BTI`'s
+    `targets`, which has no register), section and program header (symbols included) of
+    `a64-all-instrs.json`, the AArch64 fixtures and the end-to-end programs; constants
+    (label, symbol and modifier objects, and arrays holding them) validated directly against
+    x86-64's `const` and `a64Const`; and the document itself. In each, every scalar (the
+    mnemonic, the width, register names, enumeration values, numbers, names, `null`, the
+    format, version and target), at any depth, is replaced in turn by an array and by an
+    object nested `DEPTH` levels deep: `is_valid` (first-error validation, the schema's cost
+    contract: `docs/ASM-aarch64.md`) must refuse the program formatting neither (each
+    level counts its `repr`), with as many keyword applications as when they nest two levels,
+    and under a recursion limit too low to format them. Returns the number of programs
+    tried."""
+    DEPTH = 600
+    count = {"calls": 0, "formats": 0, "formatting": False}
+
+    def counting_repr(base):
+        def __repr__(self):
+            if count["formatting"]:
+                return base.__repr__(self)
+            count["formats"] += 1
+            count["formatting"] = True
+            try:
+                return base.__repr__(self)
+            finally:
+                count["formatting"] = False
+        return __repr__
+    DeepArr = type("DeepArr", (list,), {"__repr__": counting_repr(list)})
+    DeepObj = type("DeepObj", (dict,), {"__repr__": counting_repr(dict)})
+
+    def nest(n, f):
+        e = 0
+        for _ in range(n):
+            e = f(e)
+        return e
+    containers = [(nest(DEPTH, lambda e: DeepArr([e])), nest(2, lambda e: DeepArr([e]))),
+                  (nest(DEPTH, lambda e: DeepObj(k=e)), nest(2, lambda e: DeepObj(k=e)))]
+
+    def wrap(fn):
+        def keyword(validator, value, instance, schema):
+            count["calls"] += 1
+            return fn(validator, value, instance, schema)
+        return keyword
+    cls = jsonschema.validators.extend(
+        type(v), validators={k: wrap(f) for k, f in type(v).VALIDATORS.items()})
+    counted_v = cls(v.schema)
+    const_v = {n: cls({"$ref": f"#/$defs/{n}", "$defs": v.schema["$defs"]})
+               for n in ("const", "a64Const")}
+
+    def measure(doc, validator):
+        count.update(calls=0, formats=0, formatting=False)
+        try:
+            return validator.is_valid(doc), count["calls"], count["formats"]
+        except RecursionError:
+            return False, count["calls"], "a RecursionError while"
+
+    def stack_depth():
+        f, n = sys._getframe(), 0
+        while f:
+            f, n = f.f_back, n + 1
+        return n
+
+    def shape(j):
+        """`j` with every scalar erased but an instruction's `op` and `size`."""
+        if isinstance(j, dict):
+            return {k: x if k in ("op", "size") else shape(x) for k, x in sorted(j.items())}
+        if isinstance(j, list):
+            return [shape(x) for x in j]
+        return None
+
+    def substitutions(j):
+        """`(path, rebuild)` for each scalar of `j`: `rebuild(x)` is `j` with `x` there."""
+        if isinstance(j, dict):
+            for k, x in j.items():
+                for path, rb in substitutions(x):
+                    yield [k] + path, (lambda y, k=k, rb=rb: {**j, k: rb(y)})
+        elif isinstance(j, list):
+            for i, x in enumerate(j):
+                for path, rb in substitutions(x):
+                    yield [i] + path, (lambda y, i=i, rb=rb: j[:i] + [rb(y)] + j[i + 1:])
+        else:
+            yield [], lambda y: y
+
+    def prog(sections):
+        return {"format": "lean-verified-asm", "version": 1, "target": "aarch64",
+                "sections": sections}
+    with open(os.path.join(gen, "a64-register-probes.json")) as f:
+        probes = load_exact(f)
+    sections, seen = [], set()
+    for p in probes:
+        if p["decodes"] and json.dumps(shape(p["instr"])) not in seen:
+            seen.add(json.dumps(shape(p["instr"])))
+            sections.append({"name": ".text", "items": [{"instr": p["instr"]}]})
+    files = [os.path.join(gen, "a64-all-instrs.json")] + \
+        sorted(glob.glob(os.path.join(A64, "valid", "*.json"))) + \
+        sorted(glob.glob(os.path.join(ROOT, "tests", "aarch64", "e2e", "*.json")))
+    headers = []
+    for fn in files:
+        with open(fn) as f:
+            doc = load_exact(f)
+        header = {k: x for k, x in doc.items() if k != "sections"}
+        if json.dumps(shape(header)) not in seen:
+            seen.add(json.dumps(shape(header)))
+            headers.append(header)
+        for s in doc.get("sections", []):
+            for i in s.get("items", []):
+                key = json.dumps(shape(i))
+                if key not in seen:
+                    seen.add(key)
+                    sections.append({**s, "items": [i]})
+            sections.append({**s, "items": []})
+    # A section (alone in a program) or a program's header (with one empty section), and how
+    # to make a program of it; the program itself (a container for the whole document); and
+    # constants, validated directly against x86-64's `const` and `a64Const`.
+    whole = lambda x: x
+    modifier = {"const": "PLT", "a64Const": "got"}
+    cases = [(s, lambda x: prog([x]), counted_v) for s in sections] + \
+            [(h, lambda x: {**x, "sections": [{"name": ".text"}]}, counted_v) for h in headers] + \
+            [(0, whole, counted_v)] + \
+            [(c, whole, const_v[n]) for n, m in modifier.items()
+             for c in ({"label": "l"}, {"sym": "s", "modifier": m}, ["add", {"label": "l"}, 1],
+                       ["sub", 1, {"sym": "s", "modifier": m}])] + \
+            [(["lo12", {"label": "l"}], whole, const_v["a64Const"])]
+    tried = 0
+    for s, program, validator in cases:
+        for path, rebuild in substitutions(s):
+            for deep, shallow in containers:
+                tried += 1
+                ok, calls, formats = measure(program(rebuild(deep)), validator)
+                ok1, calls1, _ = measure(program(rebuild(shallow)), validator)
+                where = f"{json.dumps(s, default=str)[:160]} at {path}"
+                if ok or ok1:
+                    fail(f"deep containers: a {type(deep).__name__} passes the schema in {where}")
+                elif formats:
+                    fail(f"deep containers: a {type(deep).__name__} in {where}: {formats} "
+                         f"formatting it")
+                elif calls != calls1:
+                    fail(f"deep containers: a {type(deep).__name__} in {where} is validated in "
+                         f"depth ({calls} keyword applications, {calls1} two levels deep)")
+                else:
+                    limit = sys.getrecursionlimit()
+                    sys.setrecursionlimit(stack_depth() + DEPTH * 2 // 3)
+                    try:
+                        low = measure(program(rebuild(deep)), validator)[2]
+                    finally:
+                        sys.setrecursionlimit(limit)
+                    if low:
+                        fail(f"deep containers: a {type(deep).__name__} in {where}: {low} "
+                             f"formatting it under a low recursion limit")
+    return tried
+
+
+def dispatch_guards(v, gen):
+    """`a64Instr` finds an operation's schema by a binary search on `op` (issue #70), not by a
+    guard per operation: for every instruction of `a64-all-instrs.json` (every operation, every
+    operand form), `is_valid` accepts it, applying to its `op` (the `enum` of `a64Instr` and of
+    each guard on the way) at most `log2` of the number of operations keywords, plus two (the
+    `enum`, and the last leaf's guard). Every operation must be there. Returns the most guards
+    an instruction meets and the budget."""
+    count = {"op": None, "n": 0}
+
+    def wrap(fn):
+        def keyword(validator, value, instance, schema):
+            if isinstance(instance, str) and instance == count["op"]:
+                count["n"] += 1
+            return fn(validator, value, instance, schema)
+        return keyword
+    cls = jsonschema.validators.extend(
+        type(v), validators={k: wrap(type(v).VALIDATORS[k]) for k in ("enum", "const")})
+    instr_v = cls({"$ref": "#/$defs/a64Instr", "$defs": v.schema["$defs"]})
+    def unguarded(s, key):
+        """`s` without the guards that refuse containers before it (`gen-a64-schema.py`)."""
+        while key not in s:
+            s = s["then"]
+        return s
+    instr = unguarded(v.schema["$defs"]["a64Instr"], "properties")
+    ops = unguarded(instr["properties"]["op"], "enum")["enum"]
+    budget = (len(ops) - 1).bit_length() + 2
+    with open(os.path.join(gen, "a64-all-instrs.json")) as f:
+        instrs = [i["instr"] for s in load_exact(f)["sections"] for i in s.get("items", [])
+                  if "instr" in i]
+    missing = set(ops) - {i["op"] for i in instrs}
+    if missing:
+        fail(f"a64Instr: a64-all-instrs.json has no {', '.join(sorted(missing))}")
+    most, over = 0, set()
+    for i in instrs:
+        count.update(op=i["op"], n=0)
+        if not instr_v.is_valid(i):
+            fail(f"a64Instr: {json.dumps(i)} is refused")
+        most = max(most, count["n"])
+        if count["n"] > budget and i["op"] not in over:
+            over.add(i["op"])
+            fail(f"a64Instr: {json.dumps(i)} meets {count['n']} guards on its `op` (budget "
+                 f"{budget}, for a binary search of {len(ops)} operations)")
+    return most, budget
 
 
 def write_failures(tmp):
@@ -660,6 +1132,11 @@ def main():
     if args:
         MODE = args[0][2:]
         print(f"json: mode {MODE}")
+    have = package_version("jsonschema")
+    if tuple(int(x) for x in re.findall(r"\d+", have)[:2]) < JSONSCHEMA_MIN:
+        print(f"tests/json/run.py: needs jsonschema {'.'.join(map(str, JSONSCHEMA_MIN))} or "
+              f"later, found {have}", file=sys.stderr)
+        return 2
     stderr_selftest()
     # The schema's AArch64 branch is what scripts/gen-a64-schema.py generates.
     c = run([sys.executable, os.path.join(ROOT, "scripts", "gen-a64-schema.py"), "--check"])
@@ -714,8 +1191,13 @@ def main():
             errs = sorted(v.iter_errors(doc), key=lambda e: list(e.path))
             if errs:
                 fail(f'generated a64-all-instrs: schema: {errs[0].message[:200]} at {list(errs[0].path)}')
+            nprobes = register_probes(v, os.path.join(gen, "a64-register-probes.json"))
+            guards, budget = dispatch_guards(v, gen)
+            ncontainers = container_fields(v, gen)
             print(f"json: {len(cases)} fixture cases, {na64} AArch64 fixture cases, "
-                  f"{len(index)} generated programs")
+                  f"{len(index)} generated programs, {nprobes} AArch64 register probes, "
+                  f"at most {guards} dispatch guards per AArch64 instruction (budget {budget}), "
+                  f"{ncontainers} deep containers in scalar fields refused unformatted")
     for kind, n in sorted(skipped.items()):
         print(f"json: {MODE}: left out {kind} for {n} program(s)")
     if failures:
