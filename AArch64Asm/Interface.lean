@@ -1480,7 +1480,7 @@ def tlsExtentIssue (N : Names) (L : Layout.Layout) (l : Kraken.Label) : Option S
 /-- Whether GNU `ld`'s default linker scripts put an input section of this name in the TLS
 segment: `.tdata` and `.tdata.*` in the output `.tdata`, `.tbss` and `.tbss.*` in the output
 `.tbss`, its `NOBITS` tail. They list `.gnu.linkonce.td.*` and `.gnu.linkonce.tb.*` there too
-(and `.tcommon`), names a custom section cannot take (`Check.reservedPrefixes` has `.gnu`); the
+(and `.tcommon`), names a custom section cannot take (`reservedPrefixes` has `.gnu`); the
 lists are the same in the `-no-pie`, `-pie` and `-shared` scripts of 2.42 and 2.46
 (`ld --verbose`). Any other `SHF_TLS` name is either matched by an earlier rule of the script
 and mapped outside the segment (Codex's round 7: `.stub` goes in the output `.text`, which then
@@ -1507,7 +1507,7 @@ Those are `.tdata : { *(.tdata .tdata.* .gnu.linkonce.td.*) }` and
 `.tbss : { *(.tbss .tbss.* .gnu.linkonce.tb.*) *(.tcommon) }`. `.tdata` and `.tbss` are standard
 names, whose flags are fixed; the core's family rule gives `.tdata.*` and `.tbss.*` exactly their
 flags, TLS among them (`FamilyFlagsOk`); and `.gnu.linkonce.*` is a reserved prefix
-(`Check.reservedPrefixes`). Only the exact name `.tcommon` remains: GNU `ld` folds it into the
+(`reservedPrefixes`). Only the exact name `.tcommon` remains: GNU `ld` folds it into the
 output `.tbss`, so an ordinary object there gets a TLS address. Black box, 2.42 and 2.46: a
 writable `NOBITS` `.tcommon` beside a nonempty `.tbss` puts its object outside every `PT_LOAD`
 under `-no-pie` (Codex's repro faults reading it under QEMU), and a `PROGBITS` one turns the
@@ -1533,7 +1533,7 @@ and `-pie`, of 2.42 and 2.46 (`ld --verbose`) assign unconditionally, not by `PR
 `PROVIDE_HIDDEN`; the assignment replaces a definition of the program, weak or strong, without
 a diagnostic (black box, both versions and both modes; `-shared` scripts only `PROVIDE` them).
 The `PROVIDE` names yield to a definition (`providedNames`). The core reserves
-`_GLOBAL_OFFSET_TABLE_` (`Check.reservedNames`). -/
+`_GLOBAL_OFFSET_TABLE_` (`reservedNames`). -/
 def linkerNames : List (String × String) :=
   [("_TLS_MODULE_BASE_", "at the TLS segment's start (it replaces a weak definition, and a strong \
       one is a multiple definition)"),

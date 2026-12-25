@@ -36,22 +36,34 @@ name; the equivalences for them assume the label and symbol names are distinct, 
 **What the specification shares with the checker.** A definition is used by both only if it is
 a rule:
 
-* A rule that is naturally a table or a plain predicate is defined once, as a decidable
-  proposition or Boolean written to read as the rule, and the checker decides it. These are
-  the specification's own vocabulary: the section flag rules (`SectionFlags.Consistent`,
-  `FamilyFlagsOk`), the items `@nobits` sections allow (`Item.AllowedInNobits`), the sections
-  each symbol type allows (`SymType.AllowedIn`) and the names read under modifiers
-  (`ModifierNameOk`), in `VerifiedAsm.Program.Rules`; the name rules of
-  `VerifiedAsm.Program.Names` (`validName`, `isPlain`, `isLocalLabel`), the comment and
-  integer rules of `VerifiedAsm.Program.Basic` (`commentOk`, `intFits`); and the reserved
-  names and sections (`Check.reservedNames`, `Check.reservedSection`, tables of names).
+* A rule that is naturally a table, a limit or a plain predicate is defined once, as a
+  decidable proposition or Boolean written to read as the rule, and the checker decides it.
+  These are the specification's own vocabulary, in `VerifiedAsm.Program.Rules`: the alignment
+  limit (`maxLog2Align`); the reserved names and sections (`reservedNames`, `reservedSection`)
+  and the section names labels and symbols may not take (`Program.sectionNames`,
+  `Program.symbolSectionNames`); the section flag rules (`SectionFlags.Consistent`,
+  `FamilyFlagsOk`); the items `@nobits` and mergeable sections allow (`Item.AllowedInNobits`,
+  `MergeItemOk`) and alignment padding (`alignPadding`); the `.zero` and `.loc` bounds
+  (`ZeroCountOk`, `LocFileOk`, `LocLineOk`) and the sections taking line information
+  (`SectionName.takesLines`); the CFI operand rules
+  (`Int32Ok`, `CfiRegOk`, `CfiOffsetAligned`, `CfaOffsetAligned`); the items that keep an
+  alignment (`Item.keepsAlign`) and the per-item size bound (`Item.sizeBound`); the sections
+  each symbol type allows (`SymType.AllowedIn`), symbol sizes and common alignments
+  (`SizeFits`, `CommonSizeOk`, `CommonAlignOk`), the `@PLT` targets `as` keeps a relocation
+  for (`PltTargetOk`, with `Symbol.isAtLabel`); the names read under modifiers and in
+  instructions (`ModifierNameOk`, `InstrNameOk`); when a computed word fits (`WordFits`); and
+  file names (`FileNameOk`). Also shared: the name rules of `VerifiedAsm.Program.Names`
+  (`validName`, `isPlain`, `isLocalLabel`) and the comment and integer rules of
+  `VerifiedAsm.Program.Basic` (`commentOk`, `intFits`).
 * Anything that produces diagnostics, returns error values or chooses what to check is the
-  checker's alone. The specification states the rule as a proposition, and a lemma proves that
-  the checker's function agrees: the names an instruction may refer to (`InstrNameOk`, against
-  `Check.instrNameError`), the CFI operand bounds stated per directive (`CfiOperandsOk`, against
-  `Check.cfiOffsets` and `Check.cfiCfaOffsets`), the contents of mergeable sections (`MergeOk`,
-  against `Check.mergeContentsOk`), the alignment at labels (`LabelAligned`, against the label
-  records) and section size bounds (`Item.sizeBound`, against `Check.itemBound`).
+  checker's alone. The specification states the rule as a proposition over the program, and a
+  lemma proves that the checker's function agrees: which CFI operands are bounded, stated per
+  directive (`CfiOperandsOk`, against `Check.cfiOffsets` and `Check.cfiCfaOffsets`), the CFI
+  state machine (`cfiRun`, against `Check.cfiStep`), the contents of mergeable sections
+  (`MergeOk`, against `Check.mergeContentsOk`), the alignment at labels (`LabelAligned`,
+  against the label records), section size bounds (`Program.sectionBound`, against
+  `Check.sectionBounds`), the line rows (`locFollowed`, against `Check.locStep`), and every
+  lookup in the checker's label and symbol tables.
 
 The architecture's hooks (`Arch.instrIssues`, `Arch.wordShape`, the reference lists) are the
 architecture's specification; a declarative form predicate for `instrIssues` is issue #233.
@@ -121,7 +133,7 @@ def SectionName.isCustom : SectionName → Bool
 /-! ## Sections -/
 
 /-- **The section pass** (`Check.sectionErrors`): every custom section has a valid name
-(`Names.validName`), not a reserved one (`Check.reservedSection`), with its family's flags
+(`Names.validName`), not a reserved one (`reservedSection`), with its family's flags
 (`FamilyFlagsOk`) and consistent flags (`SectionFlags.Consistent`); and two custom sections of the
 same name have the same flags. -/
 structure SectionsOk (p : Program A) : Prop where
@@ -136,22 +148,17 @@ instance (p : Program A) : Decidable (SectionsOk p) :=
 
 /-! ## Items -/
 
-/-- An offset `as` encodes in 32 bits (signed). -/
-def Int32Ok (o : Int) : Prop := -2 ^ 31 ≤ o ∧ o < 2 ^ 31
-
-instance (o : Int) : Decidable (Int32Ok o) := by unfold Int32Ok; infer_instance
-
-/-- The operands of a CFI directive are in range: registers below `2 ^ 16` and not the column of
-the return-address signing state (`Arch.cfiRaStateReg`), `.cfi_negate_ra_state` only where the
-architecture has that state; the offsets of `.cfi_def_cfa`, `.cfi_def_cfa_offset`,
-`.cfi_offset`, `.cfi_rel_offset` and `.cfi_adjust_cfa_offset` in 32 bits (`Int32Ok`), and a
-negative CFA offset (`.cfi_def_cfa`, `.cfi_def_cfa_offset`) a multiple of `Arch.cfiOffsetAlign`
-(`as` factors it by the data alignment, rounding). -/
+/-- The operands of a CFI directive are in range: registers acceptable (`CfiRegOk`) and not the
+column of the return-address signing state (`Arch.cfiRaStateReg`), `.cfi_negate_ra_state` only
+where the architecture has that state; the offsets of `.cfi_def_cfa`, `.cfi_def_cfa_offset`,
+`.cfi_offset`, `.cfi_rel_offset` and `.cfi_adjust_cfa_offset` in 32 bits (`Int32Ok`), and the
+CFA offset of `.cfi_def_cfa` and `.cfi_def_cfa_offset` aligned when negative
+(`CfaOffsetAligned`). -/
 def CfiOperandsOk (A : Arch) (c : CfiDirective) : Prop :=
-  (∀ r ∈ c.regs, r < 2 ^ 16 ∧ A.cfiRaStateReg ≠ some r) ∧
+  (∀ r ∈ c.regs, CfiRegOk r ∧ A.cfiRaStateReg ≠ some r) ∧
   (c = .negateRaState → A.cfiRaStateReg.isSome = true) ∧
   match c with
-  | .defCfa _ o | .defCfaOffset o => Int32Ok o ∧ (o < 0 → o % (A.cfiOffsetAlign : Int) = 0)
+  | .defCfa _ o | .defCfaOffset o => Int32Ok o ∧ CfaOffsetAligned A o
   | .offset _ o | .relOffset _ o | .adjustCfaOffset o => Int32Ok o
   | _ => True
 
@@ -165,10 +172,8 @@ def ItemOk (A : Arch) (nfiles : Nat) (sec : SectionName) (it : Item A) : Prop :=
   match it with
   | .kraken (.instr i) => sec.isCode = true ∧ A.instrIssues i = []
   | .align k _ => k ≤ maxLog2Align
-  | .zero n => n < 2 ^ 63
-  | .loc f l c =>
-    sec.isCode = true ∧ sec.flags.alloc = true ∧ 0 < f ∧ f ≤ nfiles ∧ 0 < l ∧ l < 2 ^ 31 ∧
-      c < 2 ^ 32
+  | .zero n => ZeroCountOk n
+  | .loc f l c => sec.takesLines = true ∧ LocFileOk nfiles f ∧ LocLineOk l c
   | .cfi c => sec.isCode = true ∧ CfiOperandsOk A c
   | .comment t => commentOk t = true
   | _ => True
@@ -180,18 +185,15 @@ instance (nfiles : Nat) (sec : SectionName) (it : Item A) : Decidable (ItemOk A 
   | _ => infer_instance
 
 /-- What a CFI directive `c` requires inside a procedure, in the state `st` the assembler tracks:
-a `.cfi_restore_state` has a remembered state to restore; a `.cfi_offset` offset is a multiple of
-`Arch.cfiOffsetAlign`; a relative directive, written as its absolute form (`Cfi.resolve`), has
-that form's offset in `[-2 ^ 31, 2 ^ 31)` and aligned: always for `.cfi_rel_offset`, when
-negative for `.cfi_adjust_cfa_offset`. -/
+a `.cfi_restore_state` has a remembered state to restore; a `.cfi_offset` offset is aligned
+(`CfiOffsetAligned`); a relative directive, written as its absolute form (`Cfi.resolve`), has
+that form's offset in 32 bits (`Int32Ok`) and aligned as that form requires: a register save
+offset for `.cfi_rel_offset`, a CFA offset (`CfaOffsetAligned`) for `.cfi_adjust_cfa_offset`. -/
 def ProcOk (A : Arch) (st : Cfi.State) : CfiDirective → Prop
   | .restoreState => st.saved ≠ []
-  | .offset _ o => o % (A.cfiOffsetAlign : Int) = 0
-  | .adjustCfaOffset d =>
-    -2 ^ 31 ≤ st.cfa + d ∧ st.cfa + d < 2 ^ 31 ∧
-      (st.cfa + d < 0 → (st.cfa + d) % (A.cfiOffsetAlign : Int) = 0)
-  | .relOffset _ o =>
-    -2 ^ 31 ≤ o - st.cfa ∧ o - st.cfa < 2 ^ 31 ∧ (o - st.cfa) % (A.cfiOffsetAlign : Int) = 0
+  | .offset _ o => CfiOffsetAligned A o
+  | .adjustCfaOffset d => Int32Ok (st.cfa + d) ∧ CfaOffsetAligned A (st.cfa + d)
+  | .relOffset _ o => Int32Ok (o - st.cfa) ∧ CfiOffsetAligned A (o - st.cfa)
   | _ => True
 
 instance (st : Cfi.State) (c : CfiDirective) : Decidable (ProcOk A st c) := by
@@ -224,24 +226,12 @@ def mergeItemBytes (off : Nat) : Item A → List UInt8
   | .kraken (.byteArray b) => b.data.toList
   | .zero n => List.replicate n 0
   | .align k _ =>
-    if k ≤ maxLog2Align then List.replicate ((2 ^ k - off % 2 ^ k) % 2 ^ k) 0 else []
+    if k ≤ maxLog2Align then List.replicate (alignPadding k off) 0 else []
   | _ => []
 
 /-- The bytes of a fragment of a mergeable section. -/
 def mergeBytes (its : List (Item A)) : List UInt8 :=
   its.foldl (fun bs it => bs ++ mergeItemBytes bs.length it) []
-
-/-- The items a mergeable section with entry size `e` may hold: data bytes, zero fill, labels,
-comments, `.comm` items, and alignments of at most `2 ^ maxLog2Align` that divide `e`. -/
-def MergeItemOk (e : Nat) : Item A → Prop
-  | .kraken (.byteArray _) | .zero _ | .kraken (.label _) | .comment _ | .comm _ => True
-  | .align k _ => k ≤ maxLog2Align ∧ e % 2 ^ k = 0
-  | _ => False
-
-instance (e : Nat) (it : Item A) : Decidable (MergeItemOk e it) := by
-  cases it with
-  | kraken d => cases d <;> unfold MergeItemOk <;> infer_instance
-  | _ => unfold MergeItemOk; infer_instance
 
 /-- **The contents of a fragment of a mergeable section are whole entries** (entry size
 `s.flags.entsize`): only the items `MergeItemOk` allows, every label at an entry boundary, the
@@ -336,6 +326,48 @@ theorem forall_snoc_iff {α : Type} (xs : List α) (x : α) (P : α → List α 
       subst this
       simpa using H2
 
+theorem mergeStep_off (e : Nat) (st : MergeScan) (it : Item A) :
+    (mergeStep e st it).off = st.off + (mergeItemBytes st.off it).length := by
+  cases it with
+  | kraken d =>
+    cases d with
+    | byteArray b => simp [mergeStep, mergeItemBytes]
+    | label l => simp only [mergeStep, mergeItemBytes]; split <;> simp
+    | _ => simp [mergeStep, mergeItemBytes]
+  | align k f => simp only [mergeStep, mergeItemBytes]; split <;> simp
+  | _ => simp [mergeStep, mergeItemBytes]
+
+theorem mergeStep_zeros (e : Nat) (st : MergeScan) (it : Item A) :
+    (mergeStep e st it).zeros =
+      if trailingZeros (mergeItemBytes st.off it) = (mergeItemBytes st.off it).length then
+        st.zeros + (mergeItemBytes st.off it).length
+      else trailingZeros (mergeItemBytes st.off it) := by
+  cases it with
+  | kraken d =>
+    cases d with
+    | byteArray b =>
+      simp only [mergeStep, mergeItemBytes, ByteArray.toList_eq_data]
+      have hs : b.data.toList.length = b.size := by rw [Array.length_toList]; rfl
+      simp only [trailingZeros, beq_iff_eq, hs]
+      split <;> simp_all
+    | label l => simp only [mergeStep, mergeItemBytes]; split <;> simp [trailingZeros]
+    | _ => simp [mergeStep, mergeItemBytes, trailingZeros]
+  | zero n => simp [mergeStep, mergeItemBytes, trailingZeros_replicate]
+  | align k f =>
+    simp only [mergeStep, mergeItemBytes]; split <;> simp [trailingZeros]
+  | _ => simp [mergeStep, mergeItemBytes, trailingZeros]
+
+theorem mergeStep_ok (e : Nat) (st : MergeScan) (it : Item A) :
+    (mergeStep e st it).ok =
+      (st.ok && (it.label?.isNone || st.off % e == 0) && decide (MergeItemOk e it)) := by
+  cases it with
+  | kraken d =>
+    cases d with
+    | label l => simp only [mergeStep, Item.label?]; split <;> simp_all
+    | _ => simp [mergeStep, Item.label?]
+  | align k f => simp only [mergeStep, Item.label?]; split <;> simp
+  | _ => simp [mergeStep, Item.label?]
+
 /-- What the merge scan computes. -/
 theorem mergeScan_spec (e : Nat) (its : List (Item A)) :
     let r := its.foldl (mergeStep e) {}
@@ -360,78 +392,27 @@ theorem mergeScan_spec (e : Nat) (its : List (Item A)) :
         · exact h1 it hi
         · exact h2
     rw [hall]
-    cases x with
-    | kraken d =>
-      cases d with
-      | byteArray b =>
-        refine ⟨?_, ?_, ?_⟩
-        · simp [mergeStep, mergeItemBytes, hoff]
-        · simp only [mergeStep, mergeItemBytes, trailingZeros_append, hz, ByteArray.toList_eq_data]
-          have hs : b.data.size = b.size := rfl
-          simp only [trailingZeros, beq_iff_eq, Array.length_toList, hs]
-          split <;> rename_i h <;> simp [h]
-        · simp [mergeStep, MergeItemOk, Item.label?, hok]
-      | label l =>
-        refine ⟨?_, ?_, ?_⟩
-        · simp only [mergeStep]; split <;> simp [mergeItemBytes, hoff]
-        · simp only [mergeStep]; split <;> simp [mergeItemBytes, hz]
-        · simp only [mergeStep]
-          split
-          · rename_i h
-            simp only [Bool.false_eq_true, false_iff, not_and]
-            intro _ _ hl
-            simp [Item.label?, ← hoff] at hl
-            simp_all
-          · rename_i h
-            simp only [MergeItemOk, Item.label?, Option.isSome_some, forall_const, and_true, hok]
-            simp only [bne_iff_ne, ne_eq, Decidable.not_not] at h
-            rw [← hoff]
-            simp [h]
-      | _ =>
-        refine ⟨?_, ?_, ?_⟩ <;> simp [mergeStep, mergeItemBytes, MergeItemOk, hoff, hz]
-    | zero n =>
-      refine ⟨?_, ?_, ?_⟩
-      · simp [mergeStep, mergeItemBytes, hoff]
-      · simp [mergeStep, mergeItemBytes, trailingZeros_append, trailingZeros_replicate, hz]
-      · simp [mergeStep, MergeItemOk, Item.label?, hok]
-    | align k f =>
-      by_cases hk : k ≤ maxLog2Align
-      · have hk' : ¬ k > maxLog2Align := by omega
-        refine ⟨?_, ?_, ?_⟩
-        · simp [mergeStep, mergeItemBytes, hk, hk', hoff]
-        · simp [mergeStep, mergeItemBytes, hk, hk', trailingZeros_append, trailingZeros_replicate,
-            hz, hoff]
-        · simp only [mergeStep, MergeItemOk, Item.label?, hk, hk', ite_false, hok, Bool.and_eq_true,
-            beq_iff_eq, Option.isSome_none, Bool.false_eq_true, false_implies,
-            and_true, true_and]
-          constructor
-          · rintro ⟨⟨h1, h2⟩, h3⟩; exact ⟨⟨h1, h3⟩, h2⟩
-          · rintro ⟨⟨h1, h3⟩, h2⟩; exact ⟨⟨h1, h2⟩, h3⟩
-      · have hk' : k > maxLog2Align := by omega
-        refine ⟨?_, ?_, ?_⟩
-        · simp [mergeStep, mergeItemBytes, hk, hk', hoff]
-        · simp [mergeStep, mergeItemBytes, hk, hk', hz]
-        · simp [mergeStep, MergeItemOk, hk']
-          intro _ h; omega
-    | comment t =>
-      refine ⟨?_, ?_, ?_⟩ <;> simp [mergeStep, mergeItemBytes, MergeItemOk, Item.label?, hoff, hz, hok]
-    | comm l =>
-      refine ⟨?_, ?_, ?_⟩ <;> simp [mergeStep, mergeItemBytes, MergeItemOk, Item.label?, hoff, hz, hok]
-    | loc => refine ⟨?_, ?_, ?_⟩ <;> simp [mergeStep, mergeItemBytes, MergeItemOk, hoff, hz]
-    | cfi => refine ⟨?_, ?_, ?_⟩ <;> simp [mergeStep, mergeItemBytes, MergeItemOk, hoff, hz]
+    refine ⟨?_, ?_, ?_⟩
+    · rw [mergeStep_off, hoff, List.length_append]
+    · rw [mergeStep_zeros, hz, hoff, trailingZeros_append]
+    · rw [mergeStep_ok, hoff]
+      simp only [Bool.and_eq_true, hok, decide_eq_true_eq, Bool.or_eq_true, beq_iff_eq]
+      cases x.label? <;> simp only [Option.isNone_none, Option.isNone_some, Option.isSome_none,
+        Option.isSome_some, true_or, Bool.false_eq_true, false_or, false_implies, forall_const,
+        and_true]
+      · exact ⟨fun ⟨⟨h1, h2⟩, h3⟩ => ⟨⟨h1, h3⟩, h2⟩, fun ⟨⟨h1, h3⟩, h2⟩ => ⟨⟨h1, h2⟩, h3⟩⟩
+      · exact ⟨fun ⟨⟨⟨h1, h2⟩, h4⟩, h3⟩ => ⟨⟨h1, h3⟩, h2, h4⟩,
+          fun ⟨⟨h1, h3⟩, h2, h4⟩ => ⟨⟨⟨h1, h2⟩, h4⟩, h3⟩⟩
 
 theorem mergeStep_ok_false (e : Nat) {st : MergeScan} (h : st.ok = false) (it : Item A) :
     (mergeStep e st it).ok = false := by
-  cases it with
-  | kraken d => cases d <;> simp [mergeStep, h] <;> split <;> simp [h]
-  | align k f => simp only [mergeStep]; split <;> simp [h]
-  | _ => simp [mergeStep, h]
+  simp [mergeStep_ok, h]
 
 theorem foldl_mergeStep_ok_false (e : Nat) :
     ∀ (its : List (Item A)) (st : MergeScan), st.ok = false →
       (its.foldl (mergeStep e) st).ok = false
   | [], _, h => h
-  | it :: its, st, h => foldl_mergeStep_ok_false e its _ (mergeStep_ok_false e h it)
+  | it :: its, _, h => foldl_mergeStep_ok_false e its _ (mergeStep_ok_false e h it)
 
 /-- The merge scan stops at the first refused item without changing whether it accepts, and
 otherwise is the fold. -/
@@ -515,22 +496,15 @@ instance (nfiles : Nat) (s : Section A) : Decidable (FragmentOk A nfiles s) :=
 /-! ## Labels -/
 
 /-- **The label pass** (`Check.labelDefs`): labels are defined at most once, and each is a valid
-name, not reserved (`Check.reservedNames`) and not a section name. -/
+name, not reserved (`reservedNames`) and not a section name (`Program.sectionNames`). -/
 structure LabelsOk (p : Program A) : Prop where
   nodup : p.labelNames.Nodup
-  names : ∀ l ∈ p.labelNames, validName l = true ∧ l ∉ reservedNames ∧
-    l ∉ p.sections.map (·.name.name) ++ SectionName.standardNames
+  names : ∀ l ∈ p.labelNames, validName l = true ∧ l ∉ reservedNames ∧ l ∉ p.sectionNames
 
 instance (p : Program A) : Decidable (LabelsOk p) :=
   decidable_of_iff (_ ∧ _) ⟨fun ⟨a, b⟩ => ⟨a, b⟩, fun ⟨a, b⟩ => ⟨a, b⟩⟩
 
 /-! ## Symbols -/
-
-/-- The items that keep the alignment established before them: labels, `.loc`, CFI, comments,
-`.comm` items, empty zero fill and alignment items. -/
-def Item.keepsAlign : Item A → Bool
-  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ | .zero 0 | .align .. => true
-  | _ => false
 
 /-- An alignment item of at least `2 ^ k`. -/
 def Item.AlignsTo (k : Nat) : Item A → Prop
@@ -558,11 +532,11 @@ def LabelAligned (p : Program A) (n : String) (k : Nat) : Prop :=
 instance (p : Program A) (n : String) (k : Nat) : Decidable (LabelAligned p n k) := by
   unfold LabelAligned; infer_instance
 
-/-- The size of the symbol `n` defined at a label of section `sec` is acceptable: below `2 ^ 64`
-bytes, or up to a label `e` that is `n` or defined after it in a section of the same name and
-flags. -/
+/-- The size of the symbol `n` defined at a label of section `sec` is acceptable: a number of
+bytes that fits (`SizeFits`), or up to a label `e` that is `n` or defined after it in a section
+of the same name and flags. -/
 def SizeOk (p : Program A) (n : String) (sec : SectionName) : SymSize → Prop
-  | .bytes b => b < 2 ^ 64
+  | .bytes b => SizeFits b
   | .untilLabel e => e = n ∨ List.Sublist [(n, sec), (e, sec)] p.labels
 
 instance (p : Program A) (n : String) (sec : SectionName) (sz : SymSize) :
@@ -570,24 +544,23 @@ instance (p : Program A) (n : String) (sec : SectionName) (sz : SymSize) :
   cases sz <;> unfold SizeOk <;> infer_instance
 
 /-- What the symbol pass requires of one symbol: a valid name, not reserved, not a local label
-(`.L…`), not a section name (`Check.symbolSectionNames`); default visibility if local; and, by
+(`.L…`), not a section name (`Program.symbolSectionNames`); default visibility if local; and, by
 its definition:
 
 * undefined: not local;
-* common: no label of its name, not weak, an `object`, a size below `2 ^ 63` if local and
-  `2 ^ 64` otherwise, an alignment that is a power of two of at most `2 ^ maxLog2Align` bytes;
+* common: no label of its name, not weak, an `object`, with an acceptable size
+  (`CommonSizeOk`) and alignment (`CommonAlignOk`);
 * at a label: the label is defined, in a section its type allows (`SymType.AllowedIn`), the
   alignment `2 ^ k` has `k ≤ maxLog2Align` and is established before the label
   (`LabelAligned`), and the size is acceptable (`SizeOk`). -/
 def SymbolOk (p : Program A) (s : Symbol) : Prop :=
   validName s.name = true ∧ s.name ∉ reservedNames ∧ isLocalLabel s.name = false ∧
-  s.name ∉ symbolSectionNames p ∧ (s.binding = .local → s.visibility = .default) ∧
+  s.name ∉ p.symbolSectionNames ∧ (s.binding = .local → s.visibility = .default) ∧
   match s.definition with
   | none => s.binding ≠ .local
   | some (.common size align) =>
     s.name ∉ p.labelNames ∧ s.binding ≠ .weak ∧ s.type = .object ∧
-      size < (if s.binding = .local then 2 ^ 63 else 2 ^ 64) ∧ align.IsPowerOfTwo ∧
-      align ≤ 2 ^ maxLog2Align
+      CommonSizeOk s.binding size ∧ CommonAlignOk align
   | some (.atLabel size k) =>
     ∃ x ∈ p.labels, x.1 = s.name ∧ s.type.AllowedIn x.2 ∧ k ≤ maxLog2Align ∧
       LabelAligned p s.name k ∧ SizeOk p s.name x.2 size
@@ -603,7 +576,7 @@ structure SymbolsOk (p : Program A) : Prop where
   nodup : (p.symbols.map (·.name)).Nodup
   symbols : ∀ s ∈ p.symbols, SymbolOk p s
   labels : ∀ l ∈ p.labelNames, isLocalLabel l = false →
-    ∃ s ∈ p.symbols, s.name = l ∧ isAtLabel s = true
+    ∃ s ∈ p.symbols, s.name = l ∧ s.isAtLabel = true
   comm : ∀ l ∈ p.commItems, ∃ s ∈ p.symbols, s.name = l ∧ s.isCommon = true
   commNodup : p.commItems.Nodup
 
@@ -630,13 +603,11 @@ def ModRefOk (A : Arch) (p : Program A) (l : String) (tls : Bool) : Prop :=
 instance (p : Program A) (l : String) (tls : Bool) : Decidable (ModRefOk A p l tls) := by
   unfold ModRefOk; infer_instance
 
-/-- A name `l` under `@PLT` in an instruction of section `sec` (`jmp` for a direct `jmp`): not a
-local symbol, and for a direct `jmp`, not a global symbol of non-default visibility defined at a
-label in a section of `sec`'s name (`as` resolves those references itself). -/
+/-- A name `l` under `@PLT` in an instruction of section `sec` (`jmp` for a direct `jmp`): every
+symbol of that name is one `as` keeps the relocation for (`PltTargetOk`), given whether `l` is
+defined in a section of `sec`'s name. -/
 def PltRefOk (p : Program A) (sec : SectionName) (l : String) (jmp : Bool) : Prop :=
-  ∀ s ∈ p.symbols, s.name = l → s.binding ≠ .local ∧
-    ¬ (jmp = true ∧ s.binding = .global ∧ s.visibility ≠ .default ∧ isAtLabel s = true ∧
-      ∃ x ∈ p.labels, x.1 = l ∧ x.2.name = sec.name)
+  ∀ s ∈ p.symbols, s.name = l → PltTargetOk s jmp (∃ x ∈ p.labels, x.1 = l ∧ x.2.name = sec.name)
 
 instance (p : Program A) (sec : SectionName) (l : String) (jmp : Bool) :
     Decidable (PltRefOk p sec l jmp) := by
@@ -657,50 +628,20 @@ def SameSection (p : Program A) (a b : String) : Prop :=
 instance (p : Program A) (a b : String) : Decidable (SameSection p a b) := by
   unfold SameSection; infer_instance
 
-/-- A value bounded by `bound` fits a word of `n` bytes that `as` computes (signed, to be safe;
-words of 8 bytes or more always fit). -/
-def WordFits (n bound : Nat) : Prop := 8 ≤ n ∨ bound < 2 ^ (8 * n - 1)
-
-instance (n bound : Nat) : Decidable (WordFits n bound) := by
-  unfold WordFits; infer_instance
-
-/-- An upper bound on the bytes an item occupies: `Arch.maxInstrSize` for an instruction,
-`2 ^ k - 1` for an alignment (of at most `2 ^ maxLog2Align`; a larger one is refused, and counts
-0), the exact size of data and zero fill, and 0 for the rest. -/
-def Item.sizeBound (A : Arch) : Item A → Nat
-  | .kraken (.instr _) => A.maxInstrSize
-  | .kraken (.byteArray b) => b.size
-  | .kraken (.word w _) => w
-  | .zero n => n
-  | .align k _ => if k ≤ maxLog2Align then 2 ^ k - 1 else 0
-  | _ => 0
-
-/-- The checker's bound is `Item.sizeBound`. -/
-theorem itemBound_eq_sizeBound : itemBound A = Item.sizeBound A := by
-  funext it
-  cases it with
-  | kraken d => cases d <;> rfl
-  | _ => rfl
-
 /-- The bound on the size of the sections named `name`: the sum of `Item.sizeBound` over the
 items of all their fragments. -/
 def Program.sectionBound (p : Program A) (name : String) : Nat :=
   ((p.sections.filter (·.name.name == name)).map fun s =>
     (s.items.map (Item.sizeBound A)).sum).sum
 
-/-- A name an instruction may refer to: a plain name (`Names.isPlain`), or, when the printer
-quotes names (`Arch.quotesInstrNames`, x86-64), one not ending in `\` (`as` would read the
-closing quote as escaped). -/
-def InstrNameOk (A : Arch) (l : String) : Prop :=
-  isPlain l = true ∨ (A.quotesInstrNames = true ∧ l.endsWith "\\" = false)
-
-instance (l : String) : Decidable (InstrNameOk A l) := by unfold InstrNameOk; infer_instance
-
 /-- The checker's name check (`Check.instrNameError`) accepts exactly `InstrNameOk`. -/
 theorem instrNameError_eq_none_iff (l : String) :
     instrNameError A l = none ↔ InstrNameOk A l := by
-  unfold instrNameError InstrNameOk
-  cases isPlain l <;> cases A.quotesInstrNames <;> cases l.endsWith "\\" <;> simp
+  unfold instrNameError
+  by_cases h : InstrNameOk A l
+  · simp [h]
+  · simp only [h, decide_false, Bool.false_eq_true, ↓reduceIte, iff_false]
+    split <;> simp
 
 /-- What the reference pass requires of an instruction `i` in section `sec`: every name it
 refers to is acceptable (`RefOk`) and printable in an instruction (`InstrNameOk`); its
@@ -752,12 +693,6 @@ instance (p : Program A) (sec : SectionName) (it : Item A) : Decidable (ItemRefs
 
 /-! ## Files and line information -/
 
-/-- A file name `as` takes in the DWARF file table: non-empty, not ending in `/`, without NUL. -/
-def FileNameOk (f : String) : Prop := f ≠ "" ∧ ¬ f.endsWith "/" ∧ '\x00' ∉ f.toList
-
-instance (f : String) : Decidable (FileNameOk f) := by
-  unfold FileNameOk; infer_instance
-
 /-- An item `.loc` consumes or replaces: an instruction or another `.loc`. -/
 def isLocOrInstr : Item A → Bool
   | .loc .. | .kraken (.instr _) => true
@@ -768,7 +703,7 @@ instruction in an allocated code section. -/
 def locFollowed : List (SectionName × Item A) → Bool
   | (_, .loc ..) :: rest =>
     match rest.find? (isLocOrInstr ·.2) with
-    | some (sec, .kraken (.instr _)) => sec.isCode && sec.flags.alloc
+    | some (sec, .kraken (.instr _)) => sec.takesLines
     | _ => false
   | _ => true
 
@@ -1074,9 +1009,7 @@ theorem fileErrors_eq_nil_iff (p : Program A) :
     ← forall_mem_zipIdx_fst (P := FileNameOk) p.files 0]
   refine forall_congr' fun x => imp_congr_right fun _ => ?_
   obtain ⟨f, i⟩ := x
-  simp only [FileNameOk]
-  by_cases h1 : f = "" <;> by_cases h2 : f.endsWith "/" = true <;>
-    by_cases h3 : '\x00' ∈ f.toList <;> simp [h1, h2, h3, String.isEmpty_iff]
+  simp
 
 /-! ## Sections -/
 
@@ -1218,7 +1151,7 @@ theorem sectionErrors_eq_nil_iff (p : Program A) : sectionErrors p = [] ↔ Sect
 section. -/
 def locTargetOk (ys : List (SectionName × Item A)) : Bool :=
   match ys.find? (isLocOrInstr ·.2) with
-  | some (sec, .kraken (.instr _)) => sec.isCode && sec.flags.alloc
+  | some (sec, .kraken (.instr _)) => sec.takesLines
   | _ => false
 
 theorem forall_drop_cons {α : Type} (P : List α → Prop) (x : α) (ys : List α) :
@@ -1269,14 +1202,14 @@ theorem locScan_iff :
       | instr i =>
         rw [show (locStep pending (pos, sec, .kraken (.instr i))).1 = none from rfl, ih none]
         have h1 : locTargetOk ((sec, (.kraken (.instr i) : Item A)) :: xs.map (·.2)) =
-            (sec.isCode && sec.flags.alloc) := by
+            sec.takesLines := by
           simp [locTargetOk, isLocOrInstr]
         have h2 : locFollowed ((sec, (.kraken (.instr i) : Item A)) :: xs.map (·.2)) = true := rfl
         rw [h1, h2]
         cases pending with
         | none => simp [locStep]
         | some lp =>
-          cases hc : sec.isCode <;> cases ha : sec.flags.alloc <;> simp [locStep, hc, ha]
+          cases h : sec.takesLines <;> simp [locStep, h]
       | _ =>
         simp only [locStep, true_and]
         rw [ih pending]
@@ -1317,7 +1250,7 @@ theorem itemErrorsAt_eq_nil (nfiles : Nat) (sec : SectionName) (pos : Pos) (it :
       | _ => simp
     | align k f => simp
     | zero n => simp
-    | loc f l c => simp [Nat.pos_iff_ne_zero, and_assoc]
+    | loc f l c => simp
     | cfi c =>
       cases c <;> simp [CfiOperandsOk, Int32Ok, cfiOffsets, cfiCfaOffsets,
         Option.ne_none_iff_isSome, and_assoc]
@@ -1346,7 +1279,9 @@ theorem cfiStep_spec (pos : Pos) (ii : Nat) {st : CfiScan} {σ : Option Cfi.Stat
     obtain ⟨x, saved⟩ := cfa
     cases saved <;> cases c <;> simp [cfiStep, cfiAccept, CfiRel, ProcOk, Cfi.resolve, Cfi.step,
       CfiDirective.isRelative, and_assoc]
-    all_goals (intro σ' _ _ _ h; subst h; simp)
+    all_goals first
+      | (intro σ' _ _ _ h; subst h; simp)
+      | (rename_i o; by_cases hc : CfiOffsetAligned A o <;> simp [hc])
 
 theorem itemScan_iff (nfiles : Nat) (sec : SectionName) (si : Nat) :
     ∀ (xs : List (Item A × Nat)) (st : CfiScan) (σ : Option Cfi.State), CfiRel st σ →
@@ -1721,7 +1656,7 @@ theorem symScan_get (secNames : List String) (defs : Std.HashMap String LabelDef
 
 /-- On distinct labels, the checker's errors for a symbol are those `SymbolOk` rules out. -/
 theorem symbolOk_iff {p : Program A} (h : p.labelNames.Nodup) (pos : Pos) (s : Symbol) :
-    SymbolOk p s ↔ SymNameOk (symbolSectionNames p) s ∧
+    SymbolOk p s ↔ SymNameOk (p.symbolSectionNames) s ∧
       definitionErrors (labelDefs p).1 pos s = [] := by
   unfold SymbolOk SymNameOk
   simp only [and_assoc, labelAligned_iff]
@@ -1798,8 +1733,7 @@ theorem symbolOk_iff {p : Program A} (h : p.labelNames.Nodup) (pos : Pos) (s : S
             exact ⟨de, hdem, hs, hr⟩
   · simp only [definitionErrors, List.append_eq_nil_iff]
     rw [← labelDefs_contains h n] 
-    cases b <;> cases t <;> simp [Bool.or_eq_true, bne_iff_ne, beq_iff_eq,
-      ← Nat.ne_zero_and_sub_one_eq_zero_iff_isPowerOfTwo, and_assoc]
+    cases b <;> cases t <;> simp [bne_iff_ne, beq_iff_eq, and_assoc]
 
 /-! ## Items -/
 
@@ -1897,7 +1831,7 @@ theorem commScan_iff (syms : Std.HashMap String Symbol) :
 /-- On distinct label and symbol names, the symbol pass's table maps each name to its symbol. -/
 theorem symbolTable_get {p : Program A} (hnd : (p.symbols.map (·.name)).Nodup) (l : String)
     (s : Symbol) :
-    (scan (symbolStep (symbolSectionNames p) (labelDefs p).1) {} p.symbols.zipIdx).1[l]? =
+    (scan (symbolStep (p.symbolSectionNames) (labelDefs p).1) {} p.symbols.zipIdx).1[l]? =
         some s ↔ s ∈ p.symbols ∧ s.name = l := by
   rw [symScan_get _ _ _ _ (by rw [map_zipIdx_fst _ (fun _ _ _ => rfl)]; exact hnd)
     (fun _ _ => by simp)]
@@ -1905,7 +1839,7 @@ theorem symbolTable_get {p : Program A} (hnd : (p.symbols.map (·.name)).Nodup) 
 
 theorem any_table_iff {p : Program A} (hnd : (p.symbols.map (·.name)).Nodup) (l : String)
     (f : Symbol → Bool) :
-    ((scan (symbolStep (symbolSectionNames p) (labelDefs p).1) {} p.symbols.zipIdx).1[l]?.any f
+    ((scan (symbolStep (p.symbolSectionNames) (labelDefs p).1) {} p.symbols.zipIdx).1[l]?.any f
       = true) ↔ ∃ s ∈ p.symbols, s.name = l ∧ f s = true := by
   rw [Option.any_eq_true]
   constructor
@@ -1932,7 +1866,7 @@ theorem symbolErrors_eq_nil_iff {p : Program A} (h : p.labelNames.Nodup) :
   dsimp only
   simp only [List.append_eq_nil_iff]
   rw [symScan_iff, map_zipIdx_fst _ (fun _ _ _ => rfl), commScan_iff]
-  have hsym : (∀ x ∈ p.symbols.zipIdx, SymNameOk (symbolSectionNames p) x.1 ∧
+  have hsym : (∀ x ∈ p.symbols.zipIdx, SymNameOk (p.symbolSectionNames) x.1 ∧
       definitionErrors (labelDefs p).1 (.symbol x.2) x.1 = []) ↔ ∀ s ∈ p.symbols, SymbolOk p s := by
     constructor
     · intro hx s hs
@@ -1945,12 +1879,12 @@ theorem symbolErrors_eq_nil_iff {p : Program A} (h : p.labelNames.Nodup) :
       ((items p).filterMap (fun
         | (pos, _, .kraken (.label l)) =>
           if (!isLocalLabel l && ((labelDefs p).1[l]?.map (·.pos)) == some pos &&
-              !((scan (symbolStep (symbolSectionNames p) (labelDefs p).1) {}
-                p.symbols.zipIdx).1[l]?.any isAtLabel)) = true then
+              !((scan (symbolStep (p.symbolSectionNames) (labelDefs p).1) {}
+                p.symbols.zipIdx).1[l]?.any Symbol.isAtLabel)) = true then
             some (⟨pos, .labelNotSymbol l⟩ : CheckError)
           else none
         | _ => none) = []) ↔
-        ∀ l ∈ p.labelNames, isLocalLabel l = false → ∃ s ∈ p.symbols, s.name = l ∧ isAtLabel s = true := by
+        ∀ l ∈ p.labelNames, isLocalLabel l = false → ∃ s ∈ p.symbols, s.name = l ∧ s.isAtLabel = true := by
     intro hnd
     rw [List.filterMap_eq_nil_iff]
     constructor
@@ -1963,7 +1897,7 @@ theorem symbolErrors_eq_nil_iff {p : Program A} (h : p.labelNames.Nodup) :
       have := hx _ hm
       simp only [labelDefs_pos h hm, hloc, Bool.not_false, beq_self_eq_true, Bool.true_and,
         Bool.not_eq_true', ite_eq_right_iff, reduceCtorEq, imp_false, Bool.not_eq_false] at this
-      exact (any_table_iff hnd l isAtLabel).mp (by simpa using this)
+      exact (any_table_iff hnd l Symbol.isAtLabel).mp (by simpa using this)
     · rintro hx ⟨pos, sec, it⟩ hm
       cases it with
       | kraken d =>
@@ -1975,7 +1909,7 @@ theorem symbolErrors_eq_nil_iff {p : Program A} (h : p.labelNames.Nodup) :
             obtain ⟨d, hd, -, -⟩ := mem_labelRecords p hs hi
             exact (mem_labelNames_iff p l).mpr ⟨d, hd⟩
           cases hloc : isLocalLabel l
-          · have := (any_table_iff hnd l isAtLabel).mpr (hx l hl hloc)
+          · have := (any_table_iff hnd l Symbol.isAtLabel).mpr (hx l hl hloc)
             simp [this]
           · simp
         | _ => rfl
@@ -2074,9 +2008,9 @@ theorem sectionBounds_getD_aux (n : String) :
     ∀ (secs : List (Section A)) (m : Std.HashMap String Nat),
       (secs.foldl (fun m s =>
           m.insert s.name.name (m.getD s.name.name 0 +
-            s.items.foldl (fun acc it => acc + itemBound A it) 0)) m).getD n 0 =
+            s.items.foldl (fun acc it => acc + it.sizeBound A) 0)) m).getD n 0 =
         m.getD n 0 + ((secs.filter (·.name.name == n)).map fun s =>
-          (s.items.map (itemBound A)).sum).sum
+          (s.items.map (Item.sizeBound A)).sum).sum
   | [], m => by simp
   | s :: secs, m => by
     rw [List.foldl_cons, sectionBounds_getD_aux n secs, Std.HashMap.getD_insert, foldl_add_sum]
@@ -2088,7 +2022,7 @@ theorem sectionBounds_getD_aux (n : String) :
 theorem sectionBounds_getD (p : Program A) (n : String) :
     (sectionBounds p).getD n 0 = p.sectionBound n := by
   rw [sectionBounds, sectionBounds_getD_aux]
-  simp [Program.sectionBound, itemBound_eq_sizeBound]
+  simp [Program.sectionBound]
 
 /-- The tables of the reference pass. -/
 abbrev refTables (p : Program A) : RefTables :=
@@ -2156,19 +2090,19 @@ theorem pltErrs_eq_nil (pos : Pos) (sec : SectionName) (ls : List (String × Boo
   | some s =>
     obtain ⟨hm, he⟩ := (declaredSymbols_get hs l s).mp hd
     have hany := labelDefs_any hl l (fun sec' => sec'.name == sec.name)
-    simp only at hany ⊢
+    simp only [beq_iff_eq] at hany
+    have hsec : PltTargetOk s jmp ((labelDefs p).1[l]?.any (·.sec.name == sec.name) = true) ↔
+        PltTargetOk s jmp (∃ x ∈ p.labels, x.1 = l ∧ x.2.name = sec.name) := by
+      simp only [PltTargetOk, hany]
+    simp only [decide_eq_true_eq, ite_eq_left_iff, reduceCtorEq, imp_false, Decidable.not_not]
+    rw [hsec]
     constructor
     · intro h s' hm' he'
       have : s' = s := eq_of_mem_of_nodup_map hs hm' hm (he'.trans he.symm)
       subst this
-      revert h
-      cases hb : s'.binding <;> cases hv : s'.visibility <;> cases jmp <;>
-        simp [hany]
+      exact h
     · intro h
-      have h' := h s hm he
-      revert h'
-      cases hb : s.binding <;> cases hv : s.visibility <;> cases jmp <;>
-        simp [hany]
+      exact h s hm he
 
 omit hs in
 theorem sameSection_eq_nil (pos : Pos) (a b : String) :

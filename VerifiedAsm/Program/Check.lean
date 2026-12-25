@@ -24,7 +24,7 @@ stated formally as `Program.WellFormed` (`VerifiedAsm.Program.WellFormed`), and
 `Program.check_eq_nil_iff` proves `p.check = [] ↔ p.WellFormed`.
 
 * **Sections.** Custom section names are valid names (`Names.validName`) and are not reserved
-  (`Check.reservedSection`: the standard names, names `as` or the linker give special types,
+  (`reservedSection`: the standard names, names `as` or the linker give special types,
   such as `.note…`, `.init_array…`, `.debug…`, `.rel…`, `.gnu…`); a custom name in a standard
   family (`.text.…`, `.data.…`, `.rodata.…`, `.bss.…`, `.tdata.…`, `.tbss.…`, to which `as`
   gives implied flags) has exactly the family's flags (for `.rodata.…`, merge flags may be
@@ -70,7 +70,7 @@ stated formally as `Program.WellFormed` (`VerifiedAsm.Program.WellFormed`), and
   modified symbol. A word `as` resolves itself (`l₁ - l₂`, or `sym + a - .` with `sym` defined
   in the word's section) of fewer than 8 bytes has a section size bound (`sectionBounds`, of the
   labels' section; plus `|a|`) below `2 ^ (8 · width - 1)`, so its value fits.
-* **Labels.** Each label is a valid name, not a reserved name (`Check.reservedNames`:
+* **Labels.** Each label is a valid name, not a reserved name (`reservedNames`:
   `_GLOBAL_OFFSET_TABLE_`), is defined at most once in the program, and differs from every
   section name. A label that is not a local label (`.L…`) is the label of a symbol
   defined at it.
@@ -105,9 +105,6 @@ the item only holds bytes.
 namespace VerifiedAsm
 
 open Names
-
-/-- The largest alignment accepted, as a power of two (64 KiB). -/
-def maxLog2Align : Nat := 16
 
 /-- Where an error is. Section and item indices count from 0 in `Program.sections` and
 `Section.items`; symbol and file indices in `Program.symbols` and `Program.files`. -/
@@ -310,23 +307,6 @@ instance : ToString CheckError where
 
 namespace Check
 
-/-- Prefixes of names that `as` or the linker treat specially (special types, or sections they
-generate), which custom sections may not use. -/
-def reservedPrefixes : List String :=
-  [".note", ".init", ".fini", ".preinit", ".ctors", ".dtors", ".debug", ".zdebug", ".line",
-   ".stab", ".eh_frame", ".gcc_except_table", ".rel", ".gnu", ".symtab", ".strtab",
-   ".shstrtab", ".dyn", ".got", ".plt", ".interp", ".hash", ".comment", ".group", ".lbss",
-   ".ldata", ".lrodata", ".sbss", ".sdata", ".tm_clone_table", ".jcr", ".data1", ".rodata1",
-   ".persistent", ".noinit", ".ctf", ".sframe", ".ltext"]
-
-/-- Symbol names `as` treats specially: a reference to `_GLOBAL_OFFSET_TABLE_` becomes a GOT-relative
-relocation (`R_X86_64_GOTPC…`) whatever the expression says. -/
-def reservedNames : List String := ["_GLOBAL_OFFSET_TABLE_"]
-
-/-- Names no custom section may take. -/
-def reservedSection (n : String) : Bool :=
-  SectionName.standardNames.contains n || reservedPrefixes.any (fun (q : String) => n.startsWith q)
-
 /-! ## Scans
 
 The passes that carry state from one element to the next (the first flags of each custom
@@ -344,26 +324,32 @@ def scan {σ α : Type} (step : σ → α → σ × List CheckError) : σ → Li
     let t := scan step r.1 xs
     (t.1, r.2 ++ t.2)
 
-/-- `scan` with the errors so far in an accumulator, so that the compiled code is a loop. -/
+/-- `scan` appending the errors to an accumulator `acc`, so that the compiled code is a loop. -/
+def scanInto {σ α : Type} (step : σ → α → σ × List CheckError) :
+    σ → List α → Array CheckError → σ × Array CheckError
+  | s, [], acc => (s, acc)
+  | s, x :: xs, acc =>
+    let r := step s x
+    scanInto step r.1 xs (acc ++ r.2)
+
+theorem scanInto_eq {σ α : Type} (step : σ → α → σ × List CheckError) (s : σ) (xs : List α)
+    (acc : Array CheckError) :
+    scanInto step s xs acc = ((scan step s xs).1, acc ++ (scan step s xs).2) := by
+  induction xs generalizing s acc with
+  | nil => simp [scanInto, scan]
+  | cons x xs ih =>
+    simp only [scanInto, scan, ih, Prod.mk.injEq, true_and]
+    apply Array.ext'
+    simp
+
+/-- `scan` through an accumulator (`scanInto`). -/
 def scanTR {σ α : Type} (step : σ → α → σ × List CheckError) (s : σ) (xs : List α) :
     σ × List CheckError :=
-  go s xs #[]
-where
-  go : σ → List α → Array CheckError → σ × List CheckError
-    | s, [], acc => (s, acc.toList)
-    | s, x :: xs, acc =>
-      let r := step s x
-      go r.1 xs (acc ++ r.2)
-
-theorem scanTR.go_eq {σ α : Type} (step : σ → α → σ × List CheckError) (s : σ) (xs : List α)
-    (acc : Array CheckError) :
-    scanTR.go step s xs acc = ((scan step s xs).1, acc.toList ++ (scan step s xs).2) := by
-  induction xs generalizing s acc with
-  | nil => simp [go, scan]
-  | cons x xs ih => simp [go, scan, ih]
+  let r := scanInto step s xs #[]
+  (r.1, r.2.toList)
 
 @[csimp] theorem scan_eq_scanTR : @scan = @scanTR := by
-  funext σ α step s xs; simp [scanTR, scanTR.go_eq]
+  funext σ α step s xs; simp [scanTR, scanInto_eq]
 
 /-! ## Sections -/
 
@@ -410,23 +396,25 @@ structure MergeScan where
   zeros : Nat := 0
   ok : Bool := true
 
-/-- One item of the merge-contents scan of a fragment with entry size `e`. Alignment padding
-(zero bytes, as merge sections are not code) is counted; only the length of the trailing run of
-zero bytes is tracked, so large `.zero` runs cost nothing. -/
-def mergeStep (e : Nat) (st : MergeScan) : Item A → MergeScan
-  | .kraken (.byteArray b) =>
-    let tz := (b.toList.reverse.takeWhile (· == 0)).length
-    { st with off := st.off + b.size, zeros := if tz == b.size then st.zeros + tz else tz }
-  | .zero n => { st with off := st.off + n, zeros := st.zeros + n }
-  | .kraken (.label _) => if st.off % e != 0 then { st with ok := false } else st
-  | .align k _ =>
-    -- Too large an alignment is an error anyway (`alignTooLarge`); don't compute `2 ^ k`.
-    if k > maxLog2Align then { st with ok := false }
-    else
-      let pad := (2 ^ k - st.off % 2 ^ k) % 2 ^ k
-      { off := st.off + pad, zeros := st.zeros + pad, ok := st.ok && e % 2 ^ k == 0 }
-  | .comment _ | .comm _ => st
-  | _ => { st with ok := false }
+/-- One item of the merge-contents scan of a fragment with entry size `e`: the item must be one
+`MergeItemOk` allows, and a label must be at an entry boundary. Alignment padding (zero bytes,
+as merge sections are not code) is counted; only the length of the trailing run of zero bytes
+is tracked, so large `.zero` runs cost nothing. -/
+def mergeStep (e : Nat) (st : MergeScan) (it : Item A) : MergeScan :=
+  let st' : MergeScan := match it with
+    | .kraken (.byteArray b) =>
+      let tz := (b.toList.reverse.takeWhile (· == 0)).length
+      { st with off := st.off + b.size, zeros := if tz == b.size then st.zeros + tz else tz }
+    | .zero n => { st with off := st.off + n, zeros := st.zeros + n }
+    | .kraken (.label _) => if st.off % e != 0 then { st with ok := false } else st
+    | .align k _ =>
+      -- Too large an alignment is refused (`MergeItemOk`); don't compute `2 ^ k`.
+      if k ≤ maxLog2Align then
+        let pad := alignPadding k st.off
+        { st with off := st.off + pad, zeros := st.zeros + pad }
+      else st
+    | _ => st
+  { st' with ok := st'.ok && decide (MergeItemOk e it) }
 
 /-- `mergeStep` over items, stopping at the first refused item (the result is then known). -/
 def mergeRun (e : Nat) : MergeScan → List (Item A) → MergeScan
@@ -441,31 +429,21 @@ def mergeContentsOk (s : SectionName) (items : List (Item A)) : Bool :=
     let r := mergeRun e {} items
     r.ok && r.off % e == 0 && (!s.flags.strings || r.off == 0 || e ≤ r.zeros)
 
-/-- An upper bound on the size of an item: an instruction counts `Arch.maxInstrSize`, an
-alignment `2 ^ k - 1`, data its exact size. -/
-def itemBound (A : Arch) : Item A → Nat
-  | .kraken (.instr _) => A.maxInstrSize
-  | .kraken (.byteArray b) => b.size
-  | .kraken (.word w _) => w
-  | .kraken (.label _) => 0
-  | .zero n => n
-  | .align k _ => if k ≤ maxLog2Align then 2 ^ k - 1 else 0  -- else `alignTooLarge`
-  | .loc .. | .cfi _ | .comment _ | .comm _ => 0
-
-/-- An upper bound on the size of each section (by name, over all its fragments; `itemBound`). -/
+/-- An upper bound on the size of each section (by name, over all its fragments;
+`Item.sizeBound`). -/
 def sectionBounds (p : Program A) : Std.HashMap String Nat :=
   p.sections.foldl (init := {}) fun m s =>
-    let n := s.items.foldl (init := 0) fun acc it => acc + itemBound A it
+    let n := s.items.foldl (init := 0) fun acc it => acc + it.sizeBound A
     m.insert s.name.name (m.getD s.name.name 0 + n)
 
-/-- The offsets of a CFI directive's operands, which must be in `[-2 ^ 31, 2 ^ 31)`. -/
+/-- The offsets of a CFI directive's operands, which must be in 32 bits (`Int32Ok`). -/
 def cfiOffsets : CfiDirective → List Int
   | .defCfa _ o | .defCfaOffset o | .offset _ o | .relOffset _ o => [o]
   | .adjustCfaOffset d => [d]
   | _ => []
 
-/-- The CFA offsets a CFI directive sets, which must be multiples of `Arch.cfiOffsetAlign` when
-negative (`as` encodes negative CFA offsets factored by the data alignment, rounding). -/
+/-- The CFA offsets a CFI directive sets, which must be aligned when negative
+(`CfaOffsetAligned`). -/
 def cfiCfaOffsets : CfiDirective → List Int
   | .defCfa _ o | .defCfaOffset o => [o]
   | _ => []
@@ -481,21 +459,21 @@ def itemErrorsAt (A : Arch) (nfiles : Nat) (code nobits : Bool) (sec : SectionNa
     (if !code then [⟨pos, .instrOutsideCode⟩] else []) ++
       (A.instrIssues i).map fun issue => ⟨pos, .form issue⟩
   | .align k _ => if k > maxLog2Align then [⟨pos, .alignTooLarge k⟩] else []
-  | .zero n => if n ≥ 2 ^ 63 then [⟨pos, .zeroTooLarge n⟩] else []
+  | .zero n => if !decide (ZeroCountOk n) then [⟨pos, .zeroTooLarge n⟩] else []
   | .loc f l c =>
-    (if !code || !sec.flags.alloc then [⟨pos, .locOutsideCode⟩] else []) ++
-    (if f == 0 || f > nfiles then [⟨pos, .badLocFile f⟩] else []) ++
-    (if l == 0 || l ≥ 2 ^ 31 || c ≥ 2 ^ 32 then [⟨pos, .badLocLine⟩] else [])
+    (if !sec.takesLines then [⟨pos, .locOutsideCode⟩] else []) ++
+    (if !decide (LocFileOk nfiles f) then [⟨pos, .badLocFile f⟩] else []) ++
+    (if !decide (LocLineOk l c) then [⟨pos, .badLocLine⟩] else [])
   | .cfi c =>
     (if !code then [⟨pos, .cfiOutsideCode⟩] else []) ++
     c.regs.flatMap (fun r =>
-      (if r ≥ 2 ^ 16 then [⟨pos, .badCfiRegister r⟩] else []) ++
+      (if !decide (CfiRegOk r) then [⟨pos, .badCfiRegister r⟩] else []) ++
       (if A.cfiRaStateReg == some r then [⟨pos, .cfiRaStateRegister r⟩] else [])) ++
     (if c == .negateRaState && A.cfiRaStateReg.isNone then [⟨pos, .cfiNegateRaState⟩] else []) ++
     (cfiOffsets c).filterMap (fun o =>
-      if o < -2 ^ 31 || o ≥ 2 ^ 31 then some ⟨pos, .badCfiOffset o⟩ else none) ++
+      if !decide (Int32Ok o) then some ⟨pos, .badCfiOffset o⟩ else none) ++
     (cfiCfaOffsets c).filterMap (fun o =>
-      if o < 0 && o % (A.cfiOffsetAlign : Int) != 0 then some ⟨pos, .badCfiOffset o⟩ else none)
+      if !decide (CfaOffsetAligned A o) then some ⟨pos, .badCfiOffset o⟩ else none)
   | .comment t => if !commentOk t then [⟨pos, .badComment t⟩] else []
   | _ => []
 
@@ -516,11 +494,9 @@ def cfiStep (A : Arch) (pos : Pos) (ii : Nat) (st : CfiScan) (c : CfiDirective) 
     if st.open_.isSome && c.isRelative then
       match Cfi.resolve st.cfa.cfa c with
       | .defCfaOffset o =>
-        if o < -2 ^ 31 || o ≥ 2 ^ 31 || (o < 0 && o % (A.cfiOffsetAlign : Int) != 0) then
-          [⟨pos, .badCfiOffset o⟩] else []
+        if !decide (Int32Ok o ∧ CfaOffsetAligned A o) then [⟨pos, .badCfiOffset o⟩] else []
       | .offset _ o =>
-        if o < -2 ^ 31 || o ≥ 2 ^ 31 || o % (A.cfiOffsetAlign : Int) != 0 then
-          [⟨pos, .badCfiOffset o⟩] else []
+        if !decide (Int32Ok o ∧ CfiOffsetAligned A o) then [⟨pos, .badCfiOffset o⟩] else []
       | _ => []
     else []
   let r : CfiScan × List CheckError := match c, st.open_ with
@@ -533,7 +509,7 @@ def cfiStep (A : Arch) (pos : Pos) (ii : Nat) (st : CfiScan) (c : CfiDirective) 
       if st.depth == 0 then (st, [⟨pos, .cfiRestoreWithoutRemember⟩])
       else ({ st with depth := st.depth - 1 }, [])
     | .offset _ o, some _ =>
-      (st, if o % (A.cfiOffsetAlign : Int) != 0 then [⟨pos, .badCfiOffset o⟩] else [])
+      (st, if !decide (CfiOffsetAligned A o) then [⟨pos, .badCfiOffset o⟩] else [])
     | _, some _ => (st, [])
   let st' := if r.1.open_.isSome then { r.1 with cfa := Cfi.step r.1.cfa c } else r.1
   (st', relErrs ++ r.2)
@@ -569,6 +545,45 @@ def itemErrors (p : Program A) : List CheckError :=
   let nfiles := p.files.length
   p.sections.zipIdx.flatMap fun (s, si) => sectionItemErrors A nfiles s si
 
+/-- `sectionItemErrors` appended to the accumulator `acc`. -/
+def sectionItemErrorsInto (A : Arch) (nfiles : Nat) (s : Section A) (si : Nat)
+    (acc : Array CheckError) : Array CheckError :=
+  let acc := if s.name.flags.merge && !mergeContentsOk s.name s.items then
+    acc.push ⟨.section si, .mergeContents s.name.name⟩ else acc
+  let r := scanInto (itemStep A nfiles s.name.isCode s.name.isNobits s.name si)
+    { cfa := { cfa := A.cfiInitialCfaOffset } } s.items.zipIdx acc
+  match r.1.open_ with
+  | some ii => r.2.push ⟨.item si ii, .cfiUnbalanced⟩
+  | none => r.2
+
+theorem sectionItemErrorsInto_eq (A : Arch) (nfiles : Nat) (s : Section A) (si : Nat)
+    (acc : Array CheckError) :
+    sectionItemErrorsInto A nfiles s si acc = acc ++ sectionItemErrors A nfiles s si := by
+  unfold sectionItemErrorsInto sectionItemErrors
+  simp only [scanInto_eq]
+  apply Array.ext'
+  split <;> split <;> simp_all
+
+/-- `itemErrors` with one accumulator for every fragment, so that the compiled code is a loop
+that never copies the errors. -/
+def itemErrorsTR (p : Program A) : List CheckError :=
+  (go p.files.length p.sections 0 #[]).toList
+where
+  go (nfiles : Nat) : List (Section A) → Nat → Array CheckError → Array CheckError
+    | [], _, acc => acc
+    | s :: ss, si, acc => go nfiles ss (si + 1) (sectionItemErrorsInto A nfiles s si acc)
+
+theorem itemErrorsTR.go_eq (nfiles : Nat) (ss : List (Section A)) (si : Nat)
+    (acc : Array CheckError) :
+    (itemErrorsTR.go nfiles ss si acc).toList =
+      acc.toList ++ (ss.zipIdx si).flatMap fun (s, si) => sectionItemErrors A nfiles s si := by
+  induction ss generalizing si acc with
+  | nil => simp [go]
+  | cons s ss ih => simp [go, ih, sectionItemErrorsInto_eq, List.zipIdx_cons]
+
+@[csimp] theorem itemErrors_eq_itemErrorsTR : @itemErrors = @itemErrorsTR := by
+  funext A p; simp [itemErrors, itemErrorsTR, itemErrorsTR.go_eq]
+
 /-! ## Labels -/
 
 /-- A label definition: where, in which section, its rank among the program's labels, and the
@@ -581,11 +596,12 @@ structure LabelDef where
   rank : Nat
   align : Nat
 
-/-- The alignment established after an item, `a` before it (see `LabelDef`). -/
-def alignAfter (a : Nat) : Item A → Nat
+/-- The alignment established after an item, `a` before it (see `LabelDef`): an alignment
+item raises it, other items that keep it (`Item.keepsAlign`) leave it, the rest reset it. -/
+def alignAfter (a : Nat) (it : Item A) : Nat :=
+  match it with
   | .align j _ => max a j
-  | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ | .zero 0 => a
-  | _ => 0
+  | _ => if it.keepsAlign then a else 0
 
 /-- The label definitions of fragment `si`, a section named `sec`, from the alignment `a`: name,
 position, section and alignment. -/
@@ -648,7 +664,7 @@ def labelStep (secNames : List String) (defs : Std.HashMap String LabelDef) :
 
 /-- The defined labels (first definitions) and label errors. -/
 def labelDefs (p : Program A) : Std.HashMap String LabelDef × List CheckError :=
-  scan (labelStep (p.sections.map (·.name.name) ++ SectionName.standardNames)) {} (labelRecords p)
+  scan (labelStep p.sectionNames) {} (labelRecords p)
 
 /-! ## Symbols -/
 
@@ -659,15 +675,11 @@ def definitionErrors (defs : Std.HashMap String LabelDef) (pos : Pos) (s : Symbo
   match s.definition with
   | none => if s.binding == .local then [⟨pos, .localUndefined n⟩] else []
   | some (.common size align) =>
-    -- A local common symbol is allocated in `.bss` (`.local` + `.comm`), whose size `as` reads as
-    -- signed; a global one is only a size in the symbol table.
-    let limit := if s.binding == .local then 2 ^ 63 else 2 ^ 64
     (if defs.contains n then [⟨pos, .commonHasLabel n⟩] else []) ++
     (if s.binding == .weak then [⟨pos, .weakCommon n⟩] else []) ++
     (if s.type != .object then [⟨pos, .commonNotObject n⟩] else []) ++
-    (if size ≥ limit then [⟨pos, .sizeTooLarge n⟩] else []) ++
-    (if align == 0 || align &&& (align - 1) != 0 || align > 2 ^ maxLog2Align then
-      [⟨pos, .badCommonAlign n align⟩] else [])
+    (if !decide (CommonSizeOk s.binding size) then [⟨pos, .sizeTooLarge n⟩] else []) ++
+    (if !decide (CommonAlignOk align) then [⟨pos, .badCommonAlign n align⟩] else [])
   | some (.atLabel size k) =>
     match defs[n]? with
     | none => [⟨pos, .missingLabel n⟩]
@@ -676,16 +688,11 @@ def definitionErrors (defs : Std.HashMap String LabelDef) (pos : Pos) (s : Symbo
       (if k > maxLog2Align then [⟨pos, .alignTooLarge k⟩]
         else if d.align < k then [⟨pos, .symbolMisaligned n⟩] else []) ++
       match size with
-      | .bytes b => if b ≥ 2 ^ 64 then [⟨pos, .sizeTooLarge n⟩] else []
+      | .bytes b => if !decide (SizeFits b) then [⟨pos, .sizeTooLarge n⟩] else []
       | .untilLabel e =>
         match defs[e]? with
         | some de => if de.sec != d.sec || de.rank < d.rank then [⟨pos, .badSizeLabel n e⟩] else []
         | none => [⟨pos, .badSizeLabel n e⟩]
-
-/-- The section names no symbol may take. -/
-def symbolSectionNames (p : Program A) : List String :=
-  p.sections.map (·.name.name) ++ SectionName.standardNames ++
-    [".note.GNU-stack", ".note.gnu.property"]
 
 /-- One symbol of the symbol pass; the state maps each name seen to its first symbol. -/
 def symbolStep (secNames : List String) (defs : Std.HashMap String LabelDef)
@@ -704,12 +711,6 @@ def symbolStep (secNames : List String) (defs : Std.HashMap String LabelDef)
         else []) ++
       definitionErrors defs pos s)
 
-/-- Whether a symbol is defined at a label (`Definition.atLabel`). -/
-def isAtLabel (s : Symbol) : Bool :=
-  match s.definition with
-  | some (.atLabel ..) => true
-  | _ => false
-
 /-- One item of the `.comm` scan: each `.comm` item names a common symbol, which has at most one;
 the state is the set of symbols placed so far. -/
 def commStep (syms : Std.HashMap String Symbol) (placed : Std.HashSet String) :
@@ -722,13 +723,13 @@ def commStep (syms : Std.HashMap String Symbol) (placed : Std.HashSet String) :
 
 /-- Symbol and label errors. -/
 def symbolErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List CheckError :=
-  let r := scan (symbolStep (symbolSectionNames p) defs) {} p.symbols.zipIdx
+  let r := scan (symbolStep p.symbolSectionNames defs) {} p.symbols.zipIdx
   let syms := r.1
   r.2 ++
   -- Labels that are not local must be symbols defined at them.
   (items p).filterMap (fun
     | (pos, _, .kraken (.label l)) =>
-      if !isLocalLabel l && (defs[l]?.map (·.pos)) == some pos && !(syms[l]?.any isAtLabel) then
+      if !isLocalLabel l && (defs[l]?.map (·.pos)) == some pos && !(syms[l]?.any Symbol.isAtLabel) then
         some ⟨pos, .labelNotSymbol l⟩
       else none
     | _ => none) ++
@@ -736,16 +737,15 @@ def symbolErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List Che
 
 /-! ## References -/
 
-/-- Why an instruction may not refer to the name `l`, if it may not. It may refer to a plain
-name; when the printer quotes names (`Arch.quotesInstrNames`), also to any name not ending in
-`\` (GNU `as` 2.41 and 2.46, x86-64, read every other valid name quoted in every operand
-position: `"$1"(%rip)`, `$"a b"`, `call "%rax"`, `je "9"`, `"x"@PLT`, `"é"@GOTPCREL(%rip)`,
-`%fs:"a\\b"@tpoff`). Names are checked to be valid separately. -/
+/-- Why an instruction may not refer to the name `l`, if it may not (`InstrNameOk`): the
+printer does not quote names, or the name ends in `\`. When the printer quotes names
+(`Arch.quotesInstrNames`), GNU `as` 2.41 and 2.46, x86-64, read every other valid name quoted in
+every operand position: `"$1"(%rip)`, `$"a b"`, `call "%rax"`, `je "9"`, `"x"@PLT`,
+`"é"@GOTPCREL(%rip)`, `%fs:"a\\b"@tpoff`. Names are checked to be valid separately. -/
 def instrNameError (A : Arch) (l : String) : Option ErrorKind :=
-  if isPlain l then none
-  else if !A.quotesInstrNames then some (.quotedNameInInstr l)
-  else if l.endsWith "\\" then some (.backslashNameInInstr l)
-  else none
+  if decide (InstrNameOk A l) then none
+  else if A.quotesInstrNames then some (.backslashNameInInstr l)
+  else some (.quotedNameInInstr l)
 
 /-- What the reference pass looks names up in: the label table (first definitions), the symbol
 table (first symbol of each name) and the section size bounds. -/
@@ -781,9 +781,8 @@ def pltErrs (t : RefTables) (pos : Pos) (sec : SectionName) (ls : List (String �
     List CheckError :=
   ls.filterMap fun (l, jmp) => match t.declared[l]? with
     | some s =>
-      let resolved := jmp && s.binding == .global && s.visibility != .default && isAtLabel s &&
-        t.defs[l]?.any (·.sec.name == sec.name)
-      if s.binding == .local || resolved then some ⟨pos, .pltTarget l⟩ else none
+      if decide (PltTargetOk s jmp (t.defs[l]?.any (·.sec.name == sec.name) = true)) then none
+      else some ⟨pos, .pltTarget l⟩
     | none => none  -- `modifierNotSymbol`
 
 /-- A thread-local name: a label in a TLS section or a `tlsObject` symbol. -/
@@ -800,9 +799,10 @@ def sameSection (t : RefTables) (pos : Pos) (a b : String) : List CheckError :=
   | some da, some db => if da.sec == db.sec then [] else [⟨pos, .diffSections a b⟩]
   | _, _ => [⟨pos, .diffSections a b⟩]
 
-/-- A word of `n` bytes whose value `as` computes: it fits if `bound` does (signed, to be safe). -/
+/-- The error of a word of `n` bytes whose value `as` computes, bounded by `bound`, if it may
+not fit (`WordFits`). -/
 def fits (pos : Pos) (n : Nat) (bound : Nat) : List CheckError :=
-  if n ≥ 8 || bound < 2 ^ (8 * n - 1) then [] else [⟨pos, .wordMayOverflow n⟩]
+  if decide (WordFits n bound) then [] else [⟨pos, .wordMayOverflow n⟩]
 
 /-- The reference errors of an instruction `i` at `pos` in section `sec`. -/
 def instrErrors (A : Arch) (t : RefTables) (pos : Pos) (sec : SectionName) (i : A.Instr) :
@@ -858,9 +858,7 @@ def referenceErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List 
 /-- File-name errors. -/
 def fileErrors (p : Program A) : List CheckError :=
   p.files.zipIdx.filterMap fun (f, i) =>
-    -- `as` splits a name at its last `/`; an empty basename ends the DWARF file table.
-    if f.isEmpty || f.endsWith "/" || f.toList.contains '\x00' then some ⟨.file i, .badFileName f⟩
-    else none
+    if !decide (FileNameOk f) then some ⟨.file i, .badFileName f⟩ else none
 
 /-! ## Line information -/
 
@@ -873,7 +871,7 @@ def locStep (pending : Option Pos) : Pos × SectionName × Item A → Option Pos
       | none => [])
     | .kraken (.instr _) => (none, match pending with
       | some lp =>
-        if !sec.isCode || !sec.flags.alloc then [⟨lp, .locConsumedOutsideCode⟩] else []
+        if !sec.takesLines then [⟨lp, .locConsumedOutsideCode⟩] else []
       | none => [])
     | _ => (pending, [])
 

@@ -218,15 +218,18 @@
   make the proof tractable the stateful passes are now folds of one step function each
   (`Check.scan`, compiled tail-recursively by `@[csimp]`); the errors, their order and their
   positions are unchanged. A new pass in `Program.check` breaks the proof of
-  `check_eq_nil_iff` until `WellFormed` gains a field for it. The three conditions that are
+  `check_eq_nil_iff` until `WellFormed` gains a field for it. The conditions that are
   computations in the checker are stated structurally and proved equal to it: merge-section
   contents over the fragment's bytes (`MergeOk`, `mergeContentsOk_iff`), the alignment at a label
-  over the items before it (`LabelAligned`, `labelAligned_iff`), and section size bounds with a
-  per-item bound (`Item.sizeBound`, `itemBound_eq_sizeBound`); the names instructions may refer
-  to (`InstrNameOk`) and the CFI operand bounds per directive (`CfiOperandsOk`) likewise. Rules
-  that are tables or plain predicates (section flags, `@nobits` items, symbol types, names under
-  modifiers) are defined once, in `VerifiedAsm/Program/Rules.lean`, and the checker decides
-  them; the module documentation of `WellFormed.lean` states this criterion. Instruction forms
+  over the items before it (`LabelAligned`, `labelAligned_iff`), section size bounds as sums
+  over the program (`Program.sectionBound`, `sectionBounds_getD`) and the CFI operand bounds per
+  directive (`CfiOperandsOk`). Rules that are tables, limits or plain predicates (reserved and
+  section names, section flags, the items `@nobits` and mergeable sections allow, `.zero`,
+  `.loc` and CFI operand bounds, the per-item size bound, symbol types, sizes and common
+  alignments, names under modifiers and in instructions, word fits, file names) are defined
+  once, in `VerifiedAsm/Program/Rules.lean`, and the checker decides them; the module
+  documentation of `WellFormed.lean` states this criterion. The item pass appends every
+  fragment's errors to one array (`Check.itemErrorsTR`, by `@[csimp]`). Instruction forms
   are still stated as `Arch.instrIssues i = []` (issue #233).
 
 - **Inline-asm templates** (branch `inline-asm-48`, issue #48; `docs/ASM-x86_64.md`, "Inline

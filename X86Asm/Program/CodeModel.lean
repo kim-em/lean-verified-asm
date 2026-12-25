@@ -346,7 +346,7 @@ links the rest. The rule takes the newer `ld`'s, and is conservative for the old
 initial-exec or general-dynamic access to a symbol of local binding in an executable, a
 local-exec one, a `@dtpoff` word and a `PLT32` branch to a defined function link there (link
 oracle, `nonAllocCases`). It is conservative for `.gdb_index` too, the only debugging section a
-program can name (`Check.reservedPrefixes` reserves the prefixes), which the newer `ld`'s ban
+program can name (`reservedPrefixes` reserves the prefixes), which the newer `ld`'s ban
 skips: there it links what upstream 2.46 links, `@tpoff` and `@dtpoff` words and a `PLT32` call
 to a function of the link among them. This is the entry rule's predicate only: the code model's
 rules come first (`Check.refError?`), so a folded `jmp` to a preemptible global is still
