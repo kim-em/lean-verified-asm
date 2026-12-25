@@ -3,16 +3,19 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import Lean.Data.Json
+import VerifiedAsm.Json.Program
 
 /-!
-# Register probes for a JSON instruction decoder
+# Probes for a JSON decoder
 
-`tests/json/run.py` checks that the JSON Schema accepts exactly the instructions the Lean
-decoder accepts, by running it on *probes*: instructions whose verdict the decoder gives. This
-module builds them for a target described by a `Spec` (its decoder, its register names and its
-width fields), so that both targets (`JsonTests` for x86-64, `A64JsonTests` for AArch64) build
-them the same way: a fixed set of mutation operators applied to every seed, one per probe, each
-probe judged by the decoder, so that no target lists the axes its schema may get wrong.
+`tests/json/run.py` checks that the JSON Schema accepts exactly what the Lean decoder accepts,
+by running it on *probes*: instructions, and whole documents, whose verdict the decoder gives.
+This module builds them for a target described by a `Spec` (its decoder, its register names and
+its width fields), so that both targets (`JsonTests` for x86-64, `A64JsonTests` for AArch64)
+build them the same way: a fixed set of mutation operators applied to every seed, one per probe,
+each probe judged by the decoder, so that no target lists the axes its schema may get wrong. The
+test is sampled: it tries each operator on its own, not their combinations (in particular not
+omissions of defaults combined across object levels, beyond all of them at once).
 
 The seeds (`seedsOf`): the target's instructions, each at every other combination of its width
 fields' values, with registers the decoder accepts there (`rewidths`), and the operand forms
@@ -32,10 +35,19 @@ The operators (`probesOf`), each applied once per probe:
    the enumeration values, Booleans and `null` the key has in the seeds, and the integers the
    decoder accepts there, from `-1` to `intRange` (a shift, an amount, a scale, a bit number),
    with one below the least and one above the greatest;
-5. the decoder's default omissions (`withOmissions`): the seeds, after the transplanted operands,
+5. an array or object replaced by an empty one of the other kind, and by a number;
+6. the decoder's default omissions (`withOmissions`): the seeds, after the transplanted operands,
    with keys of one object left out each way the decoder still decodes, and with every key it can
    leave out left out at once, at both levels (the instruction's and its operands'), so that each
-   of operators 1 to 4 meets the omitted defaults too, without a product of operators.
+   of operators 1 to 5 meets the omitted defaults too, without a product of operators.
+
+Besides, once each, not in every context (`memberProbes`, `Corpus.gaps`): every value of every
+enumeration the decoder reads (its tables, `Spec.members`), every register name it accepts
+(`Spec.regNames`: `zmm23` as well as `zmm0` and `zmm31`), and each integer it refuses between
+two it accepts at a key (a scale of 3).
+
+The document probes (`documentProbes`) apply the same kinds of operator to a small document of
+each target, outside its instructions: the header, sections, items, symbols and constants.
 -/
 
 open Lean
@@ -62,6 +74,12 @@ structure Spec where
   noReg : String := "q"
   /-- The same register at another width, if it has one there (`rewidths`). -/
   rename : String → Nat → Option String := fun _ _ => none
+  /-- Every value of each enumeration the decoder reads, by the key it is read at: the
+  decoder's own tables (condition codes, segments, prefetch operations, …), for
+  `memberProbes`. -/
+  members : List (String × List Json) := []
+  /-- Every register name the decoder accepts in some position, for `memberProbes`. -/
+  regNames : List String := []
 
 variable (spec : Spec)
 
@@ -307,6 +325,10 @@ structure Corpus where
   nested : List (String × Json)
   /-- For each key, its small domain of scalars (not register names): see `corpusOf`. -/
   domains : List (String × List Json)
+  /-- For each integer key and each integer the decoder refuses there between two it accepts
+  (a scale of 3, a move-wide shift of 17), one instruction with it, in the first object context
+  that shows the gap. -/
+  gaps : List Json
 
 /-- The most values a key's scalars other than integers may have to be enumerated
 (`Corpus.domains`): an enumeration (condition codes, AArch64's prefetch operations), a Boolean
@@ -318,20 +340,31 @@ Every bounded field (a shift, an amount, a scale, a bit number, an address size,
 within it, and so is a value just past each end. -/
 def intRange : Nat := 65
 
+/-- The object `o` (put back in its instruction by `put`) with the integer `n` at the key `k`. -/
+def setInt (o : List (String × Json)) (put : Json → Json) (k : String) (n : Int) : Json :=
+  put (Json.mkObj (o.map fun (k', y) => (k', if k' == k then toJson n else y)))
+
 /-- The integers of `-1 … intRange` the decoder accepts at the key `k` of the object `o` (put
-back in its instruction by `put`), as the values of the domain they show: all of them if at most
+back in its instruction by `put`). -/
+def intAccepted (o : List (String × Json)) (put : Json → Json) (k : String) : List Int :=
+  ((List.range (intRange + 2)).map fun (i : Nat) => (i : Int) - 1).filter
+    (spec.decodes ∘ setInt o put k)
+
+/-- The values of the domain that the accepted integers `ok` show: all of them if at most
 `domainMax`, else the least and the greatest; with the integers one below the least and one
 above the greatest (just out of range). -/
-def intDomain (o : List (String × Json)) (put : Json → Json) (k : String) : List Int :=
-  let set (n : Int) := put (Json.mkObj (o.map fun (k', y) => (k', if k' == k then toJson n else y)))
-  let ok := ((List.range (intRange + 2)).map fun (i : Nat) => (i : Int) - 1).filter
-    (spec.decodes ∘ set)
+def intDomain (ok : List Int) : List Int :=
   match ok.head?, ok.getLast? with
   | some lo, some hi => (if ok.length ≤ domainMax then ok else [lo, hi]) ++ [lo - 1, hi + 1]
   | _, _ => []
 
+/-- The least integer refused between each two consecutive accepted integers of `ok` that are
+not adjacent: `[1, 2, 4, 8]` gives `[3, 5]`. -/
+def intGaps (ok : List Int) : List Int :=
+  (ok.zip ok.tail).filterMap fun (a, b) => if b > a + 1 then some (a + 1) else none
+
 /-- The corpus of `seeds`. A key's domain is its scalars in the seeds that are not integers, if at
-most `domainMax`, with the integers the decoder accepts there (`intDomain`) in one seed of each
+most `domainMax`, with the integers the decoder accepts there (`intAccepted`, `intDomain`) in one seed of each
 object context (the instruction's context, the object's place in it and its keys) that has an
 integer at that key: so a value one context accepts is tried in each other (a move-wide's `shift`
 of 48, which the 64-bit seeds take, in the 32-bit ones). -/
@@ -340,6 +373,8 @@ def corpusOf (seeds : List Json) : Corpus := Id.run do
   let mut nested : Array (String × Json) := #[]
   let mut doms : Std.HashMap String (Array Json) := {}
   let mut ints : Std.HashMap String (Std.HashSet Int) := {}
+  let mut gaps : Array Json := #[]
+  let mut gapSeen : Std.HashSet (String × Int) := {}
   let mut classes : Std.HashSet String := {}
   let add (l : Array (String × Json)) (k : String) (v : Json) :=
     match l.findIdx? (·.1 == k) with
@@ -364,14 +399,19 @@ def corpusOf (seeds : List Json) : Corpus := Id.run do
           let d := doms.getD k #[]
           unless d.contains v || d.size > domainMax do doms := doms.insert k (d.push v)
         if v matches .num _ && fresh && !spec.fixedKeys.contains k then
-          ints := ints.insert k ((intDomain spec o put k).foldl (·.insert ·) (ints.getD k {}))
+          let ok := intAccepted spec o put k
+          ints := ints.insert k ((intDomain ok).foldl (·.insert ·) (ints.getD k {}))
+          for g in intGaps ok do
+            unless gapSeen.contains (k, g) do
+              gapSeen := gapSeen.insert (k, g)
+              gaps := gaps.push (setInt o put k g)
   let keys := (doms.toList.map (·.1) ++ ints.toList.map (·.1)).eraseDups
   let domains := keys.map fun k =>
     let d := doms.getD k #[]
     let other := if d.size > domainMax then [] else d.toList
     let is := ((ints.getD k {}).toList.mergeSort (· ≤ ·)).map toJson
     (k, other ++ is)
-  return { top := top.toList, nested := nested.toList, domains }
+  return { top := top.toList, nested := nested.toList, domains, gaps := gaps.toList }
 
 /-- The path of keys and indices from an instruction to each of its objects (`objectsIn`'s
 order). -/
@@ -381,7 +421,7 @@ partial def objectPaths (path : String) : Json → List String
   | _ => []
 
 /-- The key mutations of the object `o` (put back in its instruction by `put`) at level `top` or
-nested (operators 2 to 4 of `probesOf`). -/
+nested (operators 2 to 5 of `probesOf`). -/
 def keyMutations (c : Corpus) (top : Bool) (o : List (String × Json)) (put : Json → Json) :
     List Json :=
   let set (k : String) (x : Json) :=
@@ -404,13 +444,43 @@ def keyMutations (c : Corpus) (top : Bool) (o : List (String × Json)) (put : Js
       | _ => true
     if spec.fixedKeys.contains k || !isScalar then [] else
     ((c.domains.lookup k).getD []).filterMap fun x => if x == v then none else some (set k x)
-  removed ++ added ++ values
+  -- 5. a container (an array or an object) replaced by an empty one of the other kind, and by
+  -- a number.
+  let kinds := o.flatMap fun (k, v) => match v with
+    | .obj _ => [set k (.arr #[]), set k (Json.num 0)]
+    | .arr _ => [set k (Json.mkObj []), set k (Json.num 0)]
+    | _ => []
+  removed ++ added ++ values ++ kinds
+
+/-- The member probes of `seeds`: each value of each of the decoder's enumerations
+(`Spec.members`) at its key, and each register name (`Spec.regNames`) in a register position
+of its class (`regClass`), once each, in the first place among the seeds where the decoder
+decodes it (else the first place it can go): every member of every finite enumeration and
+register class is tried in one context, not in all. -/
+def memberProbes (seeds : List Json) : List Json :=
+  let objs := seeds.flatMap (objectsIn id)
+  let slots := seeds.flatMap (regSlots spec id)
+  let members := spec.members.flatMap fun (k, vs) =>
+    let places := objs.filter fun (o, _) => o.any (·.1 == k)
+    vs.filterMap fun x =>
+      let put (p : List (String × Json) × (Json → Json)) :=
+        p.2 (Json.mkObj (p.1.map fun (k', y) => (k', if k' == k then x else y)))
+      match places.find? (spec.decodes ∘ put) with
+      | some p => some (put p)
+      | none => places.head?.map put
+  let regs := spec.regNames.filterMap fun r =>
+    let places := slots.filter fun (s, _) => spec.regClass s == spec.regClass r
+    match places.find? (fun (_, put) => spec.decodes (put r)) with
+    | some (_, put) => some (put r)
+    | none => places.head?.map fun (_, put) => put r
+  members ++ regs
 
 /-- The probes of `seeds` (`seedsOf`), each probe once, with whether each decodes: the seeds
-themselves and the results of operators 1 to 4 of the module's list (operator 5 is in the seeds).
+themselves, the results of operators 1 to 5 of the module's list (operator 6 is in the seeds),
+and the member and gap probes (`memberProbes`, `Corpus.gaps`).
 Operator 1 is applied to the first seed of each register context (its context, its top-level
 keys, the field and the form of the operand there, with register classes, `form`), and operators
-2 to 4 to each object of the first seed of each object context (the instruction's context, the
+2 to 5 to each object of the first seed of each object context (the instruction's context, the
 object's path from the instruction, and its keys): so every register position, key and domain
 value is tried in every context that could change its verdict, and the probes are not a product of
 contexts and operators. -/
@@ -442,10 +512,101 @@ def probesOf (seeds : List Json) : List (Json × Bool) := Id.run do
       unless seen.contains key do
         seen := seen.insert key
         out := out.push (m, spec.decodes m)
+  for m in c.gaps ++ memberProbes spec seeds do
+    let key := m.compress
+    unless seen.contains key do
+      seen := seen.insert key
+      out := out.push (m, spec.decodes m)
+  return out.toList
+
+/-! ## Document probes
+
+The instruction probes check the instruction schemas; these check the rest of a document (its
+header, sections, items, symbols and constants, which the targets share), by the same operators
+applied to a small document of each target, judged by the target's program decoder. -/
+
+/-- Every position of the document `j` (the whole of it, every array item and every key's
+value), with the key it is at (if any) and the function that puts a value there; an
+instruction (an `instr` key's value) is a position, but not its insides, which the instruction
+probes cover. -/
+partial def docPositions (rebuild : Json → Json) (key : Option String) (j : Json) :
+    List (Option String × Json × (Json → Json)) :=
+  (key, j, rebuild) :: match j with
+  | .obj kvs =>
+    if key == some "instr" then [] else
+    kvs.toList.flatMap fun (k, v) => docPositions (fun x => rebuild (j.setObjVal! k x)) (some k) v
+  | .arr a => (List.range a.size).flatMap fun i =>
+      docPositions (fun x => rebuild (.arr (a.set! i x))) none a[i]!
+  | _ => []
+
+/-- The integers a document probe writes into an integer position: the bounds of the signed
+and unsigned 8-, 16-, 32- and 64-bit ranges with their neighbours, and the small numbers (an
+item's size, an alignment). -/
+def docInts : List Int :=
+  let bounds := [8, 16, 32, 64].flatMap fun (b : Nat) =>
+    [-(2 ^ (b - 1) : Int), (2 ^ (b - 1) : Int) - 1, (2 ^ b : Int) - 1]
+  ((bounds.flatMap fun n => [n - 1, n, n + 1]) ++ (List.range 18).map (fun (i : Nat) => (i : Int) - 1)).eraseDups
+
+/-- The values of the enumerations a document has outside its instructions, from the shared
+decoder's tables (`VerifiedAsm.JsonFmt`), by key: a symbol's binding, visibility and type, and a
+section's name. -/
+def docMembers : List (String × List Json) :=
+  let strs {α} (t : List (String × α)) : List Json := t.map (.str ·.1)
+  open VerifiedAsm.JsonFmt in
+  [("binding", strs bindingTable), ("visibility", strs visibilityTable),
+   ("type", strs symTypeTable), ("name", strs sectionTable)]
+
+/-- `doc` with a section of the items the decoder reads but the encoder never writes (an
+`int` of each size, `float32`, `float64`, `string`, and a `loc` without its column), so that
+the document probes reach their fields too. -/
+def withDecoderItems (doc : Json) : Json :=
+  let items : List Json :=
+    ([1, 2, 4, 8].map fun (n : Nat) => Json.mkObj [("int", Json.mkObj [("size", toJson n),
+        ("value", toJson (-1 : Int))])]) ++
+    [Json.mkObj [("float32", Json.num 0)], Json.mkObj [("float64", Json.num 0)],
+     Json.mkObj [("string", Json.str "s")],
+     Json.mkObj [("loc", Json.mkObj [("file", Json.num 1), ("line", Json.num 2)])]]
+  let sec := Json.mkObj [("name", Json.str ".data"), ("items", .arr items.toArray)]
+  match doc.getObjValAs? (Array Json) "sections" with
+  | .ok ss => doc.setObjVal! "sections" (.arr (ss.push sec))
+  | .error _ => doc.setObjVal! "sections" (.arr #[sec])
+
+/-- The probes of the document `base`, each once, with whether `decodes` (the target's program
+decoder) decodes it. At each position (`docPositions`): a scalar replaced by one of each other
+JSON kind, an integer by each of `docInts`, and a string at a key of `members` (the decoder's
+tables: a section name, a binding, …) by each value there; an object or array replaced by an
+empty one of the other kind and by a number; each key of an object removed, and an unknown key
+added; an array with an item more (a copy of its last) and an item fewer. -/
+def documentProbes (decodes : Json → Bool) (members : List (String × List Json)) (base : Json) :
+    List (Json × Bool) := Id.run do
+  let mut seen : Std.HashSet String := {}
+  let mut out := #[]
+  let kinds : List Json := [.str "q", Json.num 0, .null, .bool true]
+  let kindOf : Json → Nat
+    | .str _ => 0 | .num _ => 1 | .null => 2 | .bool _ => 3 | .arr _ => 4 | .obj _ => 5
+  for (key, v, put) in docPositions id none base do
+    let ms : List Json := match v with
+      | .obj kvs =>
+        let o := kvs.toList
+        [put (.arr #[]), put (Json.num 0), put (Json.mkObj (o ++ [("unknownKey", Json.num 0)]))] ++
+          o.map fun (k, _) => put (Json.mkObj (o.filter (·.1 != k)))
+      | .arr a =>
+        [put (Json.mkObj []), put (Json.num 0)] ++
+          (if a.isEmpty then [] else [put (.arr (a.push a.back!)), put (.arr a.pop)])
+      | _ =>
+        (kinds.filter (kindOf · != kindOf v)).map put ++
+          (if v matches .num _ then docInts.map (put ∘ toJson) else []) ++
+          (match key with
+            | some k => ((members.lookup k).getD []).map put
+            | none => [])
+    for m in base :: ms do
+      unless seen.contains m.compress do
+        seen := seen.insert m.compress
+        out := out.push (m, decodes m)
   return out.toList
 
 /-- Probes as `json-gen` writes them: `[{"instr": …, "decodes": …}, …]`. -/
-def probesJson (probes : List (Json × Bool)) : Json :=
-  .arr (probes.map fun (m, ok) => Json.mkObj [("instr", m), ("decodes", ok)]).toArray
+def probesJson (probes : List (Json × Bool)) (key : String := "instr") : Json :=
+  .arr (probes.map fun (m, ok) => Json.mkObj [(key, m), ("decodes", ok)]).toArray
 
 end JsonProbes

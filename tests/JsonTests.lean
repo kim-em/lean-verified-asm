@@ -246,6 +246,19 @@ def probeNames : List String :=
   ["rax", "r15", "eax", "r15d", "ax", "r15w", "al", "r15b", "ah", "spl",
    "xmm0", "xmm31", "ymm0", "ymm31", "zmm0", "zmm31", "rip", "r16"]
 
+/-- Every register name the decoder accepts: each general-purpose register at each width,
+`ah` … `dh`, each vector register at each width, and `rip`. -/
+def regNames : List String :=
+  (Reg64.all.flatMap fun r => [lowNameW64 r, lowNameW32 r, lowNameW16 r, lowNameW8 r]) ++
+    ["ah", "bh", "ch", "dh"] ++
+    ((List.range 32).flatMap fun i => ["xmm", "ymm", "zmm"].map (· ++ toString i)) ++ ["rip"]
+
+/-- The values of the decoder's enumerations (its tables), by the key it reads them at. -/
+def members : List (String × List Lean.Json) :=
+  let strs {α} (t : List (String × α)) : List Lean.Json := t.map (.str ·.1)
+  [("cc", strs condTable), ("seg", .null :: strs segTable), ("hint", strs hintTable),
+   ("modifier", strs modTable)]
+
 /-- The register probes' view of the x86-64 decoder. -/
 def spec : JsonProbes.Spec where
   decodes j := (decInstr j).toBool
@@ -256,6 +269,8 @@ def spec : JsonProbes.Spec where
   widths := [("size", [8, 16, 32, 64]), ("vsize", [128, 256, 512]),
              ("srcSize", [8, 16, 32, 64]), ("dstSize", [8, 16, 32, 64])]
   rename := renameReg
+  members := members
+  regNames := regNames
 
 /-- The instructions the register probes start from (`JsonProbes.seedsOf`): `allInstrs`, each at
 every other combination of widths, each of those with keys the decoder defaults left out (an address's `base`,
@@ -348,6 +363,16 @@ def cmFlag : CodeModel → List String
 
 def cetName : Jump.Cet → String
   | .off => "off" | .notrack => "notrack" | .endbr => "endbr"
+
+/-- The document probes (`JsonProbes.documentProbes`) of `coverage` with one instruction (every
+item kind the encoder writes, several section kinds, every symbol field) and the items only the
+decoder reads (`JsonProbes.withDecoderItems`), with whether `Program.fromJson` decodes each. -/
+def documentProbes : List (Lean.Json × Bool) :=
+  JsonProbes.documentProbes (fun j => (X86Asm.Program.fromJson j).toBool) JsonProbes.docMembers
+    (JsonProbes.withDecoderItems (coverage (allInstrs.take 1)).toJson)
+
+/-- The document probes as `json-gen` writes them: `[{"doc": …, "decodes": …}, …]`. -/
+def documentProbesJson : Lean.Json := JsonProbes.probesJson documentProbes "doc"
 
 def samples : List Sample :=
   [{ name := "all-instrs", program := coverage allInstrs, checks := false },

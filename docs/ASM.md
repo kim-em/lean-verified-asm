@@ -1425,22 +1425,41 @@ promises, for both targets:
   convenience whose size and rendering the schema does not bound. A caller that reports on
   untrusted input should take the first error, or bound its own effort.
 
-`register_probes` (in `tests/json/run.py`) and the fixtures check the first promise: the schema
-accepts exactly what the decoder decodes, on every instruction constructor, operand form and
-combination of widths, with and without the decoder's defaults (of one object, and of all at
-once), itself and under each of a fixed set of mutation operators, one per probe: each register
-position changed to each class of name, each width field changed, each key removed, each key
-added (one the level has somewhere, with each of its enumeration values, and one no object has),
-and each scalar set to each value of its domain (the enumeration values, Booleans and `null` the
-key has, and the integers from -1 to 65 the decoder accepts there, with one past each end):
-`a64-register-probes.json` and `x86-register-probes.json`, from `json-gen`
-(`tests/JsonProbes.lean`, with each target's register names in `tests/A64JsonTests.lean` and
-`tests/JsonTests.lean`). An operand's form, by which the seeds are checked complete and the
-probes chosen, is its full shape: its JSON kinds, keys, register positions and enumeration
-values (a writeback mode, a shift count's `"cl"`), with constants and numbers as one value.
-`register_probes` splits the probes across up to 8 processes. CI runs these checks, and
-`deep_nesting`, `container_fields` and `dispatch_guards`, once (`--no-schema-probes` leaves them
-out of the other runs of `run.py`). `deep_nesting` and
+`register_probes` and `document_probes` (in `tests/json/run.py`) and the fixtures check the
+first promise against the decoder, on probes from `json-gen` (`tests/JsonProbes.lean`, with each
+target's register names and tables in `tests/A64JsonTests.lean` and `tests/JsonTests.lean`).
+This differential test is sampled, not exhaustive. Its instruction probes
+(`a64-register-probes.json`, `x86-register-probes.json`) are every instruction constructor,
+operand form and combination of widths, with and without the decoder's defaults (those of one
+object, and all of them at once), itself and under each of a fixed set of mutation operators,
+one per probe:
+
+* each register position changed to each class of name, and each width field changed;
+* each key removed;
+* each key added (one the level has somewhere, with each of its enumeration values, and one no
+  object has);
+* each scalar set to each value of its domain (the enumeration values, Booleans and `null` the
+  key has, and the integers from -1 to 65 the decoder accepts there, with one past each end);
+* each array or object replaced by an empty one of the other kind, and by a number.
+
+Once each, in one context, they also try every value of every enumeration the decoder reads
+(its tables), every register name it accepts, and the least integer it refuses between two it
+accepts at a key (a scale of 3). The document probes (`a64-document-probes.json`,
+`x86-document-probes.json`) take a small document of each target, with every item kind,
+including those only the decoder reads (`int` of each size, `float32`, `float64`, `string`).
+Outside its instructions they replace each position by a value of each other JSON kind, each
+integer by the bounds of the signed and unsigned 8- to 64-bit ranges, their neighbours and the
+small numbers, and each enumeration value by each value of the decoder's table. They also remove
+each key, add an unknown one, and give each array an item more and an item fewer. The probes
+do not cover combinations of these operators. In particular, they do not cover combinations
+of omitted defaults across object levels (a base-only address with the instruction's `addrSize`
+and `lock` left out): only one object's omissions, or all of them at once. An operand's form, by
+which the seeds are checked complete and the probes chosen, is its full shape: its JSON kinds,
+keys, register positions and enumeration values (a writeback mode, a shift count's `"cl"`), with
+constants and numbers as one value. `register_probes` splits the probes across up to 8
+processes. CI runs these checks, and `deep_nesting`, `container_fields` and `dispatch_guards`,
+once: `--no-schema-probes` leaves them out of the other runs of `run.py`, and only the run that
+checks them asks `json-gen` for the probes (`--probes`). `deep_nesting` and
 `container_fields` check the second with `is_valid`, counting work rather than timing it
 (Python's `jsonschema` is itself super-linear in the nesting depth: it nests a generator per
 keyword and level, and CPython runs a generator in time proportional to how many it is nested
@@ -1460,7 +1479,8 @@ refused with as many keyword applications as narrow ones, formatting none. `cont
 replaces every scalar of the register probes (each scalar position at each width), of every
 item, section and header of each target's programs and fixtures (`all-instrs.json` and
 `a64-all-instrs.json` have every operation), of constants validated directly against `const`
-and `a64Const`, and the whole document, by an array and by an object nested 600 levels deep:
+and `a64Const`, and the whole document, by an array and by an object nested 600 levels deep,
+and every array or object there (a section, an item, an operand) by one of the other kind:
 `is_valid` must refuse each without formatting it (its levels count their `repr`), with as many
 keyword applications as when it nests two levels, and under a recursion limit too low to
 format it. `dispatch_guards` counts, with `is_valid`, the guards every instruction of

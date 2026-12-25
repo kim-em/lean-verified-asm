@@ -308,6 +308,25 @@ def renameReg (s : String) (n : Nat) : Option String :=
   | "xzr" | "wzr" => some (pre ++ "zr")
   | _ => if isRegName s then some (pre ++ (s.drop 1).toString) else none
 
+/-- Every register name the decoder accepts: `x0` … `x30`, `w0` … `w30`, `sp`, `wsp`, `xzr` and
+`wzr`. -/
+def regNames : List String :=
+  ((List.range 31).flatMap fun i => ["x" ++ toString i, "w" ++ toString i]) ++
+    ["sp", "wsp", "xzr", "wzr"]
+
+/-- The values of the decoder's enumerations (its tables), by the key it reads them at. -/
+def members : List (String × List Json) :=
+  let strs {α} (t : List (String × α)) : List Json := t.map (.str ·.1)
+  let nats {α} (t : List (Nat × α)) : List Json := t.map (toJson ·.1)
+  [("cond", strs A64.condTable), ("modifier", strs A64.modTable),
+   ("shift", strs A64.shiftTable ++ nats A64.immShiftTable),
+   ("extend", strs A64.extendTable ++ strs A64.memExtendTable),
+   ("amount", nats A64.extendAmountTable ++ nats A64.memExtendAmountTable),
+   ("index", .null :: strs A64.indexTable), ("prfop", strs A64.prefetchTable),
+   ("targets", strs A64.btiTable), ("key", strs A64.keyTable), ("sysreg", strs A64.sysRegTable),
+   ("opt", strs A64.barrierTable), ("operation", strs A64.atomicOpTable),
+   ("order", strs A64.atomicOrderTable)]
+
 /-- The register probes' view of the AArch64 decoder. -/
 def spec : JsonProbes.Spec where
   decodes j := (A64.decInstr j).toBool
@@ -317,6 +336,8 @@ def spec : JsonProbes.Spec where
   fixedKeys := ["op", "size"]
   widths := [("size", [32, 64])]
   rename := renameReg
+  members := members
+  regNames := regNames
 
 /-- The instructions the register probes start from (`JsonProbes.seedsOf`): `allInstrs`, each
 with a shifted register `lsl #0` as its bare name (`bareShifts`), each at the other width (with
@@ -337,6 +358,25 @@ def registerProbes : List (Json × Bool) := JsonProbes.probesOf spec seeds
 
 /-- The probes as `json-gen` writes them: `[{"instr": …, "decodes": …}, …]`. -/
 def registerProbesJson : Json := JsonProbes.probesJson registerProbes
+
+/-- A small program of every shared item kind the encoder writes, an instruction, data words of
+every constant, and a symbol, for the document probes. -/
+def docProgram : Program testArch :=
+  { symbols := allProgram.symbols,
+    sections := [{ name := .text, items := [.align 4 .explicit, .label "f", .loc 1 3 7,
+                     .cfi .startproc, .cfi .negateRaState, .comment "c",
+                     .cfi .endproc, .label ".Lend"] ++ (allInstrs.take 1).map (.kraken ∘ .instr) },
+                 { name := .data, items := .zero 1 :: .align 3 .assembler ::
+                     .kraken (.byteArray ⟨#[0, 255]⟩) :: consts.map (.kraken ∘ .word 8) }] }
+
+/-- The document probes (`JsonProbes.documentProbes`) of `docProgram` and the items only the
+decoder reads (`JsonProbes.withDecoderItems`), with whether `Program.decodeJson` decodes each. -/
+def documentProbes : List (Json × Bool) :=
+  JsonProbes.documentProbes (fun j => (Program.decodeJson testArch j).toBool)
+    JsonProbes.docMembers (JsonProbes.withDecoderItems docProgram.encodeJson)
+
+/-- The document probes as `json-gen` writes them: `[{"doc": …, "decodes": …}, …]`. -/
+def documentProbesJson : Json := JsonProbes.probesJson documentProbes "doc"
 
 /-! ## Tests -/
 
