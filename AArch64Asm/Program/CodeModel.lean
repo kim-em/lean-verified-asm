@@ -382,19 +382,20 @@ the written one's; the sequence being consecutive, with nothing entering it and 
 branch or `adr` of the unit into a sequence (`Interface.tlsEntryErrors`); that no computed
 branch, and no transfer from separately linked code, enters one past its first instruction is
 the caller's assumption (the kept `ldr` and the rewritten `movk` need different values in `xA`).
-So is that the program reads neither its own instructions nor the data the linker creates or
-rewrites for these accesses (GOT slots, descriptors) other than through the access itself: an
-`adr` to the pair's first instruction and a load of that word see `adrp` in one image and `movz`
-in the other. What the checker relies on is the state at the sequence's end:
+What the checker relies on is the state at the sequence's end, and only that. The guarantees
+below are about the sequence, from a state at its first instruction to the instruction after
+it, in one program. They do not say that the code after the sequence behaves alike in two links,
+whose addresses, layout and relocated values differ by design; that code's proof is made for the
+image it runs in, from the state the sequence leaves.
 
 * initial-exec, in an executable to a name that resolves within it (IE to LE): the `adrp` becomes
   `movz xA, #:tprel_g1:s, lsl #16` and the `ldr` `movk xA, #:tprel_g0_nc:s`, each keeping its own
   destination; otherwise the pair is kept, and the slot holds `TPREL(S)`. Either way the pair
   ends with `TPREL(S)` in `xA` (rewritten, for an offset below `2 ^ 32`, which
   `Interface.tprelOverflowIssue` and the platform assumption cover), the thread pointer in `xT`
-  when the `mrs` is between, and every other register, the flags and memory as before it: the
-  end states are equal, so the code after it, under the assumption above, runs alike.
-  `AArch64Asm.Link.TlsRelax` proves this of the rewritten instructions.
+  when the `mrs` is between, and every other register, the flags and memory as before it: from
+  the same state, the kept and the rewritten pair reach the same end state, at the instruction
+  after the pair. `AArch64Asm.Link.TlsRelax` proves this of the rewritten instructions.
 * the descriptor, in an executable (to local-exec for a name that resolves within it, otherwise
   to initial-exec), or under `-shared` to initial-exec for a name with an initial-exec slot: to
   local-exec, `movz x0, #:tprel_g1:s, lsl #16; movk x0, #:tprel_g0_nc:s; nop; nop`; to
@@ -403,10 +404,11 @@ in the other. What the checker relies on is the state at the sequence's end:
   `Interface.tprelOverflowIssue` and the platform assumption cover) and everything else as before
   them, `x1`, `x30` and NZCV included: a state that meets the register part of the call's contract
   (`x0` the offset; only `x0`, `x1`, `x30`, NZCV, the exclusive monitor and the UNKNOWN bytes may
-  differ, `tlsDescClobbers`), with memory unchanged. So code after the `blr` that relies only on
-  the call's register convention (every AAPCS64 caller of the call does) is correct after the
-  rewrite too (`Link.descLe_runs`, `Link.descIe_runs`, run symbolically over the rewritten
-  instructions, the thread pointer in `tpidr_el0`). That register guarantee holds for every
+  differ, `tlsDescClobbers`), with memory unchanged. So a proof of the code after the `blr`, made
+  for the rewritten program and relying only on the call's register convention (every AAPCS64
+  caller of the call does), composes with the rewrite at the return address (`Link.descLe_runs`,
+  `Link.descIe_runs`, run symbolically over the rewritten instructions, the thread pointer in
+  `tpidr_el0`). That register guarantee holds for every
   rewrite, a `-shared` one to initial-exec included. What the rewrite loses is the written
   image's own contract: `Link.Tls`'s linked-image theorems take the descriptor's words as written,
   so the checker refuses the descriptor outside `pic` and beside an initial-exec access of the

@@ -1152,12 +1152,13 @@ initial-exec pair ends in the state the kept one does (`TPREL(S)` in `xA`, the t
 and the rewritten descriptor in a state that meets the register part of the call's contract
 (`TPREL(S)` in `x0`; `x1`, `x30` and NZCV, which the resolver may change, unchanged; memory
 unchanged), for an offset below `2^32` when rewritten to `movz`/`movk` (the checker refuses an
-offset it shows to be larger, for both, `Interface.tprelOverflowIssue`). So code after the pair
-is correct whichever `ld` writes, and code after the `blr` that relies only on the call's register
-convention is too (`AArch64Asm.Link.TlsRelax`, symbolically), under one assumption: the program
-reads neither its own instructions nor the data the linker creates or rewrites for these accesses
-(GOT slots, descriptors) other than through the access itself (an `adr` to the pair and a load
-of its first word see `adrp` in one image and `movz` in the other). The checker refuses direct
+offset it shows to be larger, for both, `Interface.tprelOverflowIssue`). These are guarantees at
+the sequence's end only (`AArch64Asm.Link.TlsRelax`, symbolically, each in one program): from the
+same state, the kept and rewritten initial-exec pairs reach the same end state, and a proof of
+the code after the `blr`, made for the rewritten program and relying only on the call's register
+convention, composes with the rewrite at the return address. They do not say that the code after
+a sequence behaves alike in two links, whose addresses, layout and relocated values differ by
+design. The checker refuses direct
 branches and `adr`s of the unit into a sequence; that no computed branch, and no transfer from
 separately linked code, enters one past its first instruction is the caller's assumption.
 Between the `blr` and the use, AAPCS64 asks
@@ -1378,7 +1379,8 @@ x2`, consecutive in that order, `disasmSeq`) and that `tv` reads back; `tls_init
 has the `mrs` first, GCC 15's `-O0` form, and its runs check `mrs; movz; movk; add` the same way;
 `tls_initial_exec_fused.json` holds the compilers' fused accesses (issue #156), a register-offset
 `ldr` and `str` at the thread pointer plus the offset, with the `mrs` between, after and before
-the pair, and its runs check each pair rewritten in place, both reads against `tv`'s initial 42
+the pair, and its runs check each of the three pairs rewritten in place, in program order with
+the `mrs` and the load or store, both reads against `tv`'s initial 42
 and the stored 43 through a local-exec read, an independent reference `ld` never rewrites;
 `tls_initial_exec_ext.json` reads a `_ZN3app7counterE` (a C++ mangled name, an ordinary TLS
 import) that the shared library `tests/aarch64/lib/tls_tv.s` defines, and its runs check that `ld` keeps the GOT load and the slot's dynamic
@@ -1686,7 +1688,8 @@ the rewritten directives under a given resolver; it does not relate an image's b
 relocated values to them, as `ImageMatch` does for the written sequences, and that bridge is a
 follow-up. `ieKept_at`, `ieKeptMrs_at`, `ieRelaxed_at` and `ieRelaxedMrs_at` take the same
 continuation (`TPREL(S)` in `xA`, the thread pointer in `xT` when the `mrs` is between,
-everything else as before); `descLe_runs` and `descIe_runs` are guarantees at the descriptor
+everything else as before), a guarantee at the pair's end in one program, not about the code
+after it in another link; `descLe_runs` and `descIe_runs` are guarantees at the descriptor
 call's return boundary, from static premises alone (the rewritten code has no descriptor): the
 symbol's `TPREL` in a well-formed thread whose pointer is in `tpidr_el0`, and for initial-exec the
 GOT slot's lookup and contents, assumed. They establish a state where the register part of the

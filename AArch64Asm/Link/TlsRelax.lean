@@ -23,10 +23,12 @@ oracle and the QEMU runs check (`tests/json/cases.json`, `tests/aarch64/cli.sh`)
 `TPREL(S)` (`ieKept_at`, `ieKeptMrs_at`); relaxed to local-exec in an executable,
 `movz xA, #:tprel_g1:s, lsl #16; movk xA, #:tprel_g0_nc:s` (`ieRelaxed_at`, `ieRelaxedMrs_at`)
 writes the same register, for an offset below `2 ^ 32`. The four theorems take the same
-continuation: every register but `xA` (and `xT`), the flags and memory as before, `TPREL(S)` in
-`xA`, at the sequence's end. So the code after it runs from the same state, if it reads neither
-the program's own instructions nor the data the linker creates or rewrites for the access (an
-`adr` and a load of the pair's first word see `adrp` in one image and `movz` in the other).
+continuation: from a state `s` at the pair's first instruction, the run reaches the instruction
+after the pair with `TPREL(S)` in `xA`, the thread pointer in `xT` when the `mrs` is between, and
+every other register, the flags and memory as in `s`. That is a guarantee at the sequence's end
+only. Each theorem is about one program under one resolver: it says nothing about how the code
+after the pair behaves in another link, where addresses, layout and relocated values differ by
+design. The run from there is a continuation proved for the program it runs in.
 
 **The descriptor** (`adrp x0; ldr x1, [x0]; add x0, x0; blr x1`, the `:tlsdesc:` forms).
 Relaxed to local-exec, `movz x0; movk x0; nop; nop` (`descLe_at`); to initial-exec,
