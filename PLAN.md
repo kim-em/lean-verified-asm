@@ -128,6 +128,16 @@ refer to them.
       `kim-em/kraken`, an upstream toolchain-bump PR.
     - Bump the toolchain only for all four repositories and Kraken at
       once.
+    - **Release tags** (the policy shared by the four repositories,
+      #30). Don't tag until this PLAN.md is essentially complete, meaning
+      the *Definition of done* is met apart from items recorded as blocked
+      upstream. From then on, tag a release for every Lean stable release
+      and release candidate:
+      - name the tag after the toolchain, for example `v4.38.0-rc2`;
+      - point it at a commit of `main` whose `lean-toolchain` is that
+        toolchain and whose CI is green;
+      - tag only once this repository's dependencies (Kraken and
+        `lean-x86-float`) have a tag for that toolchain.
   - **Kraken pin.** Builds pin a commit on the project's Kraken fork
     (see *Working with Kraken*). The fork's integration branch started from
     `bump/v4.37.0-rc2`, and every topic branch is based on it. Once every
