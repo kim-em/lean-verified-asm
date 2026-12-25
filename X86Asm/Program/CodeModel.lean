@@ -373,10 +373,10 @@ def atomOf (t : ConstExpr) : Option (Kraken.Label × Option SymModifier × Int) 
 
 /-- The field of a non-PC-relative operand constant: displacements are signed 32 bits at a
 64-bit address size (except in a `lea` into a 16- or 32-bit register, `narrow`) and
-zero-extended otherwise; immediates of 64-bit operations are signed 32 bits, and the others
+zero-extended otherwise (`signedDisp`); immediates of 64-bit operations are signed 32 bits, and the others
 their operand's width (`imm8`: 8 bits). -/
 def ctxField (aw : Width) (narrow : Bool := false) : Ctx → Field
-  | .disp | .absMem => .abs 4 (aw == .W64 && !narrow)
+  | .disp | .absMem => .abs 4 (signedDisp aw narrow)
   | .imm .W64 => .abs 4 true
   | .imm .W32 => .abs 4 false
   | .imm .W16 => .abs 2 false

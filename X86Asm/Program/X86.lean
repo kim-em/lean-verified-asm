@@ -349,16 +349,34 @@ def simpleShape : ConstExpr → Bool
   | .sub (.label _) (.label _) => true
   | _ => false
 
-/-- Modifier placement: PC-relative modifiers exactly in PC-relative contexts. -/
+/-- Modifier placement: a modifier is PC-relative exactly in a PC-relative context (`pcCtx`:
+a `(%rip)` displacement). -/
+def ModifierPlaced (pcCtx : Bool) (m : SymModifier) : Prop := m.pcRelative = pcCtx
+
+instance (pcCtx : Bool) (m : SymModifier) : Decidable (ModifierPlaced pcCtx m) := by
+  unfold ModifierPlaced; infer_instance
+
+/-- The modifiers a direct branch target takes: only `@PLT` (`as` rejects `jmp x@GOTPCREL`, and
+makes the GOT and TLS relocations of the others against a branch displacement). -/
+def BranchModifierOk (m : SymModifier) : Prop := m = .plt
+
+instance (m : SymModifier) : Decidable (BranchModifierOk m) := by
+  unfold BranchModifierOk; infer_instance
+
+/-- A plain integer constant: the only `(%rip)` displacement other than an anchored target. -/
+def isInt : ConstExpr → Bool
+  | .int64 _ => true
+  | _ => false
+
+/-- Modifiers placed against `ModifierPlaced`. -/
 def modIssues (pcCtx : Bool) (e : ConstExpr) : List FormIssue :=
   (constMods e).filterMap fun (m, _) =>
-    if m.pcRelative == pcCtx then none else some (.misplacedModifier (toString m))
+    if ModifierPlaced pcCtx m then none else some (.misplacedModifier (toString m))
 
-/-- Modifiers in a direct branch target: only `@PLT` (`as` rejects `jmp x@GOTPCREL`, and makes
-the GOT and TLS relocations of the others against a branch displacement). -/
+/-- Modifiers in a direct branch target other than `BranchModifierOk`. -/
 def branchModIssues (e : ConstExpr) : List FormIssue :=
   (constMods e).filterMap fun (m, _) =>
-    if m == .plt then none else some (.misplacedModifier (toString m))
+    if BranchModifierOk m then none else some (.misplacedModifier (toString m))
 
 /-- Why one operand constant would not print faithfully. -/
 def constIssues : Ctx × ConstExpr → List FormIssue
@@ -368,22 +386,40 @@ def constIssues : Ctx × ConstExpr → List FormIssue
   | (.branch, _) => [.unanchoredBranch]
   | (.rip, .sub e .after_current_instruction) =>
     if isTarget e then modIssues true e else [.unanchoredRipDisp]
-  | (.rip, e) => if (constRefs e).isEmpty && simpleShape e then [] else [.unanchoredRipDisp]
+  | (.rip, e) => if isInt e then [] else [.unanchoredRipDisp]
   | (.disp, e) | (.absMem, e) | (.imm _, e) | (.imm8, e) =>
     if simpleShape e then modIssues false e else [.operandShape]
 
-/-- Whether an operand field is signed 32-bit, in an instruction of address size `aw`
+/-- Whether a displacement other than `(%rip)` is a signed 32-bit field: at 64-bit address size
+(`aw`), except in a `lea` into a 16- or 32-bit register (`narrow`, `isNarrowLea`), which keeps
+only the low bits of the address; otherwise `as` emits it as an unsigned (zero-extended) field.
+The code-model checker's relocation fields (`ctxField`) use it too. -/
+def signedDisp (aw : Width) (narrow : Bool) : Bool := aw == .W64 && !narrow
+
+/-- The operand contexts where `@tpoff`/`@dtpoff` fit, in an instruction of address size `aw`
 (`narrow`: a `lea` into a 16- or 32-bit register, `isNarrowLea`): the immediate of a 64-bit
-operation (sign-extended), a displacement at 64-bit address size, a `(%rip)` displacement and a
-branch displacement. -/
+operation (a sign-extended 32-bit field) and a displacement at 64-bit address size (a signed
+32-bit field). This is the rule of the `modifierField` diagnostic, not an encoding width:
+`(%rip)` and branch contexts pass it because these modifiers are refused there by modifier
+placement (`ModifierPlaced`, `misplacedModifier`), and a branch may well be encoded with an
+8-bit displacement. -/
 def Ctx.Signed32 (aw : Width) (narrow : Bool) : Ctx → Prop
   | .imm w => w = .W64
   | .imm8 => False
-  | .disp | .absMem => aw = .W64 ∧ narrow = false
+  | .disp | .absMem => signedDisp aw narrow = true
   | .rip | .branch => True
 
 instance (aw : Width) (narrow : Bool) (c : Ctx) : Decidable (c.Signed32 aw narrow) := by
   cases c <;> unfold Ctx.Signed32 <;> infer_instance
+
+/-- The field rule for one modifier: one that is not PC-relative (`@tpoff`, `@dtpoff`) only in
+a context of `Ctx.Signed32`. -/
+def FieldModOk (aw : Width) (narrow : Bool) (c : Ctx) (m : SymModifier) : Prop :=
+  m.pcRelative = false → c.Signed32 aw narrow
+
+instance (aw : Width) (narrow : Bool) (c : Ctx) (m : SymModifier) :
+    Decidable (FieldModOk aw narrow c m) := by
+  unfold FieldModOk; infer_instance
 
 /-- `@tpoff`/`@dtpoff` make signed 32-bit relocations, which `as` accepts only in signed 32-bit
 fields: a displacement at 64-bit address size, or the immediate of a 64-bit operation. It
@@ -394,8 +430,7 @@ signedness" for `lea t@tpoff(%rax), %eax`, while `%rax` is accepted). -/
 def fieldIssues (aw : Width) (narrow : Bool) : Ctx × ConstExpr → List FormIssue
   | (c, e) => (constMods e).filterMap fun (m, _) =>
     -- A modifier misplaced in a `(%rip)` or branch field is `misplacedModifier`.
-    if m.pcRelative || decide (c.Signed32 aw narrow) then none
-    else some (.modifierField (toString m))
+    if FieldModOk aw narrow c m then none else some (.modifierField (toString m))
 
 /-- The PC-relative TLS modifiers, whose uses the linker's TLS relaxations rewrite:
 `@gottpoff`, `@tlsgd` and `@tlsld`. -/
@@ -415,8 +450,16 @@ def tlsForm (m : SymModifier) : Instr → Bool
     (m == .tlsgd || m == .tlsld) && a.base == some .rip && a.idx.isNone
   | _ => false
 
+/-- The TLS form rule for one modifier in a `(%rip)` operand of `i`: a relaxed TLS modifier
+(`isRelaxModifier`) only in its psABI forms (`tlsForm`). -/
+def TlsModOk (i : Instr) (m : SymModifier) : Prop :=
+  isRelaxModifier m = true → tlsForm m i = true
+
+instance (i : Instr) (m : SymModifier) : Decidable (TlsModOk i m) := by
+  unfold TlsModOk; infer_instance
+
 /-- `@gottpoff`, `@tlsgd` or `@tlsld` in a `(%rip)` operand outside their psABI forms
-(`tlsForm`): the forms the linker's TLS relaxations rewrite. GNU `as` 2.46 rejects every other
+(`TlsModOk`): the forms the linker's TLS relaxations rewrite. GNU `as` 2.46 rejects every other
 use ("@GOTTPOFF operator cannot be used with …", "requires 64-bit dest register", "requires
 `%rdi' as dest register", "requires `%rip' as base register"); 2.41 rejected only `@gottpoff`
 and `@tlsld` in SSE and VEX instructions. Elsewhere than a `(%rip)` operand they are
@@ -425,9 +468,7 @@ def tlsRelaxIssues (i : Instr) : List FormIssue :=
   (instrConsts i).flatMap fun (c, e) =>
     if c != .rip then [] else
     (constMods e).filterMap fun (m, _) =>
-      if isRelaxModifier m && !tlsForm m i then
-        some (.modifierInstr (toString m))
-      else none
+      if TlsModOk i m then none else some (.modifierInstr (toString m))
 
 /-- The address size of an instruction. -/
 def addrWidth : Instr → Width
@@ -458,29 +499,46 @@ def NopLengthOk (n : Nat) : Prop := 1 ≤ n ∧ n ≤ 9
 
 instance (n : Nat) : Decidable (NopLengthOk n) := by unfold NopLengthOk; infer_instance
 
+/-- The operand sizes of `leave`: 16 or 64 bits (`leavew`, `leave`; the others print as
+spellings `as` rejects). -/
+def LeaveWidthOk (w : Width) : Prop := w = .W16 ∨ w = .W64
+
+instance (w : Width) : Decidable (LeaveWidthOk w) := by unfold LeaveWidthOk; infer_instance
+
+/-- The operand sizes of `cbw`/`cwd`: not 8 bits (printed as the rejected `cbwb`/`cwdb`). -/
+def SignExtendWidthOk (w : Width) : Prop := w ≠ .W8
+
+instance (w : Width) : Decidable (SignExtendWidthOk w) := by
+  unfold SignExtendWidthOk; infer_instance
+
+/-- The address size is 64 bits, or 32 bits on an instruction other than a direct branch
+(`isDirectBranch`) or a no-op (`isNop`, which `as` would lengthen by the prefix, and whose
+memory forms it rejects). 16-bit addressing does not exist in 64-bit mode. -/
+def AddressSizeOk (i : Instr) : Prop :=
+  addrWidth i = .W64 ∨ (addrWidth i = .W32 ∧ isDirectBranch i = false ∧ isNop i = false)
+
+instance (i : Instr) : Decidable (AddressSizeOk i) := by unfold AddressSizeOk; infer_instance
+
 /-- The special cases of `instrIssues`, by instruction. -/
 def specialIssues : Instr → List FormIssue
-  | .regular aw _ (.nop n) lock =>
-    (if decide (NopLengthOk n) && !lock then [] else [.nopLength n]) ++
-    -- With `addr32`, `as` lengthens the no-op by the prefix (and rejects the memory forms).
-    (if aw == .W32 then [.addressSize] else [])
-  | .regular _ .W8 .leave _ | .regular _ .W32 .leave _ => [.leaveWidth]
-  | .regular _ .W8 .cbw _ | .regular _ .W8 .cwd _ => [.signExtendWidth]
+  | .regular _ _ (.nop n) lock =>
+    if NopLengthOk n ∧ lock = false then [] else [.nopLength n]
+  | .regular _ w .leave _ => if LeaveWidthOk w then [] else [.leaveWidth]
+  | .regular _ w .cbw _ | .regular _ w .cwd _ =>
+    if SignExtendWidthOk w then [] else [.signExtendWidth]
   | .regular _ _ (.nopalign ..) _ => [.nopAlign]
   | .regular _ _ (.jmp (.rel _) true) _ | .regular _ _ (.call (.rel _) true) _ =>
     [.notrackDirect]
   -- `notrack` is the `%ds` prefix: `as` rejects it with another segment override.
   | .regular _ _ (.jmp (.mem a) true) _ | .regular _ _ (.call (.mem a) true) _ =>
-    if a.seg.isSome then [.notrackSegment] else []
+    if a.seg = none then [] else [.notrackSegment]
   -- `lea` computes the offset only; `as` warns that a segment override is ineffectual.
-  | .regular _ _ (.lea _ a) _ => if a.seg.isSome then [.leaSegment] else []
+  | .regular _ _ (.lea _ a) _ => if a.seg = none then [] else [.leaSegment]
   | _ => []
 
-/-- The address sizes `as` cannot express: 16-bit addressing does not exist in 64-bit mode, and
-a direct branch has no address operand (`isDirectBranch`). -/
+/-- An address size outside `AddressSizeOk`. -/
 def addressSizeIssues (i : Instr) : List FormIssue :=
-  let aw := addrWidth i
-  if aw == .W8 || aw == .W16 || (aw == .W32 && isDirectBranch i) then [.addressSize] else []
+  if AddressSizeOk i then [] else [.addressSize]
 
 /-- Why an instruction would not print faithfully (see the module documentation). Empty exactly
 when `InstrFormOk` holds (`instrIssues_eq_nil_iff`). -/
@@ -498,61 +556,55 @@ instructions it emits are accepted from these rules, without unfolding the diagn
 
 It follows the sharing criterion of `VerifiedAsm.Program.WellFormed`. The rules that are tables,
 limits or plain predicates are defined once, above, and the diagnostics decide them: the shapes
-`isTarget` and `simpleShape`, the signed 32-bit fields `Ctx.Signed32`, the relaxed TLS
-modifiers `isRelaxModifier` and their psABI forms `tlsForm`, the `nop` lengths `NopLengthOk`, the
-integer branch range `Int32Ok`, and the instruction tests `addrWidth`, `isDirectBranch`, `isNop`
-and `isNarrowLea`. The diagnostics themselves (`specialIssues`, `addressSizeIssues`,
-`constIssues`, `fieldIssues`, `tlsRelaxIssues`) are the checker's, and a lemma for each proves
-it agrees with the proposition here. `Decidable (Arch.InstrFormOk i)` is decided by
-`instrIssues`, so the checker runs no new code. -/
+`isTarget`, `simpleShape` and `isInt`; modifier placement (`ModifierPlaced`,
+`BranchModifierOk`); the `@tpoff`/`@dtpoff` fields (`Ctx.Signed32`, `FieldModOk`); the TLS
+forms (`isRelaxModifier`, `tlsForm`, `TlsModOk`); the special cases' limits (`NopLengthOk`,
+`LeaveWidthOk`, `SignExtendWidthOk`); the address size (`AddressSizeOk`); the integer branch
+range `Int32Ok`; and the instruction tests `addrWidth`, `isDirectBranch`, `isNop` and
+`isNarrowLea`. The diagnostics themselves (`specialIssues`, `addressSizeIssues`, `constIssues`,
+`fieldIssues`, `tlsRelaxIssues`), which choose which rule applies to which part of the
+instruction, are the checker's, and a lemma for each proves it agrees with the proposition
+here. `InstrFormOk` is decided by `instrIssues`, so the checker runs no new code. -/
 
-/-- The special cases, by instruction: `nop N` has `1 ≤ N ≤ 9` and no `lock`; `leave` has a 16-
-or 64-bit operand size, and `cbw`/`cwd` are not 8-bit; there is no `nopalign`; `notrack` only on
-indirect branches, and not with a segment override; no `lea` with a segment override. -/
+/-- The special cases, by instruction: `nop N` has `NopLengthOk N` and no `lock`; `leave` has
+`LeaveWidthOk`, and `cbw`/`cwd` have `SignExtendWidthOk`; there is no `nopalign`; `notrack` only
+on indirect branches, and not with a segment override; no `lea` with a segment override. -/
 def SpecialFormOk : Instr → Prop
   | .regular _ _ (.nop n) lock => NopLengthOk n ∧ lock = false
-  | .regular _ w .leave _ => w = .W16 ∨ w = .W64
-  | .regular _ w .cbw _ | .regular _ w .cwd _ => w ≠ .W8
+  | .regular _ w .leave _ => LeaveWidthOk w
+  | .regular _ w .cbw _ | .regular _ w .cwd _ => SignExtendWidthOk w
   | .regular _ _ (.nopalign ..) _ => False
   | .regular _ _ (.jmp (.rel _) true) _ | .regular _ _ (.call (.rel _) true) _ => False
   | .regular _ _ (.jmp (.mem a) true) _ | .regular _ _ (.call (.mem a) true) _ => a.seg = none
   | .regular _ _ (.lea _ a) _ => a.seg = none
   | _ => True
 
-/-- The address size is 64 bits, or 32 bits on an instruction other than a direct branch
-(`isDirectBranch`) or a no-op (`isNop`, which `as` would lengthen by the prefix). -/
-def AddressSizeOk (i : Instr) : Prop :=
-  addrWidth i = .W64 ∨ (addrWidth i = .W32 ∧ isDirectBranch i = false ∧ isNop i = false)
-
 /-- The shape of an operand constant `e` in context `c`, with its modifiers where `as` reads
 them:
 * a direct branch target is `t - after_current_instruction` with `t` an atom plus an optional
-  addend (`isTarget`) whose modifier, if any, is `@PLT`, or an integer in `[-2³¹, 2³¹)`;
+  addend (`isTarget`) whose modifier, if any, is `@PLT` (`BranchModifierOk`), or an integer
+  with `Int32Ok`;
 * a `(%rip)` displacement is `t - after_current_instruction` with `t` as above and its modifier,
-  if any, PC-relative, or a plain integer;
+  if any, PC-relative (`ModifierPlaced true`), or a plain integer (`isInt`);
 * any other constant has a shape the printer renders unambiguously (`simpleShape`) and no
-  PC-relative modifier. -/
+  PC-relative modifier (`ModifierPlaced false`). -/
 def ConstFormOk : Ctx → ConstExpr → Prop
   | .branch, .sub t .after_current_instruction =>
-    isTarget t = true ∧ ∀ p ∈ constMods t, p.1 = .plt
+    isTarget t = true ∧ ∀ p ∈ constMods t, BranchModifierOk p.1
   | .branch, .int64 k => Int32Ok k.toInt
   | .branch, _ => False
   | .rip, .sub t .after_current_instruction =>
-    isTarget t = true ∧ ∀ p ∈ constMods t, p.1.pcRelative = true
-  | .rip, .int64 _ => True
-  | .rip, _ => False
-  | _, e => simpleShape e = true ∧ ∀ p ∈ constMods e, p.1.pcRelative = false
+    isTarget t = true ∧ ∀ p ∈ constMods t, ModifierPlaced true p.1
+  | .rip, e => isInt e = true
+  | _, e => simpleShape e = true ∧ ∀ p ∈ constMods e, ModifierPlaced false p.1
 
-/-- `@tpoff`/`@dtpoff` (the modifiers that are not PC-relative) appear only in signed 32-bit
-fields (`Ctx.Signed32`). -/
+/-- Every modifier of `e` in context `c` satisfies the field rule `FieldModOk`. -/
 def FieldOk (aw : Width) (narrow : Bool) (c : Ctx) (e : ConstExpr) : Prop :=
-  ∀ p ∈ constMods e, p.1.pcRelative = false → c.Signed32 aw narrow
+  ∀ p ∈ constMods e, FieldModOk aw narrow c p.1
 
-/-- `@gottpoff`, `@tlsgd` and `@tlsld` in a `(%rip)` operand appear only in their psABI forms
-(`tlsForm`). -/
+/-- Every modifier in a `(%rip)` operand of `i` satisfies the TLS form rule `TlsModOk`. -/
 def TlsFormsOk (i : Instr) : Prop :=
-  ∀ e, (Ctx.rip, e) ∈ instrConsts i → ∀ p ∈ constMods e,
-    isRelaxModifier p.1 = true → tlsForm p.1 i = true
+  ∀ e, (Ctx.rip, e) ∈ instrConsts i → ∀ p ∈ constMods e, TlsModOk i p.1
 
 /-- **The instruction forms Kraken's printer renders faithfully** (see the module
 documentation): the special cases, the address size, and each operand constant's shape,
@@ -564,80 +616,58 @@ structure InstrFormOk (i : Instr) : Prop where
   fields : ∀ c ∈ instrConsts i, FieldOk (addrWidth i) (isNarrowLea i) c.1 c.2
   tls : TlsFormsOk i
 
-private theorem beq_width (a b : Width) : (a == b) = decide (a = b) := by
-  cases a <;> cases b <;> rfl
-
-private theorem beq_symModifier (a b : SymModifier) : (a == b) = decide (a = b) := by
-  cases a <;> cases b <;> rfl
-
-theorem specialIssues_eq_nil_iff (i : Instr) :
-    specialIssues i = [] ↔ SpecialFormOk i ∧ (isNop i = true → addrWidth i ≠ .W32) := by
+theorem specialIssues_eq_nil_iff (i : Instr) : specialIssues i = [] ↔ SpecialFormOk i := by
   rcases i with ⟨aw, w, op, lock⟩ | ⟨aw, w, op⟩
   · cases op
     all_goals first
-      | (simp [specialIssues, SpecialFormOk, isNop, addrWidth, beq_width]; done)
-      | (cases w <;> simp [specialIssues, SpecialFormOk, isNop]; done)
-      | (rename_i t nt; cases t <;> cases nt <;> simp [specialIssues, SpecialFormOk, isNop]; done)
-  · simp [specialIssues, SpecialFormOk, isNop]
+      | (simp [specialIssues, SpecialFormOk]; done)
+      | (cases w <;> simp [specialIssues, SpecialFormOk]; done)
+      | (rename_i t nt; cases t <;> cases nt <;> simp [specialIssues, SpecialFormOk]; done)
+  · simp [specialIssues, SpecialFormOk]
 
-theorem addressSizeIssues_eq_nil_iff (i : Instr) :
-    addressSizeIssues i = [] ↔
-      addrWidth i ≠ .W8 ∧ addrWidth i ≠ .W16 ∧ (addrWidth i = .W32 → isDirectBranch i = false) := by
+theorem addressSizeIssues_eq_nil_iff (i : Instr) : addressSizeIssues i = [] ↔ AddressSizeOk i := by
   unfold addressSizeIssues
-  cases addrWidth i <;> simp +decide
+  split <;> simp_all
 
 theorem constIssues_eq_nil_iff (c : Ctx) (e : ConstExpr) :
     constIssues (c, e) = [] ↔ ConstFormOk c e := by
-  have hb (t : ConstExpr) : branchModIssues t = [] ↔ ∀ p ∈ constMods t, p.1 = .plt := by
-    simp [branchModIssues, List.filterMap_eq_nil_iff, beq_symModifier]
+  have hb (t : ConstExpr) : branchModIssues t = [] ↔ ∀ p ∈ constMods t, BranchModifierOk p.1 := by
+    simp [branchModIssues, List.filterMap_eq_nil_iff]
   have hm (b : Bool) (t : ConstExpr) :
-      modIssues b t = [] ↔ ∀ p ∈ constMods t, p.1.pcRelative = b := by
+      modIssues b t = [] ↔ ∀ p ∈ constMods t, ModifierPlaced b p.1 := by
     simp [modIssues, List.filterMap_eq_nil_iff]
   have hi {c : Prop} [Decidable c] {x : List FormIssue} {y : FormIssue} :
       (if c then x else [y]) = [] ↔ c ∧ x = [] := by
     split <;> simp_all
   cases c with
   | branch | rip =>
-    rcases e with _ | _ | _ | _ | _ | ⟨a, b⟩ | ⟨a, b⟩ <;> (try cases a <;> cases b) <;>
-      simp [constIssues, ConstFormOk, hi, hb, hm, simpleShape, isTarget, isAtom, constRefs]
+    rcases e with _ | _ | _ | _ | _ | ⟨a, b⟩ | ⟨a, b⟩ <;> (try cases b) <;>
+      simp [constIssues, ConstFormOk, hi, hb, hm, isInt]
   | _ =>
     simp only [constIssues, ConstFormOk]
     by_cases h : simpleShape e = true <;> simp [h, hm]
 
 theorem fieldIssues_eq_nil_iff (aw : Width) (narrow : Bool) (c : Ctx) (e : ConstExpr) :
     fieldIssues aw narrow (c, e) = [] ↔ FieldOk aw narrow c e := by
-  unfold fieldIssues FieldOk
-  rw [List.filterMap_eq_nil_iff]
-  refine forall_congr' fun p => imp_congr_right fun _ => ?_
-  cases h : p.1.pcRelative <;> simp [h]
+  simp [fieldIssues, FieldOk, List.filterMap_eq_nil_iff]
 
 theorem tlsRelaxIssues_eq_nil_iff (i : Instr) : tlsRelaxIssues i = [] ↔ TlsFormsOk i := by
   simp only [tlsRelaxIssues, TlsFormsOk, List.flatMap_eq_nil_iff]
   constructor
-  · intro h e he p hp hm
+  · intro h e he p hp
     have := h _ he
-    simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, List.filterMap_eq_nil_iff] at this
-    have := this p hp
-    revert this hm
-    rcases p with ⟨m, _⟩
-    cases m <;> cases tlsForm _ i <;> simp [isRelaxModifier]
+    simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, List.filterMap_eq_nil_iff,
+      ite_eq_left_iff, reduceCtorEq, imp_false, Decidable.not_not] at this
+    exact this p hp
   · rintro h ⟨c, e⟩ hx
     by_cases hc : c = .rip
     · subst hc
-      simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, List.filterMap_eq_nil_iff]
-      rintro ⟨m, l⟩ hp
-      have := h e hx (m, l) hp
-      revert this
-      cases m <;> cases tlsForm _ i <;> simp [isRelaxModifier]
+      simpa [List.filterMap_eq_nil_iff] using h e hx
     · simp [hc]
 
 /-- **`instrIssues` reports nothing exactly when the instruction has a form the printer renders
 faithfully.** -/
 theorem instrIssues_eq_nil_iff (i : Instr) : instrIssues i = [] ↔ InstrFormOk i := by
-  have ha : AddressSizeOk i ↔ (isNop i = true → addrWidth i ≠ .W32) ∧
-      (addrWidth i ≠ .W8 ∧ addrWidth i ≠ .W16 ∧ (addrWidth i = .W32 → isDirectBranch i = false)) := by
-    unfold AddressSizeOk
-    cases addrWidth i <;> cases isNop i <;> cases isDirectBranch i <;> simp
   have hc (x : Ctx × ConstExpr) : constIssues x = [] ↔ ConstFormOk x.1 x.2 :=
     constIssues_eq_nil_iff x.1 x.2
   have hf (x : Ctx × ConstExpr) :
@@ -646,11 +676,13 @@ theorem instrIssues_eq_nil_iff (i : Instr) : instrIssues i = [] ↔ InstrFormOk 
     fieldIssues_eq_nil_iff _ _ x.1 x.2
   simp only [instrIssues, List.append_eq_nil_iff, List.flatMap_eq_nil_iff, hc, hf,
     specialIssues_eq_nil_iff, addressSizeIssues_eq_nil_iff, tlsRelaxIssues_eq_nil_iff]
-  constructor
-  · rintro ⟨⟨⟨⟨⟨hs, hn⟩, hw⟩, hsh⟩, hfi⟩, ht⟩
-    exact ⟨hs, ha.2 ⟨hn, hw⟩, hsh, hfi, ht⟩
-  · rintro ⟨hs, hw, hsh, hfi, ht⟩
-    exact ⟨⟨⟨⟨⟨hs, (ha.1 hw).1⟩, (ha.1 hw).2⟩, hsh⟩, hfi⟩, ht⟩
+  exact ⟨fun ⟨⟨⟨⟨hs, ha⟩, hsh⟩, hfi⟩, ht⟩ => ⟨hs, ha, hsh, hfi, ht⟩,
+    fun ⟨hs, ha, hsh, hfi, ht⟩ => ⟨⟨⟨⟨hs, ha⟩, hsh⟩, hfi⟩, ht⟩⟩
+
+/-- `InstrFormOk` is decided by `instrIssues`. Also found for `x86_64.InstrFormOk i`, which
+reduces to it. -/
+instance (i : Instr) : Decidable (InstrFormOk i) :=
+  decidable_of_iff _ (instrIssues_eq_nil_iff i)
 
 /-! ## Quoting names
 
