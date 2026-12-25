@@ -299,6 +299,15 @@ def bareShifts (j : Json) : List Json :=
       | _, _, _, _ => none
   | _ => []
 
+/-- The same register as `s` at width `n` (`JsonProbes.rewidths`): `x`/`w`, `sp`/`wsp`,
+`xzr`/`wzr`. -/
+def renameReg (s : String) (n : Nat) : Option String :=
+  let pre := if n == 64 then "x" else "w"
+  match s with
+  | "sp" | "wsp" => some (if n == 64 then "sp" else "wsp")
+  | "xzr" | "wzr" => some (pre ++ "zr")
+  | _ => if isRegName s then some (pre ++ (s.drop 1).toString) else none
+
 /-- The register probes' view of the AArch64 decoder. -/
 def spec : JsonProbes.Spec where
   decodes j := (A64.decInstr j).toBool
@@ -307,9 +316,11 @@ def spec : JsonProbes.Spec where
   probeNames := probeNames
   fixedKeys := ["op", "size"]
   widths := [("size", [32, 64])]
+  rename := renameReg
 
 /-- The instructions the register probes start from (`JsonProbes.seedsOf`): `allInstrs`, each
-with a shifted register `lsl #0` as its bare name (`bareShifts`), each at the other width, each
+with a shifted register `lsl #0` as its bare name (`bareShifts`), each at the other width (with
+its registers renamed, `renameReg`, where the decoder needs it), each
 of those with keys the decoder defaults left out (a move-wide's `shift`, an index register's
 `extend` and `amount`, an immediate's `shift`, an address's `imm` and `index`, …), and any
 operand form the decoder accepts that these lack. -/

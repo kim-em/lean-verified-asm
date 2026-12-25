@@ -33,7 +33,8 @@ at every level of a valid expression); and nothing about the size or rendering o
 error tree of a refused input (`jsonschema` renders the instance into most messages by design).
 The file is written as `json.dumps(indent=2, ensure_ascii=False)` plus a newline. `--check`
 (run by tests/json/run.py, in every mode) regenerates in memory and compares the text. Exit
-status: 0 if up to date (or written), 1 if `--check` finds a difference, 2 on a usage error.
+status: 0 if up to date (or written), 1 if `--check` finds a difference or no schema, 2 on a
+usage error. Without `--check`, a missing schema is created.
 """
 import json, os, re, sys
 
@@ -193,7 +194,7 @@ def const_schema(description, modifiers, self_ref, unary, name):
     the three keys, `dependentRequired` makes each of `sym` and `modifier` need the other, and
     `label` allows no other key (an `if` in the `then` below, which every value but a malformed
     array reaches: not `maxProperties`, whose error formats the object, nor `dependentSchemas`,
-    which `jsonschema` 4.0 applies to an integer, and fails on)."""
+    which `jsonschema` 4.0 applied to an integer, and failed on)."""
     ref = lambda n: {"$ref": f"#/$defs/{n}"}
     s = {
         "description": description + " An integer, {\"label\": l}, {\"sym\": l, \"modifier\": m}, "
@@ -736,13 +737,17 @@ def main():
     if args not in ([], ["--check"]):
         print("usage: scripts/gen-schema.py [--check]", file=sys.stderr)
         return 2
-    with open(SCHEMA, encoding="utf-8") as f:
-        text = f.read()
+    try:
+        with open(SCHEMA, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        # A missing schema is out of date: `--check` says so, and a rewrite creates it.
+        text = None
     new = render(generate())
     if args == ["--check"]:
         if new != text:
-            print("gen-schema: schema/program.schema.json differs from the generated schema; "
-                  "run scripts/gen-schema.py", file=sys.stderr)
+            print("gen-schema: schema/program.schema.json is missing or differs from the generated "
+                  "schema; run scripts/gen-schema.py", file=sys.stderr)
             return 1
         print("gen-schema: up to date")
         return 0

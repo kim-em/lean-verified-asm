@@ -13,14 +13,16 @@ probes*: instructions whose verdict the decoder gives. This module builds them f
 described by a `Spec` (its decoder, its register names and its width fields), so that both
 targets (`JsonTests` for x86-64, `A64JsonTests` for AArch64) build them the same way:
 
-* `seedsOf`: the target's instructions, each at every other width (`rewidths`), each of those
-  with keys the decoder defaults left out, at any depth (`omissions`: forms the encoder never
-  writes), and the operand forms these lack that the decoder accepts (`missingFormsOf`, found
-  by trying each seed's operands in every other seed's fields: the decoder decides which forms
-  each field takes, so no table of forms is needed). Each target's `failures` requires
+* `seedsOf`: the target's instructions, each at every other combination of its width fields'
+  values, with registers the decoder accepts there (`rewidths`), each of those with keys the
+  decoder defaults left out, at any depth (`omissions`: forms the encoder never writes), and the
+  operand forms these lack that the decoder accepts (`missingFormsOf`, found by trying each
+  seed's operands in every other seed's fields: the decoder decides which forms each field
+  takes, so no table of forms is needed). A form is the operand's full shape (`form`): its JSON
+  kinds, keys, register positions and enumeration values. Each target's `failures` requires
   `missingFormsOf` of the seeds to be empty;
 * `probesOf`: for each operand field of a seed in each context (the widths, the optional fields
-  present, the operand's form and fields), the seed with one register name of the operand
+  present, the operand's form), the seed itself, the seed with one register name of the operand
   changed to one of the target's `probeNames`, or one width field changed to another of its
   values, each probe once, with whether the decoder decodes it.
 -/
@@ -47,8 +49,6 @@ structure Spec where
   widths : List (String × List Nat)
   /-- A string that names no register, which `form` writes into a register position. -/
   noReg : String := "q"
-  /-- The width a register name has, if a width field gives it (`rewidths`). -/
-  widthOf : String → Option Nat := fun _ => none
   /-- The same register at another width, if it has one there (`rewidths`). -/
   rename : String → Nat → Option String := fun _ _ => none
 
@@ -70,26 +70,42 @@ def widthFlips (j : Json) : List Json :=
     | .ok v => (vs.filter (· != v)).map fun v' => j.setObjVal! k (toJson v')
     | .error _ => []
 
-/-- The form of an operand of the instruction `m`, as the register probes see it: where its
-register positions are, each a register name the decoder needs (`m` with it replaced by
-`noReg` does not decode: so not a symbol named like a register). A register position becomes
-`mark` of its name (`"reg"` for the probes, which try every class of name in each), and every
-part without one is dropped (an object's field) or `null`. `rebuild` puts a value back in `m` at
-the operand's place. -/
-partial def form (rebuild : Json → Json) (mark : String → String) : Json → Json
+/-- The register positions of `j` (at any depth but the fixed keys): each register name, with
+the function that puts a name in its place. -/
+partial def regSlots (rebuild : Json → Json) : Json → List (String × (String → Json))
+  | .str s => if spec.isRegName s then [(s, fun t => rebuild (.str t))] else []
+  | .arr a => (List.range a.size).flatMap fun i =>
+      regSlots (fun x => rebuild (.arr (a.set! i x))) a[i]!
+  | j@(.obj kvs) => kvs.toList.flatMap fun (k, v) =>
+      if spec.fixedKeys.contains k then [] else regSlots (fun x => rebuild (j.setObjVal! k x)) v
+  | _ => []
+
+/-- The form of an operand of the instruction `m`, as the probes and the missing-forms check see
+it: the operand's full shape, with
+* each part without a register name that the decoder accepts the number 0 in place of (a
+  constant expression, a number) as `"#value"`;
+* each register position (a register name the decoder needs: `m` with `noReg` there does not
+  decode, so not a symbol named like a register) as `mark` of its name (`"reg"` for coverage,
+  its `regClass` for the operands tried);
+* each other string that the decoder needs (with `noReg` there it does not decode: an
+  enumeration value such as `"post"` or `"cl"`) as itself, and every other string (a label or
+  symbol name) as `"#string"`;
+* Booleans and `null` as themselves, and every other array and object with all its items and
+  keys (its JSON kind and variant keys).
+
+`rebuild` puts a value back in `m` at the operand's place. -/
+partial def form (rebuild : Json → Json) (mark : String → String) (j : Json) : Json :=
+  if (regSlots spec id j).isEmpty && spec.decodes (rebuild (.num 0)) then .str "#value" else
+  match j with
   | .str s =>
-    if spec.isRegName s && !spec.decodes (rebuild (.str spec.noReg)) then .str (mark s) else .null
-  | .arr a =>
-    let fs := (List.range a.size).map fun i =>
+    if spec.decodes (rebuild (.str spec.noReg)) then .str "#string"
+    else if spec.isRegName s then .str (mark s) else .str s
+  | .arr a => .arr <| (List.range a.size).toArray.map fun i =>
       form (fun x => rebuild (.arr (a.set! i x))) mark a[i]!
-    if fs.all (· == .null) then .null else .arr fs.toArray
-  | j@(.obj kvs) =>
-    let fs := kvs.toList.filterMap fun (k, v) =>
-      match form (fun x => rebuild (j.setObjVal! k x)) mark v with
-      | .null => none
-      | f => some (k, f)
-    if fs.isEmpty then .null else Json.mkObj fs
-  | _ => .null
+  | j@(.obj kvs) => Json.mkObj <| kvs.toList.map fun (k, v) =>
+      (k, form (fun x => rebuild (j.setObjVal! k x)) mark v)
+  | .num _ => .str "#number"
+  | j => j
 
 /-- The fields of an instruction's encoding but its fixed keys. -/
 def operands (j : Json) : List (String × Json) :=
@@ -126,33 +142,42 @@ def omissions (j : Json) : List Json :=
       let m := rebuild (drop o ks)
       if !ks.isEmpty && spec.decodes m then some m else none
 
-/-- `j` with some of its register names (at any depth but the fixed keys) changed by `rn`, each
-way: every subset of the names `rn` changes. -/
-partial def renamings (rn : String → Option String) : Json → List Json
-  | .str s => match rn s with
-    | some s' => [.str s, .str s']
-    | none => [.str s]
-  | .arr a => (a.toList.foldr (fun x acc => (renamings rn x).flatMap fun y => acc.map (y :: ·))
-      [[]]).map fun l => .arr l.toArray
-  | .obj kvs => (kvs.toList.foldr (fun (k, v) acc =>
-        let vs := if spec.fixedKeys.contains k then [v] else renamings rn v
-        vs.flatMap fun y => acc.map ((k, y) :: ·)) [[]]).map Json.mkObj
-  | j => [j]
+/-- One register of each class (`regClass`) of `probeNames`. -/
+def representatives : List String :=
+  (spec.probeNames.filter spec.isRegName).foldl (fun acc r =>
+    if acc.any (spec.regClass · == spec.regClass r) then acc else acc ++ [r]) []
 
-/-- `j` at another width: one width field changed to another value it takes, and some of the
-registers of the old width (`widthOf`) renamed to the same register at the new one (`rename`),
-each way the decoder decodes. The encoder's instructions have most operations at one width;
-these give every operation every width it takes, with its registers. -/
+/-- The first assignment of names to the register positions of `j`, one of `cands` each, in
+order, that the decoder decodes, if one does. -/
+partial def assign (cands : String → List String) (j : Json) (i : Nat := 0) : Option Json :=
+  -- The positions are filled left to right (`regSlots` of a partly filled `j` keeps the order).
+  match (regSlots spec id j)[i]? with
+  | none => if spec.decodes j then some j else none
+  | some (s, put) => (cands s).findSome? fun t => assign cands (put t) (i + 1)
+
+/-- The products of the lists of `l`. -/
+def product {α : Type} : List (List α) → List (List α)
+  | [] => [[]]
+  | xs :: l => xs.flatMap fun x => (product l).map (x :: ·)
+
+/-- `j` at every other combination of the values of its width fields (all the fields it has,
+together: `movIn`'s `vsize` and `srcSize`, `movsx`'s `size` and `srcSize`), with register names
+the decoder accepts there: each position the same register at one of the combination's widths
+(`rename`), its own name, or a representative of each class (`representatives`), the first
+assignment, in that order, that decodes (`assign`). A combination no assignment decodes at is
+left out. The encoder's instructions have most operations at one width; these give every
+operation every combination of widths it takes, with registers of the widths it needs. -/
 def rewidths (j : Json) : List Json :=
-  spec.widths.flatMap fun (k, vs) =>
-    match j.getObjValAs? Nat k with
-    | .ok v => (vs.filter (· != v)).flatMap fun v' =>
-        let rn (s : String) := if spec.widthOf s == some v then spec.rename s v' else none
-        (renamings spec rn (j.setObjVal! k (toJson v'))).filter spec.decodes
-    | .error _ => []
+  let fields := spec.widths.filter fun (k, _) => (j.getObjValAs? Nat k).toBool
+  let current := fields.map fun (k, _) => (j.getObjValAs? Nat k).toOption
+  (product (fields.map (·.2))).filterMap fun c =>
+    if c.map some == current then none else
+    let j' := (fields.zip c).foldl (fun j ((k, _), v) => j.setObjVal! k (toJson v)) j
+    let cands (s : String) := (c.filterMap (spec.rename s ·) ++ s :: representatives spec).eraseDups
+    assign spec cands j'
 
-/-- `base`, each at every other width (`rewidths`), and each of those with keys the decoder
-defaults left out (`omissions`), each once. -/
+/-- `base`, each at every other combination of widths (`rewidths`), and each of those with keys
+the decoder defaults left out (`omissions`), each once. -/
 def variantsOf (base : List Json) : List Json := Id.run do
   let mut seen : Std.HashSet String := {}
   let mut out := #[]
@@ -163,24 +188,32 @@ def variantsOf (base : List Json) : List Json := Id.run do
       out := out.push j
   return out.toList
 
-/-- The operand forms the decoder accepts that `seeds` lack: for each seed, each operand field
-(of any seed) and each form of operand (of any seed's field), the seed with that field set to
-an operand of that form, if the decoder decodes it and no seed of the same fixed keys has an
-operand of that form in that field. The operands tried are one per form with each register
-position's class of name (`regClass`), not one per form: a form's first operand may name a
-register of a width a seed lacks, so the other widths' operands are kept until the decoder has
-judged them. -/
+/-- An instruction's context: the values of its fixed keys (the mnemonic and every width
+field). -/
+def context (j : Json) : String := (spec.fixedKeys.map fun k => (j.getObjValD k).compress).toString
+
+/-- The contexts and operand forms the decoder accepts that `seeds` lack: each seed at each
+combination of widths that no seed has, if some registers decode there (`rewidths`); and for one
+seed of each context (`context`), each operand field (of any seed) and each form of operand (of any seed's field,
+`form` with classes), the seed with that field set to an operand of that form, if the decoder
+decodes it and no seed of the same context has an operand of that form (`form`, register
+positions as `"reg"`) in that field. The operands tried are one per form with each register
+position's class of name (`regClass`): a form's first operand may name a register of a width a
+seed lacks, so the other widths' operands are kept until the decoder has judged them. -/
 def missingFormsOf (seeds : List Json) : List Json := Id.run do
-  -- An instruction's fixed keys, a field, and the form of `m`'s operand there.
   let key (m : Json) (k : String) : String :=
     let f := form spec (m.setObjVal! k ·) (fun _ => "reg") (m.getObjValD k)
-    let fixed := spec.fixedKeys.map fun k' => (m.getObjValD k').compress
-    s!"{fixed}/{k}/{f.compress}"
+    s!"{context spec m}/{k}/{f.compress}"
   let mut present : Std.HashSet String := {}
   let mut forms : Std.HashSet String := {}
+  let mut contexts : Std.HashSet String := {}
+  let mut reps : Array Json := #[]
   let mut pool : Array Json := #[]
   let mut fields : Array String := #[]
   for j in seeds do
+    unless contexts.contains (context spec j) do
+      contexts := contexts.insert (context spec j)
+      reps := reps.push j
     for (k, v) in operands spec j do
       present := present.insert (key j k)
       unless fields.contains k do fields := fields.push k
@@ -189,7 +222,14 @@ def missingFormsOf (seeds : List Json) : List Json := Id.run do
         forms := forms.insert f
         pool := pool.push v
   let mut out := #[]
-  for j in seeds do
+  -- The contexts the seeds lack: each seed at another combination of widths, if the decoder
+  -- decodes it there with some registers (`rewidths`).
+  for j in reps do
+    for m in rewidths spec j do
+      unless contexts.contains (context spec m) do
+        contexts := contexts.insert (context spec m)
+        out := out.push m
+  for j in reps do
     for k in fields do
       for v in pool do
         let m := j.setObjVal! k v
@@ -199,42 +239,37 @@ def missingFormsOf (seeds : List Json) : List Json := Id.run do
             out := out.push m
   return out.toList
 
-/-- `j` with every scalar erased: its keys and the lengths of its arrays. -/
-partial def shape : Json → Json
-  | .obj kvs => Json.mkObj (kvs.toList.map fun (k, v) => (k, shape v))
-  | .arr a => .arr (a.map shape)
-  | _ => .null
-
 /-- The instructions the probes start from: `variantsOf base`, and the operand forms it lacks
 that the decoder accepts (`missingFormsOf`), so that every operation has every operand form in
-every field at every width without the target listing them: the decoder decides. `missingFormsOf`
-of the result is empty (each target's `failures` checks it). -/
+every field at every combination of widths without the target listing them: the decoder
+decides. `missingFormsOf` of the result is empty (each target's `failures` checks it). -/
 def seedsOf (base : List Json) : List Json :=
   let s := variantsOf spec base
   s ++ missingFormsOf spec s
 
 /-- The register probes of `seeds`, each probe once, with whether each decodes. For each seed
-and operand field, unless a seed already gave it with the same fixed keys, the same set of
-top-level keys, and an operand there of the same `shape` and the same form with classes
-(`form`, `regClass`): the seed with one register name of that operand changed to each other
-of `probeNames` (`regMutants`), and the seed with one width field changed (`widthFlips`). So a
+and operand field, unless a seed already gave it with the same context, the same set of
+top-level keys, and an operand there of the same form with classes (`form`, `regClass`: its
+full shape, enumeration values such as a writeback mode included): the seed itself, which
+decodes, the seed with one register name of that operand changed to each other of
+`probeNames` (`regMutants`), and the seed with one width field changed (`widthFlips`). So a
 register position is probed in every context that could change its verdict: the instruction's
-widths, which optional fields it has, and the operand's own form and fields. -/
+widths, which optional fields it has, and the operand's own form, fields and enumeration
+values. -/
 def probesOf (seeds : List Json) : List (Json × Bool) := Id.run do
   let mut classes : Std.HashSet String := {}
   let mut seen : Std.HashSet String := {}
   let mut out := #[]
   for j in seeds do
-    let fixed := spec.fixedKeys.map fun k => (j.getObjValD k).compress
     let keys := match j with
       | .obj kvs => kvs.toList.map (fun (p : String × Json) => p.1)
       | _ => []
     for (k, v) in operands spec j do
       let f := form spec (j.setObjVal! k ·) spec.regClass v
-      let c := s!"{fixed}/{keys}/{k}/{(shape v).compress}/{f.compress}"
+      let c := s!"{context spec j}/{keys}/{k}/{f.compress}"
       if classes.contains c then continue
       classes := classes.insert c
-      for m in widthFlips spec j ++ (regMutants spec v).map (j.setObjVal! k ·) do
+      for m in j :: widthFlips spec j ++ (regMutants spec v).map (j.setObjVal! k ·) do
         let key := m.compress
         unless seen.contains key do
           seen := seen.insert key

@@ -255,11 +255,10 @@ def spec : JsonProbes.Spec where
   fixedKeys := ["op", "size", "vsize", "srcSize", "dstSize"]
   widths := [("size", [8, 16, 32, 64]), ("vsize", [128, 256, 512]),
              ("srcSize", [8, 16, 32, 64]), ("dstSize", [8, 16, 32, 64])]
-  widthOf := regWidth
   rename := renameReg
 
 /-- The instructions the register probes start from (`JsonProbes.seedsOf`): `allInstrs`, each at
-every other width, each of those with keys the decoder defaults left out (an address's `base`,
+every other combination of widths, each of those with keys the decoder defaults left out (an address's `base`,
 `index`, `disp` and `seg`, `addrSize`, `lock`, `notrack`, `imul`'s `dst`, …), and every operand
 form the decoder accepts in each field (`allInstrs` has one or two per operation). -/
 def seeds : List Lean.Json := JsonProbes.seedsOf spec (allInstrs.map encInstr)

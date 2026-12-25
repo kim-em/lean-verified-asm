@@ -1348,7 +1348,7 @@ is 1, 2, 4 or 8, with the value range of that size; a register's width against t
 instruction's width fields: [`ASM-x86_64.md`](ASM-x86_64.md), "The schema's `x86_64` branch",
 and [`ASM-aarch64.md`](ASM-aarch64.md), "The schema's `aarch64` branch"). It does not check symbol
 resolution or operand legality; those are the decoder's and the checker's. CI validates (with
-Python's `jsonschema`, 4.0 or later) every fixture and every generated program against it, and
+Python's `jsonschema`, 4.17.3 or later) every fixture and every generated program against it, and
 runs the Lean decoder and checker on every fixture (`tests/json/run.py`): the valid fixtures
 must pass both, and each invalid one must fail with its expected error, whether the schema
 catches it or only the decoder or checker can. The AArch64 fixtures (`tests/json/aarch64/`) are
@@ -1426,11 +1426,14 @@ promises, for both targets:
   untrusted input should take the first error, or bound its own effort.
 
 `register_probes` (in `tests/json/run.py`) and the fixtures check the first promise: the schema
-accepts exactly what the decoder decodes, on every instruction constructor and operand form
-with each register position changed to each class of name, and each width field changed (with
-the registers of the old width renamed to the new one, or not): `a64-register-probes.json` and
-`x86-register-probes.json`, from `json-gen` (`tests/JsonProbes.lean`, with each target's
-register names in `tests/A64JsonTests.lean` and `tests/JsonTests.lean`). `deep_nesting` and
+accepts exactly what the decoder decodes, on every instruction constructor, operand form and
+combination of widths, itself, with each register position changed to each class of name, and
+with each width field changed: `a64-register-probes.json` and `x86-register-probes.json`, from
+`json-gen` (`tests/JsonProbes.lean`, with each target's register names in
+`tests/A64JsonTests.lean` and `tests/JsonTests.lean`). An operand's form, by which the seeds
+are checked complete and the probes chosen, is its full shape: its JSON kinds, keys, register
+positions and enumeration values (a writeback mode, a shift count's `"cl"`), with constants and
+numbers as one value. `deep_nesting` and
 `container_fields` check the second with `is_valid`, counting work rather than timing it
 (Python's `jsonschema` is itself super-linear in the nesting depth: it nests a generator per
 keyword and level, and CPython runs a generator in time proportional to how many it is nested

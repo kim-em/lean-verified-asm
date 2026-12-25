@@ -85,8 +85,8 @@ Either prints how many checks it left out.
 Numbers are read exactly (`decimal.Decimal`, not binary floats), and the schema's `integer`
 accepts an integral decimal (`3.0`, `30e-1`) as the Lean decoder does.
 
-Needs Python's `jsonschema` 4.0 or later (the first with draft 2020-12; `JSONSCHEMA_MIN`, checked
-at start-up); tested with 4.0.1, 4.17.3 (the last before `referencing`) and 4.26.0, on CPython
+Needs Python's `jsonschema` 4.17.3 or later (`JSONSCHEMA_MIN`, checked at start-up); tested with
+4.17.3 (the last before `referencing`) and 4.26.0, on CPython
 3.11, 3.12 and 3.14.
 
 Usage: tests/json/run.py [--no-native | --no-exec]
@@ -97,9 +97,10 @@ import decimal, glob, json, os, re, resource, signal, subprocess, sys, tempfile,
 import jsonschema
 from importlib.metadata import version as package_version
 
-# The oldest `jsonschema` with draft 2020-12 (`Draft202012Validator`); the schema avoids the
-# keywords that version mishandles (`dependentSchemas` on a non-object).
-JSONSCHEMA_MIN = (4, 0)
+# The oldest `jsonschema` the suite supports. Draft 2020-12 came in 4.0, but before 4.17 every
+# `$ref` walks the whole schema (`RefResolver.resolve_fragment` looks for `$anchor` and `$id`
+# first): 4.0.1 took 6831 s over the suite's register probes, against about 3 minutes with 4.17.3.
+JSONSCHEMA_MIN = (4, 17, 3)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HERE = os.path.join(ROOT, "tests", "json")
@@ -618,7 +619,7 @@ def deep_nesting(v):
     - no error message formats the expression, and there is at most one error per level: one
       where the operator is unary, none where it is binary (a chain of `add`s, the deep form
       real programs write, then validates in linear time on CPython 3.14).
-    Counted with `jsonschema` 4.0.1, 4.17.3 and 4.26.0 (the same on each, and on CPython 3.11,
+    Counted with `jsonschema` 4.17.3 and 4.26.0 (the same on each, and on CPython 3.11,
     3.12 and 3.14), per level: `reference` applies 6 to 9 keywords and nests 2; the schema
     applies 3.9 to 4.3 times as many, nested 1.5 times as deep, with a failing condition for a
     unary operator only; the schema before #70 applied 3.8 to 5 times as many, nested twice as
@@ -873,22 +874,20 @@ def deep_nesting(v):
                      f"keyword applications ({calls0} when {NARROW} wide) and is formatted "
                      f"{formats} time(s)")
 
-def register_probes(v, path, target):
-    """The schema's `target` branch refuses exactly the register names (and widths) the decoder
-    refuses (issues #70 and #231): every probe of `path` (`a64-register-probes.json`,
-    `A64JsonTests.registerProbes`, or `x86-register-probes.json`, `JsonTests.registerProbes`: an
-    instruction of every constructor and operand form with one register name changed, at any
-    depth, or a width field changed, with registers renamed to it or not) passes the schema if
-    and only if `decInstr` decodes it. Returns the number of probes."""
+def register_probes(v, path, instr):
+    """The schema's instructions (`instr`: `a64Instr` or x86-64's `instr`, which the target
+    selects, as the fixtures and generated programs check) refuse exactly the register names
+    (and widths) the decoder refuses (issues #70 and #231): every probe of `path`
+    (`a64-register-probes.json`, `A64JsonTests.registerProbes`, or `x86-register-probes.json`,
+    `JsonTests.registerProbes`: an instruction of every constructor, operand form and
+    combination of widths, itself, with one register name changed, at any depth, or with a
+    width field changed) passes the instruction's schema if and only if `decInstr` decodes it.
+    Returns the number of probes."""
     name = os.path.basename(path)[:-len(".json")]
     with open(path) as f:
         probes = load_exact(f)
-    wrong = []
-    for p in probes:
-        doc = {"format": "lean-verified-asm", "version": 1, "target": target,
-               "sections": [{"name": ".text", "items": [{"instr": p["instr"]}]}]}
-        if v.is_valid(doc) != p["decodes"]:
-            wrong.append(p)
+    instr_v = type(v)({"$ref": f"#/$defs/{instr}", "$defs": v.schema["$defs"]})
+    wrong = [p for p in probes if instr_v.is_valid(p["instr"]) != p["decodes"]]
     if not any(p["decodes"] for p in probes) or all(p["decodes"] for p in probes):
         fail(f"{name}: {len(probes)} probes, not both verdicts among them")
     for p in wrong[:5]:
@@ -1164,7 +1163,7 @@ def main():
         MODE = args[0][2:]
         print(f"json: mode {MODE}")
     have = package_version("jsonschema")
-    if tuple(int(x) for x in re.findall(r"\d+", have)[:2]) < JSONSCHEMA_MIN:
+    if tuple(int(x) for x in re.findall(r"\d+", have)[:3]) < JSONSCHEMA_MIN:
         print(f"tests/json/run.py: needs jsonschema {'.'.join(map(str, JSONSCHEMA_MIN))} or "
               f"later, found {have}", file=sys.stderr)
         return 2
@@ -1222,8 +1221,8 @@ def main():
             errs = sorted(v.iter_errors(doc), key=lambda e: list(e.path))
             if errs:
                 fail(f'generated a64-all-instrs: schema: {errs[0].message[:200]} at {list(errs[0].path)}')
-            nprobes = register_probes(v, os.path.join(gen, "a64-register-probes.json"), "aarch64")
-            xprobes = register_probes(v, os.path.join(gen, "x86-register-probes.json"), "x86_64")
+            nprobes = register_probes(v, os.path.join(gen, "a64-register-probes.json"), "a64Instr")
+            xprobes = register_probes(v, os.path.join(gen, "x86-register-probes.json"), "instr")
             guards, budget = dispatch_guards(v, gen, "a64Instr", "a64-all-instrs.json")
             xguards, xbudget = dispatch_guards(v, gen, "instr", "all-instrs.json")
             ncontainers, xcontainers = container_fields(v, gen)
