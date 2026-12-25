@@ -2742,6 +2742,15 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **`Arch` has two new required fields, `InstrFormOk` and `instrIssues_eq_nil_iff` (issue
+  #233).** Breaking for code that builds an `Arch` record, or updates `instrIssues` in one (`{
+  x86_64 with instrIssues := … }` no longer compiles on its own, since the equivalence would
+  not hold). The minimal migration states the form predicate as the diagnostics:
+  `InstrFormOk i := instrIssues i = []` (with the record's `instrIssues`) and
+  `instrIssues_eq_nil_iff _ := Iff.rfl`, as `aarch64` does for now. `X86Asm.Elf.isDirectBranch`
+  is now `X86Asm.X86.isDirectBranch`, and `X86Asm.Elf.addrSize` is `X86Asm.X86.addrWidth`
+  (also `X86Asm.X86.isNarrowLea`, which `CodeModel.lean` used to define a second time, is
+  defined once in `X86.lean`).
 - **No GOT, PLT or TLS reference from a non-allocated section on x86-64, and no
   linker-created entry on either architecture (issue #154).** Breaking for programs the checker
   accepted: `X86Asm.check` (and `Program.checkLink`) now refuses every GOT, PLT and TLS reference

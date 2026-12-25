@@ -198,7 +198,7 @@ and `as` then emits the `67` prefix, which has no effect there; the encoder drop
 (`Encode.normAddr`), so it is put back here: after a `notrack` (`3E`) prefix, else first. -/
 def encodeAs (i : Instr) (bs : BranchSize) : Except EncodeError Fragment := do
   let f ← encode i bs
-  let aw := match i with | .regular aw .. | .avx aw .. => aw
+  let aw := X86.addrWidth i
   let n ← lower i
   if aw == .W32 && n.addr == .W64 then
     let (pre, rest) := if f.bytes.head? == some 0x3e then ([0x3e], f.bytes.drop 1) else ([], f.bytes)
@@ -212,10 +212,6 @@ accepts some forms the encoder does not have, such as label differences in immed
 def cannotEncode (i : Instr) (e : EncodeError) : String :=
   s!"cannot encode {X86.printInstr i}: {e}; the object writer cannot write this \
     instruction, use the `as` path (`print`, `--emit=asm`) for this program"
-
-/-- The address size of an instruction. -/
-def addrSize : Instr → Width
-  | .regular aw .. | .avx aw .. => aw
 
 /-- The memory operand of an instruction as the encoder lowers it (`Encode.lower`), if it has
 one (an instruction has at most one), with the constant displacement as written, before the

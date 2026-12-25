@@ -399,7 +399,7 @@ def ctxRef (aw : Width) (narrow : Bool := false) : Ctx × ConstExpr → Option R
 
 /-- The references of an instruction. -/
 def instrRefList (i : Instr) : List Ref :=
-  let aw := match i with | .regular aw .. | .avx aw .. => aw
+  let aw := X86.addrWidth i
   let br := match i with
     | .regular _ _ (.jcc _ l) _ =>
       [{ sym := l, mod := none, field := .pcrel 4, inCode := true, branch := true }]
@@ -787,7 +787,7 @@ def Program.checkCodeModel (p : Program) (cm : CodeModel) (iePic : Bool := false
       -- so there the difference must be provably non-negative.
       let foldedRange : List CheckError := match it with
         | .kraken (.instr i) =>
-          let aw := match i with | .regular aw .. | .avx aw .. => aw
+          let aw := X86.addrWidth i
           (X86.instrConsts i).filterMap fun
             | (c, .sub (.label a) (.label b)) =>
               if diffFits cums bounds defs (X86.ctxField aw (X86.isNarrowLea i) c) a b

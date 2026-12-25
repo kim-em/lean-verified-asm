@@ -390,10 +390,12 @@ def constIssues : Ctx × ConstExpr → List FormIssue
   | (.disp, e) | (.absMem, e) | (.imm _, e) | (.imm8, e) =>
     if simpleShape e then modIssues false e else [.operandShape]
 
-/-- Whether a displacement other than `(%rip)` is a signed 32-bit field: at 64-bit address size
-(`aw`), except in a `lea` into a 16- or 32-bit register (`narrow`, `isNarrowLea`), which keeps
-only the low bits of the address; otherwise `as` emits it as an unsigned (zero-extended) field.
-The code-model checker's relocation fields (`ctxField`) use it too. -/
+/-- The signedness of the 32-bit relocation field of a displacement other than `(%rip)`: signed
+at 64-bit address size (`aw`), except in a `lea` into a 16- or 32-bit register (`narrow`,
+`isNarrowLea`), which keeps only the low bits of the address; otherwise unsigned
+(zero-extended). It classifies the relocation's field, not the width of the displacement `as`
+emits: `movq 8(%rax), %rcx` has an 8-bit displacement, and a relocated one is 32 bits. The
+code-model checker's relocation fields (`ctxField`) use it too. -/
 def signedDisp (aw : Width) (narrow : Bool) : Bool := aw == .W64 && !narrow
 
 /-- The operand contexts where `@tpoff`/`@dtpoff` fit, in an instruction of address size `aw`
@@ -470,7 +472,8 @@ def tlsRelaxIssues (i : Instr) : List FormIssue :=
     (constMods e).filterMap fun (m, _) =>
       if TlsModOk i m then none else some (.modifierInstr (toString m))
 
-/-- The address size of an instruction. -/
+/-- The address size of an instruction. The one selector of it: the form checks, the object
+writer (`Elf.encodeAs`) and the code-model checker's references and folded ranges use it. -/
 def addrWidth : Instr → Width
   | .regular aw .. | .avx aw .. => aw
 
@@ -606,9 +609,12 @@ def FieldOk (aw : Width) (narrow : Bool) (c : Ctx) (e : ConstExpr) : Prop :=
 def TlsFormsOk (i : Instr) : Prop :=
   ∀ e, (Ctx.rip, e) ∈ instrConsts i → ∀ p ∈ constMods e, TlsModOk i p.1
 
-/-- **The instruction forms Kraken's printer renders faithfully** (see the module
-documentation): the special cases, the address size, and each operand constant's shape,
-modifier placement and field. Equivalent to `instrIssues i = []` (`instrIssues_eq_nil_iff`). -/
+/-- **The instruction forms the printer's form checks accept** (see the module documentation):
+the special cases, the address size, and each operand constant's shape, modifier placement and
+field. Equivalent to `instrIssues i = []` (`instrIssues_eq_nil_iff`). It states exactly the
+checks listed there, not that `as` accepts the printed text: other spellings `as` refuses are
+not among them (for example `.regular .W64 .W64 .ret true` satisfies it and prints `lock ret`,
+which `as` rejects), and encodability is the encoder's check. -/
 structure InstrFormOk (i : Instr) : Prop where
   special : SpecialFormOk i
   addressSize : AddressSizeOk i
