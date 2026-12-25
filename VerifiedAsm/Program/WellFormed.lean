@@ -655,8 +655,9 @@ theorem instrNameError_eq_none_iff (l : String) :
 /-- What the reference pass requires of an instruction `i` in section `sec`: every name it
 refers to is acceptable (`RefOk`) and printable in an instruction (`InstrNameOk`); its
 names under modifiers (`ModRefOk`) and `@PLT` (`PltRefOk`) are acceptable; both labels of each
-label difference are in the same section; and no name it refers to without a TLS modifier is
-thread-local. -/
+label difference are in the same section; and no name among its plain references
+(`Arch.instrPlainRefs`) is thread-local. A name in a label difference is not a plain reference
+(on x86-64), so the difference of two labels of one TLS section needs no TLS modifier. -/
 def InstrRefsOk (A : Arch) (p : Program A) (sec : SectionName) (i : A.Instr) : Prop :=
   (∀ l ∈ A.instrRefs i, RefOk p l ∧ InstrNameOk A l) ∧
   (∀ m ∈ A.instrModRefs i, ModRefOk A p m.1 m.2) ∧
@@ -670,9 +671,10 @@ instance (p : Program A) (sec : SectionName) (i : A.Instr) : Decidable (InstrRef
 /-- What the reference pass requires of a data word of `n` bytes with value `e` in section `sec`,
 by its shape (`Arch.wordShape`): a supported shape; a constant that fits; for `sym + a` and
 `sym + a - .`, an acceptable name, not thread-local, and for `sym + a - .` with `sym` defined in
-`sec`, a value that fits by the section's bound plus `|a|`; for a modified symbol, an acceptable
-name under its modifier; for `a - b`, acceptable names in the same section, with a value that
-fits by their section's bound. -/
+`sec`, the checker's fit test (`WordFits`) on the section's bound plus `|a|`; for a modified
+symbol, an acceptable name under its modifier; for `a - b`, acceptable names in the same
+section, with the fit test on their section's bound. The fit test exempts words of 8 bytes or
+more, so for them this does not say the value fits. -/
 def WordOk (A : Arch) (p : Program A) (sec : SectionName) (n : Nat) (e : A.Const) : Prop :=
   match A.wordShape n e with
   | none => False
@@ -2093,10 +2095,13 @@ theorem pltErrs_eq_nil (pos : Pos) (sec : SectionName) (ls : List (String × Boo
     obtain ⟨hm, he⟩ := (declaredSymbols_get hs l s).mp hd
     have hany := labelDefs_any hl l (fun sec' => sec'.name == sec.name)
     simp only [beq_iff_eq] at hany
-    have hsec : PltTargetOk s jmp ((labelDefs p).1[l]?.any (·.sec.name == sec.name) = true) ↔
+    have hsec : (decide (PltTargetOk s jmp True) ||
+          (decide (PltTargetOk s jmp False) &&
+            !((labelDefs p).1[l]?.any (·.sec.name == sec.name)))) = true ↔
         PltTargetOk s jmp (∃ x ∈ p.labels, x.1 = l ∧ x.2.name = sec.name) := by
-      simp only [PltTargetOk, hany]
-    simp only [decide_eq_true_eq, ite_eq_left_iff, reduceCtorEq, imp_false, Decidable.not_not]
+      rw [← hany, pltTargetOk_iff]
+      simp
+    simp only [ite_eq_left_iff, reduceCtorEq, imp_false, Decidable.not_not]
     rw [hsec]
     constructor
     · intro h s' hm' he'

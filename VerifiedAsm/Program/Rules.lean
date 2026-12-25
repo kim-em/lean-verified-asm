@@ -226,6 +226,13 @@ instance (s : Symbol) (jmp : Bool) (inSec : Prop) [Decidable inSec] :
     Decidable (PltTargetOk s jmp inSec) := by
   unfold PltTargetOk; infer_instance
 
+/-- `PltTargetOk` with the same-section test `b` needed only when neither value of it decides
+the rule: it holds whatever the test if it holds when the label is in the section, and fails
+whatever the test if it fails when the label is not. -/
+theorem pltTargetOk_iff (s : Symbol) (jmp b : Bool) :
+    PltTargetOk s jmp (b = true) ↔ PltTargetOk s jmp True ∨ (PltTargetOk s jmp False ∧ b = false) := by
+  cases b <;> simp only [PltTargetOk] <;> simp +contextual
+
 /-- **A symbol size** `as` writes (`st_size`, 64 bits). -/
 def SizeFits (n : Nat) : Prop := n < 2 ^ 64
 

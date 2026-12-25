@@ -904,7 +904,10 @@ def pltErrs (t : RefTables) (pos : Pos) (sec : SectionName) (ls : List (String �
     List CheckError :=
   ls.filterMap fun (l, jmp) => match t.declared[l]? with
     | some s =>
-      if decide (PltTargetOk s jmp (t.defs[l]?.any (·.sec.name == sec.name) = true)) then none
+      -- `PltTargetOk s jmp (inSec)`, looking the label up only when `inSec` matters
+      -- (`pltTargetOk_iff`).
+      if decide (PltTargetOk s jmp True) ||
+          (decide (PltTargetOk s jmp False) && !(t.defs[l]?.any (·.sec.name == sec.name))) then none
       else some ⟨pos, .pltTarget l⟩
     | none => none  -- `modifierNotSymbol`
 
