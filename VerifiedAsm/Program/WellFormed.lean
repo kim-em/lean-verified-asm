@@ -19,7 +19,7 @@ It has one field per pass of `Program.check`, each with its own equivalence (`se
 so a program builder can establish well-formedness one condition at a time, without unfolding the
 checker. Every condition is decidable; most are per section, per item or per symbol, and the
 rest say that names are distinct (`List.Nodup`), that two labels are in one section, or that
-one label comes after another (`List.Sublist`). Three conditions are state machines, as the
+one label comes after another (`List.Sublist`). Two conditions are state machines, as the
 rules they check are: the CFI directives of each fragment (`cfiRun`, a small automaton that
 tracks only what the rules need) and the line rows (`locFollowed`: each `.loc` is followed by an
 instruction before the next `.loc`). The contents of mergeable sections are stated over the
@@ -33,8 +33,32 @@ reference passes look names up in those tables, whose entries are the first defi
 name; the equivalences for them assume the label and symbol names are distinct, which
 `WellFormed` requires anyway (`labels`, `symbols`), so `check_eq_nil_iff` assumes nothing.
 
+**What the specification shares with the checker.** A definition is used by both only if it is
+a rule:
+
+* A rule that is naturally a table or a plain predicate is defined once, as a decidable
+  proposition or Boolean written to read as the rule, and the checker decides it. These are
+  the specification's own vocabulary: the section flag rules (`SectionFlags.Consistent`,
+  `FamilyFlagsOk`), the items `@nobits` sections allow (`Item.AllowedInNobits`), the sections
+  each symbol type allows (`SymType.AllowedIn`) and the names read under modifiers
+  (`ModifierNameOk`), in `VerifiedAsm.Program.Rules`; the name rules of
+  `VerifiedAsm.Program.Names` (`validName`, `isPlain`, `isLocalLabel`), the comment and
+  integer rules of `VerifiedAsm.Program.Basic` (`commentOk`, `intFits`); and the reserved
+  names and sections (`Check.reservedNames`, `Check.reservedSection`, tables of names).
+* Anything that produces diagnostics, returns error values or chooses what to check is the
+  checker's alone. The specification states the rule as a proposition, and a lemma proves that
+  the checker's function agrees: the names an instruction may refer to (`InstrNameOk`, against
+  `Check.instrNameError`), the CFI operand bounds stated per directive (`CfiOperandsOk`, against
+  `Check.cfiOffsets` and `Check.cfiCfaOffsets`), the contents of mergeable sections (`MergeOk`,
+  against `Check.mergeContentsOk`), the alignment at labels (`LabelAligned`, against the label
+  records) and section size bounds (`Item.sizeBound`, against `Check.itemBound`).
+
+The architecture's hooks (`Arch.instrIssues`, `Arch.wordShape`, the reference lists) are the
+architecture's specification; a declarative form predicate for `instrIssues` is issue #233.
+
 `Program.check_eq_nil_iff` unfolds `Program.check` into its seven passes, so a pass added to the
-checker breaks its proof, as does any change to what a pass accepts.
+checker breaks its proof, as does any change to what a pass accepts other than a change to the
+rules above, which changes the specification itself.
 -/
 
 @[expose] public section
@@ -98,12 +122,12 @@ def SectionName.isCustom : SectionName → Bool
 
 /-- **The section pass** (`Check.sectionErrors`): every custom section has a valid name
 (`Names.validName`), not a reserved one (`Check.reservedSection`), with its family's flags
-(`Check.familyFlagsOk`) and consistent flags (`Check.flagsOk`); and two custom sections of the
+(`FamilyFlagsOk`) and consistent flags (`SectionFlags.Consistent`); and two custom sections of the
 same name have the same flags. -/
 structure SectionsOk (p : Program A) : Prop where
   names : ∀ s ∈ p.sections, s.name.isCustom = true →
     validName s.name.name = true ∧ reservedSection s.name.name = false ∧
-      familyFlagsOk s.name.name s.name.flags = true ∧ flagsOk s.name.flags = true
+      FamilyFlagsOk s.name.name s.name.flags ∧ s.name.flags.Consistent
   consistent : ∀ s ∈ p.sections, ∀ t ∈ p.sections, s.name.isCustom = true →
     t.name.isCustom = true → s.name.name = t.name.name → s.name.flags = t.name.flags
 
@@ -112,23 +136,32 @@ instance (p : Program A) : Decidable (SectionsOk p) :=
 
 /-! ## Items -/
 
+/-- An offset `as` encodes in 32 bits (signed). -/
+def Int32Ok (o : Int) : Prop := -2 ^ 31 ≤ o ∧ o < 2 ^ 31
+
+instance (o : Int) : Decidable (Int32Ok o) := by unfold Int32Ok; infer_instance
+
 /-- The operands of a CFI directive are in range: registers below `2 ^ 16` and not the column of
 the return-address signing state (`Arch.cfiRaStateReg`), `.cfi_negate_ra_state` only where the
-architecture has that state, offsets in `[-2 ^ 31, 2 ^ 31)` (`Check.cfiOffsets`), negative CFA
-offsets multiples of `Arch.cfiOffsetAlign` (`Check.cfiCfaOffsets`). -/
+architecture has that state; the offsets of `.cfi_def_cfa`, `.cfi_def_cfa_offset`,
+`.cfi_offset`, `.cfi_rel_offset` and `.cfi_adjust_cfa_offset` in 32 bits (`Int32Ok`), and a
+negative CFA offset (`.cfi_def_cfa`, `.cfi_def_cfa_offset`) a multiple of `Arch.cfiOffsetAlign`
+(`as` factors it by the data alignment, rounding). -/
 def CfiOperandsOk (A : Arch) (c : CfiDirective) : Prop :=
   (∀ r ∈ c.regs, r < 2 ^ 16 ∧ A.cfiRaStateReg ≠ some r) ∧
   (c = .negateRaState → A.cfiRaStateReg.isSome = true) ∧
-  (∀ o ∈ cfiOffsets c, -2 ^ 31 ≤ o ∧ o < 2 ^ 31) ∧
-  (∀ o ∈ cfiCfaOffsets c, o < 0 → o % (A.cfiOffsetAlign : Int) = 0)
+  match c with
+  | .defCfa _ o | .defCfaOffset o => Int32Ok o ∧ (o < 0 → o % (A.cfiOffsetAlign : Int) = 0)
+  | .offset _ o | .relOffset _ o | .adjustCfaOffset o => Int32Ok o
+  | _ => True
 
 instance (c : CfiDirective) : Decidable (CfiOperandsOk A c) := by
-  unfold CfiOperandsOk; infer_instance
+  unfold CfiOperandsOk; cases c <;> infer_instance
 
 /-- What the item pass requires of one item, in a section named `sec` of a program with `nfiles`
 files, apart from the CFI state (`cfiRun`). -/
 def ItemOk (A : Arch) (nfiles : Nat) (sec : SectionName) (it : Item A) : Prop :=
-  (sec.isNobits = true → nobitsOk it = true) ∧
+  (sec.isNobits = true → it.AllowedInNobits) ∧
   match it with
   | .kraken (.instr i) => sec.isCode = true ∧ A.instrIssues i = []
   | .align k _ => k ≤ maxLog2Align
@@ -222,6 +255,31 @@ structure MergeOk (s : SectionName) (its : List (Item A)) : Prop where
   strings : s.flags.strings = true → mergeBytes its ≠ [] →
     List.replicate s.flags.entsize 0 <:+ mergeBytes its
 
+theorem ByteArray.toList_loop_eq (bs : ByteArray) (i : Nat) (r : List UInt8) :
+    ByteArray.toList.loop bs i r = r.reverse ++ bs.data.toList.drop i := by
+  have hs : bs.size = bs.data.toList.length := by rw [Array.length_toList]; rfl
+  induction h : bs.size - i generalizing i r with
+  | zero =>
+    rw [ByteArray.toList.loop]
+    have hi : ¬ i < bs.size := by omega
+    have : bs.data.toList.drop i = [] := List.drop_eq_nil_of_le (by omega)
+    simp [hi, this]
+  | succ n ih =>
+    rw [ByteArray.toList.loop]
+    have hi : i < bs.size := by omega
+    simp only [hi, ↓reduceIte]
+    rw [ih (i + 1) _ (by omega)]
+    have hi' : i < bs.data.toList.length := by omega
+    rw [List.drop_eq_getElem_cons hi']
+    obtain ⟨d⟩ := bs
+    simp only [ByteArray.get!, List.reverse_cons, List.append_assoc, List.singleton_append]
+    congr
+    simp [getElem!_pos d i (by simpa using hi')]
+
+/-- The packed traversal of a byte array (`ByteArray.toList`) lists its bytes. -/
+theorem ByteArray.toList_eq_data (bs : ByteArray) : bs.toList = bs.data.toList := by
+  simp [ByteArray.toList, ByteArray.toList_loop_eq]
+
 /-- The length of the trailing run of zero bytes. -/
 def trailingZeros (bs : List UInt8) : Nat := (bs.reverse.takeWhile (· == 0)).length
 
@@ -308,7 +366,7 @@ theorem mergeScan_spec (e : Nat) (its : List (Item A)) :
       | byteArray b =>
         refine ⟨?_, ?_, ?_⟩
         · simp [mergeStep, mergeItemBytes, hoff]
-        · simp only [mergeStep, mergeItemBytes, trailingZeros_append, hz]
+        · simp only [mergeStep, mergeItemBytes, trailingZeros_append, hz, ByteArray.toList_eq_data]
           have hs : b.data.size = b.size := rfl
           simp only [trailingZeros, beq_iff_eq, Array.length_toList, hs]
           split <;> rename_i h <;> simp [h]
@@ -362,11 +420,54 @@ theorem mergeScan_spec (e : Nat) (its : List (Item A)) :
     | loc => refine ⟨?_, ?_, ?_⟩ <;> simp [mergeStep, mergeItemBytes, MergeItemOk, hoff, hz]
     | cfi => refine ⟨?_, ?_, ?_⟩ <;> simp [mergeStep, mergeItemBytes, MergeItemOk, hoff, hz]
 
+theorem mergeStep_ok_false (e : Nat) {st : MergeScan} (h : st.ok = false) (it : Item A) :
+    (mergeStep e st it).ok = false := by
+  cases it with
+  | kraken d => cases d <;> simp [mergeStep, h] <;> split <;> simp [h]
+  | align k f => simp only [mergeStep]; split <;> simp [h]
+  | _ => simp [mergeStep, h]
+
+theorem foldl_mergeStep_ok_false (e : Nat) :
+    ∀ (its : List (Item A)) (st : MergeScan), st.ok = false →
+      (its.foldl (mergeStep e) st).ok = false
+  | [], _, h => h
+  | it :: its, st, h => foldl_mergeStep_ok_false e its _ (mergeStep_ok_false e h it)
+
+/-- The merge scan stops at the first refused item without changing whether it accepts, and
+otherwise is the fold. -/
+theorem mergeRun_eq (e : Nat) :
+    ∀ (its : List (Item A)) (st : MergeScan),
+      (mergeRun e st its).ok = (its.foldl (mergeStep e) st).ok ∧
+        ((mergeRun e st its).ok = true → mergeRun e st its = its.foldl (mergeStep e) st)
+  | [], st => by simp [mergeRun]
+  | it :: its, st => by
+    by_cases h : st.ok = true
+    · simp only [mergeRun, h, ↓reduceIte, List.foldl_cons]
+      exact mergeRun_eq e its _
+    · have h' : st.ok = false := by simpa using h
+      simp only [mergeRun, h', Bool.false_eq_true, ↓reduceIte, List.foldl_cons,
+        foldl_mergeStep_ok_false e its _ (mergeStep_ok_false e h' it), false_implies, and_true]
+
+theorem mergeContentsOk_eq_fold (s : SectionName) (its : List (Item A)) :
+    mergeContentsOk s its = (s.flags.entsize == 0 ||
+      let r := its.foldl (mergeStep s.flags.entsize) {}
+      r.ok && r.off % s.flags.entsize == 0 &&
+        (!s.flags.strings || r.off == 0 || s.flags.entsize ≤ r.zeros)) := by
+  obtain ⟨h1, h2⟩ := mergeRun_eq s.flags.entsize its {}
+  unfold mergeContentsOk
+  dsimp only
+  cases hr : (mergeRun s.flags.entsize {} its).ok
+  · rw [hr] at h1
+    simp [← h1]
+  · have h3 : (its.foldl (mergeStep s.flags.entsize) {}).ok = true := by rw [← h1]; exact hr
+    rw [h2 hr, h3]
+
 theorem mergeContentsOk_iff (s : SectionName) (its : List (Item A)) (he : 0 < s.flags.entsize) :
     mergeContentsOk s its = true ↔ MergeOk s its := by
   obtain ⟨hoff, hz, hok⟩ := mergeScan_spec s.flags.entsize its
   have he' : (s.flags.entsize == 0) = false := by simp; omega
-  simp only [mergeContentsOk, he', Bool.false_or, Bool.and_eq_true, Bool.or_eq_true,
+  rw [mergeContentsOk_eq_fold]
+  simp only [he', Bool.false_or, Bool.and_eq_true, Bool.or_eq_true,
     Bool.not_eq_true', beq_iff_eq, decide_eq_true_eq, hoff, hz, hok]
   constructor
   · rintro ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
@@ -384,7 +485,7 @@ theorem mergeContentsOk_iff (s : SectionName) (its : List (Item A)) (he : 0 < s.
       · exact .inr ((replicate_suffix_iff _ _).mp (h4 hs hne))
 
 /-- `mergeContentsOk` decides `MergeOk` when the entry size is positive; it accepts every
-fragment when it is zero (which `flagsOk` refuses with `merge`). -/
+fragment when it is zero (which `SectionFlags.Consistent` refuses with `merge`). -/
 theorem mergeContentsOk_iff' (s : SectionName) (its : List (Item A)) :
     mergeContentsOk s its = true ↔ (0 < s.flags.entsize → MergeOk s its) := by
   by_cases he : s.flags.entsize = 0
@@ -475,7 +576,7 @@ its definition:
 * undefined: not local;
 * common: no label of its name, not weak, an `object`, a size below `2 ^ 63` if local and
   `2 ^ 64` otherwise, an alignment that is a power of two of at most `2 ^ maxLog2Align` bytes;
-* at a label: the label is defined, in a section its type allows (`Check.symbolTypeOk`), the
+* at a label: the label is defined, in a section its type allows (`SymType.AllowedIn`), the
   alignment `2 ^ k` has `k ≤ maxLog2Align` and is established before the label
   (`LabelAligned`), and the size is acceptable (`SizeOk`). -/
 def SymbolOk (p : Program A) (s : Symbol) : Prop :=
@@ -488,7 +589,7 @@ def SymbolOk (p : Program A) (s : Symbol) : Prop :=
       size < (if s.binding = .local then 2 ^ 63 else 2 ^ 64) ∧ align.IsPowerOfTwo ∧
       align ≤ 2 ^ maxLog2Align
   | some (.atLabel size k) =>
-    ∃ x ∈ p.labels, x.1 = s.name ∧ symbolTypeOk s.type x.2 = true ∧ k ≤ maxLog2Align ∧
+    ∃ x ∈ p.labels, x.1 = s.name ∧ s.type.AllowedIn x.2 ∧ k ≤ maxLog2Align ∧
       LabelAligned p s.name k ∧ SizeOk p s.name x.2 size
 
 instance (p : Program A) (s : Symbol) : Decidable (SymbolOk p s) := by
@@ -520,11 +621,11 @@ instance (p : Program A) (l : String) : Decidable (RefOk p l) := by
   unfold RefOk; infer_instance
 
 /-- A name `l` under a relocation modifier (`tls` for a TLS one): a symbol, of type `tlsObject`
-exactly when the modifier is a TLS one, whose name `as` reads there (`Check.modifierNameOk`),
+exactly when the modifier is a TLS one, whose name `as` reads there (`ModifierNameOk`),
 not reserved. -/
 def ModRefOk (A : Arch) (p : Program A) (l : String) (tls : Bool) : Prop :=
   (∃ s ∈ p.symbols, s.name = l ∧ (s.type = .tlsObject ↔ tls = true)) ∧
-    modifierNameOk A l = true ∧ l ∉ reservedNames
+    ModifierNameOk A l ∧ l ∉ reservedNames
 
 instance (p : Program A) (l : String) (tls : Bool) : Decidable (ModRefOk A p l tls) := by
   unfold ModRefOk; infer_instance
@@ -587,13 +688,27 @@ def Program.sectionBound (p : Program A) (name : String) : Nat :=
   ((p.sections.filter (·.name.name == name)).map fun s =>
     (s.items.map (Item.sizeBound A)).sum).sum
 
+/-- A name an instruction may refer to: a plain name (`Names.isPlain`), or, when the printer
+quotes names (`Arch.quotesInstrNames`, x86-64), one not ending in `\` (`as` would read the
+closing quote as escaped). -/
+def InstrNameOk (A : Arch) (l : String) : Prop :=
+  isPlain l = true ∨ (A.quotesInstrNames = true ∧ l.endsWith "\\" = false)
+
+instance (l : String) : Decidable (InstrNameOk A l) := by unfold InstrNameOk; infer_instance
+
+/-- The checker's name check (`Check.instrNameError`) accepts exactly `InstrNameOk`. -/
+theorem instrNameError_eq_none_iff (l : String) :
+    instrNameError A l = none ↔ InstrNameOk A l := by
+  unfold instrNameError InstrNameOk
+  cases isPlain l <;> cases A.quotesInstrNames <;> cases l.endsWith "\\" <;> simp
+
 /-- What the reference pass requires of an instruction `i` in section `sec`: every name it
-refers to is acceptable (`RefOk`) and printable in an instruction (`Check.instrNameError`); its
+refers to is acceptable (`RefOk`) and printable in an instruction (`InstrNameOk`); its
 names under modifiers (`ModRefOk`) and `@PLT` (`PltRefOk`) are acceptable; both labels of each
 label difference are in the same section; and no name it refers to without a TLS modifier is
 thread-local. -/
 def InstrRefsOk (A : Arch) (p : Program A) (sec : SectionName) (i : A.Instr) : Prop :=
-  (∀ l ∈ A.instrRefs i, RefOk p l ∧ instrNameError A l = none) ∧
+  (∀ l ∈ A.instrRefs i, RefOk p l ∧ InstrNameOk A l) ∧
   (∀ m ∈ A.instrModRefs i, ModRefOk A p m.1 m.2) ∧
   (∀ m ∈ A.instrPltRefs i, PltRefOk p sec m.1 m.2) ∧
   (∀ d ∈ A.instrDiffs i, SameSection p d.1 d.2) ∧
@@ -967,7 +1082,7 @@ theorem fileErrors_eq_nil_iff (p : Program A) :
 
 theorem customSectionErrors_eq_nil (pos : Pos) (n : String) (f : SectionFlags) :
     customSectionErrors pos n f = [] ↔ validName n = true ∧ reservedSection n = false ∧
-      familyFlagsOk n f = true ∧ flagsOk f = true := by
+      FamilyFlagsOk n f ∧ f.Consistent := by
   simp [customSectionErrors]
 
 theorem sectionStep_of_not_custom {seen : Std.HashMap String SectionFlags} {s : Section A}
@@ -978,7 +1093,7 @@ theorem sectionStep_of_not_custom {seen : Std.HashMap String SectionFlags} {s : 
 /-- What the section pass requires of one custom section, apart from consistency. -/
 abbrev CustomOk (s : Section A) : Prop :=
   validName s.name.name = true ∧ reservedSection s.name.name = false ∧
-    familyFlagsOk s.name.name s.name.flags = true ∧ flagsOk s.name.flags = true
+    FamilyFlagsOk s.name.name s.name.flags ∧ s.name.flags.Consistent
 
 /-- The section scan from the table `seen`. -/
 theorem sectionScan_iff :
@@ -1190,11 +1305,11 @@ theorem locErrors_eq_nil_iff (p : Program A) :
 
 
 theorem itemErrorsAt_eq_nil (nfiles : Nat) (sec : SectionName) (pos : Pos) (it : Item A) :
-    itemErrorsAt A nfiles sec pos it = [] ↔ ItemOk A nfiles sec it := by
+    itemErrorsAt A nfiles sec.isCode sec.isNobits sec pos it = [] ↔ ItemOk A nfiles sec it := by
   unfold itemErrorsAt ItemOk
   rw [List.append_eq_nil_iff]
   apply and_congr
-  · cases sec.isNobits <;> cases nobitsOk it <;> simp
+  · cases sec.isNobits <;> by_cases h : it.AllowedInNobits <;> simp [h]
   · cases it with
     | kraken d =>
       cases d with
@@ -1203,7 +1318,9 @@ theorem itemErrorsAt_eq_nil (nfiles : Nat) (sec : SectionName) (pos : Pos) (it :
     | align k f => simp
     | zero n => simp
     | loc f l c => simp [Nat.pos_iff_ne_zero, and_assoc]
-    | cfi c => simp [CfiOperandsOk, Option.ne_none_iff_isSome]
+    | cfi c =>
+      cases c <;> simp [CfiOperandsOk, Int32Ok, cfiOffsets, cfiCfaOffsets,
+        Option.ne_none_iff_isSome, and_assoc]
     | comment t => simp
     | comm l => simp
 
@@ -1233,8 +1350,8 @@ theorem cfiStep_spec (pos : Pos) (ii : Nat) {st : CfiScan} {σ : Option Cfi.Stat
 
 theorem itemScan_iff (nfiles : Nat) (sec : SectionName) (si : Nat) :
     ∀ (xs : List (Item A × Nat)) (st : CfiScan) (σ : Option Cfi.State), CfiRel st σ →
-      ((scan (itemStep A nfiles sec si) st xs).2 = [] ∧
-          (scan (itemStep A nfiles sec si) st xs).1.open_ = none ↔
+      ((scan (itemStep A nfiles sec.isCode sec.isNobits sec si) st xs).2 = [] ∧
+          (scan (itemStep A nfiles sec.isCode sec.isNobits sec si) st xs).1.open_ = none ↔
         (∀ x ∈ xs, ItemOk A nfiles sec x.1) ∧ cfiRun A σ (xs.map (·.1)) = some none)
   | [], st, σ, h => by
     cases σ with
@@ -1297,7 +1414,7 @@ theorem sectionItemErrors_eq_nil (nfiles : Nat) (s : Section A) (si : Nat) :
     cases this
   · rename_i heq
     simp only [and_true]
-    rw [show ((scan (itemStep A nfiles s.name si) { cfa := { cfa := A.cfiInitialCfaOffset } }
+    rw [show ((scan (itemStep A nfiles s.name.isCode s.name.isNobits s.name si) { cfa := { cfa := A.cfiInitialCfaOffset } }
       s.items.zipIdx).2 = []) ↔ _ from (iff_of_eq (by rw [heq]; simp)).trans key]
     constructor
     · rintro ⟨hm, hi, hc⟩; exact ⟨hm, hi, hc⟩
@@ -1637,9 +1754,9 @@ theorem symbolOk_iff {p : Program A} (h : p.labelNames.Nodup) (pos : Pos) (s : S
         rw [← hs, eq_of_mem_of_nodup_keys hnd hd' hdm]
       have hxm : (n, d.sec) ∈ p.labels := (mem_labels_iff p n d.sec).mpr ⟨d, hdm, rfl⟩
       have hym : (n, d.align) ∈ p.labelAligns := (mem_labelAligns_iff p n d.align).mpr ⟨d, hdm, rfl⟩
-      have lhs : (∃ x ∈ p.labels, x.1 = n ∧ symbolTypeOk t x.2 = true ∧ k ≤ maxLog2Align ∧
+      have lhs : (∃ x ∈ p.labels, x.1 = n ∧ t.AllowedIn x.2 ∧ k ≤ maxLog2Align ∧
             (∃ y ∈ p.labelAligns, y.1 = n ∧ k ≤ y.2) ∧ SizeOk p n x.2 sz) ↔
-          symbolTypeOk t d.sec = true ∧ (k ≤ maxLog2Align ∧ k ≤ d.align) ∧ SizeOk p n d.sec sz := by
+          t.AllowedIn d.sec ∧ (k ≤ maxLog2Align ∧ k ≤ d.align) ∧ SizeOk p n d.sec sz := by
         constructor
         · rintro ⟨x, hxl, hxn, ht, hk, ⟨y, hyl, hyn, hky⟩, hs⟩
           rw [hx x hxl hxn] at ht hs
@@ -1994,7 +2111,7 @@ theorem modErrs_eq_nil (pos : Pos) (ls : List (String × Bool)) :
   simp only [RefTables.modErrs, List.flatMap_eq_nil_iff, List.append_eq_nil_iff, ModRefOk,
     and_assoc]
   refine forall_congr' fun ⟨l, tls⟩ => imp_congr_right fun _ => ?_
-  refine and_congr ?_ (by cases modifierNameOk A l <;> simp)
+  refine and_congr ?_ (by by_cases h : ModifierNameOk A l <;> simp [h])
   cases hd : (declaredSymbols p)[l]? with
   | none =>
     simp only [reduceCtorEq, false_iff, not_exists, not_and]
@@ -2099,12 +2216,12 @@ theorem instrErrors_eq_nil (pos : Pos) (sec : SectionName) (i : A.Instr) :
     List.filterMap_eq_nil_iff, Option.map_eq_none_iff, InstrRefsOk]
   constructor
   · rintro ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
-    exact ⟨fun l hl => ⟨h1 l hl, h6 l hl⟩, h2, h3,
+    exact ⟨fun l hl => ⟨h1 l hl, (instrNameError_eq_none_iff l).mp (h6 l hl)⟩, h2, h3,
       fun d hd => (sameSection_eq_nil hl pos d.1 d.2).mp (h4 d hd), h5⟩
   · rintro ⟨h1, h2, h3, h4, h5⟩
     exact ⟨⟨⟨⟨⟨fun l hl => (h1 l hl).1, h2⟩, h3⟩,
       fun d hd => (sameSection_eq_nil hl pos d.1 d.2).mpr (h4 d hd)⟩, h5⟩,
-      fun l hl => (h1 l hl).2⟩
+      fun l hl => (instrNameError_eq_none_iff l).mpr (h1 l hl).2⟩
 
 theorem wordErrors_eq_nil (pos : Pos) (sec : SectionName) (n : Nat) (e : A.Const) :
     (refTables p).wordErrors A pos sec n e = [] ↔ WordOk A p sec n e := by

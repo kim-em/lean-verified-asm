@@ -1212,7 +1212,7 @@ unit may (an exported definition, which that unit's checker cannot see):
   2.45.1 and 2.46: a `NOBITS` orphan before one with contents gets the same addresses when
   writable, so their objects share storage, and gives the `PT_TLS` `p_filesz > p_memsz` when
   read-only). The structural checker gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and
-  `.tbss`'s flags (`familyFlagsOk`), so every TLS section is also allocated (`ld` links a
+  `.tbss`'s flags (`FamilyFlagsOk`), so every TLS section is also allocated (`ld` links a
   non-allocated one into the `PT_TLS` with no memory size: black box, 2.42 and 2.46, `p_filesz >
   p_memsz`), writable, neither mergeable nor executable, and `NOBITS` exactly when in `.tbss`,
   the segment's tail. In probes of up to three TLS sections of every type, flags and kind of

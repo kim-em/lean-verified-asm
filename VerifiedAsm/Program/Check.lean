@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import VerifiedAsm.Program.Names
+public import VerifiedAsm.Program.Rules
 public import VerifiedAsm.Program.Cfi
 public import Std.Data.HashMap.Basic
 public import Std.Data.HashMap.Lemmas
@@ -75,7 +76,7 @@ stated formally as `Program.WellFormed` (`VerifiedAsm.Program.WellFormed`), and
   defined at it.
 * **References.** Every name an instruction or data word refers to is defined in `p` or is a
   symbol of `p`, and is not reserved; a name under a relocation modifier is a symbol of `p`
-  whose name `as` reads there (`modifierNameOk`), of type `tlsObject` exactly when the modifier is a TLS one (`@tpoff`, `@gottpoff`,
+  whose name `as` reads there (`ModifierNameOk`), of type `tlsObject` exactly when the modifier is a TLS one (`@tpoff`, `@gottpoff`,
   `@tlsgd`, `@tlsld`, `@dtpoff`); a name under `@PLT` (`Arch.instrPltRefs`) is a global or weak
   symbol, and the target of a direct `jmp` under `@PLT` is not a global (non-weak) symbol of
   non-default visibility defined in the jump's section; a thread-local name (a label in a TLS
@@ -85,8 +86,8 @@ stated formally as `Program.WellFormed` (`VerifiedAsm.Program.WellFormed`), and
   names. Local
   symbols have default visibility and are defined here. A symbol defined at a label has exactly
   one such label; its type matches its section (`function` in a code section, `tlsObject`
-  exactly in TLS sections); its alignment, if any, is at most `2 ^ maxLog2Align` and is
-  established by an alignment item before the label, with only labels, `.loc`, CFI, comments,
+  exactly in TLS sections); its alignment is at most `2 ^ maxLog2Align` and, if more
+  than one byte, is established by an alignment item before the label, with only labels, `.loc`, CFI, comments,
   `.comm` items, empty zero fill and other alignment items in between; a size `bytes n` has
   `n < 2 ^ 64`, and a size `untilLabel e` names the symbol's own label (size 0) or a label `e`
   defined after it, in program order, in a section of the same name and flags. A common symbol has no label, is not
@@ -199,7 +200,7 @@ inductive ErrorKind where
   x86-64) reads its closing `\"` as an escaped quote in an instruction operand ("unbalanced
   double quotes in operand"). Data words may refer to such names. -/
   | backslashNameInInstr (l : String)
-  /-- A name under a relocation modifier that `as` does not read there (`modifierNameOk`): with
+  /-- A name under a relocation modifier that `as` does not read there (`ModifierNameOk`): with
   a printer that quotes names (`Arch.quotesInstrNames`), one containing `,` or `;` (GNU `as`
   2.41 and 2.46 on x86-64 report junk after the quoted name, in instructions and data words
   alike); otherwise one that is neither plain (`Names.isPlain`) nor plain but for a leading `$`
@@ -326,24 +327,6 @@ def reservedNames : List String := ["_GLOBAL_OFFSET_TABLE_"]
 def reservedSection (n : String) : Bool :=
   SectionName.standardNames.contains n || reservedPrefixes.any (fun (q : String) => n.startsWith q)
 
-/-- The standard families: names `f` or `f.…`, and the flags they must have. -/
-def familyFlagsOk (n : String) (f : SectionFlags) : Bool :=
-  let inFamily (p : String) := n == p || n.startsWith (p ++ ".")
-  let plain := { f with merge := false, strings := false, entsize := 0 }
-  if inFamily ".text" then f == SectionName.text.flags
-  else if inFamily ".data" then f == SectionName.data.flags
-  else if inFamily ".rodata" then plain == SectionName.rodata.flags
-  else if inFamily ".bss" then f == SectionName.bss.flags
-  else if inFamily ".tdata" then f == SectionName.tdata.flags
-  else if inFamily ".tbss" then f == SectionName.tbss.flags
-  else true
-
-/-- Flags consistency (see the module documentation). -/
-def flagsOk (f : SectionFlags) : Bool :=
-  (f.merge == (f.entsize > 0)) && f.entsize < 2 ^ 31 && (!f.strings || f.merge) &&
-    (!f.nobits || (!f.exec && !f.merge)) && !(f.merge && f.exec)
-
-
 /-! ## Scans
 
 The passes that carry state from one element to the next (the first flags of each custom
@@ -389,8 +372,8 @@ occurrence of the name. -/
 def customSectionErrors (pos : Pos) (n : String) (f : SectionFlags) : List CheckError :=
   (if !validName n then [⟨pos, .invalidSectionName n⟩] else []) ++
   (if reservedSection n then [⟨pos, .reservedSectionName n⟩] else []) ++
-  (if !familyFlagsOk n f then [⟨pos, .sectionFamilyFlags n⟩] else []) ++
-  (if !flagsOk f then [⟨pos, .invalidSectionFlags n⟩] else [])
+  (if !decide (FamilyFlagsOk n f) then [⟨pos, .sectionFamilyFlags n⟩] else []) ++
+  (if !decide f.Consistent then [⟨pos, .invalidSectionFlags n⟩] else [])
 
 /-- One section of the section pass; the state maps each custom name seen to the flags of its
 first occurrence. -/
@@ -432,7 +415,7 @@ structure MergeScan where
 zero bytes is tracked, so large `.zero` runs cost nothing. -/
 def mergeStep (e : Nat) (st : MergeScan) : Item A → MergeScan
   | .kraken (.byteArray b) =>
-    let tz := (b.data.toList.reverse.takeWhile (· == 0)).length
+    let tz := (b.toList.reverse.takeWhile (· == 0)).length
     { st with off := st.off + b.size, zeros := if tz == b.size then st.zeros + tz else tz }
   | .zero n => { st with off := st.off + n, zeros := st.zeros + n }
   | .kraken (.label _) => if st.off % e != 0 then { st with ok := false } else st
@@ -445,12 +428,17 @@ def mergeStep (e : Nat) (st : MergeScan) : Item A → MergeScan
   | .comment _ | .comm _ => st
   | _ => { st with ok := false }
 
+/-- `mergeStep` over items, stopping at the first refused item (the result is then known). -/
+def mergeRun (e : Nat) : MergeScan → List (Item A) → MergeScan
+  | st, [] => st
+  | st, it :: its => if st.ok then mergeRun e (mergeStep e st it) its else st
+
 /-- Whether the contents of a mergeable section fragment are whole entries (see the
 specification; `VerifiedAsm.MergeOk` states it over the fragment's bytes). -/
 def mergeContentsOk (s : SectionName) (items : List (Item A)) : Bool :=
   let e := s.flags.entsize
   e == 0 ||
-    let r := items.foldl (mergeStep e) {}
+    let r := mergeRun e {} items
     r.ok && r.off % e == 0 && (!s.flags.strings || r.off == 0 || e ≤ r.zeros)
 
 /-- An upper bound on the size of an item: an instruction counts `Arch.maxInstrSize`, an
@@ -470,12 +458,6 @@ def sectionBounds (p : Program A) : Std.HashMap String Nat :=
     let n := s.items.foldl (init := 0) fun acc it => acc + itemBound A it
     m.insert s.name.name (m.getD s.name.name 0 + n)
 
-/-- The items a `@nobits` section may contain: zero fill, alignment, labels, comments and `.comm`
-items. -/
-def nobitsOk : Item A → Bool
-  | .zero _ | .align .. | .kraken (.label _) | .comment _ | .comm _ => true
-  | _ => false
-
 /-- The offsets of a CFI directive's operands, which must be in `[-2 ^ 31, 2 ^ 31)`. -/
 def cfiOffsets : CfiDirective → List Int
   | .defCfa _ o | .defCfaOffset o | .offset _ o | .relOffset _ o => [o]
@@ -489,22 +471,23 @@ def cfiCfaOffsets : CfiDirective → List Int
   | _ => []
 
 /-- The errors of an item that do not depend on the items before it, in a section named `sec`
-of a program with `nfiles` files. -/
-def itemErrorsAt (A : Arch) (nfiles : Nat) (sec : SectionName) (pos : Pos) (it : Item A) :
-    List CheckError :=
-  (if sec.isNobits && !nobitsOk it then [⟨pos, .itemInNobits⟩] else []) ++
+(`code` and `nobits` its `isCode` and `isNobits`, computed once per fragment) of a program with
+`nfiles` files. -/
+def itemErrorsAt (A : Arch) (nfiles : Nat) (code nobits : Bool) (sec : SectionName) (pos : Pos)
+    (it : Item A) : List CheckError :=
+  (if nobits && !decide it.AllowedInNobits then [⟨pos, .itemInNobits⟩] else []) ++
   match it with
   | .kraken (.instr i) =>
-    (if !sec.isCode then [⟨pos, .instrOutsideCode⟩] else []) ++
+    (if !code then [⟨pos, .instrOutsideCode⟩] else []) ++
       (A.instrIssues i).map fun issue => ⟨pos, .form issue⟩
   | .align k _ => if k > maxLog2Align then [⟨pos, .alignTooLarge k⟩] else []
   | .zero n => if n ≥ 2 ^ 63 then [⟨pos, .zeroTooLarge n⟩] else []
   | .loc f l c =>
-    (if !sec.isCode || !sec.flags.alloc then [⟨pos, .locOutsideCode⟩] else []) ++
+    (if !code || !sec.flags.alloc then [⟨pos, .locOutsideCode⟩] else []) ++
     (if f == 0 || f > nfiles then [⟨pos, .badLocFile f⟩] else []) ++
     (if l == 0 || l ≥ 2 ^ 31 || c ≥ 2 ^ 32 then [⟨pos, .badLocLine⟩] else [])
   | .cfi c =>
-    (if !sec.isCode then [⟨pos, .cfiOutsideCode⟩] else []) ++
+    (if !code then [⟨pos, .cfiOutsideCode⟩] else []) ++
     c.regs.flatMap (fun r =>
       (if r ≥ 2 ^ 16 then [⟨pos, .badCfiRegister r⟩] else []) ++
       (if A.cfiRaStateReg == some r then [⟨pos, .cfiRaStateRegister r⟩] else [])) ++
@@ -555,12 +538,13 @@ def cfiStep (A : Arch) (pos : Pos) (ii : Nat) (st : CfiScan) (c : CfiDirective) 
   let st' := if r.1.open_.isSome then { r.1 with cfa := Cfi.step r.1.cfa c } else r.1
   (st', relErrs ++ r.2)
 
-/-- One item of the item pass, in fragment `si` of a section named `sec`. -/
-def itemStep (A : Arch) (nfiles : Nat) (sec : SectionName) (si : Nat) (st : CfiScan) :
-    Item A × Nat → CfiScan × List CheckError
+/-- One item of the item pass, in fragment `si` of a section named `sec` (`code`, `nobits`: see
+`itemErrorsAt`). -/
+def itemStep (A : Arch) (nfiles : Nat) (code nobits : Bool) (sec : SectionName) (si : Nat)
+    (st : CfiScan) : Item A × Nat → CfiScan × List CheckError
   | (it, ii) =>
     let pos := Pos.item si ii
-    let e := itemErrorsAt A nfiles sec pos it
+    let e := itemErrorsAt A nfiles code nobits sec pos it
     match it with
     | .cfi c =>
       let r := cfiStep A pos ii st c
@@ -572,8 +556,10 @@ def sectionItemErrors (A : Arch) (nfiles : Nat) (s : Section A) (si : Nat) : Lis
   let merge : List CheckError :=
     if s.name.flags.merge && !mergeContentsOk s.name s.items then
       [⟨.section si, .mergeContents s.name.name⟩] else []
-  let r := scan (itemStep A nfiles s.name si) { cfa := { cfa := A.cfiInitialCfaOffset } }
-    s.items.zipIdx
+  let code := s.name.isCode
+  let nobits := s.name.isNobits
+  let r := scan (itemStep A nfiles code nobits s.name si)
+    { cfa := { cfa := A.cfiInitialCfaOffset } } s.items.zipIdx
   merge ++ r.2 ++ match r.1.open_ with
     | some ii => [⟨.item si ii, .cfiUnbalanced⟩]
     | none => []
@@ -666,14 +652,6 @@ def labelDefs (p : Program A) : Std.HashMap String LabelDef × List CheckError :
 
 /-! ## Symbols -/
 
-/-- Whether a symbol of type `t` may be defined at a label of section `sec`: a function in a code
-section, a `tlsObject` exactly in TLS sections. -/
-def symbolTypeOk (t : SymType) (sec : SectionName) : Bool :=
-  match t with
-  | .function => sec.isCode && !sec.isTls
-  | .tlsObject => sec.isTls
-  | .object | .notype => !sec.isTls
-
 /-- The errors of a symbol's definition, with the program's labels `defs`. -/
 def definitionErrors (defs : Std.HashMap String LabelDef) (pos : Pos) (s : Symbol) :
     List CheckError :=
@@ -694,7 +672,7 @@ def definitionErrors (defs : Std.HashMap String LabelDef) (pos : Pos) (s : Symbo
     match defs[n]? with
     | none => [⟨pos, .missingLabel n⟩]
     | some d =>
-      (if !symbolTypeOk s.type d.sec then [⟨pos, .typeSectionMismatch n⟩] else []) ++
+      (if !decide (s.type.AllowedIn d.sec) then [⟨pos, .typeSectionMismatch n⟩] else []) ++
       (if k > maxLog2Align then [⟨pos, .alignTooLarge k⟩]
         else if d.align < k then [⟨pos, .symbolMisaligned n⟩] else []) ++
       match size with
@@ -769,14 +747,6 @@ def instrNameError (A : Arch) (l : String) : Option ErrorKind :=
   else if l.endsWith "\\" then some (.backslashNameInInstr l)
   else none
 
-/-- Whether `as` reads the name `l` under a relocation modifier (`l@GOTPCREL`, `.long l@tpoff`):
-a plain name, or one plain but for a leading `$` (`"$foo"@GOTPCREL`); when the printer quotes
-names (`Arch.quotesInstrNames`), any name without `,` or `;` (GNU `as` 2.41 and 2.46, x86-64,
-in instructions and data words; it reports junk after the quoted name for those two). -/
-def modifierNameOk (A : Arch) (l : String) : Bool :=
-  isPlain l || isDollarPlain l ||
-    (A.quotesInstrNames && !l.toList.any (fun c => c == ',' || c == ';'))
-
 /-- What the reference pass looks names up in: the label table (first definitions), the symbol
 table (first symbol of each name) and the section size bounds. -/
 structure RefTables where
@@ -799,7 +769,7 @@ def modErrs (A : Arch) (t : RefTables) (pos : Pos) (ls : List (String × Bool)) 
     (match t.declared[l]? with
       | none => [⟨pos, .modifierNotSymbol l⟩]
       | some s => if (s.type == .tlsObject) == tls then [] else [⟨pos, .modifierSymbolType l tls⟩]) ++
-    (if modifierNameOk A l then [] else [⟨pos, .quotedNameUnderModifier l⟩]) ++
+    (if decide (ModifierNameOk A l) then [] else [⟨pos, .quotedNameUnderModifier l⟩]) ++
     (if reservedNames.contains l then [⟨pos, .reservedName l⟩] else [])
 
 /-- Errors of names under `@PLT` in section `sec` (`jmp` for a direct `jmp`). `as` 2.41 keeps

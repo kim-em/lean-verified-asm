@@ -222,8 +222,12 @@
   computations in the checker are stated structurally and proved equal to it: merge-section
   contents over the fragment's bytes (`MergeOk`, `mergeContentsOk_iff`), the alignment at a label
   over the items before it (`LabelAligned`, `labelAligned_iff`), and section size bounds with a
-  per-item bound (`Item.sizeBound`, `itemBound_eq_sizeBound`). Instruction forms are still
-  stated as `Arch.instrIssues i = []`; a per-architecture form predicate is a follow-up.
+  per-item bound (`Item.sizeBound`, `itemBound_eq_sizeBound`); the names instructions may refer
+  to (`InstrNameOk`) and the CFI operand bounds per directive (`CfiOperandsOk`) likewise. Rules
+  that are tables or plain predicates (section flags, `@nobits` items, symbol types, names under
+  modifiers) are defined once, in `VerifiedAsm/Program/Rules.lean`, and the checker decides
+  them; the module documentation of `WellFormed.lean` states this criterion. Instruction forms
+  are still stated as `Arch.instrIssues i = []` (issue #233).
 
 - **Inline-asm templates** (branch `inline-asm-48`, issue #48; `docs/ASM-x86_64.md`, "Inline
   assembly"). `X86Asm.InlineAsm.parseTemplate template clobbers features` (pure and total)

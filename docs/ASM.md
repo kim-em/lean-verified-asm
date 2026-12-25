@@ -20,6 +20,7 @@ The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 | `VerifiedAsm.Program.Basic` | `Arch`, sections, items, symbols, programs, data constructors |
 | `VerifiedAsm.Program.Names` | name validity, quoting, local labels |
 | `VerifiedAsm.Program.Print` | `Program.print`: GNU `as` source |
+| `VerifiedAsm.Program.Rules` | the rule tables of the structural specification (section flags, `@nobits` items, symbol types, names under modifiers) |
 | `VerifiedAsm.Program.Check` | `Program.check`: structural errors |
 | `VerifiedAsm.Program.WellFormed` | `Program.WellFormed`: the declarative specification of `Program.check`, and `Program.check_eq_nil_iff` |
 | `VerifiedAsm.Program.CodeModel` | `CodeModel`, preemptibility and indirection of names, `SymInfo` (see *Code models*) |
@@ -382,7 +383,7 @@ preemptible under every code model.
   Under a relocation modifier, in instructions and data words, `as` misparses quoted names with
   `,` or `;`; with a quoting printer every other valid name is accepted there, and otherwise
   only plain names and names plain but for a leading `$` (`Names.isDollarPlain`, printed
-  `"$foo"`) are (`quotedNameUnderModifier`, `Check.modifierNameOk`).
+  `"$foo"`) are (`quotedNameUnderModifier`, `ModifierNameOk`).
 * **Local labels** start with `.L`. They are never symbols (symbols may not start with `.L`),
   so `as` keeps them out of the ELF symbol table (except that it may keep one that a relocation
   into a mergeable section refers to). Every label that is not a local label must be the label
@@ -592,9 +593,10 @@ satisfies:
   here (`localUndefined`) and have default visibility (`localVisibility`). A symbol defined at
   a label: the label exists (`missingLabel`); its type matches its section — `function` in a
   non-TLS code section, `tlsObject` exactly in TLS sections (`typeSectionMismatch`); its
-  alignment is at most `2^16` and is established before the label: by an alignment item of at
-  least that alignment in the same fragment with only labels, `.loc`, CFI, comments, `.comm`
-  items, empty zero fill and other alignment items in between (`symbolMisaligned`); a
+  alignment is at most `2^16` and, if more than one byte, is established before the label: by
+  an alignment item of at least that alignment in the same fragment with only labels, `.loc`,
+  CFI, comments, `.comm` items, empty zero fill and other alignment items in between
+  (`symbolMisaligned`); a
   `bytes n` size has `n < 2^64` (`sizeTooLarge`); an `untilLabel e` size names the symbol's own
   label (size 0) or a label defined after it, in program order, in a section of the same name
   and flags (`badSizeLabel`). A common symbol has no label (`commonHasLabel`), is

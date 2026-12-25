@@ -1488,7 +1488,7 @@ has `SHF_TLS`, and with a `.rodata` between it and `.tdata` the link fails, blac
 2.46) or an orphan, which `ld` places after `.tdata` in link order (Codex's round 6: a `NOBITS`
 one before one with contents shares its addresses, or gives the `PT_TLS` `p_filesz >
 p_memsz`). The structural checker gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and
-`.tbss`'s flags (`familyFlagsOk`), so every TLS section is allocated and writable, has no merge
+`.tbss`'s flags (`FamilyFlagsOk`), so every TLS section is allocated and writable, has no merge
 or execute flag, and is `NOBITS` exactly when it is in `.tbss`. -/
 def tlsSectionName (n : String) : Bool :=
   [".tdata", ".tbss"].any fun f => n == f || n.startsWith (f ++ ".")
@@ -1506,7 +1506,7 @@ def tlsNameIssue (n : String) : String :=
 Those are `.tdata : { *(.tdata .tdata.* .gnu.linkonce.td.*) }` and
 `.tbss : { *(.tbss .tbss.* .gnu.linkonce.tb.*) *(.tcommon) }`. `.tdata` and `.tbss` are standard
 names, whose flags are fixed; the core's family rule gives `.tdata.*` and `.tbss.*` exactly their
-flags, TLS among them (`familyFlagsOk`); and `.gnu.linkonce.*` is a reserved prefix
+flags, TLS among them (`FamilyFlagsOk`); and `.gnu.linkonce.*` is a reserved prefix
 (`Check.reservedPrefixes`). Only the exact name `.tcommon` remains: GNU `ld` folds it into the
 output `.tbss`, so an ordinary object there gets a TLS address. Black box, 2.42 and 2.46: a
 writable `NOBITS` `.tcommon` beside a nonempty `.tbss` puts its object outside every `PT_LOAD`

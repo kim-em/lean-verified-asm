@@ -641,12 +641,12 @@ def oddNames : List String :=
 def plainX86 : Arch := { x86_64 with quotesInstrNames := false }
 #guard Check.instrNameError plainX86 "$c" == some (.quotedNameInInstr "$c") &&
   Check.instrNameError plainX86 "a$b" == none && Check.instrNameError plainX86 "c\\" ==
-  some (.quotedNameInInstr "c\\") && Check.modifierNameOk plainX86 "$c" &&
-  !Check.modifierNameOk plainX86 "c d" && !Check.modifierNameOk plainX86 "\""
+  some (.quotedNameInInstr "c\\") && decide (ModifierNameOk plainX86 "$c") &&
+  !decide (ModifierNameOk plainX86 "c d") && !decide (ModifierNameOk plainX86 "\"")
 #guard Check.instrNameError x86_64 "$c" == none && Check.instrNameError x86_64 "c d" == none &&
   Check.instrNameError x86_64 "c\\" == some (.backslashNameInInstr "c\\") &&
-  Check.modifierNameOk x86_64 "c d" && Check.modifierNameOk x86_64 "\"" &&
-  !Check.modifierNameOk x86_64 "c,d" && !Check.modifierNameOk x86_64 "c;d"
+  decide (ModifierNameOk x86_64 "c d") && decide (ModifierNameOk x86_64 "\"") &&
+  !decide (ModifierNameOk x86_64 "c,d") && !decide (ModifierNameOk x86_64 "c;d")
 -- Huge alignments are reported, not computed.
 #guard kinds [⟨.rodataCst8, [Item.align 100000000 .explicit]⟩, ⟨.text, [Item.align 100000000 .explicit]⟩] [] ==
   [.mergeContents ".rodata.cst8", .alignTooLarge 100000000, .alignTooLarge 100000000]
