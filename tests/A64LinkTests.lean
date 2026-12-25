@@ -1132,7 +1132,7 @@ def tmMerge (n : String) : AArch64Asm.Section :=
 def bigTbss (pad : Nat) : AArch64Asm.Section := { name := .tbss, items := [.zero pad, Item.label "tb", .zero 8] }
 #guard tlsErrs (tgt .nonPic) (tprog (ie "tb") [bigTbss (2 ^ 32)] [tobj "tb"]) ==
   ["adrp x2, :gottprel:tb", "ldr x2, [x2, :gottprel_lo12:tb]"].zipIdx.map fun (t, k) =>
-    s!"sections[0].items[{k + 3}]: {t}: an initial-exec TLS reference to \"tb\", whose offset from the thread pointer is at least 4294967312, not below 2^32: GNU ld rewrites the sequence in an executable to movz/movk of the low 32 bits (even with --no-relax), silently truncating it"
+    s!"sections[0].items[{k + 3}]: {t}: an initial-exec TLS reference to \"tb\", whose offset from the thread pointer is at least 4294967312, not below 2^32: GNU ld rewrites the sequence in an executable that defines the name to movz/movk of the low 32 bits (even with --no-relax), silently truncating it"
 #guard tlsVerdicts (tprog (ie "tb") [bigTbss (2 ^ 32 - 24)] [tobj "tb"]) == [true, true, false] &&
   tlsVerdicts (tprog (ie "tb") [bigTbss (2 ^ 32 - 16)] [tobj "tb"]) == [false, false, false] &&
   tlsVerdicts (tprog (ie "tb") [bigTbss (2 ^ 32)] [tobj "tb" (b := .weak)]) == [true, true, false] &&
@@ -1145,7 +1145,7 @@ def bigTbss (pad : Nat) : AArch64Asm.Section := { name := .tbss, items := [.zero
 #guard tlsErrs (tgt .pic) (tprog (desc "tb") [bigTbss (2 ^ 32)] [tobj "tb"]) ==
   ["adrp x0, :tlsdesc:tb", "ldr x1, [x0, :tlsdesc_lo12:tb]", "add x0, x0, :tlsdesc_lo12:tb",
     ".tlsdesccall tb; blr x1"].zipIdx.map fun (t, k) =>
-    s!"sections[0].items[{k + 3}]: {t}: a TLS descriptor reference to \"tb\", whose offset from the thread pointer is at least 4294967312, not below 2^32: GNU ld rewrites the sequence in an executable to movz/movk of the low 32 bits (even with --no-relax), silently truncating it"
+    s!"sections[0].items[{k + 3}]: {t}: a TLS descriptor reference to \"tb\", whose offset from the thread pointer is at least 4294967312, not below 2^32: GNU ld rewrites the sequence in an executable that defines the name to movz/movk of the low 32 bits (even with --no-relax), silently truncating it"
 #guard tlsVerdicts (tprog (desc "tb") [bigTbss (2 ^ 32 - 24)] [tobj "tb"]) == [false, false, true] &&
   tlsVerdicts (tprog (desc "tb") [bigTbss (2 ^ 32 - 16)] [tobj "tb"]) == [false, false, false] &&
   tlsVerdicts (tprog (desc "tb") [bigTbss (2 ^ 32)] [tobj "tb" (b := .weak)]) == [false, false, true]
@@ -1157,7 +1157,7 @@ def alTbss (k : Nat) : AArch64Asm.Section :=
   { name := .tbss, items := [.align k .explicit, .zero (2 ^ 32 - 32), Item.label "tb", .zero 8] }
 #guard tlsErrs (tgt .nonPic) (tprog (ie "tb") [alTbss 6] [tobj "tb"]) ==
   ["adrp x2, :gottprel:tb", "ldr x2, [x2, :gottprel_lo12:tb]"].zipIdx.map fun (t, k) =>
-    s!"sections[0].items[{k + 3}]: {t}: an initial-exec TLS reference to \"tb\", whose offset from the thread pointer is at least 4294967328, not below 2^32: GNU ld rewrites the sequence in an executable to movz/movk of the low 32 bits (even with --no-relax), silently truncating it"
+    s!"sections[0].items[{k + 3}]: {t}: an initial-exec TLS reference to \"tb\", whose offset from the thread pointer is at least 4294967328, not below 2^32: GNU ld rewrites the sequence in an executable that defines the name to movz/movk of the low 32 bits (even with --no-relax), silently truncating it"
 #guard tlsVerdicts (tprog (ie "tb") [alTbss 6] [tobj "tb"]) == [false, false, false] &&
   tlsVerdicts (tprog (ie "tb") [alTbss 4] [tobj "tb"]) == [true, true, false]
 -- Every TLS section is named `.tdata`, `.tdata.*`, `.tbss` or `.tbss.*` (Codex's rounds 6 and 7),

@@ -11,11 +11,12 @@ public import AArch64Asm.Link.Tls
 
 The checker's initial-exec and descriptor sequences (`AArch64.initialExecAt`,
 `AArch64.descriptorAt`) are exactly the instructions GNU `ld` may rewrite; the `mrs` of the
-thread pointer and the code using the offset are ordinary code (issue #156). That is sound
-because each rewrite ends in the state the written sequence ends in, or, for the descriptor, in
-one the call's contract allows. This module proves it of the instructions `ld` writes
-(`elfNN_aarch64_tls_relax`, the same in binutils 2.42 and 2.46), with the immediates it computes
-from the offset `TPREL(S)`; that `ld` writes these words is the black-box assumption the link
+thread pointer and the code using the offset are ordinary code (issue #156). What the checker
+relies on is each rewrite's end state: from the same state, the rewritten initial-exec pair ends
+in the state the kept one does, and the rewritten descriptor in a state that meets the register
+part of the call's contract. This module proves those end states, symbolically, of the
+instructions `ld` writes (`elfNN_aarch64_tls_relax`, the same in binutils 2.42 and 2.46), with
+the immediates it computes from the offset `TPREL(S)`; that `ld` writes these words is the black-box assumption the link
 oracle and the QEMU runs check (`tests/json/cases.json`, `tests/aarch64/cli.sh`).
 
 **Initial-exec** (`adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]`, with at most one
@@ -148,7 +149,7 @@ theorem Step.movzMovk {r : XReg} {o : Int64} (ho : o.toBitVec.toNat < 2 ^ 32)
 
 /-! ## Initial-exec: kept and relaxed reach the same state -/
 
-/-- The kept pair loads `TPREL(S)` from the slot into `xA`. -/
+/-- The kept pair loads the slot's contents `o` into `xA` (`TPREL(S)`, when the slot holds it). -/
 theorem ieKept_at {sym : Kraken.Label} {r : XReg} (hk : Frame.CodeAt p k (iePair sym r []))
     {slot o : Int64} (hs : R.symbol? .gottprel sym = some slot) {Rest : DataMem → Prop}
     (hm : s.dmem =⋆ Eq (o.toUInt64.At slot.toBitVec) ⋆ Rest)
@@ -268,8 +269,8 @@ theorem descRelaxed_ret {M : LinkModel} {th : ThreadTls} {l : Kraken.Label}
   · simp only [SP_setXReg]
     exact hmem
 
-/-- `descRelaxed_ret` for a symbol with a static offset `o` (`M.tprel l = some o`), which is what
-`ld` writes or loads: the end state with `o` in `x0` is an allowed return. -/
+/-- `descRelaxed_ret` for a symbol with a static offset `o` (`M.tprel l = some o`), the offset
+the rewrite's immediates or GOT slot hold: the end state with `o` in `x0` is an allowed return. -/
 theorem descRelaxed_ret_tprel {M : LinkModel} {th : ThreadTls} {l : Kraken.Label}
     {fn arg ret d o : Int64} {n : Nat} {R' : DataMem → Prop} {Lp : BitVec 64 → Prop}
     (hr : M.TlsDescReady th l fn arg n R' Lp s) (ho : M.tprel l = some o) :
@@ -288,9 +289,8 @@ rewritten code. These theorems run the rewritten instructions themselves, from s
 only: the symbol's `TPREL` in a well-formed thread whose pointer is in `tpidr_el0`, and for
 initial-exec the GOT slot, its lookup under the resolver and its contents assumed. They reach the
 return address in a state that meets the register part of the call's contract (`DescRegRet`),
-with memory, known and UNKNOWN, unchanged. A continuation proved for every such state, as code
-after the `blr` that relies only on the call's register convention is, runs after either
-rewrite. They establish the return state only: the run from the return address, a fused
+with memory, known and UNKNOWN, unchanged. A continuation that holds at every such state, in the
+same program (their hypothesis `h`), runs after either rewrite. They establish the return state only: the run from the return address, a fused
 `mrs; ldr` tail included, is the continuation the caller proves separately (with its own premise
 owning the TLS object's bytes, which `DescRegRet` does not supply), and they compose with it.
 They are symbolic: they take `Frame.CodeAt` over the rewritten directives and run under

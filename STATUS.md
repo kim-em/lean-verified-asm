@@ -2771,15 +2771,15 @@ this library at `076f3f98` (the milestone-13 split):
   programs the checker accepted: a descriptor access to a name whose offset the unit shows to be
   at least `2 ^ 32` is now refused, as initial-exec already was (`Interface.tprelOverflowIssue`,
   formerly `ieOverflowIssue`, now taking the model): `pic` code may be linked into an
-  executable, where GNU `ld` 2.42 and 2.46 rewrite the descriptor to `movz`/`movk` of the low 32
-  bits and the access reads `TP + 0x10` for `TP + 0x100000010`; this was so before the change,
+  executable, where GNU `ld` 2.42 and 2.46 rewrite the descriptor, for a name the executable
+  defines, to `movz`/`movk` of the low 32 bits and the access reads `TP + 0x10` for `TP + 0x100000010`; this was so before the change,
   for the canonical sequence too. Breaking for Lean users:
   `AArch64.tlsSeqAt_initialExecSeq`, `tlsSeqAt_tlsAddrSeq` and `Tls.access_tlsSeqAt` no
   longer take `tmp ≠ dst`, and these and `tlsSeqAt_descriptorSeq` give the first
   `Emit.tlsSeqLen` items (2 for initial-exec, 4 for the descriptor) rather than all; the new
   `AArch64.tlsAddrSeq_rest` says the rest holds no TLS operator. `AArch64.addReg?` is gone.
-  Proved (`AArch64Asm.Link.TlsRelax`): `ld`'s initial-exec rewrite (`movz`/`movk xA`) ends in
-  the kept pair's state from the same start, with or without the `mrs` between; its descriptor rewrites (to
+  Proved (`AArch64Asm.Link.TlsRelax`, symbolically): `ld`'s initial-exec rewrite (`movz`/`movk xA`) ends in
+  the kept pair's state from the same start (the kept slot's contents assumed), with or without the `mrs` between; its descriptor rewrites (to
   local-exec or initial-exec), run symbolically from static premises, the thread pointer in
   `tpidr_el0` and, for initial-exec, the GOT slot assumed (`descLe_runs`, `descIe_runs`),
   establish at the call's return boundary a state where the register part of the call's

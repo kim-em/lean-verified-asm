@@ -31,6 +31,12 @@
       {"cfi": {"op": "endproc"}},
       {"label": ".Lmain_end"}
     ]},
-    {"name": ".tdata", "items": [{"align": 2}, {"label": "tv"}, {"int": {"size": 4, "value": 42}}]}
+    {"name": ".tdata", "items": [
+      {"comment": "64 KiB of padding, so that tv's offset from the thread pointer has a nonzero high half (bits 31:16), which the rewritten movz loads"},
+      {"zero": 65536},
+      {"align": 2},
+      {"label": "tv"},
+      {"int": {"size": 4, "value": 42}}
+    ]}
   ]
 }

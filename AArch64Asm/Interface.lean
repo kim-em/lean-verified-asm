@@ -1384,8 +1384,9 @@ second instruction's first byte to its last instruction's last, at the layout `L
 does for the jump-table dispatches: GNU `ld` rewrites the initial-exec and descriptor sequences
 instruction by instruction, so inside one the state is not the written sequence's, and the
 local-exec one's registers are set by its first instruction. A branch to the instruction after
-a sequence (the `mrs` or the use of the result) is ordinary: there the rewritten state is the
-written one's, or one the descriptor call's contract allows. -/
+a sequence (the `mrs` or the use of the result) is ordinary: there, from the same start, the
+rewritten initial-exec pair's state is the kept one's, and the rewritten descriptor's meets the
+register part of the call's contract (`Link.TlsRelax`, symbolically). -/
 def tlsEntryErrors (p : Program) (L : Layout.Layout) : List Error :=
   -- Every byte from the second instruction's start to the sequence's end (an `adr` addresses
   -- bytes: `adr x5, .Lq+5` is inside the second instruction too; Codex's round 15).
@@ -1733,8 +1734,8 @@ def tlsDefErrors (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
   secErrs ++ objErrs
 
 /-- Why an initial-exec or descriptor access (`m`) to `l` is refused when the unit shows its
-`TPREL` at least `2 ^ 32` (`tprelBound`, a lower bound): in an executable GNU `ld` rewrites the
-GOT load, and the descriptor (TLSDESC to local-exec), to `movz`/`movk` of the offset's low 32
+`TPREL` at least `2 ^ 32` (`tprelBound`, a lower bound): in an executable that defines the name
+GNU `ld` rewrites the GOT load, and the descriptor (TLSDESC to local-exec), to `movz`/`movk` of the offset's low 32
 bits, even with `--no-relax`, and does not diagnose the truncation (black box, 2.45.1 and 2.46:
 `tv` after 4 GiB of `.tbss` reads at `TP + 0x10`; for the descriptor, 2.42 and 2.46, `--pic`
 code linked with `-no-pie`, issue #156's review). A descriptor is accepted only under `pic`, but
@@ -1742,8 +1743,8 @@ code linked with `-no-pie`, issue #156's review). A descriptor is accepted only 
 def tprelOverflowIssue (m : TlsModel) (l : Kraken.Label) (b : Int) : String :=
   s!"{if m == .initialExec then "an initial-exec TLS" else "a TLS descriptor"} reference to \
     {repr l}, whose offset from the thread pointer is at least {b}, not below 2^32: GNU ld \
-    rewrites the sequence in an executable to movz/movk of the low 32 bits (even with \
-    --no-relax), silently truncating it"
+    rewrites the sequence in an executable that defines the name to movz/movk of the low 32 \
+    bits (even with --no-relax), silently truncating it"
 
 /-- The TLS errors at the instruction `i`, at index `ii` of section `s` (index `si`; `items`, its
 body): the code-model rule on its reference (`Check.tlsError?`), else, for initial-exec and a
