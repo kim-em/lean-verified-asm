@@ -271,7 +271,7 @@ def run : T Unit := do
       ("indirect call", ⸨prog| call *%rax ⸩, "an indirect call"),
       ("pop to memory", ⸨prog| popq (%rdi) ⸩, "pops to memory"),
       ("local call", ⸨prog| call .Lx ⸩, "a code label that is not a function entry"),
-      ("bit-string store", ⸨prog| btsq %rax, (%rdi) ⸩, "a bit-string store"),
+      ("bit-string store", ⸨prog| btsq %rax, (%rdi) ⸩, "bit string with a register index"),
       ("32-bit stos", [.instr (.regular .W32 .W8 (.stos false) false)], "a string store"),
       ("32-bit rep stos", [.instr (.regular .W32 .W64 (.stos true) false)], "a string store"),
       ("32-bit movs", [.instr (.regular .W32 .W32 (.movs false) false)], "a string store"),
@@ -552,7 +552,12 @@ def run : T Unit := do
       subq $32, %rsp
       btsq %rax, 16(%rsp)
       addq $32, %rsp
-      ret ⸩) "a bit-string store to memory with a register bit offset")
+      ret ⸩) "a dynamically addressed store (bit string with a register index)")
+  -- Through any register (issue #155, round 2): `memWrites` omits the footprint's dynamic
+  -- stores, and `unmodelledStore_of_dynamic` is why that loses none.
+  check "shstk: bit-string store through %rdi with a register offset" (refuses (raw "g" ⸨prog|
+      btsq %rcx, (%rdi)
+      ret ⸩) "a dynamically addressed store (bit string with a register index)")
   check "shstk: bit-string store with an immediate offset" (why (raw "g" ⸨prog|
       subq $32, %rsp
       btsq $3, 16(%rsp)

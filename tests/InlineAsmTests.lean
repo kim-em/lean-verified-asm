@@ -647,7 +647,9 @@ def extra : List String :=
     "sarl $31, (%rdi)", "rclq $1, %rax", "rcrb %cl, %bl", "rolq $13, %r12", "rorw %cl, (%rsi)",
     "shldl %cl, %ebx, %eax", "shrdw $3, %ax, (%rdi)", "bswap %r12d", "bsfw %cx, %dx",
     "btw %ax, %cx", "btrl $4, (%rdi)", "btcq %rax, %rbx", "xchgb %al, %ah", "xchgw %cx, (%rsi)",
-    "xaddb %al, %bl", "cmpxchgb %cl, (%rdi)", "cmpxchgq %rcx, %rdx", "rorxq $5, %rax, %rbx",
+    "xaddb %al, %bl", "cmpxchgb %cl, (%rdi)", "cmpxchgq %rcx, %rdx",
+    "cmpxchgq %rax, %rdx", "cmpxchgw %ax, %dx", "cmpxchgl %eax, %edx", "cmpxchgq %rax, %rax",
+    "cmpxchgl %eax, %eax", "cmpxchgb %al, %ah", "rorxq $5, %rax, %rbx",
     "shlxl %ecx, %eax, %edx", "shrxq %rcx, (%rsi), %r8", "sarxq %rdx, %rax, %r9", "cld", "std",
     "ret", "nop", "jmp *%rax", "call *%rcx",
     "mfence", "prefetcht1 (%rsi)", "prefetcht2 8(%rdi)", "tzcntw %ax, %cx", "lzcntq (%rsi), %rax",
@@ -860,9 +862,10 @@ open Kraken.X64 in
 instruction's operands are rather than by chance (the no-wider check exempts it): only ever the
 base register of a register destination that the instruction writes back unchanged, and never
 for a 32-bit operand, whose write clears the upper half. These are an `xchg` of a register with
-itself; a shift or a double shift by an immediate whose masked count is 0; and a rotate by an
-immediate that is a multiple of its period (the width, plus one through the carry; only the
-masked count 0 for 64-bit operands). -/
+itself; a `cmpxchg` whose source is the accumulator (its destination is then written only
+with its own value); a shift or a double shift by an immediate whose masked count is 0; and a
+rotate by an immediate that is a multiple of its period (the width, plus one through the carry;
+only the masked count 0 for 64-bit operands). -/
 def unchangeable (i : Instr) (r : Reg64) : Bool :=
   match i with
   | .regular _ w op _ =>
@@ -877,6 +880,11 @@ def unchangeable (i : Instr) (r : Reg64) : Bool :=
     let shift (c : ShiftCountExpr) := masked c == some 0
     match op with
     | .xchg (.reg q) q' => q == q' && r == q.base
+    -- With the accumulator as the source, the destination is written only when it equals the
+    -- accumulator, with the accumulator: unchanged. (With `%ah`–`%dh` as the destination its
+    -- base is the accumulator's, which a failed comparison writes.)
+    | .cmpxchg (.reg q) (.low .rax _) =>
+      r == q.base && (q.base != .rax || q matches .low .rax _)
     | .rol (.reg q) c | .ror (.reg q) c => r == q.base && rot false c
     | .rcl (.reg q) c | .rcr (.reg q) c => r == q.base && rot true c
     | .shl (.reg q) c | .shr (.reg q) c | .sar (.reg q) c

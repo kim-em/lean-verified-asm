@@ -2832,7 +2832,16 @@ this library at `076f3f98` (the milestone-13 split):
   `MemWrite.needs` is now `InlineAsm.memNeeds`. No aliases: nothing has shipped.
   `Hardening.writes` and `Hardening.memWrites` now come from the same footprint, so the
   classifier sees writes of `%ah`–`%dh` and no longer adds registers Kraken does not write.
-  No theorem statement changes; new: `Footprint.effects_gprs` and `Hardening.writes_sound`.
+  Removed from `X86Asm.Hardening`: `reg64` (use `Reg.base`), `dst`, `otherWrites`, `avxDst`
+  and `avxDst128` (use `Footprint.effects`). `Hardening.memWrites` lists only the footprint's
+  explicit stores (`MemWrite.addr`): it now omits the dynamically addressed ones, the
+  bit-string stores to memory with a register bit offset (it returned the operand for
+  `btsq %rcx, (%rdi)`, now `[]`) and `pop` to an address from `%rsp`, whose operand is not the
+  address written. `unmodelledStore` refuses every such store, now derived from the footprint
+  (`unmodelledStore_of_dynamic`; message "a dynamically addressed store (...): it may write
+  any address"); callers that need every store should use `Footprint.effects`.
+  No theorem statement changes; new: `Footprint.effects_gprs`, `Hardening.writes_sound`,
+  `Hardening.mem_memWrites` and `Hardening.unmodelledStore_of_dynamic`.
 
 - **No GOT, PLT or TLS reference from a non-allocated section on x86-64, and no
   linker-created entry on either architecture (issue #154).** Breaking for programs the checker

@@ -89,9 +89,10 @@ theorem writes_sound [Kraken.Labels] [SymbolResolver] (i : Instr) (s : MachineDa
 
 /-- The memory operands the instruction writes explicitly, with their sizes: the explicit
 stores of its footprint (`Footprint.effects`). String stores write through `%rdi` and
-`push`/`call` below `%rsp`; neither is listed (see `shstkStep`). Nor are the dynamically
-addressed stores, `pop` to an address from `%rsp` and the bit-string stores with a register bit
-offset, which `unmodelledStore` refuses. -/
+`push`/`call` below `%rsp`; neither is listed (see `shstkStep`). Nor are the footprint's
+dynamically addressed stores, whose operand is not the address written (`pop` to an address from
+`%rsp`, and the bit-string stores with a register bit offset): `unmodelledStore` refuses every
+one of them, and every `pop` to memory, wherever it is. -/
 def memWrites (i : Instr) : List (AddrExpr × Nat) :=
   (Footprint.effects i).mems.filterMap fun
     | .addr _ a n => some (a, n)
@@ -684,21 +685,44 @@ def copiesRsp : Instr → Bool
     | .vfnmsub213ss .. | .vfnmsub213sd .. | .vfnmsub231ss .. | .vfnmsub231sd ..
     | .vpshufb .. | .vshufps .. | .vpermi2q .. | .vpermi2d .. | .vinserti64x4 .. => false
 
-/-- A store the scan does not model: `pop` to memory, a bit-string store (`bts`, `btr`, `btc`)
-to memory with a register bit offset (it may reach any address), or a store at a 32- or 16-bit
+/-- A store the scan does not model: `pop` to memory, every dynamically addressed store of the
+footprint (`Footprint.MemWrite.dynamic`: the bit-string stores, `bts`, `btr` and `btc`, to
+memory with a register bit offset, which may reach any address), or a store at a 32- or 16-bit
 address size (an explicit destination, or the implicit one of `stos` and `movs`). -/
 def unmodelledStore (i : Instr) : Option String :=
-  match i with
-  | .regular _ _ (.pop (.mem _)) _ => some "pops to memory"
-  | .regular _ _ (.bts (.mem _) (.regOrMem _)) _ | .regular _ _ (.btr (.mem _) (.regOrMem _)) _
-  | .regular _ _ (.btc (.mem _) (.regOrMem _)) _ =>
-    some "a bit-string store to memory with a register bit offset"
-  | .regular as _ (.stos _) _ | .regular as _ (.movs _) _ =>
+  let dynamic := (Footprint.effects i).mems.findSome? fun
+    | .dynamic _ _ what => some what
+    | .addr .. | .implicit _ => none
+  match i, dynamic with
+  | .regular _ _ (.pop (.mem _)) _, _ => some "pops to memory"
+  | _, some what => some s!"a dynamically addressed store ({what}): it may write any address"
+  | .regular as _ (.stos _) _, _ | .regular as _ (.movs _) _, _ =>
     -- The implicit destination `(%edi)` (`memWrites` lists only explicit ones), `rep` or not.
     if as != .W64 then some "a string store at a 32- or 16-bit address size" else none
-  | .regular as _ _ _ | .avx as _ _ =>
+  | .regular as _ _ _, _ | .avx as _ _, _ =>
     if as != .W64 && !(memWrites i).isEmpty then some "a store at a 32- or 16-bit address size"
     else none
+
+/-- Every explicit store of the footprint is in `memWrites`. -/
+theorem mem_memWrites {i : Instr} {aw : Width} {a : AddrExpr} {n : Nat}
+    (h : Footprint.MemWrite.addr aw a n ∈ (Footprint.effects i).mems) : (a, n) ∈ memWrites i := by
+  simp only [memWrites, List.mem_filterMap]
+  exact ⟨_, h, rfl⟩
+
+/-- Every dynamically addressed store of the footprint is refused (`unmodelledStore`): with
+`mem_memWrites`, every store of the footprint but the implicit ones (`push`, `call`, `movs`,
+`stos`, which `shstkStep` treats itself) is seen by the check. -/
+theorem unmodelledStore_of_dynamic {i : Instr} {aw : Width} {a : AddrExpr} {what : String}
+    (h : Footprint.MemWrite.dynamic aw a what ∈ (Footprint.effects i).mems) :
+    (unmodelledStore i).isSome := by
+  obtain ⟨w, hw⟩ : ∃ w, (Footprint.effects i).mems.findSome? (fun
+      | .dynamic _ _ what => some what
+      | .addr .. | .implicit _ => none) = some w := by
+    rw [← Option.isSome_iff_exists, List.findSome?_isSome_iff]
+    exact ⟨_, h, rfl⟩
+  unfold unmodelledStore
+  simp only [hw]
+  split <;> simp_all
 
 /-- The protector issue of a jump whose targets the scan does not follow. -/
 def untrackedJump (w : String) : String :=
