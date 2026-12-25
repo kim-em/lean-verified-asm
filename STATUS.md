@@ -380,8 +380,71 @@
   4.17.3 and 4.26.0, on CPython 3.11, 3.12 and 3.14). The decoder's `fixed` takes the operands'
   decoder as a function, as `sized` does, and the shared field decoders (`cond`, `key`, `order`,
   `atomicOp`) are functions too, so no operand is decoded before the key check. x86-64's schema
-  still checks no register width, has the flat `allOf` (1.8 ms per instruction), and formats a
-  deep array or object given for a scalar (its `oneOf`s and `enum`s; #231).
+  then still checked no register width, had the flat `allOf` (1.8 ms per instruction), and
+  formatted a deep array or object given for a scalar (its `oneOf`s and `enum`s): see the next
+  entry (#231).
+- **x86-64 schema: register widths and validation cost** (branch `x86-schema`, issue #231;
+  docs/ASM.md, "The schema"; docs/ASM-x86_64.md, "The schema's `x86_64` branch"): the whole
+  schema is now generated, both targets by the same helpers under one cost contract
+  (`scripts/gen-schema.py`, renamed from `gen-a64-schema.py`; the shared definitions written
+  once, with no `a64…` copies). x86-64's `instr` checks every register's width as the decoder
+  does, against `size`, `srcSize`, `dstSize` or `vsize` (`reg8`…`reg64`, `rm…`, `operand…`,
+  `vreg128`…`vreg512`, `vrm…`), so `invalid/register_width.json` now fails the schema too. Its
+  174 operations share 43 schemas, found by a binary search on `op` (at most 8 guards, budget
+  10): 10,000 `nop`s validate in 1.9 s, from 18.7 s. Every `oneOf` (item, target, operand,
+  section name, definition) is conditions and every `enum`, `const` and `type` is guarded, as
+  on AArch64. The register probes are shared Lean code (`tests/JsonProbes.lean`), with each
+  target's register names and width fields: a fixed set of mutation operators applied to every
+  seed, one per probe, each judged by the decoder (a register name or width changed, a key
+  removed, a key added, with each of its enumeration values, and one unknown key, a scalar set
+  to each value of its domain: enumeration values, Booleans and `null`, and the integers from -1
+  to 65 the decoder accepts there, with one past each end), on seeds with the decoder's defaults
+  left out, of one object and of all at once, an array or object replaced by one of the other
+  kind; and once each, every value of the decoder's enumeration tables, every register name it
+  accepts and the least integer it refuses between two it accepts (a scale of 3).
+  `x86-register-probes.json` has 948907 probes (150737 decode), checked across up to 8
+  processes. Document probes (`JsonProbes.documentProbes`: a small document of each target,
+  with the items only the decoder reads, under the same kinds of operator outside its
+  instructions, integers set to the 8- to 64-bit bounds) check the shared item, section and
+  header rules against the program decoder: 2930 AArch64 and 4815 x86-64. The differential
+  test is sampled (docs/ASM.md): it does not cover combinations of the operators, such as
+  omissions across object levels. The seeds are every instruction at every combination of its width fields' values
+  (`movIn`'s `vsize` and `srcSize` together), with registers the decoder accepts there (a
+  search over the same register at those widths, its own name and one register of each class),
+  and with fields the decoder defaults left out (after the missing forms are added); an operand's form is its full shape (JSON
+  kinds, keys, register positions, enumeration values such as a writeback mode or `"cl"`,
+  constants as one value), and `JsonTests.missingForms` (now checked by `lake test`) finds the
+  contexts (combinations of widths) and forms the seeds lack: run on `allInstrs` alone, it finds
+  `movIn` from `al` at `vsize` 512, `setcc` to a register at 32 bits and `shl` by an immediate.
+  The register operators apply to the first seed of each (context, top-level keys, field, form)
+  and the key operators to each object of the first seed of each (context, object path, keys). The schema before this change disagreed with the decoder on 24530
+  of the first 177101 probes (and took 403 s over them, against 72 s). AArch64's probes, built
+  the same way, are 48683 (8829 decode), from 29224; mutations of the schema (an index register
+  held to 64 bits, an address's `extend` required, a move-wide's `shift` required, an offset
+  required for a post-indexed address, which the first per-field probes missed) are caught, as
+  are x86-64 ones (`rax` among the 32-bit registers, `ah` missing, `movsx`'s source at `size`,
+  `movIn`'s source at `dstSize`, `imul`'s `dst` not nullable, a scalar operand at `vsize`, `rip`
+  missing as a base, no immediate shift count, 32-bit index registers). Mutations of the axes
+  the register probes did not vary are caught too, and the round-1 probes caught none of them:
+  `lock` allowed on a vector instruction (1476), `index` allowed beside an AArch64 register
+  offset (247), a move-wide's `shift` of 48 at 32 bits (3), and an x86-64 `movsx`/`movzx`
+  memory source `{"mem": {}}` refused without `lock` and `addrSize` (96). So are a scale of 3,
+  `zmm23` dropped, `le` dropped from the condition codes, `addr` not required to be an object
+  (`{"mem": []}`), a one-byte `int` from -127, `float32` up to 2^32, and the section object's
+  container guard dropped (`container_fields` now also gives each array or object position a
+  deep container of the other kind), none of which the probes before caught. The AArch64 verdicts are unchanged (510825 mutated items and 20832
+  headers compared with the schema before); of 650579 mutated x86-64 items, the schema now refuses
+  7506 more, each one a register-width error of the decoder, and accepts none it refused. `container_fields` covers x86-64 programs (21673
+  substitutions; AArch64 11693), seeded by the probes' scalar positions at each width;
+  `dispatch_guards` covers `instr` with `all-instrs.json`; `deep_nesting` validates x86-64's
+  `add` chains in a jump's `rel` as well as in a data word, and its wide forms in an x86-64
+  program, not `const` alone. `register_probes` validates each probe against the target's
+  instruction schema (`instr`, `a64Instr`). `tests/json/run.py` now needs `jsonschema` 4.17.3 or
+  later (checked at start-up; tested with 4.17.3 and 4.26.0): before 4.17 every `$ref` walks
+  the whole schema, and 4.0.1 took 6831 s over the suite. `gen-schema.py` creates a missing
+  schema (and `--check` reports it). CI runs the probe and cost checks once, in "JSON fixtures,
+  schema and CLI" (`run.py --no-schema-probes` in the `--peephole` and AArch64 runs), and only
+  that run has `json-gen` write the probes (`json-gen DIR --probes`).
 - **Relative CFI directives and comment items** (branch `cfi-comment`, issue #33; on top of
   13.3):
   - **`CfiDirective.adjustCfaOffset delta` and `relOffset reg off`** (`.cfi_adjust_cfa_offset`,

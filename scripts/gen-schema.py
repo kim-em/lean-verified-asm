@@ -1,41 +1,42 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 # Released under the Apache License 2.0; see LICENSE.
-"""Generate the AArch64 branch of the JSON Schema (docs/ASM-aarch64.md, "JSON on AArch64").
+"""Generate the JSON Schema of programs, both targets (docs/ASM.md, "The schema").
 
-    scripts/gen-a64-schema.py            rewrite schema/program.schema.json
-    scripts/gen-a64-schema.py --check    exit 1 if the committed schema differs from it
+    scripts/gen-schema.py            rewrite schema/program.schema.json
+    scripts/gen-schema.py --check    exit 1 if the committed schema differs from it
 
 The schema has one branch per target (decision D7 (a) of milestone 15): `"target": "aarch64"`
-selects `a64Section`, `a64Item`, `a64Instr` and `a64Const`, and `"x86_64"` the hand-maintained
-x86-64 definitions. This script builds every `a64…` definition from the table of operations
-below (one per constructor of Kraken's AArch64 `Operation`, with the fields and register classes
-of `AArch64Asm.Json.AArch64`'s encoder), copies `a64Item` and `a64Section` from x86-64's `item`
-and `section` with the instruction and constant references replaced, and the other shared
-definitions they use (and `symbol`) as `a64…`, and sets the top-level `properties` and
-`if`/`then`/`else` (the root's `type` guarded, the target's dispatch in its `then`). Every `oneOf` of the AArch64 branch becomes conditions that apply one
-alternative (`by_flat`, `by_key`, `no_oneof`), and every keyword that could format an array or
-object comes after a guard that refuses one without formatting it (`guard`). It also writes
-x86-64's `const`, from the same `const_schema` as `a64Const`. Everything else in the file is
-left as it is.
+selects `a64Section`, `a64Item`, `a64Instr` and `a64Const`, and `"x86_64"` `section`, `item`,
+`instr` and `const`. This script builds all of it: each target's instruction schema from its
+table of operations below (one per constructor of Kraken's x86-64 `Operation` and
+`AvxOperation`, and of its AArch64 `Operation`, with the fields and register classes of
+`X86Asm.Json.X86`'s and `AArch64Asm.Json.AArch64`'s decoders), each target's item and section
+from one builder, and the definitions both share (`name`, `nat`, `cfi`, `flags`,
+`sectionName`, `definition`, `symbol`) once. Both go through the same helpers: the operations
+with the same fields share a schema, found by a binary search on `op` (`dispatch`); a register
+whose width is the instruction's is checked against the width field that gives it
+(`axis_chain`); every `oneOf` becomes conditions that apply one alternative (`by_flat`,
+`by_key`, `no_oneof`); and every keyword that could format an array or object comes after a
+guard that refuses one without formatting it (`guard`). The root's `type` is guarded, with the
+target's dispatch in the guard's `then`.
 
-The cost contract (docs/ASM-aarch64.md, "JSON on AArch64"), for any document: the verdict is
-the decoder's, wherever `jsonschema` returns one (it raises `RecursionError` past the recursion
-limit on any schema, and the exception below may raise it on an operand nested past what
-`repr` reaches); first-error validation (`is_valid`, the first error of `iter_errors`)
-applies a constant number of keywords per level, at most a small multiple of a minimal
-recursive schema's (a count, not a time), and formats no non-empty array or object, except once
-an array constant with a known operator and too few operands (`const_schema`'s `minItems`: JSON
-Schema has no other way to see a missing item that does not fail a condition at every level of
-a valid expression); and nothing about the size or rendering of the full error tree of a
-refused input (`jsonschema` renders the instance into most messages by design).
-The file is written as `json.dumps(indent=2, ensure_ascii=False)` plus a newline, the format it
-has. `--check` (run by tests/json/run.py, in every mode) regenerates in memory and compares the
-text, so it also fails when x86-64's `item` or `section` changed and the AArch64 copies were not
-regenerated. Exit status: 0 if up to date (or written), 1 if `--check` finds a difference, 2 on
-a usage error.
+The cost contract (docs/ASM.md, "The schema"), for any document of either target: the
+verdict is the decoder's, wherever `jsonschema` returns one (it raises `RecursionError` past
+the recursion limit on any schema, and the exception below may raise it on an operand nested
+past what `repr` reaches); first-error validation (`is_valid`, the first error of
+`iter_errors`) applies a constant number of keywords per level, at most a small multiple of a
+minimal recursive schema's (a count, not a time), and formats no non-empty array or object,
+except once an array constant with a known operator and too few operands (`const_schema`'s
+`minItems`: JSON Schema has no other way to see a missing item that does not fail a condition
+at every level of a valid expression); and nothing about the size or rendering of the full
+error tree of a refused input (`jsonschema` renders the instance into most messages by design).
+The file is written as `json.dumps(indent=2, ensure_ascii=False)` plus a newline. `--check`
+(run by tests/json/run.py, in every mode) regenerates in memory and compares the text. Exit
+status: 0 if up to date (or written), 1 if `--check` finds a difference or no schema, 2 on a
+usage error. Without `--check`, a missing schema is created.
 """
-import copy, json, os, re, sys
+import json, os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCHEMA = os.path.join(ROOT, "schema", "program.schema.json")
@@ -47,7 +48,7 @@ SCHEMA = os.path.join(ROOT, "schema", "program.schema.json")
 # scalar but is given a deeply nested array or object would be formatted whole, in time and
 # stack proportional to its size (on CPython 3.11, a `RecursionError` past the recursion limit),
 # once per failing keyword. So no keyword that can fail on an array or object is applied to one
-# in the AArch64 branch: the helpers below refuse a container before it, with an error that
+# anywhere in the schema: the helpers below refuse a container before it, with an error that
 # does not format it.
 #
 # `NEVER` refuses every value without formatting it: by `const`, or, for that constant itself,
@@ -151,11 +152,6 @@ def no_oneof(s, defs):
     return s
 
 
-def a64name(n):
-    """The AArch64 branch's copy of the shared definition `n`: `a64` and `n` capitalised."""
-    return "a64" + n[0].upper() + n[1:]
-
-
 def by_flat(scalar, container):
     """The schema of a value that is `scalar` or `container` (an object: no array passes
     either): `if` `FLAT` holds, `scalar`, `else` `container`; one alternative applied, unlike a
@@ -198,7 +194,7 @@ def const_schema(description, modifiers, self_ref, unary, name):
     the three keys, `dependentRequired` makes each of `sym` and `modifier` need the other, and
     `label` allows no other key (an `if` in the `then` below, which every value but a malformed
     array reaches: not `maxProperties`, whose error formats the object, nor `dependentSchemas`,
-    which `jsonschema` 4.0 applies to an integer, and fails on)."""
+    which `jsonschema` 4.0 applied to an integer, and failed on)."""
     ref = lambda n: {"$ref": f"#/$defs/{n}"}
     s = {
         "description": description + " An integer, {\"label\": l}, {\"sym\": l, \"modifier\": m}, "
@@ -278,33 +274,48 @@ def const_schema(description, modifiers, self_ref, unary, name):
     return s
 
 
-def fields_schema(sized, fs, mov, T, WT):
-    """The schema of an operation's object, but for `op` (which `a64Instr` checks): its fields
-    `fs`, with `size` if `sized`. A field whose class is in `WT` has the width `size` gives, as
-    the decoder checks it: `if` `size` is 32 the 32-bit class, `else` the 64-bit one (a missing
-    or invalid `size` fails `required` or `a64Width` already). The move-wide shifts 32 and 48 are
-    only at size 64 (`MovShift`, `mov`)."""
-    props = {"op": True}
-    req = ["op"]
-    if sized:
-        props["size"] = {"$ref": "#/$defs/a64Width"}
-        req.append("size")
-    w32, w64 = {}, {}
+def obj(props, required=(), **extra):
+    """An object of exactly the fields `props`, of which `required` are required."""
+    return {"type": "object", "properties": props, "required": list(required),
+            "additionalProperties": False, **extra}
+
+
+def ref(n):
+    return {"$ref": f"#/$defs/{n}"}
+
+
+def axis_chain(axis, values, fields, W):
+    """The width-dependent fields `fields` (field: class) of an operation, as the decoder checks
+    them: `if` the width field `axis` is the first of `values`, `then` each field has the class
+    `W(class, value)` at that width, `else` the next, the last unconditionally (a missing or
+    invalid `axis` already fails `required` or its `enum`)."""
+    s = {"properties": {f: W(c, values[-1]) for f, c in fields.items()}}
+    for v in reversed(values[:-1]):
+        s = {"if": {"properties": {axis: {"const": v}}, "required": [axis]},
+             "then": {"properties": {f: W(c, v) for f, c in fields.items()}}, "else": s}
+    return s
+
+
+def fields_schema(fs, T, W, axes):
+    """The schema of an operation's object, but for `op` (which the instruction's own `enum`
+    checks): its fields `fs` (`(field, type, required)`). A type is a schema, a key of `T`, or
+    `(class, axis)`: the class at the width the field `axis` gives (`W`, `axes` its values),
+    one `axis_chain` per axis (two under an `allOf`)."""
+    props, req, chains = {"op": True}, ["op"], {}
     for f, t, r in fs:
-        if t in WT:
+        if isinstance(t, tuple):
             props[f] = True
-            w32[f], w64[f] = WT[t]
+            chains.setdefault(t[1], {})[f] = t[0]
         else:
-            props[f] = T[t]
+            props[f] = t if isinstance(t, dict) else T[t]
         if r:
             req.append(f)
-    if mov:
-        w32["shift"] = {"enum": [0, 16]}
-    s = {"properties": props, "required": req, "additionalProperties": False}
-    if w32:
-        s["if"] = {"properties": {"size": {"const": 32}}, "required": ["size"]}
-        s["then"] = {"properties": w32}
-        s["else"] = {"properties": w64}
+    s = obj(props, req)
+    conds = [axis_chain(a, axes[a], fm, W) for a, fm in chains.items()]
+    if len(conds) == 1:
+        s.update(conds[0])
+    elif conds:
+        s["allOf"] = conds
     return s
 
 
@@ -312,31 +323,229 @@ def dispatch(leaves):
     """A binary search for an instruction's schema by its `op`: `leaves` is a list of (op names,
     schema), and each node asks `if` `op` is one of the first half's names, `then` searches
     those, `else` the rest. An instruction is checked against `log2 len(leaves)` guards, not
-    every operation's (a flat `allOf` of one `if` per operation took 1.5 ms per instruction with
-    Python's `jsonschema`). An `op` that is not an operation fails `a64Instr`'s `enum`; it
-    reaches the last leaf, which is guarded too, so no other error is reported for it."""
-    def guard(names):
+    every operation's (a flat `allOf` of one `if` per operation took 1.5 ms per AArch64
+    instruction and 1.8 ms per x86-64 one with Python's `jsonschema`). An `op` that is not an
+    operation fails the instruction's `enum`; it reaches the last leaf, which is guarded too, so
+    no other error is reported for it."""
+    def guard_op(names):
         return {"properties": {"op": {"enum": names}}, "required": ["op"]}
 
     def node(ls, last):
         if len(ls) == 1:
             names, sch = ls[0]
-            return {"if": guard(names), "then": sch} if last else sch
+            return {"if": guard_op(names), "then": sch} if last else sch
         mid = len(ls) // 2
-        return {"if": guard([n for names, _ in ls[:mid] for n in names]),
+        return {"if": guard_op([n for names, _ in ls[:mid] for n in names]),
                 "then": node(ls[:mid], False), "else": node(ls[mid:], last)}
     return node(leaves, True)
 
 
-def generate(s):
-    """`s` (the parsed schema) with its AArch64 branch and x86-64's `const` rebuilt, in place."""
-    d = s['$defs']
-    d['const'] = const_schema("A constant expression (Kraken's ConstExpr).",
+def instr_schema(description, ops, T, W, axes):
+    """An instruction: `ops` is the table of operations, `(op, [(field, type, required)])`. The
+    operations with the same fields share one schema (`fields_schema`), in the order of their
+    first operation, found by `dispatch`."""
+    assert len({o[0] for o in ops}) == len(ops)
+    groups = {}
+    for name, fs in ops:
+        groups.setdefault(json.dumps(fs), (fs, []))[1].append(name)
+    leaves = [(names, fields_schema(fs, T, W, axes)) for fs, names in groups.values()]
+    return {"description": description, "type": "object", "required": ["op"],
+            "properties": {"op": {"enum": [o[0] for o in ops]}}, **dispatch(leaves)}
+
+
+def F(*fs, opt=()):
+    """An operation's fields: `fs` required, `opt` optional, each `(field, type)`."""
+    return [(f, t, True) for f, t in fs] + [(f, t, False) for f, t in opt]
+
+
+# The definitions both targets use, as written by hand: `no_oneof` and `guard_all` then rewrite
+# them (one alternative applied; containers refused before any keyword that formats them).
+def shared_defs():
+    nat = ref("nat")
+    name = ref("name")
+    d = {}
+    d["nat"] = {"type": "integer", "minimum": 0}
+    d["name"] = {"type": "string", "description": "A label or symbol name (any string here; the program checker rejects names GNU as cannot take)."}
+    # A CFI directive (`VerifiedAsm.Json`'s `decCfi`), found by `dispatch` on its `op`.
+    reg_off = F(("reg", "nat"), ("offset", "int"))
+    cfi_ops = [("startproc", []), ("endproc", []), ("defCfa", reg_off),
+               ("defCfaRegister", F(("reg", "nat"))), ("defCfaOffset", F(("offset", "int"))),
+               ("offset", reg_off), ("restore", F(("reg", "nat"))), ("rememberState", []),
+               ("restoreState", []), ("negateRaState", []), ("adjustCfaOffset", F(("offset", "int"))),
+               ("relOffset", reg_off)]
+    d["cfi"] = instr_schema("A call-frame directive (CfiDirective), under its constructor name.",
+                            cfi_ops, {"nat": nat, "int": {"type": "integer"}}, None, {})
+    d["flags"] = {"type": "object", "additionalProperties": False, "properties": {
+        **{k: {"type": "boolean"} for k in ("alloc", "write", "exec", "merge", "strings", "tls", "nobits")},
+        "entsize": nat}}
+    d["sectionName"] = {"oneOf": [
+        {"enum": [".text", ".data", ".rodata", ".rodata.str1.1", ".rodata.cst8", ".rodata.cst16", ".bss", ".tdata", ".tbss"]},
+        obj({"custom": {"type": "string"}, "flags": ref("flags")}, ["custom"])]}
+    d["definition"] = {"oneOf": [
+        obj({"atLabel": obj({"size": {"oneOf": [obj({"bytes": nat}, ["bytes"]), obj({"untilLabel": name}, ["untilLabel"])]},
+                             "log2Align": nat}, ["size"])}, ["atLabel"]),
+        obj({"common": obj({"size": nat, "align": nat}, ["size", "align"])}, ["common"])]}
+    d["symbol"] = {"type": "object", "additionalProperties": False, "required": ["name"], "properties": {
+        "name": {"type": "string"}, "binding": {"enum": ["local", "global", "weak"]},
+        "visibility": {"enum": ["default", "protected", "hidden", "internal"]},
+        "type": {"enum": ["function", "object", "tls_object", "notype"]},
+        "definition": {"oneOf": [{"type": "null"}, ref("definition")]}}}
+    return d
+
+
+def item_schema(description, instr, const):
+    """A section item of a target whose instructions are `instr` and constants `const`: an
+    object with exactly one field naming its kind (`by_key`, so that a refused item is not
+    formatted, as a `oneOf` would). An object of no kind is refused by its keys (or, empty, by
+    `minProperties`)."""
+    nat = ref("nat")
+    ints = [(1, -2**7, 2**8 - 1), (2, -2**15, 2**16 - 1), (4, -2**31, 2**32 - 1), (8, -2**63, 2**64 - 1)]
+    kinds = [
+        ("instr", ref(instr)), ("label", ref("name")),
+        ("bytes", {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}}),
+        ("word", obj({"size": nat, "value": ref(const)}, ["size", "value"])),
+        ("zero", nat), ("align", nat), ("alignAssemblerFill", nat),
+        ("loc", obj({"file": nat, "line": nat, "column": nat}, ["file", "line"])),
+        ("cfi", ref("cfi")),
+        ("comment", {"description": "A comment, printed as an assembler comment line; the checker refuses text with a control character (a line break, among others).", "type": "string"}),
+        ("comm", {"description": "The .comm directive of this common symbol (a symbol defined by \"common\"), here instead of after the sections; the checker refuses a name that is not a common symbol, and a second comm item for one.", "$ref": "#/$defs/name"}),
+        ("int", {"description": "An integer of 1, 2, 4 or 8 bytes; the value fits the size as a signed or unsigned integer.",
+                 "oneOf": [obj({"size": {"const": n}, "value": {"type": "integer", "minimum": lo, "maximum": hi}}, ["size", "value"]) for n, lo, hi in ints]}),
+        ("float32", {"type": "integer", "minimum": 0, "maximum": 2**32 - 1}),
+        ("float64", {"type": "integer", "minimum": 0, "maximum": 2**64 - 1}),
+        ("string", {"type": "string"}), ("cstring", {"type": "string"})]
+    return {"description": description, **by_key(
+        [(k, obj({k: v}, [k])) for k, v in kinds],
+        {"propertyNames": {"enum": [k for k, _ in kinds]}, "minProperties": 1})}
+
+
+def section_schema(item):
+    return obj({"name": ref("sectionName"), "items": {"type": "array", "items": ref(item)}}, ["name"])
+
+
+# x86-64 register names (`X86Asm.JsonFmt.X64`'s `regOf`, `avxRegOf`): the low registers at each
+# width, `ah` … `dh` at 8 bits, and the vector registers at each width.
+R = {64: ["rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rsp", "rbp"] + [f"r{i}" for i in range(8, 16)],
+     32: ["eax", "ebx", "ecx", "edx", "esi", "edi", "esp", "ebp"] + [f"r{i}d" for i in range(8, 16)],
+     16: ["ax", "bx", "cx", "dx", "si", "di", "sp", "bp"] + [f"r{i}w" for i in range(8, 16)],
+     8: ["al", "bl", "cl", "dl", "sil", "dil", "spl", "bpl"] + [f"r{i}b" for i in range(8, 16)] + ["ah", "bh", "ch", "dh"]}
+V = {128: [f"xmm{i}" for i in range(32)], 256: [f"ymm{i}" for i in range(32)], 512: [f"zmm{i}" for i in range(32)]}
+
+
+def x86_defs():
+    """Every x86-64 definition (`X86Asm.Json.X86`'s decoder): registers, operands and the
+    instruction table, one entry per constructor of Kraken's `Operation` and `AvxOperation`."""
+    d = {}
+    d["const"] = const_schema("A constant expression (Kraken's ConstExpr).",
                               ["GOTPCREL", "PLT", "tpoff", "gottpoff", "tlsgd", "tlsld", "dtpoff"],
-                              "const", [],
-                              guard({k: x for k, x in d['name'].items() if k != 'description'}))
-    for k in [k for k in d if k.startswith('a64')]:
-        del d[k]
+                              "const", [], guard({"type": "string"}))
+    d["width"] = {"description": "An operation width in bits (size, srcSize, dstSize, addrSize).", "enum": [8, 16, 32, 64]}
+    d["vwidth"] = {"description": "A vector width in bits (vsize).", "enum": [128, 256, 512]}
+    for w, names in R.items():
+        d[f"reg{w}"] = {"description": f"A {w}-bit general-purpose register (Kraken's Reg .W{w}).", "enum": names}
+    for w, names in V.items():
+        d[f"vreg{w}"] = {"description": f"A {w}-bit vector register (Kraken's AvxReg .W{w}).", "enum": names}
+    d["cc"] = {"description": "A condition code (Kraken's CondCode).", "enum": ["o", "no", "c", "nc", "z", "nz", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g"]}
+    d["addr"] = {"description": "A memory address (Kraken's AddrExpr): base (a 64-bit register, rip or null), index (null or a 64-bit register and its scale), displacement and segment, each optional.",
+                 **obj({"base": {"enum": R[64] + ["rip", None]},
+                        "index": by_flat({"type": "null"}, obj({"reg": ref("reg64"), "scale": {"enum": [1, 2, 4, 8]}}, ["reg", "scale"])),
+                        "disp": ref("const"), "seg": {"enum": ["fs", "gs", None]}})}
+    d["mem"] = {"description": "A memory operand: {\"mem\": address}.", **obj({"mem": ref("addr")}, ["mem"])}
+    d["imm"] = {"description": "An immediate operand: {\"imm\": constant}.", **obj({"imm": ref("const")}, ["imm"])}
+    for w in R:
+        d[f"rm{w}"] = {"description": f"A {w}-bit register or a memory operand (Kraken's RegOrMem .W{w}).", **by_flat(ref(f"reg{w}"), ref("mem"))}
+        d[f"rmOrNull{w}"] = {"description": f"A {w}-bit register, a memory operand or null (an optional RegOrMem .W{w}).", **by_flat({"enum": R[w] + [None]}, ref("mem"))}
+        d[f"operand{w}"] = {"description": f"A {w}-bit register, a memory operand or an immediate (Kraken's Operand .W{w}).",
+                            **by_flat(ref(f"reg{w}"), by_key([("imm", ref("imm"))], ref("mem")))}
+    for w in V:
+        d[f"vrm{w}"] = {"description": f"A {w}-bit vector register or a memory operand (Kraken's AvxRegOrMem .W{w}).", **by_flat(ref(f"vreg{w}"), ref("mem"))}
+    d["count"] = {"description": "A shift count: \"cl\" or an immediate (Kraken's ShiftCountExpr).", **by_flat({"const": "cl"}, ref("imm"))}
+    d["target"] = {"description": "A branch target: a 64-bit register, a memory operand or {\"rel\": constant} (Kraken's RelRegOrMem).",
+                   **by_flat(ref("reg64"), by_key([("rel", obj({"rel": ref("const")}, ["rel"]))], ref("mem")))}
+    T = {"reg64": ref("reg64"), "addr": ref("addr"), "const": ref("const"), "cc": ref("cc"),
+         "bool": {"type": "boolean"}, "nat": ref("nat"), "name": ref("name"), "count": ref("count"),
+         "target": ref("target"), "width": ref("width"),
+         "natOrNull": {"type": ["integer", "null"], "minimum": 0},
+         "hint": {"enum": ["t0", "t1", "t2", "nta"]},
+         "vreg128": ref("vreg128"), "vrm128": ref("vrm128"), "vrm256": ref("vrm256")}
+    names = {"reg": "reg", "rm": "rm", "operand": "operand", "rmn": "rmOrNull", "vreg": "vreg", "vrm": "vrm"}
+    W = lambda c, w: ref(f"{names[c]}{w}")
+    axes = {"size": [64, 32, 16, 8], "srcSize": [64, 32, 16, 8], "dstSize": [64, 32, 16, 8],
+            "vsize": [128, 256, 512]}
+    rm, reg, operand = ("rm", "size"), ("reg", "size"), ("operand", "size")
+    # Regular operations (`decOperation`): the fields of each, with their widths.
+    ops = []
+    def op(names, *fs, opt=()):
+        for n in names.split():
+            ops.append((n, F(*fs, opt=opt)))
+    op("mov add adc sub sbb and or xor bts btr btc", ("dst", rm), ("src", operand))
+    op("movsx movzx", ("dst", rm), ("srcSize", "width"), ("src", ("rm", "srcSize")))
+    op("push", ("src", operand))
+    op("pop inc dec neg not", ("dst", rm))
+    op("leave cbw cwd cld std ret ud2 hlt endbr64 mfence")
+    op("setcc", ("cc", "cc"), ("dst", rm))
+    op("cmovcc", ("cc", "cc"), ("dst", reg), ("src", rm))
+    op("movs stos", ("rep", "bool"))
+    op("lea", ("dst", reg), ("addr", "addr"))
+    op("adcx adox tzcnt lzcnt bsf bsr popcnt", ("dst", reg), ("src", rm))
+    op("cmp test bt", ("a", rm), ("b", operand))
+    op("mul imul1 div idiv", ("src", rm))
+    op("mulx", ("hi", reg), ("lo", reg), ("src", rm))
+    op("imul", ("src1", rm), ("src2", operand), opt=[("dst", ("rmn", "size"))])
+    op("shl shr sar rol ror rcl rcr", ("dst", rm), ("count", "count"))
+    op("shld shrd", ("dst", rm), ("src", reg), ("count", "count"))
+    op("bswap", ("dst", reg))
+    op("xchg xadd cmpxchg", ("dst", rm), ("src", reg))
+    op("cmpxchg16b", ("addr", "addr"))
+    op("rorx", ("dst", reg), ("src", rm), ("imm", "const"))
+    op("shlx shrx sarx", ("dst", reg), ("src", rm), ("count", reg))
+    op("jcc", ("cc", "cc"), ("target", "name"))
+    op("jrcxz", ("target", "name"))
+    op("jmp call", ("target", "target"), opt=[("notrack", "bool")])
+    op("nop", ("length", "nat"))
+    op("nopalign", ("alignment", "nat"), opt=[("pad", "natOrNull")])
+    op("prefetch", ("hint", "hint"), ("addr", "addr"))
+    nreg = len(ops)
+    # Vector operations (`decAvxOperation`).
+    vrm, vreg = ("vrm", "vsize"), ("vreg", "vsize")
+    op("movups vmovups movaps vmovaps movapd vmovdqa subps addps andps andpd andnps andnpd orps orpd "
+       "xorps xorpd movdqu movdqa paddd pand pandn por pxor pshufb vmovdqu vmovdqu32 vmovdqa32",
+       ("dst", vrm), ("src", vrm))
+    op("movss movsd sha256rnds2 sha256msg1 sha256msg2", ("dst", "vrm128"), ("src", "vrm128"))
+    op("pshufd palignr pblendw vprord vpsrld", ("dst", vrm), ("src", vrm), ("imm", "const"))
+    op("movIn vmovIn", ("srcSize", "width"), ("dst", vreg), ("src", ("rm", "srcSize")))
+    op("movOut vmovOut", ("dstSize", "width"), ("dst", ("rm", "dstSize")), ("src", vreg))
+    op("movq vmovq", ("dst", vreg), ("src", vreg))
+    op("addss addsd subss subsd mulss mulsd divss divsd sqrtss sqrtsd minss minsd maxss maxsd "
+       "cvtss2sd cvtsd2ss", ("dst", "vreg128"), ("src", "vrm128"))
+    op("ucomiss ucomisd comiss comisd", ("a", "vreg128"), ("b", "vrm128"))
+    op("cvtsi2ss cvtsi2sd", ("srcSize", "width"), ("dst", "vreg128"), ("src", ("rm", "srcSize")))
+    op("cvttss2si cvttsd2si", ("dstSize", "width"), ("dst", ("reg", "dstSize")), ("src", "vrm128"))
+    op(" ".join(f"vf{n}{o}{s}" for n in ("madd", "msub", "nmadd", "nmsub") for o in ("132", "213", "231") for s in ("ss", "sd")),
+       ("dst", "vreg128"), ("src2", "vreg128"), ("src3", "vrm128"))
+    op("vzeroupper")
+    op("vpaddd vpshufb vpermi2q vpermi2d", ("dst", vrm), ("src1", vrm), ("src2", vrm))
+    op("vpternlogd", ("dst", vrm), ("src2", vrm), ("src3", vrm), ("imm", "const"))
+    op("vshufps", ("dst", vrm), ("src1", vrm), ("src2", vrm), ("imm", "const"))
+    op("vinserti64x4", ("dst", vrm), ("src1", vrm), ("src2", "vrm256"), ("imm", "const"))
+    assert (nreg, len(ops) - nreg) == (75, 99), (nreg, len(ops) - nreg)
+    # A vector operation has `vsize` (`decInstr`): mark its fields so that the two kinds of
+    # operation never share a schema.
+    regular = [("size", ref("width"), True), ("addrSize", ref("width"), False), ("lock", {"type": "boolean"}, False)]
+    vector = [("vsize", ref("vwidth"), True), ("addrSize", ref("width"), False)]
+    reg_ops = [(n, regular + fs) for n, fs in ops[:nreg]]
+    avx_ops = [(n, vector + fs) for n, fs in ops[nreg:]]
+    d["instr"] = instr_schema("An x86-64 instruction: Kraken's Instr, under its Operation or AvxOperation constructor name, with \"size\" (and \"addrSize\", \"lock\") for a regular one and \"vsize\" (and \"addrSize\") for a vector one; register widths follow the size fields, as the decoder checks them.",
+                              reg_ops + avx_ops, T, W, axes)
+    d["item"] = item_schema("A section item of an x86-64 program: an object with exactly one field naming its kind.", "instr", "const")
+    d["section"] = section_schema("item")
+    return d
+
+
+def a64_defs():
+    """Every AArch64 definition (`AArch64Asm.Json.AArch64`'s encoder and decoder): registers,
+    operands and the instruction table, one entry per constructor of Kraken's AArch64
+    `Operation`, with the fields and register classes the decoder checks."""
     X = [f"x{i}" for i in range(31)]
     W = [f"w{i}" for i in range(31)]
     I64 = {"type": "integer", "minimum": -2**63, "maximum": 2**63 - 1}
@@ -388,14 +597,17 @@ def generate(s):
      'order': {"enum": ["plain", "acquire", "release", "acquire_release"]},
     }
     # The classes whose width is the instruction's `size`, as the decoder's `zr`, `sp` and
-    # `decShiftReg` take it: at size 32 and at size 64.
-    WT = {'zr': (ref("a64Reg32Zr"), ref("a64Reg64Zr")), 'sp': (ref("a64Reg32Sp"), ref("a64Reg64Sp")),
-          'shiftReg': (ref("a64ShiftReg32"), ref("a64ShiftReg64"))}
-    # (op, sized, [(field, type, required)])
-    def F(*fs): return [(f, t, True) for f, t in fs]
+    # `decShiftReg` take it, and the move-wide shifts (`MovShift`: 32 and 48 only at size 64).
+    names = {"zr": "a64Reg{}Zr", "sp": "a64Reg{}Sp", "shiftReg": "a64ShiftReg{}"}
+    WC = lambda c, w: {"enum": [0, 16] + ([32, 48] if w == 64 else [])} if c == "movShift" else ref(names[c].format(w))
+    sized = [("size", ref("a64Width"), True)]
+    # (op, [(field, type, required)]): a field of a class of `names` (or `movShift`) has the
+    # width `size` gives.
     ops = []
-    def op(name, sized, *fs, opt=()):
-        ops.append((name, sized, F(*fs) + [(f, t, False) for f, t in opt]))
+    def op(name, sz, *fs, opt=()):
+        fs = [(f, (t, "size") if t in names or t == "movShift" else t, r) for f, t, r in F(*fs, opt=opt)]
+        assert sz or not any(isinstance(t, tuple) for _, t, _ in fs), name
+        ops.append((name, (sized if sz else []) + fs))
     op("LDR", True, ("dst", "zr"), ("src", "addrOrLit"))
     op("STR", True, ("src", "zr"), ("dst", "addr"))
     op("LDUR", True, ("dst", "zr"), ("src", "uaddr"))
@@ -472,80 +684,47 @@ def generate(s):
     op("CAS", True, ("order", "order"), ("cmp", "zr"), ("new", "zr"), ("addr", "base"))
     for n in ("CASB", "CASH"): op(n, False, ("order", "order"), ("cmp", "zr32"), ("new", "zr32"), ("addr", "base"))
     op("CASP", True, ("order", "order"), ("cmp1", "zr"), ("cmp2", "zr"), ("new1", "zr"), ("new2", "zr"), ("addr", "base"))
-    assert len({o[0] for o in ops}) == len(ops)
-    # The operations with the same fields (names, classes, whether required) and `size` share
-    # one schema (`fields_schema`), in the order of their first operation.
-    groups = {}
-    for name, sized, fs in ops:
-        assert not any(t in WT for _, t, _ in fs) or sized, name
-        groups.setdefault((sized, tuple(fs), name in ("MOVZ", "MOVK", "MOVN")), []).append(name)
-    leaves = [(names, fields_schema(sized, fs, mov, T, WT)) for (sized, fs, mov), names in groups.items()]
-    A['a64Instr'] = {"description": "An AArch64 instruction: Kraken's AArch64 Instr, under its Operation constructor name, with \"size\" for the constructors that take the width.",
-                     "type": "object", "required": ["op"], "properties": {"op": {"enum": [o[0] for o in ops]}},
-                     **dispatch(leaves)}
-    item = copy.deepcopy(d['item'])
-    t = json.dumps(item).replace('"#/$defs/instr"', '"#/$defs/a64Instr"').replace('"#/$defs/const"', '"#/$defs/a64Const"')
-    item = json.loads(t)
-    # One alternative per kind, each an object of exactly its key: `by_key`, so that a refused
-    # item is not formatted (as `item`'s `oneOf` does). An object of no kind is refused by its
-    # keys (or, empty, by `minProperties`).
-    kinds = [(b["required"][0], no_oneof(b, d)) for b in item.pop("oneOf")]
-    assert all(b["required"] == [k] and list(b["properties"]) == [k]
-               and b["additionalProperties"] is False for k, b in kinds)
-    item.update(by_key(kinds, {"propertyNames": {"enum": [k for k, _ in kinds]},
-                               "minProperties": 1}))
-    item["description"] = "A section item of an AArch64 program: as an x86-64 one (item), with AArch64 instructions and constants."
-    A['a64Item'] = item
-    sec = json.loads(json.dumps(d['section']).replace('"#/$defs/item"', '"#/$defs/a64Item"'))
-    A['a64Section'] = sec
-    A['a64Symbol'] = copy.deepcopy(d['symbol'])
-    # The other definitions the AArch64 branch uses (names, natural numbers, CFI directives,
-    # section names and flags, symbols), copied as `a64…`, so that `guard_all` and `no_oneof`
-    # change no x86-64 one.
-    shared, todo = [], [k for k in A]
-    while todo:
-        for r in re.findall(r'"#/\$defs/(\w+)"', json.dumps(A[todo.pop()])):
-            if not r.startswith("a64") and r not in shared:
-                shared.append(r)
-                A[a64name(r)] = copy.deepcopy(d[r])
-                todo.append(a64name(r))
-    renamed = lambda m: f'"#/$defs/{a64name(m[1]) if m[1] in shared else m[1]}"'
-    A = json.loads(re.sub(r'"#/\$defs/(\w+)"', renamed, json.dumps(A)))
-    A = {k: no_oneof(v, A) for k, v in A.items()}
-    # Every keyword that could format a container comes after `guard`'s, but in `a64Const`,
-    # which `const_schema` builds so.
-    for k in A:
-        if k != 'a64Const':
-            A[k] = guard_all(A[k])
-    assert "oneOf" not in json.dumps(A) and "anyOf" not in json.dumps(A)
-    d.update(A)
-    # Top level: the target selects the sections' items.
-    s["title"] = "lean-verified-asm program, format lean-verified-asm version 1, targets x86_64 and aarch64"
-    s["description"] = ("An assembly program for lean-verified-asm (see docs/ASM.md, \"JSON\"): \"target\" selects the instruction schema, "
-        "x86-64's (instr; docs/ASM-x86_64.md) for \"x86_64\" and AArch64's (a64Instr; docs/ASM-aarch64.md) for \"aarch64\". "
-        "The schema checks the shape (on AArch64, register widths too); symbol resolution, x86-64 register widths and operand legality are checked by the Lean decoder and checker.")
-    # The header, shared by both targets, refuses a container where a scalar goes as the AArch64
-    # branch does (`guard`); the symbols and sections are each target's.
+    A['a64Instr'] = instr_schema("An AArch64 instruction: Kraken's AArch64 Instr, under its Operation constructor name, with \"size\" for the constructors that take the width.",
+                                 ops, T, WC, {"size": [32, 64]})
+    A['a64Item'] = item_schema("A section item of an AArch64 program: an object with exactly one field naming its kind.", "a64Instr", "a64Const")
+    A['a64Section'] = section_schema("a64Item")
+    return A
+
+
+def generate():
+    """The whole schema: the definitions both targets share, x86-64's and AArch64's, with every
+    `oneOf` replaced (`no_oneof`) and every keyword that could format a container behind a guard
+    (`guard_all`), but in the constants, which `const_schema` builds so; and the root."""
+    d = {**shared_defs(), **x86_defs(), **a64_defs()}
+    d = {k: no_oneof(v, d) for k, v in d.items()}
+    d = {k: v if k in ("const", "a64Const") else guard_all(v) for k, v in d.items()}
+    t = json.dumps(d)
+    assert "oneOf" not in t and "anyOf" not in t
+    assert set(re.findall(r'"#/\$defs/(\w+)"', t)) <= set(d)
+    s = {"$schema": "https://json-schema.org/draft/2020-12/schema",
+         "$id": "https://github.com/kim-em/lean-verified-asm/schema/program.schema.json",
+         "title": "lean-verified-asm program, format lean-verified-asm version 1, targets x86_64 and aarch64",
+         "description": ("An assembly program for lean-verified-asm (see docs/ASM.md, \"JSON\"): \"target\" selects the instruction schema, "
+             "x86-64's (instr; docs/ASM-x86_64.md) for \"x86_64\" and AArch64's (a64Instr; docs/ASM-aarch64.md) for \"aarch64\". "
+             "The schema checks the shape, register widths included; symbol resolution and operand legality are checked by the Lean decoder and checker."),
+         "additionalProperties": False, "required": ["format", "version", "target"]}
+    # The header, shared by both targets, refuses a container where a scalar goes (`guard`); the
+    # symbols and sections are each target's.
     s["properties"] = {k: guard_all(v) for k, v in {
         "format": {"const": "lean-verified-asm"}, "version": {"const": 1},
         "target": {"enum": ["x86_64", "aarch64"]},
         "files": {"type": "array", "items": {"type": "string"}},
-        "symbols": {"type": "array"}, "sections": {"type": "array"}}.items()}
+        "symbols": {"type": "array", "items": ref("symbol")}, "sections": {"type": "array"}}.items()}
     # The root's `type` is guarded too (an array is refused by one `const`), with the target's
     # dispatch in the guard's `then`.
-    s.pop("type", None)
     s["if"] = NO_ARRAY
     s["then"] = {
         "type": "object",
         "if": {"properties": {"target": {"const": "aarch64"}}, "required": ["target"]},
-        "then": {"properties": {"symbols": {"items": ref("a64Symbol")},
-                                "sections": {"items": ref("a64Section")}}},
-        "else": {"properties": {"symbols": {"items": ref("symbol")},
-                                "sections": {"items": ref("section")}}}}
+        "then": {"properties": {"sections": {"items": ref("a64Section")}}},
+        "else": {"properties": {"sections": {"items": ref("section")}}}}
     s["else"] = refuse("no array")
-    # Key order: put if/then/else after properties, before $defs.
-    defs = s.pop("$defs")
-    s["$defs"] = defs
+    s["$defs"] = d
     return s
 
 
@@ -556,24 +735,28 @@ def render(s):
 def main():
     args = sys.argv[1:]
     if args not in ([], ["--check"]):
-        print("usage: scripts/gen-a64-schema.py [--check]", file=sys.stderr)
+        print("usage: scripts/gen-schema.py [--check]", file=sys.stderr)
         return 2
-    with open(SCHEMA, encoding="utf-8") as f:
-        text = f.read()
-    new = render(generate(json.loads(text)))
+    try:
+        with open(SCHEMA, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        # A missing schema is out of date: `--check` says so, and a rewrite creates it.
+        text = None
+    new = render(generate())
     if args == ["--check"]:
         if new != text:
-            print("gen-a64-schema: schema/program.schema.json differs from the generated AArch64 "
-                  "branch; run scripts/gen-a64-schema.py", file=sys.stderr)
+            print("gen-schema: schema/program.schema.json is missing or differs from the generated "
+                  "schema; run scripts/gen-schema.py", file=sys.stderr)
             return 1
-        print("gen-a64-schema: up to date")
+        print("gen-schema: up to date")
         return 0
     if new != text:
         with open(SCHEMA, "w", encoding="utf-8") as f:
             f.write(new)
-        print("gen-a64-schema: schema/program.schema.json rewritten")
+        print("gen-schema: schema/program.schema.json rewritten")
     else:
-        print("gen-a64-schema: up to date")
+        print("gen-schema: up to date")
     return 0
 
 

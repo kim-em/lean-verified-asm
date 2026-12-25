@@ -456,6 +456,11 @@ name = "jump-harness"
 root = "JumpHarness"
 srcDir = "tests"
 
+# The register probes both targets' JSON tests build (`JsonTests`, `A64JsonTests`).
+[[lean_lib]]
+name = "JsonProbes"
+srcDir = "tests"
+
 [[lean_lib]]
 name = "JsonTests"
 srcDir = "tests"

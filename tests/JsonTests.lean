@@ -7,6 +7,7 @@ import AArch64Asm.Driver
 import Encoding.Cases
 import JumpSample
 import ProgramTests
+import JsonProbes
 
 /-!
 # JSON format and phase-safe API tests
@@ -192,6 +193,104 @@ def allAvx : List Instr := [
 
 def allInstrs : List Instr := allRegular ++ allAvx
 
+/-! ## Register probes
+
+The schema's `x86_64` branch must refuse exactly the register names the decoder refuses, in
+every register position: a general-purpose register of the instruction's `size`, of a
+`srcSize` or `dstSize`, or of 64 bits; a vector register of its `vsize` or of a fixed width; a
+memory base or index register. `registerProbes` (`JsonProbes.probesOf`) changes one register
+name of a seed, at any depth, to one of `probeNames`, or one width field to another value, each
+with whether `decInstr` decodes it. `json-gen` writes them as `x86-register-probes.json`, and
+`tests/json/run.py` checks that the schema accepts exactly the probes that decode. -/
+
+section Probes
+open JsonFmt.X64
+
+/-- The width of a general-purpose (8 to 64) or vector (128 to 512) register name. -/
+def regWidth (s : String) : Option Nat :=
+  [(8, Width.W8), (16, .W16), (32, .W32), (64, .W64)].findSome? (fun (n, w) =>
+    if (regOf w s).isSome then some n else none) <|>
+  [(128, AvxWidth.W128), (256, .W256), (512, .W512)].findSome? (fun (n, w) =>
+    if (avxRegOf w s).isSome then some n else none)
+
+/-- Whether `s` names a register in some position: a general-purpose or vector register of any
+width, or `rip` (a memory base). -/
+def isRegName (s : String) : Bool := (regWidth s).isSome || s == "rip"
+
+/-- The same register as `s` at width `n` (`rewidths`): `ah` … `dh` are at 8 bits only. -/
+def renameReg (s : String) (n : Nat) : Option String :=
+  let low := [lowOfW64 s, lowOfW32 s, lowOfW16 s, lowOfW8 s].findSome? id
+  let mm := [xmmOf s, ymmOf s, zmmOf s].findSome? id
+  match low, mm, n with
+  | some r, _, 64 => some (lowNameW64 r)
+  | some r, _, 32 => some (lowNameW32 r)
+  | some r, _, 16 => some (lowNameW16 r)
+  | some r, _, 8 => some (lowNameW8 r)
+  | _, some r, 128 => some ("xmm" ++ mmName r)
+  | _, some r, 256 => some ("ymm" ++ mmName r)
+  | _, some r, 512 => some ("zmm" ++ mmName r)
+  | _, _, _ => none
+
+/-- A register name's class: its width, with `ah` … `dh` apart (no REX-prefixed instruction
+takes them, though the decoder's types do), and `rip`. -/
+def regClass (s : String) : String :=
+  if ["ah", "bh", "ch", "dh"].contains s then "high8" else
+  match regWidth s with
+  | some n => toString n
+  | none => s
+
+/-- The names a probe writes into a register position: each general-purpose width's first and
+last register, `ah` and `spl`, each vector width's first and last, `rip`, and `r16`, which is no
+register. -/
+def probeNames : List String :=
+  ["rax", "r15", "eax", "r15d", "ax", "r15w", "al", "r15b", "ah", "spl",
+   "xmm0", "xmm31", "ymm0", "ymm31", "zmm0", "zmm31", "rip", "r16"]
+
+/-- Every register name the decoder accepts: each general-purpose register at each width,
+`ah` … `dh`, each vector register at each width, and `rip`. -/
+def regNames : List String :=
+  (Reg64.all.flatMap fun r => [lowNameW64 r, lowNameW32 r, lowNameW16 r, lowNameW8 r]) ++
+    ["ah", "bh", "ch", "dh"] ++
+    ((List.range 32).flatMap fun i => ["xmm", "ymm", "zmm"].map (· ++ toString i)) ++ ["rip"]
+
+/-- The values of the decoder's enumerations (its tables), by the key it reads them at. -/
+def members : List (String × List Lean.Json) :=
+  let strs {α} (t : List (String × α)) : List Lean.Json := t.map (.str ·.1)
+  [("cc", strs condTable), ("seg", .null :: strs segTable), ("hint", strs hintTable),
+   ("modifier", strs modTable)]
+
+/-- The register probes' view of the x86-64 decoder. -/
+def spec : JsonProbes.Spec where
+  decodes j := (decInstr j).toBool
+  isRegName := isRegName
+  regClass := regClass
+  probeNames := probeNames
+  fixedKeys := ["op", "size", "vsize", "srcSize", "dstSize"]
+  widths := [("size", [8, 16, 32, 64]), ("vsize", [128, 256, 512]),
+             ("srcSize", [8, 16, 32, 64]), ("dstSize", [8, 16, 32, 64])]
+  rename := renameReg
+  members := members
+  regNames := regNames
+
+/-- The instructions the register probes start from (`JsonProbes.seedsOf`): `allInstrs`, each at
+every other combination of widths, each of those with keys the decoder defaults left out (an address's `base`,
+`index`, `disp` and `seg`, `addrSize`, `lock`, `notrack`, `imul`'s `dst`, …), and every operand
+form the decoder accepts in each field (`allInstrs` has one or two per operation). -/
+def seeds : List Lean.Json := JsonProbes.seedsOf spec (allInstrs.map encInstr)
+
+/-- The operand forms the decoder accepts that `seeds` lack (`JsonProbes.missingFormsOf`). It is
+empty (`failures` checks it): one round of `missingFormsOf` in `seedsOf` reaches every form, so
+the register probes reach every register position the decoder reads. -/
+def missingForms : List Lean.Json := JsonProbes.missingFormsOf spec seeds
+
+/-- The register probes (`JsonProbes.probesOf` of `seeds`), with whether each decodes. -/
+def registerProbes : List (Lean.Json × Bool) := JsonProbes.probesOf spec seeds
+
+/-- The probes as `json-gen` writes them: `[{"instr": …, "decodes": …}, …]`. -/
+def registerProbesJson : Lean.Json := JsonProbes.probesJson registerProbes
+
+end Probes
+
 /-- A program holding every item kind and the given instructions (not meant to pass `check`). -/
 def coverage (is : List Instr) : X86Asm.Program where
   sections := [
@@ -264,6 +363,16 @@ def cmFlag : CodeModel → List String
 
 def cetName : Jump.Cet → String
   | .off => "off" | .notrack => "notrack" | .endbr => "endbr"
+
+/-- The document probes (`JsonProbes.documentProbes`) of `coverage` with one instruction (every
+item kind the encoder writes, several section kinds, every symbol field) and the items only the
+decoder reads (`JsonProbes.withDecoderItems`), with whether `Program.fromJson` decodes each. -/
+def documentProbes : List (Lean.Json × Bool) :=
+  JsonProbes.documentProbes (fun j => (X86Asm.Program.fromJson j).toBool) JsonProbes.docMembers
+    (JsonProbes.withDecoderItems (coverage (allInstrs.take 1)).toJson)
+
+/-- The document probes as `json-gen` writes them: `[{"doc": …, "decodes": …}, …]`. -/
+def documentProbesJson : Lean.Json := JsonProbes.probesJson documentProbes "doc"
 
 def samples : List Sample :=
   [{ name := "all-instrs", program := coverage allInstrs, checks := false },
@@ -433,6 +542,8 @@ def failures : List String := Id.run do
     | .avx _ _ op => some (JsonFmt.X64.encAvxOperation op).1 | _ => none
   unless regNames.eraseDups.length == 75 && avxNames.eraseDups.length == 99 do
     out := out ++ [s!"allInstrs: {regNames.eraseDups.length} regular, {avxNames.eraseDups.length} vector"]
+  for m in missingForms do
+    out := out ++ [s!"allInstrs has no operand of the form of {m.compress}, which decodes"]
   -- Versions: 1 is read; other numbers are refused as unsupported versions, and non-integers as
   -- invalid.
   unless (decodeError (header "1")).isNone do out := out ++ ["version 1 refused"]
