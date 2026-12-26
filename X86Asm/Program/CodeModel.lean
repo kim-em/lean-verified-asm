@@ -136,7 +136,8 @@ data word (`Ref`) is classified by its field; the rules are:
   symbol, and a direct branch to a global symbol, which `as` makes `R_X86_64_PLT32` unless it
   relaxes a `jcc` or `jmp` within the section), after the rules above (`entryError?`,
   `nonAllocEntry`; the core's `SectionName.makesEntries`). The two tested GNU `ld` builds differ
-  there: Ubuntu's 2.46-3ubuntu2.2 build failed every tested input with such a reference, while
+  there: Ubuntu's 2.46-3ubuntu2.2 build failed every tested input with such a reference in a
+  non-debugging section, while
   upstream 2.46 linked some, such as a `PLT32` call to a hidden function (`docs/ASM-x86_64.md`,
   "Non-allocated references, measured"); the rule refuses them for both.
   `Program.makesEntries_of_checkLink` states the rule.

@@ -1564,21 +1564,21 @@ def providedNames : List String :=
 (`linkerTlsIssue`), a conservative choice: GNU `ld` defines some names of this form itself, as
 non-TLS addresses, so a TLS import of one may bind silently to `ld`'s address. Black box, 2.42 and
 2.46: an initial-exec access to an imported hidden TLS `__ehdr_start`, or `__start_foo`/`__stop_foo`
-beside a section `foo`, links and reads outside the TLS block. The tested builds defined
-`__start_` and `__stop_` names for the sections `foo` and `9foo` when referenced (see
-`docs/ASM-aarch64.md`, "Names GNU `ld` defines, measured"). Refusing the whole family means the
-checker need not know which names a given link defines.
+beside a section `foo`, links and reads outside the TLS block. The tested builds defined `__start_`
+and `__stop_` names for the sections `foo` and `9foo` when referenced, and gave undefined references
+for `.foo` and `foo.bar` (see `docs/ASM-aarch64.md`, "Names GNU `ld` defines, measured"). Refusing
+the whole family means the checker need not know which names a given link defines.
 
-Not `_` and an uppercase letter (Codex's round 14; C++'s `_Z…` and Rust v0's `_R…` mangled names
-are ordinary TLS objects). There a TLS import risks no silently wrong binary but for the names in
-the tables: every `_` and uppercase string of the 2.42 and 2.46 binaries (295, BFD linked in
-statically), taken as an initial-exec import that no input defines, beside `.tdata` and unwind
-data, linked `-no-pie`, `-pie` (both `--eh-frame-hdr`) and `-shared`, statically and against a
-shared library with a PLT call, gives an undefined-reference error in the executables, and an
-undefined dynamic import in the shared object, except for `_GLOBAL_OFFSET_TABLE_` (the core
-reserves it), and `_DYNAMIC` and `_TLS_MODULE_BASE_` (`linkerNames`). Another input's non-TLS
-definition is an error too ("TLS reference … mismatches non-TLS definition", both versions), and
-the only `ld` name format with one `_` is `_binary_%s_%s`, for `-b binary` inputs, lowercase. -/
+Names starting with `_` and an uppercase letter are not refused as a family (Codex's round 14;
+C++'s `_Z…` and Rust v0's `_R…` mangled names are ordinary TLS objects); `linkerNames` and
+`providedNames` list the ones the checker refuses. The tested inputs among them are the 295 `_`
+and uppercase strings of the 2.42 and 2.46 binaries (BFD linked in statically), each taken as an
+initial-exec import that no input defines, beside `.tdata` and unwind data, linked `-no-pie`,
+`-pie` (both `--eh-frame-hdr`) and `-shared`, statically and against a shared library with a PLT
+call. Each gave an undefined-reference error in the executables, and an undefined dynamic import
+in the shared object, except for `_GLOBAL_OFFSET_TABLE_` (the core reserves it), and `_DYNAMIC`
+and `_TLS_MODULE_BASE_` (`linkerNames`). Another input's non-TLS definition was an error too
+("TLS reference … mismatches non-TLS definition", both versions). -/
 def reservedNamespace (l : Kraken.Label) : Bool :=
   match l.toList with
   | '_' :: '_' :: _ => true

@@ -186,11 +186,12 @@ non-allocated executable section `.nx`), whether `check` accepts it, and what GN
 with it, linked alone (against `libtlsneg.so`, which defines `lx_d`; with mode `nopie-def` or
 `pie-def` also with `nonAllocDef`, a regular object defining `lx_w`): `"link"`; `"link-refused"`,
 links although the checker refuses it (a conservative refusal); or fail with the listed
-diagnostic. With no allocated reference that needs the same entry, `ld` fails to link a GOT or
-descriptor reference from a non-allocated section (black box), but in the tested executables it
-rewrote initial-exec to local-exec, with no slot, for the names that resolve within them: the unit's
-definitions with any binding, and imports another regular object defines. The checker exempts the
-names that are not preemptible there (`Interface.ieExeExempt`): its definitions and its non-weak
+diagnostic. The checker refuses a GOT or descriptor reference from a non-allocated section; in the
+tested links with no allocated reference to the same name, `ld` failed to link one, but in the
+tested executables it rewrote initial-exec to local-exec, with no slot, for the names that resolve
+within them: the unit's definitions with any binding, and imports another regular object defines.
+The checker exempts the names that are not preemptible there (`Interface.ieExeExempt`): its
+definitions and its non-weak
 imports with non-default visibility;
 a default-visible import may
 come from a shared library, where `ld` cannot rewrite it (`relocation truncated to fit`, the

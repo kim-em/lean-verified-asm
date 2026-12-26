@@ -1180,9 +1180,9 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
   sequence's (`CodeModel.kindOk` allows the descriptor kinds only under `pic` too);
 * no descriptor access from a non-allocated section, nor an initial-exec one but in an
   executable to a name that is not preemptible there (`SectionName.entryIssue`, as for the GOT
-  forms): with no allocated reference that needs the same slot or descriptor, `ld -shared` fails
-  with `relocation truncated to fit` (black box, 2.42 and 2.46: the descriptor fixture's `lib_tv`
-  moved to a non-allocated section). Local-exec needs no entry and is accepted there, and so is
+  forms), the checker's policy. Black box, 2.42 and 2.46: the descriptor fixture's `lib_tv`
+  moved to a non-allocated section, with no allocated reference to it, failed `ld -shared` with
+  `relocation truncated to fit`. Local-exec needs no entry and is accepted there, and so is
   initial-exec in an executable to a name that is not preemptible there
   (`Interface.ieExeExempt`): a definition of the unit, with any binding, or a non-weak import
   with non-default visibility (hidden, protected or internal), which another regular object must
@@ -1277,32 +1277,29 @@ unit may (an exported definition, which that unit's checker cannot see):
     `__executable_start`, `__tdata_start`, the init, fini and preinit array bounds and
     `__rela_iplt_start`/`_end`, from the same six scripts).
 
-    The rule asks what an import risks, by probe, not by naming convention. A TLS reference
-    whose link fails is harmless; one that links to `ld`'s own non-TLS address is a silently
-    wrong binary. `__` is refused as a family, a conservative choice of the checker: the tested
-    builds defined `__start_` and `__stop_` names for the sections `foo` and `9foo` when
-    referenced (see "Names GNU `ld` defines, measured"; other names were not tried, and `COMMON`
-    failed to link), and an initial-exec access to an imported hidden `__ehdr_start`, or
-    `__start_foo`/`__stop_foo` beside a section `foo`, links and reads outside the TLS block (2.42
-    and 2.46). `_` and an uppercase letter is
-    not (Codex's rounds 13 and 14: C++'s `_Z…` and Rust v0's `_R…` mangled names are ordinary
-    TLS objects). Every such string of the 2.42 and 2.46 `ld` binaries (295; BFD is linked in
-    statically), as an initial-exec import no input defines, beside `.tdata` and unwind data,
-    under `-no-pie`, `-pie` (both `--eh-frame-hdr`) and `-shared`, statically and against a
-    shared library with a PLT call, gives an undefined-reference error in the executables and an
-    undefined dynamic import in the shared object, except `_GLOBAL_OFFSET_TABLE_` (reserved by
-    the core), `_DYNAMIC` (it links silently in a dynamically linked `-no-pie` executable) and
-    `_TLS_MODULE_BASE_`, both in `linkerNames`. Another input's non-TLS definition is an `ld`
-    error ("TLS reference … mismatches non-TLS definition"), and `ld`'s only name format with a
-    single leading `_` is `_binary_%s_%s`, for `-b binary` inputs. So the tables hold every
-    name outside `__` that `ld` defines (`_DYNAMIC`, `_TLS_MODULE_BASE_`, `end`, `edata`,
-    `etext`, `_end`, `_edata`, `_etext`, `_bss_end__`). Black box: an initial-exec access to an imported hidden
-    `__ehdr_start`, or `__start_foo`/`__stop_foo` beside a section `foo`, links and reads
-    outside the TLS block (2.42 and 2.46); a local-exec access to an imported `end` beside 8
-    bytes of `.tdata` reads `TP + 0x18`, past the block (2.42 and 2.46), and to an imported
-    `_end` beside another input's TLS `_end`, `TP + 0x20`, the script's (2.46). A definition
-    here takes precedence and stays accepted; when another input defines the name, the refusal
-    is conservative.
+    The checker refuses a TLS import of every name that starts with `__`, of the names of
+    `linkerNames` and of those of `providedNames`, and the raw-binary names below. A TLS
+    reference whose link fails is harmless; one that links to `ld`'s own non-TLS address is a
+    silently wrong binary. Refusing `__` as a family is a conservative choice: the tested builds
+    defined `__start_` and `__stop_` names for the sections `foo` and `9foo` when referenced, and
+    gave undefined references for `.foo` and `foo.bar`, and `COMMON` failed to link (see "Names GNU
+    `ld` defines, measured"). Names starting with `_` and an uppercase letter are not refused as a
+    family (Codex's rounds 13 and 14: C++'s `_Z…` and Rust v0's `_R…` mangled names are ordinary
+    TLS objects). The tested inputs among them are the 295 such strings of the 2.42 and 2.46 `ld`
+    binaries (BFD is linked in statically), each as an initial-exec import no input defines,
+    beside `.tdata` and unwind data, under `-no-pie`, `-pie` (both `--eh-frame-hdr`) and
+    `-shared`, statically and against a shared library with a PLT call: each gave an
+    undefined-reference error in the executables and an undefined dynamic import in the shared
+    object, except `_GLOBAL_OFFSET_TABLE_` (reserved by the core), `_DYNAMIC` (it linked silently
+    in a dynamically linked `-no-pie` executable) and `_TLS_MODULE_BASE_`, both in `linkerNames`.
+    Another input's non-TLS definition was an `ld` error ("TLS reference … mismatches non-TLS
+    definition"). Other black-box results: an initial-exec access to an imported hidden
+    `__ehdr_start`, or `__start_foo`/`__stop_foo` beside a section `foo`, linked and read outside
+    the TLS block (2.42 and 2.46); a local-exec access to an imported `end` beside 8 bytes of
+    `.tdata` read `TP + 0x18`, past the block (2.42 and 2.46), and to an imported `_end` beside
+    another input's TLS `_end`, `TP + 0x20`, the script's (2.46). A definition here takes
+    precedence and stays accepted; when another input defines the name, the refusal is
+    conservative.
 
   * to a name GNU `ld` gives a raw binary input (`-b binary f`; `Interface.binaryInputName`,
     Codex's round 15), `_binary_`, the file's name with every character but an ASCII letter or
@@ -1560,16 +1557,16 @@ asserted in CI.
 
 ### Orphan TLS sections, measured
 
-Each row is one assembled input, with its TLS sections in the order given, linked by GNU `ld`
-2.42, 2.45.1 and 2.46 (AArch64) with `-static` and with `-shared`. The offsets are the values of
-symbols at each section's start (`readelf -s`), and the sizes are the `PT_TLS` segment's
-(`readelf -l`). Each section holds 8 bytes at alignment 8 unless the row says otherwise. `.tdata`
-and `.foo` are `PROGBITS`, and `.tbss` and `.bar` are `NOBITS`. All are `SHF_TLS` and writable
-unless the row says otherwise. Each input also has a `.text`, and the rows from the third on an
-8-byte `.rodata`. The three versions and both modes gave the same result in every row, except
-where the row says otherwise. These are the only layouts measured. The checker refuses every TLS
-name outside `.tdata`, `.tdata.*`, `.tbss` and `.tbss.*` (`Interface.tlsSectionName`), so it
-never relies on any of these offsets.
+Each row is one assembled input, with its TLS sections in the order given, linked by GNU `ld` 2.42,
+2.45.1 and 2.46 (AArch64) with `-static` and with `-shared`. The offsets are the values of symbols
+at each section's start (`readelf -s`), and the sizes are the `PT_TLS` segment's (`readelf -l`).
+Each section holds 8 bytes at alignment 8 unless the row says otherwise. `.tdata` and `.foo` are
+`PROGBITS`, and `.tbss` and `.bar` are `NOBITS`. All are `SHF_TLS` and writable unless the row says
+otherwise. Each input also has a `.text`, and the rows from the third on an 8-byte `.rodata`. The
+three versions and both modes gave the same result in every row, except where the row says
+otherwise. The rows are a selection of the layouts measured. The checker refuses every TLS name
+outside `.tdata`, `.tdata.*`, `.tbss` and `.tbss.*` (`Interface.tlsSectionName`), so it never relies
+on any of these offsets.
 
 | Input sections, in order | Offsets | `PT_TLS` `p_filesz`, `p_memsz` |
 |---|---|---|
@@ -1809,31 +1806,31 @@ canonical PLT entry. Nothing is said of where a `remote` name binds. AArch64 add
 ### glibc's TLS, measured
 
 The runs are under `qemu-aarch64` 11.1.4 user mode, with glibc 2.42 from the Arm GNU Toolchain
-15.2.Rel1's sysroot. Each `dlopen`ed module holds one 64-byte TLS array with a nonzero initial
-image, and a module function reads it through a TLS descriptor. Each program first opens eight such
-modules and reads each one. After that, the modules of the rows are in dynamic TLS, with module ids
-from 10. The thread's DTV pointer is read from TCB word 0 (`tpidr_el0`), and "the counter" is that
-DTV's word 0. The main program interposes `malloc`, `calloc`, `realloc` and `free`, and the module
-ids come from `dlinfo(RTLD_DI_TLS_MODID)`. The rows are single-threaded unless they say otherwise.
-An "allocating access" is a module's first access in the thread. These are the only sequences
-measured. The record, with the commands and their output, is kept outside the repository.
+15.2.Rel1's sysroot. Unless a row says otherwise, each `dlopen`ed module holds one 64-byte TLS array
+with a nonzero initial image, which a module function reads through a TLS descriptor, and the
+program first opens eight such modules and reads each one; the row's modules then have
+ids from 10. The rows with another setup say so. The thread's DTV pointer is read from TCB word 0
+(`tpidr_el0`), and "the counter" is that DTV's word 0. The main program interposes `malloc`,
+`calloc`, `realloc` and `free`, and the module ids come from `dlinfo(RTLD_DI_TLS_MODID)`. The rows
+are single-threaded unless they say otherwise. An "allocating access" is a module's first access in
+the thread. The record, with the commands and their output, is kept outside the repository.
 
 | Sequence | Observed |
 |---|---|
 | The first access to a module | One 64-byte `malloc`, whose address the access returns, written to both words of the module's 16-byte DTV entry; the counter rises |
 | A second access to it | No allocator call |
 | `dlopen` or `dlclose` of a module | The counter and the DTV pointer are unchanged |
-| A (id 11) read, C (id 10) opened and not read; `dlclose` A; C's first access; `dlopen` B; B's first access | C's access: one `malloc`, A's block not freed, the counter `b` to `c`. B gets id 11, and the counter stays `c` at the `dlopen`. B's access: `free` of A's block, then a `malloc`, the counter `c` to `d` |
-| A (id 10) read, C (id 11) opened; `dlclose` A; C's first access; `dlopen` B; B's first access | C's access: `free` of A's block, then a `malloc` that returned the same address, the counter `b` to `c`. B gets id 10. B's access: one `malloc`, the counter `c` to `d` |
-| A (id 10) read; `dlclose` A; `dlopen` B, which gets id 10; B's first access | `free` of A's block, then a `malloc`; B's array holds B's initial image |
+| In this order: `dlopen` C (id 10); `dlopen` A (id 11); A's first access; `dlclose` A; C's first access; `dlopen` B; a second access to C; B's first access | C's first access: one `malloc`, A's block not freed, the counter `b` to `c`. B gets id 11, and the counter stays `c` at the `dlopen`. The second access to C: no allocator call, the counter `c`. B's access: `free` of A's block, then a `malloc`, the counter `c` to `d` |
+| In this order: `dlopen` A (id 10); `dlopen` C (id 11); A's first access; `dlclose` A; C's first access; `dlopen` B; B's first access | C's access: `free` of A's block, then a `malloc` that returned the same address, the counter `b` to `c`. B gets id 10. B's access: one `malloc`, the counter `c` to `d` |
+| In this order: `dlopen` A (id 10); A's first and second accesses; `dlclose` A; `dlopen` B, which gets id 10; B's first access | `free` of A's block, then a `malloc`; B's array holds B's initial image |
 | C (id 10) read; C opened again and that second handle closed; then A opened (id 11) and read | No allocator call at the second `dlopen` or its `dlclose`, and the counter stays `a`. A's access raises it from `a` to `b`, the same as in the control run without the second handle |
 | Modules opened and each read in turn | The first access needing id 16: a 512-byte `malloc` for a new DTV, and TCB word 0 rewritten to it. The first needing id 31: a `realloc` of that DTV. The DTV pointer changed at no `dlopen` |
 | Ten modules opened (ids 10 to 19), none read; then the first access to id 10 | A 560-byte `malloc` for a new DTV, TCB word 0 rewritten to it, then the 64-byte block; the counter `0x13` |
-| A module that another loaded module names in `DT_NEEDED`, after `dlclose` of its own handle | It stays loaded, with the same id and block |
-| The 8 KiB below the entry `sp` filled with a pattern, one descriptor call | Main thread's first call: 912 bytes changed, the lowest at `sp - 928`. A new thread's first call: 1048 bytes, the lowest at `sp - 1088`. A second call in either: 24 bytes, the lowest at `sp - 32` |
-| The same calls under `-d exec`, the program counters mapped onto the symbol tables of the shipped `ld-linux-aarch64.so.1` and `libc.so.6` | Functions entered, among others (the full lists are in the record). Main thread's first call: `ld.so`'s `_dl_tlsdesc_dynamic`, `__tls_get_addr`, `update_get_addr`, `_dl_update_slotinfo`, `tls_get_addr_tail`, `memcpy` and `memset`, and libc's `pthread_mutex_lock`, `pthread_mutex_unlock` and `malloc`. A first worker thread's first call: `_dl_tlsdesc_dynamic`, `__tls_get_addr`, `tls_get_addr_tail`, `memcpy` and `memset`, with no mutex call, and libc's `malloc` with its per-thread setup (`tcache_init`) and a new heap (`new_heap`, `mmap64`). A second call in either: `_dl_tlsdesc_dynamic` only |
-| A first worker thread, then a second one after it exits, each making one first call, under `-strace` | The first worker's call: an `mmap` of 128 MiB, a `munmap` and an `mprotect`. The second worker's call: no system call |
-| A new thread's first call | Bytes `+0x50` to `+0x5d` of libc's own TLS block changed |
+| No filler modules: a module opened and read (it got id 2), then a second module that names it in `DT_NEEDED` opened, then `dlclose` of the first module's handle | The first module stays loaded (`RTLD_NOLOAD` finds it), and the second module's access reaches the same block, with the value written before. After the second module's `dlclose` too, the first is no longer loaded |
+| After the eight fillers, `libprobe.so` opened, with a zero-initialised 64-byte `.tbss` object; the 8 KiB below the entry `sp` filled with a pattern; one descriptor call to the object | Main thread's first call: 912 bytes changed, the lowest at `sp - 928`. A new thread's first call: 1048 bytes, the lowest at `sp - 1088`. A second call in either: 24 bytes, the lowest at `sp - 32` |
+| The same `libprobe.so` calls under `-d exec`, the program counters mapped onto the symbol tables of the shipped `ld-linux-aarch64.so.1` and `libc.so.6` | Functions entered, among others (the full lists are in the record). Main thread's first call: `ld.so`'s `_dl_tlsdesc_dynamic`, `__tls_get_addr`, `update_get_addr`, `_dl_update_slotinfo`, `tls_get_addr_tail`, `memcpy` and `memset`, and libc's `pthread_mutex_lock`, `pthread_mutex_unlock` and `malloc`. A first worker thread's first call: `_dl_tlsdesc_dynamic`, `__tls_get_addr`, `tls_get_addr_tail`, `memcpy` and `memset`, with no mutex call, and libc's `malloc` with its per-thread setup (`tcache_init`) and a new heap (`new_heap`, `mmap64`). A second call in either: `_dl_tlsdesc_dynamic` only |
+| The same `libprobe.so` setup: a first worker thread, then a second one after it exits, each making one first call, under `-strace` | The first worker's call: an `mmap` of 128 MiB, a `munmap` and an `mprotect`. The second worker's call: no system call |
+| The same `libprobe.so` setup: a new thread's first call | Bytes `+0x50`, `+0x53` to `+0x55`, `+0x58`, `+0x59` and `+0x5b` to `+0x5d` of libc's own TLS block changed, a sparse subset of `+0x50` to `+0x5d` |
 
 ### The small model and the per-relocation bounds
 

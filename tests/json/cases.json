@@ -78,7 +78,7 @@
   {"file": "invalid/rsp_index.json", "schema": true, "exit": 4, "stderr": "unencodable: %rsp can't be an index register"},
   {"file": "invalid/feature_disabled.json", "schema": true, "exit": 4, "stderr": "needs CPU feature popcnt"},
   {"file": "invalid/preemptible_direct.json", "schema": true, "exit": 4, "stderr": "preemptibleDirect \"ext\""},
-  {"file": "invalid/nonalloc_got.json", "schema": true, "exit": 4, "stderr": "sections[0].items[0]: nonAllocEntry \"g\" \"GOTPCREL\"\n", "note": "a GOT load from a non-allocated section (issue #154): with no allocated reference needing the slot, GNU ld fails to link it"},
+  {"file": "invalid/nonalloc_got.json", "schema": true, "exit": 4, "stderr": "sections[0].items[0]: nonAllocEntry \"g\" \"GOTPCREL\"\n", "note": "a GOT load from a non-allocated section (issue #154): refused by the checker, since code there is never loaded"},
   {"file": "invalid/nonalloc_got.json", "schema": true, "flags": ["--pie"], "exit": 4, "stderr": "nonAllocEntry \"g\" \"GOTPCREL\""},
   {"file": "invalid/nonalloc_got.json", "schema": true, "flags": ["--pic"], "exit": 4, "stderr": "nonAllocEntry \"g\" \"GOTPCREL\""},
   {"file": "invalid/backslash_name_instr.json", "schema": true, "exit": 4, "stderr": "backslashNameInInstr \"ext\\\\\""},

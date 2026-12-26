@@ -3577,9 +3577,9 @@ this library at `076f3f98` (the milestone-13 split):
     `Interface.tlsErrors` takes the assembled section and the item's index there. The
     local-exec note's bound for a definition in a mergeable section is `16 + A`. A GOT form, a
     descriptor access or an initial-exec access from a non-allocated section is refused
-    (`SectionName.entryIssue`, since issue #154 the core's rule: with no allocated reference that
-    needs the same entry, GNU ld fails to link it, black box), but for initial-exec in an executable
-    to a name that is not preemptible there (`Interface.ieExeExempt`, issue #154).
+    (`SectionName.entryIssue`, since issue #154 the core's rule: the checker refuses it because
+    code there is never loaded), but for initial-exec in an executable to a name that is not
+    preemptible there (`Interface.ieExeExempt`, issue #154).
   - `b`/`bl` to a weak definition with a nonzero addend is now refused, under every code model
     (another object's strong definition may replace it).
   - `Interface.tlsErrors` takes the unit's initial-exec names (`ieNames`).
