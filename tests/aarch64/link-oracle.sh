@@ -901,10 +901,9 @@ done < tls-negatives-want.txt
   note "$ntnegok of the $(wc -l < tls-negatives-want.txt) TLS negatives refused by ld with their diagnostics, twins and definitions"
 # The pairs' controls, on le-dso-pie (pie) and le-dso (nopie), each after its pristine pair has
 # passed above. Flags after the mode's that make ld link another kind must each be caught by
-# the twin's kind (-pie then --no-pie: an executable; -pie then -G: a shared library, black box,
-# 2.42, 2.45.1, 2.46, `ld -pie x.o -G` alone, `-G y.o` and `-G +8` (objects, which it links)
-# giving one, while `-G 8`, `-G8` and `-G 0x10` leave a PIE and `-G 8.o` is `invalid number`;
-# -pie then --unique, whose argument is optional, then --no-pie: an executable). An rpath with
+# the twin's kind (-pie then --no-pie: an executable; -pie then a lone -G: a shared library in
+# the tested builds, docs/ASM-aarch64.md, "Other link facts, measured"; -pie then --unique,
+# whose argument is optional, then --no-pie: an executable). An rpath with
 # ` -pie ` inside it must not change the verdict, the nopie pair passing. A flag given to the
 # refused link alone (--no-pie) must fail the argv comparison, and only it. The pair with GCC's
 # `#` before both operands, and respelled, must pass; without its

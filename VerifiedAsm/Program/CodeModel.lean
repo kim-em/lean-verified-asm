@@ -241,27 +241,30 @@ def Program.symInfo {A : Arch} (p : Program A) (cm : CodeModel) (sec : SectionNa
 
 /-! ## Linker-created entries -/
 
-/-- **Linker-created entries come from allocated sections only.** A reference from a
-non-allocated section that needs a GOT slot, an initial-exec slot, a general- or local-dynamic
-GOT pair or a TLS descriptor gets none from GNU `ld` when no allocated reference of the link
-needs the same entry. Black box, 2.46, with no such allocated reference: on x86-64 a `@GOTPCREL` load fails `ld`
-under `-shared`, `-pie` and `-no-pie` with an internal error (`elf64-x86-64.c:3727`), and so do
-an `@gottpoff` load and a general-dynamic sequence (`:4714`); on AArch64 a GOT load
-fails an assertion under every code model, and the initial-exec and descriptor loads fail
-`ld -shared` (`relocation truncated to fit`, also 2.42). Both checkers refuse every such
-reference (x86-64: `ErrorKind.nonAllocEntry`, from `Check.entryError?`; AArch64:
-`SectionName.entryIssue`'s message, from its `Interface`'s reference and TLS rules). What each
-refuses is the architecture's, as `ld` is. x86-64's `ld` from 2.46-3ubuntu2.2 on (Ubuntu's 2.46
-with PR ld/34444) refuses every GOT, PLT and TLS relocation kind measured from a non-allocated,
-non-debugging section, local-exec and `@dtpoff` included (black box, each of the kinds the
-checker's references produce, and `GOT64`, `GOTOFF64` and the TLS descriptor pair, under
-`-shared`, `-pie` and `-no-pie`), and the x86-64 checker refuses all of them
-(`X86Asm.Ref.gotPltTls`). AArch64's `ld` rewrites initial-exec in an executable to
-local-exec, with no entry, for every name that resolves within it, of which the checker exempts
-the ones not preemptible there (`AArch64Asm.Interface.ieExeExempt`); local-exec and direct
-references stay allowed there. A non-allocated section is never loaded, so its code never runs,
-and the theorems cover allocated sections only (AArch64's `Fixup.Loaded`); the refusal is
-conservative when another reference would create the entry. -/
+/-- **Linker-created entries come from allocated sections only.** This is the checkers'
+policy: a reference from a non-allocated section that needs a GOT slot, an initial-exec slot, a
+general- or local-dynamic GOT pair or a TLS descriptor is refused (x86-64:
+`ErrorKind.nonAllocEntry`, from `Check.entryError?`, for every GOT, PLT and TLS reference,
+`X86Asm.Ref.gotPltTls`; AArch64: `SectionName.entryIssue`'s message, from its `Interface`'s
+reference and TLS rules, except initial-exec in an executable to a name not preemptible there,
+`AArch64Asm.Interface.ieExeExempt`). Local-exec and direct references stay allowed on AArch64,
+and direct references on x86-64. A non-allocated section is never loaded, so its code never runs,
+and the theorems cover allocated sections only (AArch64's `Fixup.Loaded`).
+
+The outcomes measured, black box, are separate from the policy:
+* x86-64, Ubuntu's 2.46-3ubuntu2.2 build: every tested input with such a reference outside a
+  debugging section failed, also with the same reference in an allocated section beside it
+  (`docs/ASM-x86_64.md`, "Non-allocated references, measured").
+* x86-64, upstream 2.46: some inputs failed, a `@GOTPCREL` load alone with an internal error,
+  and others linked, a `PLT32` call to a hidden function among them, and a shared object's
+  `@GOTPCREL` load of another library's object with the same load in an allocated section beside
+  it (the same table).
+* AArch64, with no allocated reference to the same name: a GOT load failed an assertion under
+  every code model (2.46; `docs/ASM-aarch64.md`, "References `ld` links wrongly"), and the
+  initial-exec and descriptor loads failed `ld -shared` with `relocation truncated to fit` (2.42
+  and 2.46; the same file, "Thread-local access").
+
+Where a tested build links the input, the refusal is conservative. -/
 def SectionName.makesEntries (sec : SectionName) : Bool := sec.flags.alloc
 
 /-- The reason a reference from section `sec` that needs a linker-created entry is refused

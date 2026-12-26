@@ -2858,25 +2858,20 @@ this library at `076f3f98` (the milestone-13 split):
   from a non-allocated section (`Ref.gotPltTls si`: any modified symbol, and a direct branch to
   a global symbol, which `as` emits as `R_X86_64_PLT32`, but for a `jmp` or `jcc` to a label of
   its own section that is not weak, which `as` resolves, the new `Ref.relaxable`), with the new
-  `ErrorKind.nonAllocEntry` (CLI exit 4). GNU `ld` 2.46-3ubuntu2.2, the hosted runner's (Ubuntu's
-  2.46 with PR ld/34444), refuses each such relocation outside allocated and debugging
-  sections (`relocation ... in non-alloc section`; black box, on that build, every tested input);
-  upstream 2.46 stops with an internal error on a GOT load and on initial-exec and general-dynamic
-  to a global symbol or under `-shared`, fails a local-dynamic sequence against libc's resolver
-  (`unresolvable R_X86_64_PLT32 relocation`), and links the other cases of the link oracle
-  (initial-exec and general-dynamic to a local-binding symbol in an executable, local-exec,
-  `@dtpoff` words, a call to a function of the link, a local-dynamic sequence with a locally bound
-  resolver), for which the refusal is conservative, as it is for `@dtpoff` words and `PLT32` calls
-  in `.gdb_index`, the one debugging section a program can name, and for `@tpoff` words there in an
-  executable (under `-shared` both builds fail an assertion). Direct references stay accepted. The
+  `ErrorKind.nonAllocEntry` (CLI exit 4), for both tested `ld` builds. Ubuntu's 2.46-3ubuntu2.2
+  build, the hosted runner's, failed every tested input with such a reference outside a
+  debugging section (`relocation ... in non-alloc section`); upstream 2.46 failed some and linked
+  others, among them a `PLT32` call to a hidden function, for which the refusal is conservative
+  (`docs/ASM-x86_64.md`, "Non-allocated references, measured" and "Debugging sections,
+  measured"). Direct references stay accepted. The
   section rule is the core's, shared with AArch64:
   `VerifiedAsm.SectionName.makesEntries` and `SectionName.entryIssue`, which replaces
   `AArch64Asm.Interface.entryIssue` (now `s.name.entryIssue`; the message is unchanged). What is
   refused is per architecture, as `ld` is: AArch64 now accepts initial-exec in an executable to a
   name that is not preemptible there, a definition of the unit with any binding or a non-weak
-  import with non-default visibility (`Interface.ieExeExempt`; `ld` 2.42, 2.45.1 and 2.46 rewrite it to local-exec for every
-  name that resolves within the executable, so a default-visible import a regular object
-  defines, which the checker refuses, links too). `X86Asm.Check.refError?` is now the code
+  import with non-default visibility (`Interface.ieExeExempt`; in the tested executables `ld`
+  2.42, 2.45.1 and 2.46 rewrote it to local-exec, also for a default-visible import a regular
+  object defines, which the checker refuses). `X86Asm.Check.refError?` is now the code
   model's rules (`modelError?`, the former body) followed by the entry rule
   (`entryError? sec si r`). Proved: `Check.makesEntries_of_refError?`,
   `Program.makesEntries_of_checkLink` and `CheckedProgram.entriesAllocated` (every GOT, PLT or

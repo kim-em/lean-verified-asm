@@ -493,16 +493,14 @@ the form has no encoding, and the encoder refuses it (`unencodable: no encoding 
 One accepted form is printed as its word instead of its text: a single store-exclusive (`stxr`,
 `stlxr` and their byte and halfword forms) whose status register is `wzr` and whose base is
 `sp`. The Arm ARM permits it (the status register may not be the base unless the base is
-`sp`), but GNU `as` (2.42, 2.45.1 and 2.46) warns "unpredictable: identical base and status
-registers", an error under `--fatal-warnings`, for every single store-exclusive whose status and
-base register numbers are equal, 31 included (black box: `stxr w1, x2, [x1]` and `stxr wzr, x1,
-[sp]` warn, `stxr w2, x1, [sp]` does not; the pair `stxp wzr, x1, x2, [sp]` is silent).
-`AArch64Asm.AArch64.printInstr` writes it as `.inst 0xc81f7fe1` with Kraken's text in a comment
-(`// stxr wzr, x1, [sp]`), unless the stored register is a zero register too (`stxr wzr, xzr,
-[sp]`): that is a status register equal to the stored one, CONSTRAINED UNPREDICTABLE, which
-the encoder refuses, and it is printed as text, which `as` refuses as well; the pairs and the other milestone-20 forms with a zero register
-beside `sp` assemble silently and are printed as text. `tests/aarch64/cli.sh` checks that each
-such comment's text is refused by every `as` it runs, so no word is printed needlessly.
+`sp`), but the GNU `as` builds tested warn on its text, an error under `--fatal-warnings` (see
+"Store-exclusive warnings, measured"). `AArch64Asm.AArch64.printInstr` writes it as `.inst
+0xc81f7fe1` with Kraken's text in a comment (`// stxr wzr, x1, [sp]`), unless the stored register
+is a zero register too (`stxr wzr, xzr, [sp]`): that is a status register equal to the stored one,
+CONSTRAINED UNPREDICTABLE, which the encoder refuses, and it is printed as text. Every other
+instruction is printed as text, the pairs (`stxp`, `stlxp`) included. `tests/aarch64/cli.sh`
+checks that each such comment's text is refused by every `as` it runs, so no word is printed
+needlessly.
 
 The encoder stops at its first error, so its message is left out only where the form issues
 give the same reason: an instruction refused as a whole (a literal load), an
@@ -515,6 +513,24 @@ out of place: `:lo12:` of `.` with `lsl #12` gets the current address and the `:
 other encoder error at the same instruction is kept (`ldp x0, x0, [x1, x2]` gets the register
 offset and `unencodable: ldp: loading the same register twice is unpredictable`). Whether the
 values fit their fields is the encoder's (next).
+
+### Store-exclusive warnings, measured
+
+Each row is one instruction, assembled alone by GNU `as` 2.42, 2.45.1 and 2.46 (AArch64) under
+`--fatal-warnings`. The three versions gave the same result in every row. Every
+instruction that warned failed to assemble; the others assembled. Forms not listed were not
+tested.
+
+| Instruction | Warning |
+|---|---|
+| `stxr w1, x2, [x1]`, `stxr w3, x1, [x3]` | "unpredictable: identical base and status registers" |
+| `stxr wzr, x1, [sp]`, `stxr wzr, w1, [sp]`, `stxrb`, `stxrh`, `stlxrb` and `stlxrh wzr, w1, [sp]`, `stlxr wzr, x1, [sp]` | "unpredictable: identical base and status registers" |
+| `stxr w2, x1, [sp]`, `stxr w1, x2, [x2]` | none |
+| `stxr w1, w1, [x2]` | "unpredictable: identical transfer and status registers" |
+| `stxr wzr, xzr, [sp]` | both the transfer-and-status and the base-and-status warnings |
+| `stxp wzr, x1, x2, [sp]`, `stlxp wzr, x1, x2, [sp]` | none |
+| `stxp w1, x2, x3, [x1]`, `stxp w3, x1, x2, [x3]` | "unpredictable: identical base and status registers" |
+| `stxp w1, x1, x2, [x3]`, `stxp wzr, xzr, x2, [sp]` | "unpredictable: identical transfer and status registers" |
 
 ### Unencodable forms
 
@@ -549,12 +565,11 @@ See "Code models on AArch64" for the rules.
 * A GOT form, from an allocated section, to a symbol of a non-allocated one. The slot holds the
   symbol's offset in its section, which is not a loaded address.
 * A GOT form from a non-allocated section (`SectionName.entryIssue`, the core's rule, which the
-  x86-64 checker shares: `ErrorKind.nonAllocEntry`). A reference from a
-  non-allocated section gets no GOT slot, initial-exec slot or TLS descriptor of its own from
-  GNU `ld`. Black box, 2.46: with no allocated reference that needs the same entry, `ld` fails an assertion
-  under `-shared`, `-pie` and `-no-pie`. Code in a non-allocated section is never loaded, so it
-  never runs, and the theorems cover allocated sections only (`Fixup.Loaded`); the refusal is
-  conservative when another reference creates the slot. The same rule refuses initial-exec and
+  x86-64 checker shares: `ErrorKind.nonAllocEntry`), whatever else the link holds. Black box,
+  2.46: such a load with no allocated reference to the same name failed an assertion under
+  `-shared`, `-pie` and `-no-pie`. Code in a non-allocated
+  section is never loaded, so it never runs, and the theorems cover allocated sections only
+  (`Fixup.Loaded`). The same rule refuses initial-exec and
   descriptor accesses there ("Thread-local access").
 * Non-PIC, an 8-byte word in a writable section to an undefined weak symbol of default
   visibility that is not declared an object. If a shared library defines it as a function, `ld`
@@ -984,10 +999,9 @@ These also apply under every code model:
   data word (`.4byte l + A - .`, `R_AARCH64_PREL32`) to a label of a section that is not
   mergeable, only `l` itself does: the word's value is a difference, whose signed 32-bit range
   `ld` checks (black box, 2.42, 2.45.1, 2.46), and a jump table's entry `.Lcase_k + 4k - .` (the
-  place is `.LJT + 4k`, so `4k` cancels) has `l + A` past the end of `l`'s section when
-  `.Lcase_k` is near it. An 8-byte one (`PREL64`, which AAELF64 gives no overflow check and `ld`
-  does not range-check: black box, 2.42, 2.45.1, 2.46, a `.8byte far - .` whose difference is past
-  `2^63` or below `-2^63` links silently, wrapped modulo `2^64`) and one to a
+  place is `.LJT + 4k`, so `4k` cancels) has `l + A` past the end of `l`'s section when `.Lcase_k`
+  is near it. An 8-byte one (`PREL64`, which AAELF64 gives no overflow check, and which the tested
+  `ld` builds linked wrapped: "Other link facts, measured") and one to a
   mergeable section keep the bound on `l + A`. For a weak definition,
   `|A| ≤ 2^22` as well: a strong definition in another object of the link replaces it, and `as`
   writes the relocation against the symbol, not the section, so the address follows that
@@ -1172,16 +1186,16 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
   initial-exec in an executable to a name that is not preemptible there
   (`Interface.ieExeExempt`): a definition of the unit, with any binding, or a non-weak import
   with non-default visibility (hidden, protected or internal), which another regular object must
-  define. In an executable `ld` rewrites initial-exec to
-  local-exec (`movz`/`movk`) without a slot for every name that resolves within it (black box,
-  2.42, 2.45.1 and 2.46, `-no-pie` and `-pie`: local, hidden, global and weak definitions, and
-  hidden and default-visible imports a regular object defines); to a name a shared library
-  defines it fails, `relocation truncated to fit`. A default-visible import may be either, so
+  define. In the tested executables `ld` rewrote initial-exec from a non-allocated section to
+  local-exec (`movz`/`movk`), without a slot (black box, 2.42, 2.45.1 and 2.46, `-no-pie` and
+  `-pie`, to local, hidden, global and weak definitions, and to hidden and default-visible
+  imports a regular object defines); to a name a shared library defines it failed, `relocation
+  truncated to fit`. A default-visible import may be either, so
   the checker refuses it (conservative: with a regular object defining it, it links).
-  x86-64's `ld` refuses every GOT, PLT and TLS relocation from a non-allocated, non-debugging
-  section (2.46-3ubuntu2.2, PR ld/34444; upstream 2.46 rewrites a lone non-allocated reference
-  only for a symbol of local binding), and the x86-64 checker refuses them all (`X86Asm.Ref.gotPltTls`),
-  so the exemption is per architecture (the link oracle's `A64TlsLinkSample.nonAllocCases`, each
+  The x86-64 checker refuses every GOT, PLT and TLS reference from such a section
+  (`X86Asm.Ref.gotPltTls`; for what the two tested x86-64 `ld` builds do, see
+  [`ASM-x86_64.md`](ASM-x86_64.md), "Non-allocated references, measured"), so the exemption is per
+  architecture (the link oracle's `A64TlsLinkSample.nonAllocCases`, each
   executable linked with `--no-as-needed`, so dynamic under every gcc default);
 * initial-exec not to a name whose offset from the thread pointer the unit already shows to be
   at least `2^32` (`Interface.ieOverflowIssue`, from the note's lower bound `tprelBound`): in an
@@ -1210,12 +1224,9 @@ unit may (an exported definition, which that unit's checker cannot see):
   `.tcommon` are names a custom section cannot take). Any other name is either matched by an
   earlier rule and mapped outside the segment (black box, 2.42 and 2.46: an allocated TLS
   `.stub` goes in the output `.text`, which becomes TLS, and with a `.rodata` between it and
-  `.tdata` the link fails) or an orphan, placed after `.tdata` and before `.tbss`, in input order,
-  wherever the input puts it (black box, 2.42, 2.45.1 and 2.46, `-static` and `-shared`). In the
-  observed layouts, a `NOBITS` orphan before one with contents shares its offset with it when the
-  second's alignment is at most the first's (8 after 8, writable or read-only, and 8, 16 or 64 after
-  64), so their objects share storage, and gets a distinct one when it is larger (16 or 64 after 8);
-  two read-only ones with no `.tdata` give the `PT_TLS` `p_filesz > p_memsz`. The structural checker
+  `.tdata` the link fails) or an orphan, which the checker refuses because orphan layouts include
+  objects that share storage and a `PT_TLS` with `p_filesz > p_memsz` (see "Orphan TLS sections,
+  measured"). The structural checker
   gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and `.tbss`'s flags (`familyFlagsOk`), so every
   TLS section is also allocated (`ld` links a non-allocated one into the `PT_TLS` with no memory
   size: black box, 2.42 and 2.46, `p_filesz > p_memsz`), writable, neither mergeable nor executable,
@@ -1240,30 +1251,25 @@ unit may (an exported definition, which that unit's checker cannot see):
   unreferenced `.tdata.support` links with `--gc-sections` to no `PT_TLS`, and returned `0x1`.
   So TLS bytes in another section of the unit, or in another input, do not count: when another
   input would supply them, the refusal is conservative (give the object's section a byte);
-* no global or weak definition of a name GNU `ld` defines itself (`Interface.linkerNames`,
-  `Interface.binaryInputName`, `linkerNameErrors`), at the symbol, for every symbol, TLS or not, under every code model (a
-  `pic` object may be linked into an executable): `_TLS_MODULE_BASE_`, at the TLS segment's
-  start, `_DYNAMIC`, at `.dynamic` in a dynamically linked output, and `__GNU_EH_FRAME_HDR`, at
-  `.eh_frame_hdr` under `--eh-frame-hdr` (GCC's driver passes it to every dynamic link), which
-  replace a weak definition while a strong one is a multiple definition (a strong `_DYNAMIC` is
-  replaced in a non-PIE executable; black box, 2.42, 2.45.1 and 2.46, `-no-pie`, `-pie` and
-  `-shared`, with and without `--eh-frame-hdr`). The other names `ld` synthesises outside the
-  scripts, `__ehdr_start`, and `__start_X` and `__stop_X` for a section `X`, keep the program's
-  definition, weak or strong, in each of those links, so they are not refused here (their
-  imports are, below); AArch64's `ld` never defines `_PROCEDURE_LINKAGE_TABLE_` (a definition
-  is kept, and an import is an undefined reference in an executable, even with a PLT, and an
-  undefined dynamic import in a shared object); and the
-  symbols the default executable scripts (`-no-pie` and `-pie`, 2.42 and 2.46) assign
-  unconditionally, `_edata`, `__bss_start`, `__bss_start__`, `_bss_end__`, `__bss_end__`,
-  `__end__` and `_end`, whose assignment replaces a definition, weak or strong, silently (black
-  box: a local-exec access to a TLS `_end` reads `TP + 0x18`, the script's `_end`, not the
-  object at `TP + 0x10`). The `-shared` scripts only `PROVIDE` them, and the `PROVIDE` and
-  `PROVIDE_HIDDEN` names (`end`, `edata`, `etext`, `__data_start`, `__tdata_start`, ...) yield
-  to a definition. A local definition is the unit's own.
+* no global or weak definition of a name in `Interface.linkerNames` (`Interface.binaryInputName`,
+  `linkerNameErrors`), at the symbol, for every symbol, TLS or not, under every code model (a
+  `pic` object may be linked into an executable). The list is the checker's choice: the names for
+  which the tested `ld` builds, in at least one of the tested links, used their own value instead
+  of the program's or refused the program's (`_TLS_MODULE_BASE_`, `_DYNAMIC`,
+  `__GNU_EH_FRAME_HDR`, `_edata`, `__bss_start` and `_end`), and the other names that the default
+  executable scripts (`-no-pie` and `-pie`, 2.42 and 2.46, `ld --verbose`) assign outside
+  `PROVIDE` (`__bss_start__`, `_bss_end__`, `__bss_end__` and `__end__`). The definitions are
+  refused in every link, also where the tested builds kept them (see "Names GNU `ld` defines,
+  measured"; a local-exec access to a TLS `_end` read `TP + 0x18`, the script's `_end`, not the
+  object at `TP + 0x10`). The names whose definitions the tested links all kept, `__ehdr_start`,
+  `__start_foo`, `__stop_foo`, `end` and `_PROCEDURE_LINKAGE_TABLE_`, and the `PROVIDE` and
+  `PROVIDE_HIDDEN` names of the scripts (`end`, `edata`, `etext`, `__data_start`,
+  `__tdata_start`, ...), are not refused here (TLS imports of them are, below). A local
+  definition is the unit's own.
 * no TLS reference that binds to a definition by `ld` rather than a TLS object
   (`Interface.linkerTlsIssue`), at each TLS item:
-  * to a name of `linkerNames` defined here, global or weak (`ld` replaces the definition); a
-    local definition is the unit's own;
+  * to a name of `linkerNames` defined here, global or weak (the definition is refused, above);
+    a local definition is the unit's own;
   * to an import, not defined here, of a name `ld` may define itself as a non-TLS address when no
     input defines it: a name starting with `__` (`Interface.reservedNamespace`), the names of
     `linkerNames`, and those the scripts define only by `PROVIDE` or `PROVIDE_HIDDEN`
@@ -1273,12 +1279,12 @@ unit may (an exported definition, which that unit's checker cannot see):
 
     The rule asks what an import risks, by probe, not by naming convention. A TLS reference
     whose link fails is harmless; one that links to `ld`'s own non-TLS address is a silently
-    wrong binary. `__` is refused as a family: `ld` makes `__start_foo` and `__stop_foo` for a
-    section `foo` the link references them for (black box, 2.42, 2.45.1 and 2.46: a reference
-    defines each, an unreferenced `foo` gets neither), the binaries hold the format
-    `__start_%s`, so any section with a C identifier's name may get them, and an initial-exec
-    access to an imported hidden `__ehdr_start`, or `__start_foo`/`__stop_foo` beside a section
-    `foo`, links and reads outside the TLS block (2.42 and 2.46). `_` and an uppercase letter is
+    wrong binary. `__` is refused as a family, a conservative choice of the checker: the tested
+    builds defined `__start_` and `__stop_` names for the sections `foo` and `9foo` when
+    referenced (see "Names GNU `ld` defines, measured"; other names were not tried, and `COMMON`
+    failed to link), and an initial-exec access to an imported hidden `__ehdr_start`, or
+    `__start_foo`/`__stop_foo` beside a section `foo`, links and reads outside the TLS block (2.42
+    and 2.46). `_` and an uppercase letter is
     not (Codex's rounds 13 and 14: C++'s `_Z…` and Rust v0's `_R…` mangled names are ordinary
     TLS objects). Every such string of the 2.42 and 2.46 `ld` binaries (295; BFD is linked in
     statically), as an initial-exec import no input defines, beside `.tdata` and unwind data,
@@ -1330,10 +1336,11 @@ references unchecked for range, and `Interface.tprelNote` (`AArch64Asm.notes`, w
 prints with exit 0) lists each, at its `:tprel_hi12:`, with the lower bound the unit shows for a
 strong or local definition here: `max(16, a) +` the symbol's offset in its own section `+ A`,
 where `a` is the alignment the program guarantees that section (its largest `.align`), since
-AArch64's TLS block starts 16 bytes after the thread pointer (the TCB of variant I), GNU `ld`
-places the segment's first byte at `TPREL` `max(16, p_align)` with `p_align` at least `a`, and
-the section is at or after its start. The bound is exact only when the section starts the TLS
-segment and nothing else raises its alignment, and the note
+AArch64's TLS block starts 16 bytes after the thread pointer (the TCB of variant I), the
+segment's first byte is at `TPREL` `max(16, p_align)` (measured for `p_align` up to `2^8`: "Other
+link facts, measured") with `p_align` at least `a`, and the section is at or after its start. The
+bound is exact only when the section starts the TLS segment and nothing else raises its alignment,
+and the note
 flags a bound of `2^24` or more as out of range if linked as written. A definition in a
 mergeable section gets only `16 + A`: `ld` may merge its entries, so the input offset is not
 kept (black box, the second of two equal entries of a `SHF_MERGE` `.tdata.m` linked at `TPREL`
@@ -1551,6 +1558,87 @@ name by its PLT destination and `JUMP_SLOT`, not by running it to address 0. The
 (a misaligned scaled `:lo12:` access, an unaligned dynamic word) were probed but are not
 asserted in CI.
 
+### Orphan TLS sections, measured
+
+Each row is one assembled input, with its TLS sections in the order given, linked by GNU `ld`
+2.42, 2.45.1 and 2.46 (AArch64) with `-static` and with `-shared`. The offsets are the values of
+symbols at each section's start (`readelf -s`), and the sizes are the `PT_TLS` segment's
+(`readelf -l`). Each section holds 8 bytes at alignment 8 unless the row says otherwise. `.tdata`
+and `.foo` are `PROGBITS`, and `.tbss` and `.bar` are `NOBITS`. All are `SHF_TLS` and writable
+unless the row says otherwise. Each input also has a `.text`, and the rows from the third on an
+8-byte `.rodata`. The three versions and both modes gave the same result in every row, except
+where the row says otherwise. These are the only layouts measured. The checker refuses every TLS
+name outside `.tdata`, `.tdata.*`, `.tbss` and `.tbss.*` (`Interface.tlsSectionName`), so it
+never relies on any of these offsets.
+
+| Input sections, in order | Offsets | `PT_TLS` `p_filesz`, `p_memsz` |
+|---|---|---|
+| `.bar`, `.foo`, `.tdata`, `.tbss`, writable or read-only orphans | `.tdata` 0, `.bar` 0x8, `.foo` 0x8, `.tbss` 0x10 | 0x10, 0x20 |
+| `.foo`, `.bar`, `.tdata`, `.tbss`, writable or read-only orphans | `.tdata` 0, `.foo` 0x8, `.bar` 0x10, `.tbss` 0x10 | 0x10, 0x20 |
+| `.tdata`, `.bar`, `.foo`, `.tbss` | `.tdata` 0, `.bar` 0x8, `.foo` 0x8, `.tbss` 0x10 | 0x10, 0x20 |
+| The same, `.bar` and `.foo` read-only | The same | 0x10, 0x20 |
+| `.tdata`, `.foo`, `.bar`, `.tbss` | `.foo` 0x8, `.bar` 0x10, `.tbss` 0x10 | 0x10, 0x20 |
+| `.tdata`, `.bar`, `.foo` at alignment 16, `.tbss` | `.bar` 0x8, `.foo` 0x10, `.tbss` 0x18 | 0x18, 0x20 |
+| `.tdata`, `.bar`, `.foo` at alignment 64, `.tbss` | `.bar` 0x8, `.foo` 0x40, `.tbss` 0x48 | 0x48, 0x50 |
+| `.tdata` at alignment 64, `.bar`, `.foo` at alignment 64, `.tbss` | `.bar` 0x8, `.foo` 0x40, `.tbss` 0x48 | 0x48, 0x50 |
+| `.tdata` of 64 bytes at alignment 64, `.bar`, `.foo` at alignment 64, `.tbss` | `.bar` 0x40, `.foo` 0x40, `.tbss` 0x48 | 0x48, 0x58 |
+| `.tdata`, `.bar` at alignment 64, `.foo`, `.tbss` | `.bar` 0x40, `.foo` 0x40, `.tbss` 0x48 | 0x48, 0x58 |
+| Read-only `.bar`, `.foo`; no `.tdata` or `.tbss` | `.bar` 0, `.foo` 0 | `p_filesz` 0x1000c (2.42) or 0x10008 (2.45.1, 2.46) under `-static`, 0x1fdb4 (2.42) or 0x1fdb0 (2.45.1, 2.46) under `-shared`; `p_memsz` 0x10 |
+| Read-only `.foo`, `.bar`; no `.tdata` or `.tbss` | `.foo` 0, `.bar` 0x8 | 0x8, 0x10 |
+| Writable `.bar`, `.foo`; no `.tdata` or `.tbss` | `.bar` 0, `.foo` 0 | 0x8, 0x10 |
+
+### Names GNU `ld` defines, measured
+
+**Definitions.** Each row is a program object that defines the name at a label of `.data`, value
+0x1234, and refers to it with a `.8byte`. Beside it are a `.tdata`, unwind data, a section `foo`
+and a `bl` through the PLT to a shared library. It was linked by GNU `ld` 2.42, 2.45.1 and 2.46
+(AArch64) in six ways: `-no-pie` (dynamically linked), `-pie` and `-shared`, each with and without
+`--eh-frame-hdr`. The result is the symbol's value in the output (`readelf -s`) or the link's
+error. The three versions gave the same result in every row.
+
+| Name | Weak definition | Global definition |
+|---|---|---|
+| `_TLS_MODULE_BASE_` | `ld`'s value (0, a local symbol in `.tdata`) in all six links | `multiple definition` in all six |
+| `_DYNAMIC` | `ld`'s value (`.dynamic`) in all six | `-no-pie`: `ld`'s value, no diagnostic; `-pie` and `-shared`: `multiple definition` |
+| `__GNU_EH_FRAME_HDR` | Without `--eh-frame-hdr`: the program's, in all three modes; with it: `ld`'s (`.eh_frame_hdr`) | Without `--eh-frame-hdr`: the program's; with it: `multiple definition`, in all three modes |
+| `__ehdr_start`, `__start_foo`, `__stop_foo`, `end`, `_PROCEDURE_LINKAGE_TABLE_` | The program's, in all six | The program's, in all six |
+| `_edata`, `__bss_start`, `_end` | `-no-pie` and `-pie`: `ld`'s; `-shared`: the program's | The same |
+
+**Other inputs.** GNU `ld` 2.42, 2.45.1 and 2.46 (AArch64), the same result on each.
+
+| Input | Links | Result |
+|---|---|---|
+| An import of `_PROCEDURE_LINKAGE_TABLE_`, beside the PLT call above | `-no-pie`, `-pie` | `undefined reference` |
+| The same | `-shared` | Links; the symbol is a global undefined dynamic import |
+| A section `foo`, no reference to `__start_foo` or `__stop_foo`, no definition of either | `-static`, `-shared` | Neither symbol is in the output |
+| The same, with a `.8byte` referring to `__start_foo`, to `__stop_foo` or to both | `-static`, `-shared` | Each referenced symbol is defined, global, in `foo`'s output section; the other is not |
+| A section `foo` or `9foo` with references to its `__start_` and `__stop_` names | `-static` | Both defined |
+| A section `.foo` or `foo.bar` with the same references | `-static` | `undefined reference` |
+| A section `COMMON` with the same references | `-static` | ``warning: section `.bss' type changed to PROGBITS``, `undefined reference` to both, ``protected symbol `__stop_COMMON' isn't defined`` and `final link failed` |
+
+GCC 15.2 (Arm GNU Toolchain 15.2.Rel1, `gcc -###`) passes `--eh-frame-hdr` to `ld` by default and
+with `-pie`, `-no-pie`, `-shared` and `-static-pie`, but not with `-static`.
+
+The checker's rules on these names are its own conservative choices (see "Thread-local access"):
+it refuses a global or weak definition of every name in `Interface.linkerNames`, whatever the
+link, and a TLS import of every name that starts with `__` (`Interface.reservedNamespace`).
+
+### Other link facts, measured
+
+Each row is GNU `ld` 2.42, 2.45.1 and 2.46 (AArch64), with the same result on each unless the row
+says otherwise.
+
+| Input | Links | Result |
+|---|---|---|
+| `.8byte far - .` (`R_AARCH64_PREL64`) in a `.data` at `0x7fffffff00000000` or `0xffffffff00000000`, with `far` set by `--defsym` so that the difference is past `2^63` or below `-2^63` | Default (static executable) | Links with no diagnostic; the word holds the difference modulo `2^64` (`0x80000000ffffffff`, `0x0000000100001000`) |
+| `-z pack-relative-relocs`, with relative relocations | `-pie` | 2.42: `warning: -z pack-relative-relocs ignored`, and `RELA` relocations; 2.45.1 and 2.46: `DT_RELR`. 2.43 and 2.44 were not tested |
+| A local-exec access to the first byte of a `.tdata` aligned to `2^k`, `k` = 0 and 2 to 8, read from the linked `:tprel_lo12_nc:` immediate | `-static`, `-shared` | `TPREL` is `max(16, 2^k)` |
+| `ld -pie x.o`, then `-G` alone, `-G y.o` or `-G +8`, with `y.o` and `+8` objects | `-pie` | A shared object, with the object linked |
+| `ld -pie x.o`, then `-G 8`, `-G8` or `-G 0x10` | `-pie` | A PIE |
+| `ld -pie x.o -G 8.o`, with `8.o` an object | `-pie` | ``invalid number `8.o'`` |
+| `ld -pie x.o -G -8` | `-pie` | ``unrecognized option '-8'`` |
+| `ld -pie --no-pie x.o`, and the same with `--unique` or `--unique=.text` before `--no-pie` | | An executable that is not a PIE |
+
 ## The AArch64 link model
 
 The link model states what linking and loading decide, so that the relocation ranges and the
@@ -1643,31 +1731,22 @@ other words, so their images do not meet it, and they are not covered.
 
 **Platform assumption: the loader's memory on glibc.** `Lp` is a set of bytes, not of blocks. It
 must cover every byte that the TLS descriptor resolver and its callees may write, other than the
-stack below `sp`. What they write was measured black box, under QEMU with glibc 2.42: the TCB and
-DTV words read through `tpidr_el0`, `malloc` and `free` interposed in the main program, and a
-`-d exec` trace mapped onto the symbol tables of the shipped `ld.so` and `libc.so.6`. A first call
-for a module in dynamic TLS runs the loader's `__tls_get_addr` and its slow path, libc's mutex
-calls and `malloc`, and on a thread's first allocation the allocator's per-thread setup and a new
-heap; a second call runs only the resolver's entry point. The bytes covered are:
+stack below `sp`. The contract takes `Lp` to cover:
 - the thread's TCB;
-- its DTV (the DTV pointer in TCB word 0, the counter in the DTV's word 0, which an allocating
-  access brings up to date in place, by one for each `dlopen` or `dlclose` of a TLS module since,
-  and every entry) and any DTV it replaces (measured: the first access that needs a module id
-  past the initial DTV's room, id 16, moves it to a `malloc`ed copy and rewrites TCB word 0; the
-  next, at id 31, moves it with `realloc`);
-- the bytes of the TLS blocks it allocates, initialises or frees (those of modules loaded since
-  the thread last updated, and of unloaded modules: an unloaded module's block was freed at the
-  thread's first allocating access after its id was reused, not at `dlclose`, nor at an
-  allocating access before the reuse);
+- its DTV, every DTV that replaces it, and the DTV pointer in TCB word 0;
+- the TLS blocks it allocates, initialises or frees, of any module;
 - runtime-private TLS variables that it or its callees write, even in a block that is already
-  current, such as libc's allocator state (measured: a thread's first `malloc` writes libc's own
-  TLS block);
-- the allocator's metadata and free memory;
-- the loader's own data: a lock and its module bookkeeping. This item is an assumption: those
-  bytes were not located.
+  current, such as libc's own;
+- the allocator's metadata and free memory, and any memory it maps;
+- the loader's own data, such as its locks and module bookkeeping.
 
-The bytes of current blocks that the caller owns, its own TLS variables, are not written. So they
-may lie outside `Lp`, in the caller's frame, as `TlsDescEntry` requires of them.
+This list is an assumption. The runs in "glibc's TLS, measured" are consistent with it: the bytes
+they show written are in it. They do not locate the loader's own data, and they cover only the
+sequences listed there.
+
+The contract also assumes that the bytes of current blocks that the caller owns, its own TLS
+variables, are not written. So they may lie outside `Lp`, in the caller's frame, as `TlsDescEntry`
+requires of them.
 
 **Platform assumption: initial-exec offsets.** An initial-exec access linked into an executable
 (`nonPic`, `pie`, or `pic` code an executable includes) needs the selected definition's final
@@ -1679,8 +1758,8 @@ definition in this unit, at `max(16, a) +` its offset in its section, where `a` 
 alignment: black box, 2.42 and 2.46, an object at `2^32 - 32` of a 64-aligned `.tbss` links to
 `TP + 0x20`; `Interface.ieOverflowIssue`). That bound counts only the symbol's own section.
 Everything else that raises the final `TPREL` is the user's, under this assumption: the
-alignment of other TLS sections (`ld` places the segment's first byte at `TPREL`
-`max(16, p_align)`, and a 64-aligned `.tbss.aligned` of this unit or another input raises
+alignment of other TLS sections (the segment's first byte was at `TPREL` `max(16, p_align)` in
+"Other link facts, measured", and a 64-aligned `.tbss.aligned` of this unit or another input raises
 `p_align`), the TLS sections placed before the symbol's, from this unit or other inputs, and
 which of them `--gc-sections` keeps; and for a name not defined here, or weak, the whole offset.
 The checker cannot bound these from one unit, so it refuses only what it knows overflows. In a
@@ -1726,6 +1805,35 @@ canonical PLT entry. Nothing is said of where a `remote` name binds. AArch64 add
 * `Link.ImageFacts`, a fact about the linked image that the model, one address per name, does
   not carry: whether the definition that wins the link is in a mergeable section (`merged`),
   which `LinkModel.Faithful` uses (see "The range theorem").
+
+### glibc's TLS, measured
+
+The runs are under `qemu-aarch64` 11.1.4 user mode, with glibc 2.42 from the Arm GNU Toolchain
+15.2.Rel1's sysroot. Each `dlopen`ed module holds one 64-byte TLS array with a nonzero initial
+image, and a module function reads it through a TLS descriptor. Each program first opens eight such
+modules and reads each one. After that, the modules of the rows are in dynamic TLS, with module ids
+from 10. The thread's DTV pointer is read from TCB word 0 (`tpidr_el0`), and "the counter" is that
+DTV's word 0. The main program interposes `malloc`, `calloc`, `realloc` and `free`, and the module
+ids come from `dlinfo(RTLD_DI_TLS_MODID)`. The rows are single-threaded unless they say otherwise.
+An "allocating access" is a module's first access in the thread. These are the only sequences
+measured. The record, with the commands and their output, is kept outside the repository.
+
+| Sequence | Observed |
+|---|---|
+| The first access to a module | One 64-byte `malloc`, whose address the access returns, written to both words of the module's 16-byte DTV entry; the counter rises |
+| A second access to it | No allocator call |
+| `dlopen` or `dlclose` of a module | The counter and the DTV pointer are unchanged |
+| A (id 11) read, C (id 10) opened and not read; `dlclose` A; C's first access; `dlopen` B; B's first access | C's access: one `malloc`, A's block not freed, the counter `b` to `c`. B gets id 11, and the counter stays `c` at the `dlopen`. B's access: `free` of A's block, then a `malloc`, the counter `c` to `d` |
+| A (id 10) read, C (id 11) opened; `dlclose` A; C's first access; `dlopen` B; B's first access | C's access: `free` of A's block, then a `malloc` that returned the same address, the counter `b` to `c`. B gets id 10. B's access: one `malloc`, the counter `c` to `d` |
+| A (id 10) read; `dlclose` A; `dlopen` B, which gets id 10; B's first access | `free` of A's block, then a `malloc`; B's array holds B's initial image |
+| C (id 10) read; C opened again and that second handle closed; then A opened (id 11) and read | No allocator call at the second `dlopen` or its `dlclose`, and the counter stays `a`. A's access raises it from `a` to `b`, the same as in the control run without the second handle |
+| Modules opened and each read in turn | The first access needing id 16: a 512-byte `malloc` for a new DTV, and TCB word 0 rewritten to it. The first needing id 31: a `realloc` of that DTV. The DTV pointer changed at no `dlopen` |
+| Ten modules opened (ids 10 to 19), none read; then the first access to id 10 | A 560-byte `malloc` for a new DTV, TCB word 0 rewritten to it, then the 64-byte block; the counter `0x13` |
+| A module that another loaded module names in `DT_NEEDED`, after `dlclose` of its own handle | It stays loaded, with the same id and block |
+| The 8 KiB below the entry `sp` filled with a pattern, one descriptor call | Main thread's first call: 912 bytes changed, the lowest at `sp - 928`. A new thread's first call: 1048 bytes, the lowest at `sp - 1088`. A second call in either: 24 bytes, the lowest at `sp - 32` |
+| The same calls under `-d exec`, the program counters mapped onto the symbol tables of the shipped `ld-linux-aarch64.so.1` and `libc.so.6` | Functions entered, among others (the full lists are in the record). Main thread's first call: `ld.so`'s `_dl_tlsdesc_dynamic`, `__tls_get_addr`, `update_get_addr`, `_dl_update_slotinfo`, `tls_get_addr_tail`, `memcpy` and `memset`, and libc's `pthread_mutex_lock`, `pthread_mutex_unlock` and `malloc`. A first worker thread's first call: `_dl_tlsdesc_dynamic`, `__tls_get_addr`, `tls_get_addr_tail`, `memcpy` and `memset`, with no mutex call, and libc's `malloc` with its per-thread setup (`tcache_init`) and a new heap (`new_heap`, `mmap64`). A second call in either: `_dl_tlsdesc_dynamic` only |
+| A first worker thread, then a second one after it exits, each making one first call, under `-strace` | The first worker's call: an `mmap` of 128 MiB, a `munmap` and an `mprotect`. The second worker's call: no system call |
+| A new thread's first call | Bytes `+0x50` to `+0x5d` of libc's own TLS block changed |
 
 ### The small model and the per-relocation bounds
 
@@ -3146,10 +3254,8 @@ writes its source; the script assembles, links and runs, every program bounded b
   and no `TEXTREL`), and the two links' `ld` argument vectors must be equal. They are captured as
   `ld` receives them, NUL-separated, by a wrapper first on `gcc`'s `-B` path (as `ld.bfd`, with `-fuse-ld=bfd`) that then runs the
   real `ld`, so nothing is parsed: the real `ld`, on the twin's real output, shows the mode.
-  The pairs' controls: `-pie` followed by `--no-pie`, by `-G` (black box, 2.42, 2.45.1 and 2.46,
-  after `ld -pie x.o`: `-G` alone, `-G y.o` and `-G +8`, with `y.o` and `+8` objects, write a
-  shared object and link the object; `-G 8`, `-G8` and `-G 0x10` write a PIE; `-G 8.o` fails with
-  `invalid number`, even with `8.o` an object; `-G -8` is an unrecognised option),
+  The pairs' controls: `-pie` followed by `--no-pie`, by `-G` (which made a shared object in the
+  tested builds when alone or before an object: "Other link facts, measured"),
   and by `--unique` (its argument optional) and `--no-pie`, must each be caught by the twin's
   kind; an rpath holding ` -pie ` must change nothing; and a flag given to the refused link
   alone must fail the argument vectors' comparison, and only it; the pair spelled with `#` before

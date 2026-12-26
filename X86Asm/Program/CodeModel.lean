@@ -135,12 +135,11 @@ data word (`Ref`) is classified by its field; the rules are:
 * from a non-allocated section, no GOT, PLT or TLS reference (`Ref.gotPltTls`: any modified
   symbol, and a direct branch to a global symbol, which `as` makes `R_X86_64_PLT32` unless it
   relaxes a `jcc` or `jmp` within the section), after the rules above (`entryError?`,
-  `nonAllocEntry`; the core's `SectionName.makesEntries`): GNU `ld`
-  refuses those relocations there but in debugging sections (2.46-3ubuntu2.2: `in non-alloc
-  section`; upstream 2.46
-  fails on a GOT load, initial-exec and general-dynamic to a global symbol or under `-shared`, and
-  a local-dynamic sequence against libc's resolver, and links the other cases: the link oracle's
-  `nonAllocCases`). `Program.makesEntries_of_checkLink` states the rule.
+  `nonAllocEntry`; the core's `SectionName.makesEntries`). The two tested GNU `ld` builds differ
+  there: Ubuntu's 2.46-3ubuntu2.2 build failed every tested input with such a reference, while
+  upstream 2.46 linked some, such as a `PLT32` call to a hidden function (`docs/ASM-x86_64.md`,
+  "Non-allocated references, measured"); the rule refuses them for both.
+  `Program.makesEntries_of_checkLink` states the rule.
 
 `@GOTPCREL` is allowed everywhere else. The rules are about references as written; the relocations
 actually emitted are checked against the same code model by `Program.checkLink`
@@ -334,32 +333,17 @@ a direct branch to a global or weak symbol, which `as` emits as `R_X86_64_PLT32`
 here that is not weak). Conservatively, a branch with an addend and a `jrcxz` to a global, which
 keep a PC-relative relocation, count too.
 
-From a non-allocated section other than a debugging one, the tested `ld` builds refuse them.
-2.46-3ubuntu2.2 (Ubuntu's 2.46 security update, with PR ld/34444) fails every tested input that
-holds one, with `relocation R_X86_64_... against symbol ... in non-alloc section`
-(black box, `ld -shared`, `-pie` and `-no-pie`, to a global and to a hidden symbol, one input per
-reference: `@GOTPCREL` (`REX_GOTPCRELX`), `call` and `jmp` (`PLT32`), `@gottpoff`, `@tpoff` as an
-immediate and as a word, `@dtpoff` words of 4 and 8 bytes, `@GOT` and `@GOTOFF` words, and the
-sequences `@tlsgd` and `@tlsld` (each with a `PLT32` call) and `@tlsdesc` with `@tlscall`, whose
-diagnostic names their first relocation; `R_X86_64_64` and `PC32` words link). The debugging
-sections, measured the same way with `@dtpoff` and `@tpoff` words and a `PLT32` call, are those
-whose names start with `.debug`, `.zdebug`, `.gnu.debuglto_.debug_`, `.gnu.linkonce.wi.`, `.line` or
-`.stab`, and the exact name `.gdb_index`, in a section group or not (`.gdb_index.x`,
-`.gnu.debuglto_.foo`, `.gnu.linkonce.wix`, `.my_debug_info` and `.comment.x` are refused). Upstream
-2.46's outcomes, by case (the link oracle's `nonAllocCases`, with no allocated reference of the same
-name): a GOT load stops with an internal error (`elf64-x86-64.c:3727`); initial-exec and
-general-dynamic to a global symbol, a hidden one included, or under `-shared`, with an internal
-error (`:4714`); a local-dynamic sequence against libc's resolver with
-`unresolvable R_X86_64_PLT32 relocation`; and `@tpoff` under `-shared` fails an assertion (`:5022`).
-The rule takes the newer `ld`'s, and is conservative for the older one: an initial-exec or
-general-dynamic access to a symbol of local binding in an executable, a local-exec one, a `@dtpoff`
-word, a `PLT32` branch to a defined function and a local-dynamic sequence with a locally bound
-resolver link there. It is conservative for `.gdb_index` too, the only debugging section a program
-can name (`Check.reservedPrefixes` reserves the prefixes), which the newer `ld`'s ban skips: there
-it links what upstream 2.46 links, `@dtpoff` words and a `PLT32` call to a function of the link
-among them, and `@tpoff` words in an executable (under `-shared` both builds fail an assertion).
-This is the entry rule's predicate only: the code model's rules come first (`Check.refError?`), so a
-folded `jmp` to a preemptible global is still `preemptibleDirect`. -/
+The checker refuses all of them from a non-allocated section, whatever its name, for both
+tested GNU `ld` builds, which differ there. Ubuntu's 2.46-3ubuntu2.2 build failed every tested
+input with one outside a debugging section, with `relocation R_X86_64_... against symbol ... in
+non-alloc section`. Upstream 2.46 linked some of them, such as a `PLT32` call to a hidden
+function, `@dtpoff` words and local-exec in an executable, and stopped with an internal error or
+another diagnostic on others. The rows are in `docs/ASM-x86_64.md`, "Non-allocated references,
+measured" and "Debugging sections, measured". Where a build links the input, the refusal is
+conservative: in particular in `.gdb_index`, the only debugging-section name a program can use
+(`Check.reservedPrefixes` reserves the others' prefixes), where both builds linked `@dtpoff` words
+and a `PLT32` call. This is the entry rule's predicate only: the code model's rules come first
+(`Check.refError?`), so a folded `jmp` to a preemptible global is still `preemptibleDirect`. -/
 def Ref.gotPltTls (si : SymInfo) (r : Ref) : Bool :=
   r.mod.isSome || (r.branch && si.global && !(r.relaxable && si.here && !si.weak))
 
