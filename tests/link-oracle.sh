@@ -219,7 +219,146 @@ while IFS=$'\t' read -r name want word diag; do
   fi
   [ "$got" = "$want" ] || { note "plt case $name: expected $want, ld gave $got"; head -3 "$b.ld"; }
 done < plt-cases.txt
-[ "$npc" -eq 42 ] || note "expected 42 plt cases, found $npc"
+[ "$npc" -eq 46 ] || note "expected 46 plt cases, found $npc"
+# Addend bounds (issue #79): the sample at each end of the addend ranges, linked and run (the
+# harness checks every value); one past each end, which the checker refuses, linked with a trivial
+# main: ld links all but the cases addend-cases.txt lists with a diagnostic, which it must report.
+nab=0
+if asm addend && gcc -no-pie -fno-pie -o addend addend-harness.c addend.o 2> addend.ld; then
+  run ./addend
+else note "linking addend failed"; head -5 addend.ld; fi
+while IFS=$'\t' read -r name diag; do
+  nab=$((nab + 1)); b=ab-$name
+  asm "$b" || continue
+  if gcc -no-pie -o "$b" cc-main.c "$b.o" 2> "$b.ld"; then
+    [ -z "$diag" ] || note "addend case $name: ld links it, expected \"$diag\""
+  elif [ -z "$diag" ]; then
+    note "addend case $name: ld refuses it: $(grep -v collect2 "$b.ld" | head -1)"
+  else
+    grep -qF -- "$diag" "$b.ld" || note "addend case $name: ld did not report \"$diag\": $(grep -v collect2 "$b.ld" | head -1)"
+  fi
+done < addend-cases.txt
+[ "$nab" -eq 15 ] || note "expected 15 addend cases, found $nab"
+# The extreme layouts the range theorem's premises allow (addend-far.txt, `addendFar`): a TLS
+# block of 2^31 - 2^22 bytes, and an object about 0x7ed02000 bytes past the pie/pic instruction
+# that refers to it. ld links the cases at the bounds and refuses one past them with the
+# diagnostic listed, as the checker does; the PC-relative cases' distance from the instruction's
+# end (lx_ab_f's leaq, 7 bytes) must be within the psABI's limit, 2^31 - 2^24 - 1, and far enough
+# that one past the bound overflows. Linked, never run.
+nfar=0
+while IFS=$'\t' read -r name mode diag; do
+  nfar=$((nfar + 1)); b=af-$name; out=$b
+  asm "$b" || continue
+  case $mode in
+    nonpic) gcc -no-pie -fno-pie -o "$out" cc-main.c "$b.o" 2> "$b.ld" ;;
+    pie) gcc -pie -o "$out" cc-main.c "$b.o" 2> "$b.ld" ;;
+    *) out=$b.so; gcc -shared -o "$out" "$b.o" 2> "$b.ld" ;;
+  esac
+  st=$?
+  if [ -n "$diag" ]; then
+    if [ $st -eq 0 ]; then note "addend far case $name: ld links it, expected \"$diag\""
+    else grep -qF -- "$diag" "$b.ld" || note "addend far case $name: ld did not report \"$diag\": $(grep -v collect2 "$b.ld" | head -2 | tr '\n' ' ')"; fi
+  elif [ $st -ne 0 ]; then
+    note "addend far case $name: ld refuses it: $(grep -v collect2 "$b.ld" | head -2 | tr '\n' ' ')"
+  elif [ "$mode" != nonpic ]; then
+    f=$(nm "$out" | awk '$3 == "lx_ab_f" { print $1 }'); x=$(nm "$out" | awk '$3 == "lx_ab_far" { print $1 }')
+    d=$(( 16#${x:-0} - 16#${f:-0} - 7 ))
+    [ $d -le $((0x7effffff)) ] && [ $d -ge $((0x7ec00000)) ] ||
+      note "addend far case $name: the object is $(printf '%#x' $d) bytes past the instruction's end"
+  fi
+done < addend-far.txt
+[ "$nfar" -eq 10 ] || note "expected 10 addend far cases, found $nfar"
+# The pie/pic PC-relative range at the psABI's limit itself (addend-edge.txt, `addendEdge`): link
+# once as generated, measure the distance from the anchor (ANCHOR+OFF: the leaq's end, or the
+# .long's field) to lx_ab_far, resize the .bss padding (the only .zero of that size) so that the
+# distance is exactly 0x7effffff, and link again: ld links A = 2^24 (the distance is checked
+# again) and refuses A = 2^24 + 1 with the diagnostic listed, and a control, the same resized
+# source with A = 2^24, links with the distance checked. The padding is edited in the .s, so
+# these are always assembled with `as` (as .asm, so that the LXA_EMIT=obj comparison does not
+# pair the resized source). Linked, never run.
+edge_link() { # MODE OUT OBJ
+  if [ "$1" = pie ]; then gcc -pie -o "$2" cc-main.c "$3" 2> "${3%.o}.ld"
+  else gcc -shared -o "$2" "$3" 2> "${3%.o}.ld"; fi
+}
+edge_dist() { # OUT ANCHOR OFF
+  local a x
+  a=$(nm "$1" | awk -v s="$2" '$3 == s { print $1 }'); x=$(nm "$1" | awk '$3 == "lx_ab_far" { print $1 }')
+  echo $(( 16#${x:-0} - 16#${a:-0} - $3 ))
+}
+nedge=0; nctl=0; pad=$((0x7ed00000))
+while IFS=$'\t' read -r name mode anchor off k ctl diag; do
+  nedge=$((nedge + 1)); b=ae-$name
+  LC_ALL=C as --64 --fatal-warnings "$b.s" -o "$b.o" 2> "$b.err" || { note "as rejects $b.s"; head -3 "$b.err"; continue; }
+  edge_link "$mode" "$b.out" "$b.o" || { note "addend edge case $name: ld refuses it as generated: $(grep -v collect2 "$b.ld" | head -2 | tr '\n' ' ')"; continue; }
+  d=$(edge_dist "$b.out" "$anchor" "$off")
+  newpad=$(( pad + 0x7effffff - d ))
+  sed "s/^\t\.zero $pad\$/\t.zero $newpad/" "$b.s" > "$b.edge.asm"
+  [ "$(grep -c "^	\.zero $newpad\$" "$b.edge.asm")" -eq 1 ] || { note "addend edge case $name: the padding was not resized"; continue; }
+  LC_ALL=C as --64 --fatal-warnings "$b.edge.asm" -o "$b.edge.o" 2> "$b.err" || { note "as rejects $b.edge.asm"; continue; }
+  if edge_link "$mode" "$b.edge.out" "$b.edge.o"; then
+    if [ -n "$diag" ]; then note "addend edge case $name: ld links it, expected \"$diag\""
+    else
+      d=$(edge_dist "$b.edge.out" "$anchor" "$off")
+      [ "$d" -eq $((0x7effffff)) ] || note "addend edge case $name: the object is $(printf '%#x' "$d") bytes past the anchor"
+    fi
+  elif [ -z "$diag" ]; then
+    note "addend edge case $name: ld refuses it: $(grep -v collect2 "$b.edge.ld" | head -2 | tr '\n' ' ')"
+  else
+    grep -qF -- "$diag" "$b.edge.ld" || note "addend edge case $name: ld did not report \"$diag\": $(grep -v collect2 "$b.edge.ld" | head -2 | tr '\n' ' ')"
+    # The control: the same resized source with the addend CTL, which must link with the object
+    # exactly 0x7effffff bytes past the anchor, so the refusal is at that distance.
+    sed "s/lx_ab_far+$k\([^0-9]\)/lx_ab_far+$ctl\1/" "$b.edge.asm" > "$b.ctl.asm"
+    if [ "$(grep -c "lx_ab_far+$ctl[^0-9]" "$b.ctl.asm")" -ne 1 ] || cmp -s "$b.edge.asm" "$b.ctl.asm"; then
+      note "addend edge case $name: the control's addend was not substituted"
+    elif LC_ALL=C as --64 --fatal-warnings "$b.ctl.asm" -o "$b.ctl.o" 2> "$b.err" &&
+         edge_link "$mode" "$b.ctl.out" "$b.ctl.o"; then
+      d=$(edge_dist "$b.ctl.out" "$anchor" "$off")
+      [ "$d" -eq $((0x7effffff)) ] || note "addend edge case $name: in the control the object is $(printf '%#x' "$d") bytes past the anchor"
+      nctl=$((nctl + 1))
+    else note "addend edge case $name: the control does not assemble or link: $(grep -v collect2 "$b.ctl.ld" 2>/dev/null | head -2 | tr '\n' ' ')"; fi
+  fi
+done < addend-edge.txt
+[ "$nctl" -eq 4 ] || note "expected 4 addend edge controls, found $nctl"
+[ "$nedge" -eq 8 ] || note "expected 8 addend edge cases, found $nedge"
+# Outside the TLS contract (`tpAlignSample`; docs/ASM-x86_64.md, "Addend bounds"), in two
+# layouts, each with PT_TLS p_memsz = 0x7fc00000: a companion .tbss aligned to 0x800000 at ld's
+# default layout (p_align = 0x800000), and one aligned to 0x400000 with the TLS start placed at
+# 0x800008 (p_align = 0x400000, misaligned p_vaddr). The static TLS size ld subtracts,
+# align_up(p_vaddr + p_memsz, p_align) - p_vaddr, is then 2^31 and 0x7ffffff8: with A = 0 the
+# control links, with the segment and the lea displacement (lx_ab_ta's static offset) checked
+# exactly; with A = -2^22, which the checker accepts, ld refuses it. Linked, never run.
+asm oc-tp-align-0 && asm oc-tp-align || note "assembling the oc-tp-align fixtures failed"
+ntpa=0
+for spec in "default 23 $((0x7fc00000 - 0x800000)) - 0x800000 -0x80000000" \
+            "misaligned 22 $((0x7fc00000 - 0x3ffff8)) 0x800008 0x400000 -0x7ffffff8"; do
+  read -r tag p2 zero vaddr align disp <<< "$spec"
+  ntpa=$((ntpa + 1)); c=tp-align-$tag
+  extra=(); [ "$vaddr" = - ] || extra=(-Wl,--section-start=.tbss="$vaddr")
+  printf '\t.section .tbss,"awT",@nobits\n\t.p2align %d\n\t.zero %d\n\t.section .note.GNU-stack,"",@progbits\n' \
+    "$p2" "$zero" > "$c-companion.asm"
+  LC_ALL=C as --64 --fatal-warnings "$c-companion.asm" -o "$c-companion.o" 2> "$c.err" ||
+    { note "as rejects $c-companion.asm"; head -3 "$c.err"; continue; }
+  if gcc -pie -o "$c-0" cc-main.c oc-tp-align-0.o "$c-companion.o" "${extra[@]}" 2> "$c-0.ld"; then
+    seg=$(readelf -lW "$c-0" | awk '$1 == "TLS" { print $3, $6, $8 }')
+    want="$([ "$vaddr" = - ] && echo "$seg" | cut -d' ' -f1 || printf '0x%016x' "$vaddr") 0x7fc00000 $align"
+    [ "$seg" = "$want" ] || note "$c: PT_TLS is \"$seg\" (p_vaddr p_memsz p_align), expected \"$want\""
+    objdump -d --disassemble=lx_ab_f "$c-0" | grep -qE "lea +$disp\(%rax\),%rax" ||
+      note "$c: the control's lea is not $disp(%rax): $(objdump -d --disassemble=lx_ab_f "$c-0" | grep lea)"
+  else note "$c: ld refuses the control: $(grep -v collect2 "$c-0.ld" | head -2 | tr '\n' ' ')"; fi
+  if gcc -pie -o "$c" cc-main.c oc-tp-align.o "$c-companion.o" "${extra[@]}" 2> "$c.ld"; then
+    note "$c: ld links it, expected \"relocation truncated to fit: R_X86_64_TPOFF32\""
+  else
+    grep -qF "relocation truncated to fit: R_X86_64_TPOFF32" "$c.ld" ||
+      note "$c: ld did not report \"relocation truncated to fit: R_X86_64_TPOFF32\": $(grep -v collect2 "$c.ld" | head -2 | tr '\n' ' ')"
+  fi
+done
+# A jmp to a global of its own section, past the PC-relative range, which the checker accepts:
+# as relaxes and resolves it, so its object has no relocation. The object writer refuses the
+# fixture (`.lxa.refused`), so it is always assembled with `as`, in either emit mode.
+grep -qs "depends on bytes across a relaxable branch" ab-jmp.lxa.refused || note "ab-jmp: the object writer does not refuse it"
+if LC_ALL=C as --64 --fatal-warnings ab-jmp.s -o ab-jmp.o 2> ab-jmp.err; then
+  [ -z "$(readelf -rW ab-jmp.o | grep -E '^[0-9a-f]+ ')" ] || note "ab-jmp.o has relocations: $(readelf -rW ab-jmp.o | grep -E '^[0-9a-f]+ ' | head -2)"
+else note "as rejects ab-jmp.s"; head -5 ab-jmp.err; fi
 # Outside the contract of --assume-canonical-plt (docs/ASM-x86_64.md, "Canonical PLT entries"):
 # lx_pl_addr's leaq, accepted because of the movq $lx_plt_fn in .text.lx_force, against a
 # -Bsymbolic libplt.so, and with --gc-sections dropping .text.lx_force. Reported, not checked.
@@ -367,6 +506,6 @@ done
 
 lxa_compare "$tmp" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases ($nfail failing, $nmay of the may-link ones refused); $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
+  echo "link-oracle: ok (nonpic, pie, pic, pic-ie samples linked and run, no TEXTREL; nonpic and pie against a provider library, no copy relocations; nonpic copy sample with $ncopy copy relocations; $ncc copy cases; nonpic canonical-PLT sample with $nplt canonical entries against typed and untyped providers; $npc plt cases; $nna non-allocated-section cases ($nfail failing, $nmay of the may-link ones refused); nonpic addend sample at every bound, $nab cases past them, $nfar cases at the extreme layouts the premises allow, $nedge at the pie/pic limit itself ($nctl refused ones with a linked control at the same distance), $ntpa static TLS layouts outside the contract refused by ld, a relaxed same-section jmp without relocation; $nw linked data words of the cases checked; $nbt bt fixtures; return address after a relaxed GOT call; $nneg rejected samples fail to link or, $nasrej of them, to assemble)"
 fi
 exit $fail

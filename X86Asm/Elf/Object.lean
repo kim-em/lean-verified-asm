@@ -290,13 +290,6 @@ inductive Shape where
   | align (k : Nat)
   deriving Inhabited
 
-/-- The target of a branch the layout may relax (see the module documentation), before the
-same-section condition: a `jcc`'s label, or a `jmp`'s `label + k` without a modifier. -/
-def relaxCandidate : Instr → Option (Kraken.Label × Int)
-  | .regular _ _ (.jcc _ l) _ => some (l, 0)
-  | .regular _ _ (.jmp (.rel (.sub t .after_current_instruction)) _) _ => X86.labelAddend t
-  | _ => none
-
 /-- A direct `call`/`jmp`/`jcc` (whose `R_X86_64_PC32` becomes `R_X86_64_PLT32` against a
 global, weak or undefined symbol). -/
 def isDirectBranch : Instr → Bool

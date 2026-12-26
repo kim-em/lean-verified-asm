@@ -7,6 +7,10 @@
 # mutations and build failures both fail the script. Restores every file.
 # LinkTests must not import X86Asm.Link.Lowering (nor Chain, CallOut, Tls), whose rfl and
 # correctness proofs pin the emitted sequences: an emitter mutation would then be a build failure.
+# The addend rule (`Program.relocErrors`, `RelocKind.addendRange` in X86Asm/Link) is not mutated
+# here: `Program.relocs_ok` relies on it, so a mutation is a build failure; its layout bounds
+# (`Check.layout`) and the relaxed-branch exemption are. `itemGap` is pinned by
+# `Program.instr_relocs_ok`, which states the gap as the encoded instruction's end.
 # Usage: tests/link-mutations.py (from anywhere in the repository).
 import os, re, subprocess, sys
 W=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -33,10 +37,13 @@ muts=[
  ('copy-check', CM, 'let relies := si.pre && (si.copyForced || si.cpltForced) && Check.copyExempt sec r', 'let relies := false'),
  ('copy-evidence', CM, 'let relies := si.pre && (si.copyForced || si.cpltForced)', 'let relies := si.pre && (si.copy || si.cpltForced)'),
  ('plt-evidence', CM, 'let relies := si.pre && (si.copyForced || si.cpltForced)', 'let relies := si.pre && (si.copyForced || si.cplt)'),
- ('addend-range', CM, 'if relies && r.field.bytes ≤ 4 && !addendOk r then some (.addendRange l) else\n', ''),
- ('addend-bound', CM, 'def addendBound : Nat := 2 ^ 22', 'def addendBound : Nat := 2 ^ 31 - 1'),
- ('addend-pc-margin', CM, 'then 16 else 0) ≤ addendBound', 'then 0 else 0) ≤ addendBound'),
- ('word-addend', CM, 'field := .abs n false, inCode := false, addend := a }', 'field := .abs n false, inCode := false }'),
+ ('addend-top', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 25, 2 ^ 24, 2 ^ 22, 2 ^ 22⟩'),
+ ('addend-reach', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 25, 2 ^ 22, 2 ^ 22⟩'),
+ ('addend-tls-static', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 23, 2 ^ 22⟩'),
+ ('addend-tls-block', W+'/X86Asm/Link/Relocs.lean', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22, 2 ^ 22⟩', 'def layout : Layout := ⟨2 ^ 22, 2 ^ 24, 2 ^ 24, 2 ^ 22, 2 ^ 23⟩'),
+ ('relax-global', W+'/X86Asm/Link/Relocs.lean', '!(it.isInstr && si.global && !it.relaxesTo f.symbol)', '!(it.isInstr && si.global)'),
+ # The checker reads a data word's addend from its fixup (`X86.wordFixup`), not from its `Ref`.
+ ('word-addend', W+'/X86Asm/Link/Relocs.lean', 'kind := RelocKind.ofField n false false, symbol := l,\n                              addend := a }', 'kind := RelocKind.ofField n false false, symbol := l,\n                              addend := 0 }'),
  ('copy-forced', CM, 'copyForced := assumeCopy && i.copy && forced.contains l && !viaPlt.contains l,', 'copyForced := assumeCopy && i.copy && !viaPlt.contains l,'),
  ('copy-plt', CM, 'copyForced := assumeCopy && i.copy && forced.contains l && !viaPlt.contains l,', 'copyForced := assumeCopy && i.copy && forced.contains l,'),
  ('copy-forces-write', CM, 'r.mod.isNone && !r.branch && sec.flags.alloc && !sec.flags.write && !sec.isTls', 'r.mod.isNone && !r.branch && sec.flags.alloc && !sec.isTls'),

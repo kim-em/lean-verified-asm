@@ -528,10 +528,11 @@ entry's), and data words `.quad n` and `.quad n - .` in `.data` (`lx_pl_ptrs`, `
 `.quad n`, `.long n` and `.long n - .` in `.rodata` (`lx_pl_roq`, `lx_pl_rol`, `lx_pl_rel`); and
 calls of `lx_plt_fn`, which returns `0x4242`: `lx_pl_call` (`call lx_plt_fn`), `lx_pl_callplt`
 (`call lx_plt_fn@PLT`) and `lx_pl_callptr` (through `movq $lx_plt_fn, %rax`); and at the
-addend bound (`Check.addendBound`, `2 ^ 22`), `lx_pl_bnd_abs` (`movq $lx_plt_fn+2^22`),
-`lx_pl_bnd_abs32` (`movl $lx_plt_fn-2^22`), `lx_pl_bnd_lea_hi` and `_lo`
-(`leaq lx_plt_fn±(2^22-16)(%rip)`), and `.long lx_plt_fn+2^22`, `.long lx_plt_fn-2^22 - .` in
-`.rodata` (`lx_pl_bnd`). -/
+ends of the addend ranges (`RelocKind.addendRange` for the layout bounds `Check.layout`, under
+`nonPic`), `lx_pl_bnd_abs` (`movq $lx_plt_fn+2^24`), `lx_pl_bnd_abs32` (`movl $lx_plt_fn-2^22`),
+`lx_pl_bnd_lea_hi` and `_lo` (`leaq lx_plt_fn+(2^24+2^22+4)(%rip)`,
+`leaq lx_plt_fn-(2^24+2^22-3)(%rip)`: fixup addends `2^24+2^22` and `-(2^24+2^22)-1`), and
+`.long lx_plt_fn+2^31+2^24`, `.long lx_plt_fn-(2^24+2^22)-1 - .` in `.rodata` (`lx_pl_bnd`). `addendSample` covers every end. -/
 def pltSample : X86Asm.Program :=
   let rax := Reg64.rax
   let acc (n : String) : List Item :=
@@ -553,19 +554,20 @@ def pltSample : X86Asm.Program :=
         fn "lx_pl_callplt" (aligned [callRel (.sym .plt f)]) ++
         fn "lx_pl_callptr" (aligned [movAbs f, ins (.call (.reg (.low rax .W64)) false)]) ++
         fn "lx_pl_bnd_abs" [ins (.mov (.reg (.low rax .W64)) (.imm (.add (.label f)
-          (.int64 4194304)))), ret] ++
+          (.int64 16777216)))), ret] ++
         fn "lx_pl_bnd_abs32" [.instr (.regular .W64 .W32 (.mov (.reg (.low rax .W32))
           (.imm (.add (.label f) (.int64 (-4194304))))) false), ret] ++
         fn "lx_pl_bnd_lea_hi" [ins (.lea (.low rax .W64) (Emit.ripRel (.add (.label f)
-          (.int64 4194288)))), ret] ++
+          (.int64 20971524)))), ret] ++
         fn "lx_pl_bnd_lea_lo" [ins (.lea (.low rax .W64) (Emit.ripRel (.add (.label f)
-          (.int64 (-4194288))))), ret]⟩,
+          (.int64 (-20971517))))), ret]⟩,
       ⟨.data, words "lx_pl_ptrs" 3 (fun n => [Item.symAbs 8 n 0]) ++
         words "lx_pl_relq" 3 (fun n => [pc64 n])⟩,
       ⟨.rodata, words "lx_pl_roq" 3 (fun n => [Item.symAbs 8 n 0]) ++
         words "lx_pl_rol" 2 (fun n => [Item.symAbs 4 n 0]) ++
         words "lx_pl_rel" 2 (fun n => [Item.symPcRel32 n 0]) ++
-        [Item.align 2 .explicit, Item.label "lx_pl_bnd", Item.symAbs 4 f 4194304, Item.symPcRel32 f (-4194304)]⟩],
+        [Item.align 2 .explicit, Item.label "lx_pl_bnd", Item.symAbs 4 f 2164260864,
+          Item.symPcRel32 f (-20971521)]⟩],
     symbols := pltSymbols }
 
 /-- `libplt.so`: the function `lx_plt_fn`, default visibility, and the library's own view of
@@ -606,12 +608,12 @@ def pltHarness : String :=
   check "lx_pl_lx_plt_fn_lea() == (char *)lx_plt_fn_dso()" ++
   check "lx_pl_roq[1] == (char *)lx_plt_fn_dso()" ++
   check "lx_pl_call() == 0x4242 && lx_pl_callplt() == 0x4242 && lx_pl_callptr() == 0x4242" ++
-  check "lx_pl_bnd_abs() == (char *)&lx_plt_fn + 4194304" ++
+  check "lx_pl_bnd_abs() == (char *)&lx_plt_fn + 16777216" ++
   check "lx_pl_bnd_abs32() == (unsigned long)&lx_plt_fn - 4194304" ++
-  check "lx_pl_bnd_lea_hi() == (char *)&lx_plt_fn + 4194288" ++
-  check "lx_pl_bnd_lea_lo() == (char *)&lx_plt_fn - 4194288" ++
-  check "lx_pl_bnd[0] == (unsigned long)&lx_plt_fn + 4194304" ++
-  check "(char *)&lx_pl_bnd[1] + (int)lx_pl_bnd[1] == (char *)&lx_plt_fn - 4194304" ++
+  check "lx_pl_bnd_lea_hi() == (char *)&lx_plt_fn + 20971524" ++
+  check "lx_pl_bnd_lea_lo() == (char *)&lx_plt_fn - 20971517" ++
+  check "(unsigned long)lx_pl_bnd[0] == (unsigned long)&lx_plt_fn + 2164260864UL" ++
+  check "(char *)&lx_pl_bnd[1] + (int)lx_pl_bnd[1] == (char *)&lx_plt_fn - 20971521" ++
   check "((long (*)(void))lx_pl_lx_plt_fn_lea())() == 0x4242" ++
   "  fflush(stdout);\n" ++
   "  ((int (*)(const char *))lx_pl_puts_abs())(\"lx-plt: puts ok\"); fflush(stdout);\n" ++
@@ -692,24 +694,31 @@ def pltCases : List (String × X86Asm.Program × Bool × String × String) :=
    ("rodata-quad-addend", alone .rodata (Item.symAbs 8 f 8), true, "canonical", ""),
    ("call-addend-forced", prog [movAbs f, callRel (.add (.label f) (.int64 1))] [], false,
      "canonical", ""),
-   -- At the addend bound (`Check.addendBound`, `2 ^ 22`; `|A| + 16` for an instruction's
-   -- PC-relative field) and past it: `ld` links both at its default layout (the checker's bound
-   -- is the range theorem's, not `ld`'s exact limit), but not `movq $f+2147483647`, whose `S + A`
+   -- At each end of the addend ranges (`RelocKind.addendRange` for the layout bounds
+   -- `Check.layout`, under `nonPic`: `R_X86_64_32S` `[-2^31 - 2^22, 2^24]`, `R_X86_64_32`
+   -- `[-2^22, 2^31 + 2^24]`, `R_X86_64_PC32` `[-(2^24 + 2^22) - 1, 2^24 + 2^22]` on the fixup's
+   -- addend, `A - 4`
+   -- for `leaq`) and one past it: `ld` links both at its default layout (the checker's bound is
+   -- the range theorem's, not `ld`'s exact limit), but not `movq $f+2147483647`, whose `S + A`
    -- does not fit `R_X86_64_32S` although `|A| < 2 ^ 31`.
-   ("abs-addend-max", prog [movPlus f 4194304] [], true, "canonical", ""),
-   ("abs-addend-over", prog [movPlus f 4194305] [], false, "canonical", ""),
+   ("abs-addend-max", prog [movPlus f 16777216] [], true, "canonical", ""),
+   ("abs-addend-over", prog [movPlus f 16777217] [], false, "canonical", ""),
    ("abs-addend-2g", prog [movPlus f 2147483647] [], false, "fail",
      s!"relocation truncated to fit: R_X86_64_32S against symbol `{f}'"),
+   ("abs-addend-min", prog [movPlus f (-2151677952)] [], true, "canonical", ""),
+   ("abs-addend-under", prog [movPlus f (-2151677953)] [], false, "canonical", ""),
    ("abs32-addend-min", prog [mov32Plus f (-4194304)] [], true, "canonical", ""),
    ("abs32-addend-under", prog [mov32Plus f (-4194305)] [], false, "canonical", ""),
-   ("lea-addend-max", prog [movAbs f, leaPlus f 4194288] [], true, "canonical", ""),
-   ("lea-addend-over", prog [movAbs f, leaPlus f 4194289] [], false, "canonical", ""),
-   ("lea-addend-min", prog [movAbs f, leaPlus f (-4194288)] [], true, "canonical", ""),
-   ("lea-addend-under", prog [movAbs f, leaPlus f (-4194289)] [], false, "canonical", ""),
-   ("rodata-long-addend-max", alone .rodata (Item.symAbs 4 f 4194304), true, "canonical", ""),
-   ("rodata-long-addend-over", alone .rodata (Item.symAbs 4 f 4194305), false, "canonical", ""),
-   ("rodata-rel-addend-min", forced .rodata (Item.symPcRel32 f (-4194304)), true, "canonical", ""),
-   ("rodata-rel-addend-under", forced .rodata (Item.symPcRel32 f (-4194305)), false,
+   ("abs32-addend-max", prog [mov32Plus f 2164260864] [], true, "canonical", ""),
+   ("abs32-addend-over", prog [mov32Plus f 2164260865] [], false, "canonical", ""),
+   ("lea-addend-max", prog [movAbs f, leaPlus f 20971524] [], true, "canonical", ""),
+   ("lea-addend-over", prog [movAbs f, leaPlus f 20971525] [], false, "canonical", ""),
+   ("lea-addend-min", prog [movAbs f, leaPlus f (-20971517)] [], true, "canonical", ""),
+   ("lea-addend-under", prog [movAbs f, leaPlus f (-20971518)] [], false, "canonical", ""),
+   ("rodata-long-addend-max", alone .rodata (Item.symAbs 4 f 2164260864), true, "canonical", ""),
+   ("rodata-long-addend-over", alone .rodata (Item.symAbs 4 f 2164260865), false, "canonical", ""),
+   ("rodata-rel-addend-min", forced .rodata (Item.symPcRel32 f (-20971521)), true, "canonical", ""),
+   ("rodata-rel-addend-under", forced .rodata (Item.symPcRel32 f (-20971522)), false,
      "canonical", "")]
 
 /-- Counterexamples outside the contract of `assumeCanonicalPlt` (`docs/ASM-x86_64.md`,
@@ -831,6 +840,256 @@ def nonAllocCases : List (String × CodeModel × Bool × X86Asm.Program × Bool 
            [⟨.custom ".lx_nd" { alloc := false }, [Item.symPcRel32 "lx_d" 0]⟩] }, true, "link"),
      (s!"call-local-{n}", cm, false, callIn "lx_l" .«local», true, "link"),
      (s!"jmp-hidden-{n}", cm, false, jmpHere, true, "link")]
+
+/-! ## Addend bounds (issue #79) -/
+
+/-- The local data object the addend cases refer to (in `.data`, so at or above `0x400000` in
+`ld`'s default `-no-pie` layout), and the thread-local object (global, defined here, so
+local-exec under `nonPic`). -/
+def abObj : String := "lx_ab_obj"
+def abTls : String := "lx_ab_t"
+
+/-- `movq $o+k`, `movl $o+k`, `leaq o+k(%rip)` (into `%rax`), and the local-exec
+`movq %fs:0, %rax; leaq t@tpoff+k(%rax), %rax`. -/
+def abMovq (k : Int64) : Item :=
+  ins (.mov (.reg (.low .rax .W64)) (.imm (.add (.label abObj) (.int64 k))))
+def abMovl (k : Int64) : Item := .instr (.regular .W64 .W32 (.mov (.reg (.low .rax .W32))
+  (.imm (.add (.label abObj) (.int64 k)))) false)
+def abLea (k : Int64) : Item := ins (.lea (.low .rax .W64) (Emit.ripRel (.add (.label abObj) (.int64 k))))
+def abTpoff (k : Int64) : List Item :=
+  [ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem Emit.fsZero))),
+   ins (.lea (.low .rax .W64) (Emit.regAt .rax (.add (.sym .tpoff abTls) (.int64 k))))]
+/-- `.long t@dtpoff+k`. -/
+def abDtpoff (k : Int64) : Item := Item.symModified 4 .dtpoff abTls k
+
+/-- The references of `addendSample`, each at one end of its kind's addend range under
+`nonPic` (`RelocKind.addendRange` for the layout bounds `Check.layout`): name, code (returning
+the value in `%rax`) and the C expression of the value it must give, with `o` the object's
+address. `R_X86_64_32S` (`movq $o+A`): `[-2^31 - 2^22, 2^24]`; `R_X86_64_32` (`movl $o+A`,
+`.long o+A`): `[-2^22, 2^31 + 2^24]`; `R_X86_64_PC32` (`leaq o+A(%rip)`, fixup addend `A - 4`;
+`.long o+A - .`): `[-(2^24 + 2^22) - 1, 2^24 + 2^22]`; `R_X86_64_TPOFF32`
+(`leaq t@tpoff+A(%rax)`): `[-2^22, 2^31 - 1]`; `_DTPOFF32` (`.long t@dtpoff+A`):
+`[-2^31, 2^22 - 1]`. -/
+def addendFns : List (String × List Item × String) :=
+  [("lx_ab_s_hi", [abMovq 16777216], "o + 16777216L"),
+   ("lx_ab_s_lo", [abMovq (-2151677952)], "o - 2151677952L"),
+   ("lx_ab_z_hi", [abMovl 2164260864], "o + 2164260864L"),
+   ("lx_ab_z_lo", [abMovl (-4194304)], "o - 4194304L"),
+   ("lx_ab_pc_hi", [abLea 20971524], "o + 20971524L"),
+   ("lx_ab_pc_lo", [abLea (-20971517)], "o - 20971517L"),
+   ("lx_ab_tp_hi", abTpoff 2147483647, "(long)&lx_ab_t + 2147483647L"),
+   ("lx_ab_tp_lo", abTpoff (-4194304), "(long)&lx_ab_t - 4194304L"),
+   ("lx_ab_addr", [leaRip abObj], "o")]
+
+def addendSymbols : List Symbol :=
+  [{ name := abObj, binding := .«local», type := .object, definition := some (.atLabel (.bytes 8) 3) },
+   { name := abTls, type := .tlsObject, definition := some (.atLabel (.bytes 8) 3) },
+   { name := "lx_ab_w", type := .object, definition := some (.atLabel (.bytes 16) 2) },
+   { name := "lx_ab_d", type := .object, definition := some (.atLabel (.bytes 12) 2) },
+   { name := "lx_ab_q", type := .object, definition := some (.atLabel (.bytes 8) 3) }] ++
+  addendFns.map fun (n, _, _) => fnSym n
+
+/-- `addendSample` (issue #79): a `nonPic` program whose references to a local object and a
+thread-local one are at each end of their addend ranges (`addendFns`), and the data words
+`.long o+2^31+2^24`, `.long o-2^22`, `.long o+2^24+2^22 - .`, `.long o-(2^24+2^22)-1 - .`
+(`lx_ab_w`), `.long t@dtpoff`, `.long t@dtpoff+2^22-1`, `.long t@dtpoff-2^31` (`lx_ab_d`) and
+`.quad o+2^40` (`lx_ab_q`, a 64-bit field: any addend). The checkers accept it, and
+`addendHarness` checks every linked value. -/
+def addendSample : X86Asm.Program :=
+  { sections := [⟨.text, addendFns.flatMap fun (n, c, _) => fn n (c ++ [ret])⟩,
+      ⟨.data, [Item.align 3 .explicit, Item.label abObj, Item.int 8 0x1234]⟩,
+      ⟨.tdata, [Item.align 3 .explicit, Item.label abTls, Item.int 8 0x5678]⟩,
+      ⟨.rodata, [Item.align 2 .explicit, Item.label "lx_ab_w", Item.symAbs 4 abObj 2164260864,
+        Item.symAbs 4 abObj (-4194304), Item.symPcRel32 abObj 20971520,
+        Item.symPcRel32 abObj (-20971521), Item.align 2 .explicit, Item.label "lx_ab_d", abDtpoff 0, abDtpoff 4194303,
+        abDtpoff (-2147483648), Item.align 3 .explicit, Item.label "lx_ab_q",
+        Item.symAbs 8 abObj 0x10000000000]⟩],
+    symbols := addendSymbols }
+
+/-- The harness of `addendSample`: every value is the object's address plus the addend, exactly
+(`o + A`, less the word's own address for a PC-relative word; `&t + A` for the local-exec
+address; for a module offset, the offset of `t`, 0, plus `A`). Exits 0 when all agree. -/
+def addendHarness : String :=
+  let check (c : String) : String := s!"  if (!({c})) \{ printf(\"FAIL: %s\\n\", \"{c}\"); bad = 1; }\n"
+  let decls := String.join <| addendFns.map fun (n, _, _) => s!"extern long {n}(void);\n"
+  "#include <stdio.h>\n" ++ decls ++
+  "extern const unsigned lx_ab_w[4];\nextern const int lx_ab_d[3];\nextern const long lx_ab_q;\n" ++
+  "extern __thread long lx_ab_t;\n" ++
+  "int main(void) {\n  int bad = 0;\n  long o = lx_ab_addr();\n" ++
+  check "*(long *)o == 0x1234" ++ check "lx_ab_t == 0x5678" ++
+  String.join (addendFns.map fun (n, _, v) => check s!"{n}() == {v}") ++
+  check "(long)lx_ab_w[0] == o + 2164260864L" ++ check "(long)lx_ab_w[1] == o - 4194304L" ++
+  check "(long)&lx_ab_w[2] + (int)lx_ab_w[2] == o + 20971520L" ++
+  check "(long)&lx_ab_w[3] + (int)lx_ab_w[3] == o - 20971521L" ++
+  -- `lx_ab_t` is the only thread-local object, at the start of the module's TLS block: its
+  -- module offset is 0, so the words are the addends themselves.
+  check "lx_ab_d[0] == 0" ++ check "lx_ab_d[1] == 4194303" ++
+  check "(long)lx_ab_d[2] == -2147483648L" ++
+  check "lx_ab_q == o + 0x10000000000L" ++
+  "  return bad;\n}\n"
+
+/-- `jmp lx_ab_g+2^24+2^22+5` to the global `lx_ab_g` of its own section, past the PC-relative
+range: `as` relaxes and resolves the branch itself (`Item.relaxesTo`), leaving no relocation, so
+the checkers accept it with any addend; the script checks that `as` writes no relocation. The
+direct object writer refuses `label + k` branches across relaxable ones, so only the `as` path
+is used. Never run. -/
+def addendJmp : X86Asm.Program :=
+  { sections := [⟨.text, fn "lx_ab_g" [ins (.jmp (.rel (.sub (.add (.label "lx_ab_g")
+      (.int64 20971525)) .after_current_instruction)) false), ret]⟩],
+    symbols := [fnSym "lx_ab_g"] }
+
+/-- One reference just past one end of its addend range, as a program: name, program, the
+symbol the checker names and, if `ld` must refuse it, its diagnostic. The checkers refuse each
+(`addendRange`); `ld` links all but `s-2g` (the issue's `movq $local+2147483648`) and
+`dtp-under` (the module offset is 0) at its default layout, where the object is far from the
+image's edges: the bound is the range theorem's, not `ld`'s limit at one layout. `addendFar`
+shows `ld`'s limit at the layouts where the premises are tight. -/
+def addendOver : List (String × X86Asm.Program × String × String) :=
+  let prog (text : List Item) (rodata : List Item := []) : X86Asm.Program :=
+    { sections := [⟨.text, fn "lx_ab_f" (text ++ [ret])⟩,
+        ⟨.data, [Item.align 3 .explicit, Item.label abObj, Item.int 8 0]⟩,
+        ⟨.tdata, [Item.align 3 .explicit, Item.label abTls, Item.int 8 0]⟩,
+        ⟨.rodata, Item.align 2 .explicit :: rodata⟩],
+      symbols := [addendSymbols[0]!, addendSymbols[1]!, fnSym "lx_ab_f"] }
+  [("s-over", prog [abMovq 16777217], abObj, ""),
+   ("s-under", prog [abMovq (-2151677953)], abObj, ""),
+   ("s-2g", prog [abMovq 2147483648], abObj,
+     "relocation truncated to fit: R_X86_64_32S against `.data'"),
+   ("z-over", prog [abMovl 2164260865], abObj, ""),
+   ("z-under", prog [abMovl (-4194305)], abObj, ""),
+   ("pc-over", prog [abLea 20971525], abObj, ""),
+   ("pc-under", prog [abLea (-20971518)], abObj, ""),
+   ("long-over", prog [] [Item.symAbs 4 abObj 2164260865], abObj, ""),
+   ("long-under", prog [] [Item.symAbs 4 abObj (-4194305)], abObj, ""),
+   ("rel-over", prog [] [Item.symPcRel32 abObj 20971521], abObj, ""),
+   ("rel-under", prog [] [Item.symPcRel32 abObj (-20971522)], abObj, ""),
+   ("tp-over", prog (abTpoff 2147483648), abTls, ""),
+   ("tp-under", prog (abTpoff (-4194305)), abTls, ""),
+   ("dtp-over", prog [] [abDtpoff 4194304], abTls, ""),
+   ("dtp-under", prog [] [abDtpoff (-2147483649)], abTls,
+     "relocation truncated to fit: R_X86_64_DTPOFF32 against symbol `lx_ab_t'")]
+
+/-- The size of the TLS block of the `addendFar` TLS cases: the largest the TLS contract of
+`Check.layout` allows, `2 ^ 31 - 2 ^ 22`. -/
+def farTls : Nat := 2 ^ 31 - 2 ^ 22
+
+/-- The size of the `.bss` padding of the `addendFar` PC-relative probes and of `addendEdge` as
+generated: it puts the object about `0x7ed02000` bytes past the referring instruction's end,
+within the psABI's `pie`/`pic` limit `2 ^ 31 - 2 ^ 24 - 1` (the script checks the linked
+distance; for `addendEdge` it then resizes the padding to reach the limit exactly). -/
+def farPad : Nat := 0x7ed00000
+
+/-- The extreme layouts the range theorem's premises allow, which `ld` links, with references
+at and one past the ends of the addend ranges there: name, program, code model, the symbol the
+checker names if it must refuse the case, and `ld`'s diagnostic if it must refuse it (`""`: it
+links). Never run.
+
+* TLS (`nonPic`): `lx_ab_big`, a `.tbss` object of `farTls` bytes, so that its static TLS offset
+  is `-farTls`, and `lx_ab_end` at the end of the block, module offset `farTls` (Codex's examples,
+  `TPOFF32 = -0x7f800000` and `DTPOFF32 = 0x7f800000`, lie within). `ld` links
+  `leaq lx_ab_big@tpoff-2^22(%rax)` and `.long lx_ab_end@dtpoff+2^22-1`, and refuses one past
+  them, as the checker does.
+* PC-relative (`pie`, `pic`), regression probes for Codex's round-2 counterexample, not at the
+  limit (`addendEdge` is): `leaq lx_ab_far+A(%rip)` with `lx_ab_far` after `farPad` bytes of
+  `.bss`, about `0x7ed02000` bytes from the instruction's end. `ld` links `A = 2^24`, and refuses
+  `A = 2^24+2^22+4` (Codex's example, which the `nonPic` range would allow), as the checker
+  does. -/
+def addendFar : List (String × X86Asm.Program × CodeModel × String × String) :=
+  let tls (text : List Item) (rodata : List Item) : X86Asm.Program :=
+    { sections := [⟨.text, fn "lx_ab_f" (text ++ [ret])⟩,
+        ⟨.tbss, [Item.align 3 .explicit, Item.label "lx_ab_big", Item.zero farTls,
+          Item.label "lx_ab_end"]⟩,
+        ⟨.rodata, Item.align 2 .explicit :: rodata⟩],
+      symbols := [
+        { name := "lx_ab_big", type := .tlsObject, definition := some (.atLabel (.bytes farTls) 3) },
+        { name := "lx_ab_end", binding := .«local», type := .tlsObject,
+          definition := some (.atLabel (.bytes 0)) },
+        fnSym "lx_ab_f"] }
+  let tp (k : Int64) : List Item :=
+    [ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem Emit.fsZero))),
+     ins (.lea (.low .rax .W64) (Emit.regAt .rax (.add (.sym .tpoff "lx_ab_big") (.int64 k))))]
+  let dtp (k : Int64) : Item := Item.symModified 4 .dtpoff "lx_ab_end" k
+  let far (k : Int64) : X86Asm.Program :=
+    { sections := [⟨.text, fn "lx_ab_f" [ins (.lea (.low .rax .W64)
+          (Emit.ripRel (.add (.label "lx_ab_far") (.int64 k)))), ret]⟩,
+        ⟨.bss, [Item.zero farPad, Item.align 3 .explicit, Item.label "lx_ab_far", Item.zero 8]⟩],
+      symbols := [
+        { name := "lx_ab_far", binding := .«local», type := .object,
+          definition := some (.atLabel (.bytes 8) 3) },
+        fnSym "lx_ab_f"] }
+  let trunc (k : String) : String := s!"relocation truncated to fit: {k}"
+  [("tp-big", tls (tp 0) [], .nonPic, "", ""),
+   ("tp-big-min", tls (tp (-4194304)) [], .nonPic, "", ""),
+   ("tp-big-under", tls (tp (-4194305)) [], .nonPic, "lx_ab_big", trunc "R_X86_64_TPOFF32"),
+   ("dtp-end", tls [] [dtp 0], .nonPic, "", ""),
+   ("dtp-end-max", tls [] [dtp 4194303], .nonPic, "", ""),
+   ("dtp-end-over", tls [] [dtp 4194304], .nonPic, "lx_ab_end", trunc "R_X86_64_DTPOFF32"),
+   ("pc-probe-pie-max", far 16777216, .pie, "", ""),
+   ("pc-probe-pie-over", far 20971524, .pie, "lx_ab_far", trunc "R_X86_64_PC32"),
+   ("pc-probe-pic-max", far 16777216, .pic, "", ""),
+   ("pc-probe-pic-over", far 20971524, .pic, "lx_ab_far", trunc "R_X86_64_PC32")]
+
+/-- The `pie`/`pic` PC-relative range at the psABI's limit itself: the object `lx_ab_far`
+(unaligned, after `farPad` bytes of `.bss`, which the script resizes) exactly
+`2 ^ 31 - 2 ^ 24 - 1 = 0x7effffff` bytes past the anchor, the end of `lx_ab_f`'s
+`leaq lx_ab_far+A(%rip), %rax` (7 bytes) or the field of `lx_ab_w`'s `.long lx_ab_far+A - .`.
+There `ld` links `A = 2^24` and refuses `A = 2^24 + 1`, the first addend past the range, as the
+checker does. Name, program, code model, the anchor's symbol and its offset, the symbol the
+checker names if it must refuse the case, `ld`'s diagnostic if it must, the addend and a control
+addend: for a refused case `2^24`, which the script substitutes into the resized source to link
+an otherwise identical control and check its distance. Never run. -/
+def addendEdge :
+    List (String × X86Asm.Program × CodeModel × String × Nat × String × String × Int64 × Int64) :=
+  let prog (text : List Item) (rodata : List Item) : X86Asm.Program :=
+    { sections := [⟨.text, fn "lx_ab_f" (text ++ [ret])⟩, ⟨.rodata, rodata⟩,
+        ⟨.bss, [Item.zero farPad, Item.label "lx_ab_far", Item.zero 8]⟩],
+      symbols := [
+        { name := "lx_ab_far", binding := .«local», type := .object,
+          definition := some (.atLabel (.bytes 8)) },
+        { name := "lx_ab_w", binding := .«local», type := .object,
+          definition := some (.atLabel (.bytes 4)) },
+        fnSym "lx_ab_f"] }
+  let lea (k : Int64) : X86Asm.Program :=
+    prog [ins (.lea (.low .rax .W64) (Emit.ripRel (.add (.label "lx_ab_far") (.int64 k))))]
+      [Item.label "lx_ab_w", Item.zero 4]
+  let word (k : Int64) : X86Asm.Program :=
+    prog [] [Item.label "lx_ab_w", Item.symPcRel32 "lx_ab_far" k]
+  let trunc := "relocation truncated to fit: R_X86_64_PC32"
+  [CodeModel.pie, .pic].flatMap fun cm =>
+    let m := if cm == .pie then "pie" else "pic"
+    [(s!"lea-{m}-max", lea 16777216, cm, "lx_ab_f", 7, "", "", 16777216, 16777216),
+     (s!"lea-{m}-over", lea 16777217, cm, "lx_ab_f", 7, "lx_ab_far", trunc, 16777217, 16777216),
+     (s!"word-{m}-max", word 16777216, cm, "lx_ab_w", 0, "", "", 16777216, 16777216),
+     (s!"word-{m}-over", word 16777217, cm, "lx_ab_w", 0, "lx_ab_far", trunc, 16777217,
+       16777216)]
+
+/-- Outside the TLS contract of `Check.layout` (`tlsStatic`): `lx_ab_ta`, a hidden `.tbss`
+object at module offset 0, read with `leaq lx_ab_ta@tpoff+A(%rax)` under `pie`, `A = 0`
+(`tpAlignSample 0`) and `A = -2^22` (the end of the `TPOFF32` range, which the checker accepts).
+The script links each in two layouts outside the contract, both with `PT_TLS`
+`p_memsz = 0x7fc00000` (within the module-offset contract), and checks the `lea` displacement
+`ld` writes for `A = 0`:
+
+* with a companion object whose `.tbss` is aligned to `0x800000`, at `ld`'s default layout:
+  `p_align = 0x800000`, so the static TLS size `ld` subtracts,
+  `align_up(p_vaddr + p_memsz, p_align) - p_vaddr`, is `2^31`, and the static offset of
+  `lx_ab_ta` is `-0x80000000` (Codex's round-4 example);
+* with a companion aligned to `0x400000` and `--section-start=.tbss=0x800008`: `p_align =
+  0x400000` and `p_vaddr = 0x800008`, misaligned, so the size is `0x80800000 - 0x800008 =
+  0x7ffffff8` although `align_up(p_memsz, p_align)` is `0x7fc00000`, and the offset is
+  `-0x7ffffff8` (Codex's round-5 example).
+
+In both `ld` refuses `A = -2^22`. The checker cannot see the segment's alignment or placement,
+which other objects and the link set, so the contract must cover them. Never run. -/
+def tpAlignSample (k : Int64) : X86Asm.Program :=
+  { sections := [⟨.text, fn "lx_ab_f" [ins (.mov (.reg (.low .rax .W64)) (.regOrMem (.mem Emit.fsZero))),
+        ins (.lea (.low .rax .W64) (Emit.regAt .rax (.add (.sym .tpoff "lx_ab_ta") (.int64 k)))),
+        ret]⟩,
+      ⟨.tbss, [Item.align 3 .explicit, Item.label "lx_ab_ta", Item.zero 8]⟩],
+    symbols := [
+      { name := "lx_ab_ta", visibility := .hidden, type := .tlsObject,
+        definition := some (.atLabel (.bytes 8) 3) },
+      fnSym "lx_ab_f"] }
 
 /-- The negative samples are well formed (`Program.check` finds nothing), except `gottpoff-lea`,
 which GNU `as` 2.46 refuses to assemble ("@GOTTPOFF operator cannot be used with `lea'"; 2.41

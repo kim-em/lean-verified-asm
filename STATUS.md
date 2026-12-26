@@ -290,6 +290,59 @@
     and neutral items: 2338 code sections byte-identical to 2.46's; sizes only with 2.41), the
     data oracle's `a…` programs (skipped with an older `as`), and the CLI fixtures (paddings of
     at most 11 bytes, the same in both). No maximum skip.
+- **Addend bounds on every 32-bit relocation** (branch `addend-bound`, issue
+  kim-em/lean-verified-asm#79; `docs/ASM-x86_64.md`, "Addend bounds"). **Default behaviour
+  changes:** the x86-64 link checker (`Program.relocErrors`, so `checkLink` and `X86Asm.check`)
+  now refuses every relocation in a field of at most 32 bits whose addend (the modelled fixup's,
+  not necessarily the ELF record's) is outside its kind's range (`addendRange`), whatever the
+  symbol: a label of the program too, as in the issue's `movq $local+2147483648`, which `ld`
+  cannot fit, and `movq $local+2^24+1`, which it links only by the luck of the layout. Before,
+  only the references relying on a copy or a canonical PLT entry were bounded (`|A| ≤ 2^22` on
+  the written addend), and `Program.relocs_ok` took the addend bound as a premise. The ranges
+  (`RelocKind.addendRange`) are the exact ones the range theorem's premises prove
+  (`RelocKind.addendRange_exact`) for its layout bounds `Check.layout`, one premise per image and
+  two for TLS: under `nonPic` the image `[2^22, 2^31 - 2^24)` (the psABI's small model above
+  `ld`'s base; it was `[2^22, 2^31 - 2^22)`); under `pie`/`pic` every symbol within
+  `2^31 - 2^24 - 1` of each referring instruction's end (the psABI's small PIC model) and of
+  each PC-relative data word's field (this project's extension); it was a common window of
+  `2^31 - 2^23` bytes, so the premises are not ordered: no common window, but a distance bound
+  8 MiB tighter; two TLS link contracts, the static TLS size `ld` subtracts for `@tpoff`
+  (`align_up(p_vaddr + p_memsz, p_align) - p_vaddr` of `PT_TLS`) and a `p_memsz` of at most
+  `2^31 - 2^22` bytes each
+  (`ld` makes static TLS offsets at most 0 and module offsets at least 0; the checker cannot see
+  the segment, which other objects add to). `R_X86_64_32`
+  (`movl $s+A`, `.long s+A`) `[-2^22, 2^31 + 2^24]`, `R_X86_64_32S` (`movq $s+A`)
+  `[-2^31 - 2^22, 2^24]`, the 32-bit PC-relative kinds `[-(2^24 + 2^22) - 1, 2^24 + 2^22]` on the
+  fixup's addend under `nonPic` and `[-2^24 - 1, 2^24]` on the written one under `pie`/`pic`
+  (the fixup's plus `itemGap`), `R_X86_64_TPOFF32` `[-2^22, 2^31 - 1]`, `_DTPOFF32`
+  `[-2^31, 2^22 - 1]`; 64-bit fields take any addend. A `jmp`/`jcc`
+  to a non-weak global of its own section, which `as` relaxes and resolves, has no relocation and
+  no bound (`Item.relaxesTo`). So `movl $s+2^31` and large negative `movq` addends, refused before
+  for copies and canonical PLT entries, are accepted now. Theorems: `Fixup.value_ok` takes the
+  kind's range instead of `|A| ≤ a` and concludes the value modulo `2^64` in a 64-bit field
+  (`RelocKind.linked`), and takes the site premise `LinkModel.SiteOk` of its target at the
+  instruction's gap (under `pie`/`pic`, only the fixup's own target need be near its anchor);
+  `Program.relocs_ok`/`instr_relocs_ok` take the small model at `Check.layout` and have no addend
+  premise; `LinkModel.SmallModel` takes the bounds (`Layout`) and loses `addend`, `canonical` and
+  `bindAny`. The per-reference rule of PR #74 (`Check.addendOk`) and x86-64's
+  `Check.addendBound` are gone: one rule, on the emitted fixups. AArch64 is unchanged: its
+  checker already bounds every relocated reference's addend (`addendIssue`, with its own
+  `Check.addendBound = 2^22`), and its range theorem takes each relocation's range as a premise,
+  which `ld` checks. Tests: `LinkTests` guards at both sides of every end; link oracle:
+  `addendSample` at every end (absolute, PC-relative, `TPOFF32` and `DTPOFF32`), linked and run
+  with every value checked, 15 `addendOver` cases one past them (refused; `ld` links all but
+  `movq $local+2^31` and a module offset below `-2^31`), 6 `addendFar` TLS cases with a TLS block
+  of `2^31 - 2^22` bytes (`ld` links each bound and refuses one past it, as the checker does), 4
+  `pie`/`pic` regression probes for Codex's round-2 counterexample (an object about
+  `0x7ed02000` bytes away: `ld` links `2^24` and refuses `2^24+2^22+4`), 8 `addendEdge` cases
+  with the object exactly `0x7effffff` bytes from the anchor (a `leaq`'s end, a `.long`'s
+  field; `pie` and `pic`: `ld` links `2^24` and refuses `2^24+1`, as the checker does; each refused
+  one has a control, its resized source with `2^24`, linked with the distance checked), two layouts
+  outside the static TLS contract (`tpAlignSample`: `p_memsz = 0x7fc00000` with `p_align =
+  0x800000`, and with `p_align = 0x400000` at `p_vaddr = 0x800008`; the checker accepts
+  `x@tpoff-2^22`, which `ld` refuses, and the controls' linked `lea` displacements are
+  `-0x80000000` and `-0x7ffffff8`), a relaxed same-section
+  `jmp` past the range that `as` leaves without a relocation, and the `pltCases`/`pltSample` bounds moved to the new ranges (46 cases).
 - **Function addresses in non-PIC executables: canonical PLT entries** (branch `i56-cplt`,
   issue kim-em/lean-verified-asm#56, part 3; `docs/ASM-x86_64.md`, "Canonical PLT entries").
   Opt-in `Target.assumeCanonicalPlt` (CLI `--assume-canonical-plt`; `assumePlt` of
@@ -301,9 +354,8 @@
   its address in every module (psABI, *Function Addresses*); under the flag the undefined
   functions are written `STT_FUNC` (`PrintOptions.typedImports`), which `ld` needs to make the
   entry against a provider exporting the function untyped, and branches with an addend are
-  refused (`pltAddend`), and so are addends beyond the range theorem's bound `2 ^ 22`
-  (`Check.addendBound`) in 32-bit fields of references that rely on a canonical entry or a copy
-  (`addendRange`); the per-reference rule relies only on
+  refused (`pltAddend`), and so are addends outside their kinds' ranges in 32-bit fields
+  (`addendRange`, now for every relocation: issue #79, above); the per-reference rule relies only on
   the evidence fields `SymInfo.copyForced`/`cpltForced`, which only `checkCodeModel` sets. A lone
   `leaq f(%rip)` stays
   refused: GNU `ld` 2.41 and 2.46 resolve it to a PLT entry the shared libraries do not see.

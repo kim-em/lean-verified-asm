@@ -301,8 +301,8 @@ def forcesCanonicalPlt (sec : SectionName) (r : Ref) : Bool :=
 
 /-- The addend bound of a relocated reference to a name not defined in this program (an
 external name the code model lets the program reach directly: a hidden one, or one that relies
-on a copy relocation or a canonical PLT entry), as on x86-64 (`X86Asm.Check.addendBound`):
-`2 ^ 22`. The range theorem's windows include it. -/
+on a copy relocation or a canonical PLT entry): `2 ^ 22`, the floor of x86-64's `nonPic` image
+(`X86Asm.Check.layout`). The range theorem's windows include it. -/
 def addendBound : Nat := 2 ^ 22
 
 /-- The code-model error of a reference `r` in section `sec` under `cm`, if any (see the module
