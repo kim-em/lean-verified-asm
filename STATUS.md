@@ -2825,6 +2825,15 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **`AArch64Asm.Link.gcc15Widths` is now `Link.gcc14And15Widths`.** Breaking for code naming it;
+  no alias, since nothing has shipped. The value is unchanged: a load tries 4, 8 and 16, a store,
+  an exchange and a compare-exchange 4 and 8. It is now measured, not assumed. Step 20.20b ran
+  Ubuntu noble's `libatomic1` 14.2.0-4ubuntu2~24.04.2 (GCC 14, the hosted arm runner's) and the
+  Arm GNU Toolchain 15.2.rel1's (GCC 15.2) black box under `qemu-aarch64` on four CPU models,
+  single-threaded. The libatomic footprint docs (`widenWidth`, `LibRuntime`, `LoadRet`,
+  `Atomic.Lib`'s writability note, `docs/ASM-aarch64.md`) now state what those runs showed in
+  place of the source citations. No definition's meaning or theorem statement changes.
+
 - **The instruction write set moved to `X86Asm.Footprint` (issue #155).** Breaking for code
   naming it: `X86Asm.InlineAsm.effects`, `opEffects`, `avxEffects`, `Effects` and `MemWrite`
   (and `mmIndex`, `avxIndex`, `allReg64`) are now `X86Asm.Footprint.effects` and so on, in

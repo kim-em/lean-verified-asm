@@ -5006,7 +5006,9 @@ call, it is proved at the call boundary:
   the entry point's contract (`LoadRet`, `StoreRet`, `ExchangeRet`, `CasRet`, stated with the
   entry's argument registers) leaves the caller's buffers as the operation specifies, in terms
   of `s`. The contracts are premises of the inner implication only: the theorems hold whatever
-  libatomic does. That GCC's libatomic meets them is tested (20.20b), not proved. The
+  libatomic does. That GCC's libatomic meets them is tested in part (20.20b: the object's
+  footprint, the exact operand copies and the exclusives' pairing, measured black box), not
+  proved. The
   `*_exists` theorems show each contract can be met from every entry the call reaches, so no
   implication is vacuous. Tests instantiate `cas_through` end to end, with both flag
   outcomes and two calls in a row, and `load_through` for a 3-byte load in which every part of
@@ -5021,23 +5023,37 @@ call, it is proved at the call boundary:
   it erases an UNKNOWN byte only by storing to it. So the contract is required only of a callee
   whose write footprint is known memory at the entry. Only the atomic object's access is ever
   widened; the expected, desired, value and result buffers are copied exactly. The object's
-  footprint (`WideSpan`) follows GCC's libatomic (GCC 15.2.0 `libatomic/gload.c`, the macro
-  `LARGER(N)` at lines 58–65 and the size switch of `libat_load` at lines 74–90, and the same
-  switch in `gstore.c`, `gexch.c` and `gcas.c`). An aligned access of 1, 2, 4, 8 or 16 bytes is
-  exact. Otherwise an object of fewer than 16 bytes is accessed as the first aligned word that
-  holds all of it among the widths the entry point supports in the library's build, tried in
-  order (`widenWidth`, with the widths `LibRuntime.widths op`): with 4, 8 and 16, a 3-byte object
-  at a multiple of 4 is read and written as its 4-byte word, so the padding is the one byte up
-  to `obj + 4`, and a 9-byte object inside an aligned 16-byte word is an `ldxp`/`stxp` of that
-  word. Every other call, including every call of 17 bytes or more, takes libatomic's lock and
-  copies exactly, so its footprint is the object alone and the padding may be empty
-  (`PadOk.of_not_widens`, `PadOk.of_size`). The widths depend on the entry point and the build:
-  in Ubuntu's AArch64 GCC 15.2.0 build an aligned 12-byte load uses the 16-byte helper, while a
-  store, an exchange or a compare-exchange of it takes the lock. `gcc15Widths` (a load tries 4,
-  8 and 16; the others 4 and 8) is our reading of that build, an assumption, not a fact. Step
-  20.20b must measure the widths and confirm this case split against the real library. The
-  tests hold for every build they can, under a stated condition on the widths
-  (`CasWidths`, `LoadWidths`), which `gcc15Widths` meets.
+  footprint (`WideSpan`) is measured black box (step 20.20b; how is below). An aligned access of
+  1, 2, 4, 8 or 16 bytes is exact and takes no lock. Otherwise an object of fewer than 16 bytes is
+  accessed, without the lock, as the first aligned word that holds all of it among the widths the
+  entry point tries in the library's build (`widenWidth`, with the widths `LibRuntime.widths op`):
+  a 3-byte object at a multiple of 4 is read and written as its 4-byte word, so the padding is the
+  one byte up to `obj + 4`, and a 9-byte object inside an aligned 16-byte word is read as that
+  word, and on a core without LSE2 written back (`ldaxp`/`stxp`). Every other call, including
+  every call of 17 bytes or more, takes libatomic's lock and copies exactly, so its footprint is
+  the object alone and the padding may be empty (`PadOk.of_not_widens`, `PadOk.of_size`); an
+  exchange whose result and value buffers alias goes through a stack buffer. The widths depend on
+  the entry point and the build: in both builds measured an aligned 12-byte load uses the 16-byte
+  word, while a store, an exchange or a compare-exchange of it takes the lock
+  (`gcc14And15Widths`: a load tries 4, 8 and 16; the others 4 and 8).
+  - **How it was measured.** Two builds: Ubuntu noble's `libatomic1` 14.2.0-4ubuntu2~24.04.2
+    (GCC 14, the hosted arm runner's) and the Arm GNU Toolchain 15.2.rel1's (GCC 15.2). Each ran
+    under `qemu-aarch64` on the CPU models `cortex-a57` (no LSE), `neoverse-n1` (LSE),
+    `neoverse-n2` (LSE2) and `max`, single-threaded, with each generic entry point called at every
+    size from 1 to 32 and every address modulo 16. The runs traced every executed instruction
+    with its registers, put the object and the operands against `PROT_NONE` and read-only pages,
+    surrounded them with pattern bytes, and interposed `pthread_mutex_lock`, `memcpy` and
+    `memcmp`. Every traced call of both builds, on every CPU model, has the footprint
+    `widenWidth` gives at `gcc14And15Widths`; no padding byte changed; the other operands were
+    accessed exactly; and every store-exclusive had the address and size of the load-exclusive
+    before it (also checked in each build's disassembly). Not covered: hardware, contention and
+    retry paths, and builds other than these two.
+  - **Writability.** On a core without LSE2 (and not `neoverse-n1`, which libatomic picks out by
+    its `MIDR_EL1`), a load whose aligned word is 16 bytes writes the word back, so its object on
+    a read-only page faults; on a core with LSE2 it only reads. The load contract still requires
+    the object writable, the portable rule.
+  - The tests hold for every build they can, under a stated condition on the widths
+    (`CasWidths`, `LoadWidths`), which `gcc14And15Widths` meets.
 * **The runtime** is a parameter, `LibRuntime`: its stack use; its whole footprint outside the
   stack, the buffers and the object's padding, everything it reads or writes there, held at the
   entry (the lock table,
@@ -5062,9 +5078,9 @@ call, it is proved at the call boundary:
   reservation, the buffers, `pd`, `rt.state` and `F`, pairwise disjoint by definition, with the
   memory exactly their union (`frame_parts`, `LibRet.frame`), and the 3-byte load test meets a
   contract with each of them non-empty. `LibRuntime`'s fields are parameters; step 20.20b must
-  measure them for GCC's libatomic (the stack an entry point uses, the memory it reads or
-  writes outside the stack, the buffers and the padding, reads as well as writes, and the
-  widths each entry point widens to).
+  measure them for GCC's libatomic (the stack an entry point uses, and the memory it reads or
+  writes outside the stack, the buffers and the padding, reads as well as writes). The widths
+  each entry point widens to are measured (`gcc14And15Widths`).
 * **Applying it to a linked image** needs what `Link.call_correct` documents. The site target
   `T` is the one decoded from the linked `bl`. `Veneer` must model the routing taken: a direct
   `bl`, a linker veneer, or a PLT entry whose slot is already resolved (`-z now`, or after the
