@@ -1211,17 +1211,18 @@ unit may (an exported definition, which that unit's checker cannot see):
   `.tcommon` are names a custom section cannot take). Any other name is either matched by an
   earlier rule and mapped outside the segment (black box, 2.42 and 2.46: an allocated TLS
   `.stub` goes in the output `.text`, which becomes TLS, and with a `.rodata` between it and
-  `.tdata` the link fails) or an orphan, placed after `.tdata` and before `.tbss`, in input
-  order, wherever the input puts it (black box, 2.42, 2.45.1 and 2.46, `-static` and `-shared`:
-  a `NOBITS` orphan before one with contents gets the same address, writable or read-only, so
-  their objects share storage, and two read-only ones with no `.tdata` give the `PT_TLS`
-  `p_filesz > p_memsz`). The structural checker gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s
-  and `.tbss`'s flags (`familyFlagsOk`), so every TLS section is also allocated (`ld` links a
-  non-allocated one into the `PT_TLS` with no memory size: black box, 2.42 and 2.46, `p_filesz >
-  p_memsz`), writable, neither mergeable nor executable, and `NOBITS` exactly when in `.tbss`,
-  the segment's tail. In probes of up to three TLS sections of every type, flags and kind of
-  name, under `-shared` and `-no-pie`, every link with only these names has a well-formed
-  `PT_TLS`, its sections disjoint and their contents first;
+  `.tdata` the link fails) or an orphan, placed after `.tdata` and before `.tbss`, in input order,
+  wherever the input puts it (black box, 2.42, 2.45.1 and 2.46, `-static` and `-shared`). In the
+  observed layouts, a `NOBITS` orphan before one with contents shares its offset with it when the
+  second's alignment is at most the first's (8 after 8, writable or read-only, and 8, 16 or 64 after
+  64), so their objects share storage, and gets a distinct one when it is larger (16 or 64 after 8);
+  two read-only ones with no `.tdata` give the `PT_TLS` `p_filesz > p_memsz`. The structural checker
+  gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and `.tbss`'s flags (`familyFlagsOk`), so every
+  TLS section is also allocated (`ld` links a non-allocated one into the `PT_TLS` with no memory
+  size: black box, 2.42 and 2.46, `p_filesz > p_memsz`), writable, neither mergeable nor executable,
+  and `NOBITS` exactly when in `.tbss`, the segment's tail. In probes of up to three TLS sections of
+  every type, flags and kind of name, under `-shared` and `-no-pie`, every link with only these
+  names has a well-formed `PT_TLS`, its sections disjoint and their contents first;
 * conversely, no section, TLS or not, is named `.tcommon` (`Interface.tcommonIssue`). Every
   input-section pattern the scripts place in the TLS output sections must be TLS: `.tdata` and
   `.tbss` are standard names, `.tdata.*` and `.tbss.*` get exactly their flags, and
@@ -1273,9 +1274,10 @@ unit may (an exported definition, which that unit's checker cannot see):
 
     The rule asks what an import risks, by probe, not by naming convention. A TLS reference
     whose link fails is harmless; one that links to `ld`'s own non-TLS address is a silently
-    wrong binary. `__` is refused as a family: `ld` makes `__start_X` and `__stop_X` for every
-    section `X` with a C identifier's name (the GNU `ld` manual's `__start_SECNAME`, and the
-    binaries' `__start_%s`), and an initial-exec
+    wrong binary. `__` is refused as a family: `ld` makes `__start_foo` and `__stop_foo` for a
+    section `foo` the link references them for (black box, 2.42, 2.45.1 and 2.46: a reference
+    defines each, an unreferenced `foo` gets neither), the binaries hold the format
+    `__start_%s`, so any section with a C identifier's name may get them, and an initial-exec
     access to an imported hidden `__ehdr_start`, or `__start_foo`/`__stop_foo` beside a section
     `foo`, links and reads outside the TLS block (2.42 and 2.46). `_` and an uppercase letter is
     not (Codex's rounds 13 and 14: C++'s `_Z…` and Rust v0's `_R…` mangled names are ordinary
@@ -1649,13 +1651,15 @@ for a module in dynamic TLS runs the loader's `__tls_get_addr` and its slow path
 calls and `malloc`, and on a thread's first allocation the allocator's per-thread setup and a new
 heap; a second call runs only the resolver's entry point. The bytes covered are:
 - the thread's TCB;
-- its DTV (the DTV pointer in TCB word 0, the counter in the DTV's word 0, which rises at each
-  `dlopen` or `dlclose` of a TLS module and is written in place, and every entry) and any DTV it
-  replaces (measured: the first access that needs a module id past the DTV's room moves it to a
-  `malloc`ed copy and rewrites TCB word 0);
+- its DTV (the DTV pointer in TCB word 0, the counter in the DTV's word 0, which an allocating
+  access brings up to date in place, by one for each `dlopen` or `dlclose` of a TLS module since,
+  and every entry) and any DTV it replaces (measured: the first access that needs a module id
+  past the initial DTV's room, id 16, moves it to a `malloc`ed copy and rewrites TCB word 0; the
+  next, at id 31, moves it with `realloc`);
 - the bytes of the TLS blocks it allocates, initialises or frees (those of modules loaded since
-  the thread last updated, and of unloaded modules, which are freed at the thread's next
-  allocating access, not at `dlclose`);
+  the thread last updated, and of unloaded modules: an unloaded module's block was freed at the
+  thread's first allocating access after its id was reused, not at `dlclose`, nor at an
+  allocating access before the reuse);
 - runtime-private TLS variables that it or its callees write, even in a block that is already
   current, such as libc's allocator state (measured: a thread's first `malloc` writes libc's own
   TLS block);
@@ -3143,9 +3147,10 @@ writes its source; the script assembles, links and runs, every program bounded b
   and no `TEXTREL`), and the two links' `ld` argument vectors must be equal. They are captured as
   `ld` receives them, NUL-separated, by a wrapper first on `gcc`'s `-B` path (as `ld.bfd`, with `-fuse-ld=bfd`) that then runs the
   real `ld`, so nothing is parsed: the real `ld`, on the twin's real output, shows the mode.
-  The pairs' controls: `-pie` followed by `--no-pie`, by `-G` (which `ld` takes as `--shared`
-  when no number follows it: black box, 2.42, 2.45.1 and 2.46, `ld -pie -G` and `ld -pie -G x.o`
-  write a shared object, `ld -pie -G 8` a PIE),
+  The pairs' controls: `-pie` followed by `--no-pie`, by `-G` (black box, 2.42, 2.45.1 and 2.46,
+  after `ld -pie x.o`: `-G` alone, `-G y.o` and `-G +8`, with `y.o` and `+8` objects, write a
+  shared object and link the object; `-G 8`, `-G8` and `-G 0x10` write a PIE; `-G 8.o` fails with
+  `invalid number`, even with `8.o` an object; `-G -8` is an unrecognised option),
   and by `--unique` (its argument optional) and `--no-pie`, must each be caught by the twin's
   kind; an rpath holding ` -pie ` must change nothing; and a flag given to the refused link
   alone must fail the argument vectors' comparison, and only it; the pair spelled with `#` before

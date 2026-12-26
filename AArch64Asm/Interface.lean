@@ -1488,12 +1488,14 @@ lists are the same in the `-no-pie`, `-pie` and `-shared` scripts of 2.42 and 2.
 and mapped outside the segment (Codex's round 7: `.stub` goes in the output `.text`, which then
 has `SHF_TLS`, and with a `.rodata` between it and `.tdata` the link fails, black box 2.42 and
 2.46) or an orphan, which `ld` places after `.tdata` and before `.tbss`, in input order, wherever
-the input puts it (black box, 2.42, 2.45.1 and 2.46, `-static` and `-shared`: a `NOBITS` orphan
-before one with contents gets the same address, writable or read-only, so their objects share
-storage, and two read-only ones with no `.tdata` give the `PT_TLS` `p_filesz > p_memsz`). The
-structural checker gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and
-`.tbss`'s flags (`familyFlagsOk`), so every TLS section is allocated and writable, has no merge
-or execute flag, and is `NOBITS` exactly when it is in `.tbss`. -/
+the input puts it (black box, 2.42, 2.45.1 and 2.46, `-static` and `-shared`). In the observed
+layouts, a `NOBITS` orphan before one with contents shares its offset with it when the second's
+alignment is at most the first's (8 after 8, writable or read-only, and 8, 16 or 64 after 64), so
+their objects share storage, and gets a distinct one when it is larger (16 or 64 after 8); and two
+read-only ones with no `.tdata` give the `PT_TLS` `p_filesz > p_memsz`. The structural checker gives
+`.tdata.*` and `.tbss.*` exactly `.tdata`'s and `.tbss`'s flags (`familyFlagsOk`), so every TLS
+section is allocated and writable, has no merge or execute flag, and is `NOBITS` exactly when it is
+in `.tbss`. -/
 def tlsSectionName (n : String) : Bool :=
   [".tdata", ".tbss"].any fun f => n == f || n.startsWith (f ++ ".")
 
@@ -1572,9 +1574,11 @@ def providedNames : List String :=
 in which GNU `ld` defines names of its own, as an open family, so that a TLS import of one may
 bind silently to `ld`'s non-TLS address (`linkerTlsIssue`). Black box, 2.42 and 2.46: an
 initial-exec access to an imported hidden TLS `__ehdr_start`, or `__start_foo`/`__stop_foo`
-beside a section `foo`, links and reads outside the TLS block; and `ld` makes `__start_X` and
-`__stop_X` for every section `X` with a C identifier's name (the GNU `ld` manual's
-`__start_SECNAME` and `__stop_SECNAME`, and the binaries' `__start_%s`).
+beside a section `foo`, links and reads outside the TLS block; and `ld` makes `__start_foo` and
+`__stop_foo` for a section `foo` that the link references them for (black box, 2.42, 2.45.1 and
+2.46, `-static` and `-shared`: a reference to either defines it, and an unreferenced `foo` gets
+neither), and the binaries hold the format `__start_%s`, so any section with a C identifier's
+name may get them.
 
 Not `_` and an uppercase letter (Codex's round 14; C++'s `_Z…` and Rust v0's `_R…` mangled names
 are ordinary TLS objects). There a TLS import risks no silently wrong binary but for the names in

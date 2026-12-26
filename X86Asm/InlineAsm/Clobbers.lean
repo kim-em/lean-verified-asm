@@ -90,13 +90,14 @@ of the check's contract since the check sees neither:
 The object
 writer lays blocks out so. GNU `as` does when it runs with its default options and reaches the
 block in its default state; anything that makes it pad or re-encode is outside the contract,
-whether an option or earlier source. Examples (not a complete list; each option is in the GNU
-`as` manual's x86 options and `as --help`, and the effects given were measured with `objdump -d`,
-2.46 and 2.46-3ubuntu2.2): the options `-O*` (`-O1`
-shortens `movq $0, %rax` from seven bytes to five), `-malign-branch*` and
-`-mbranches-within-32B-boundaries` (padding that depends on the block's offset in its
-section) and `-mlfence-*` (inserted instructions); and directives before the block such as
-`.bundle_align_mode` (bundle padding: `tests/inline-asm/corpus.json`'s
+whether an option or earlier source. Examples (not a complete list; every option named is in the GNU
+`as` manual's x86 options and `as --help`): the options `-O*` (measured, `objdump -d`, 2.46 and
+2.46-3ubuntu2.2: `-O1` shortens `movq $0, %rax` from seven bytes to five),
+`-mbranches-within-32B-boundaries` (measured: padding that depends on the block's offset in its
+section), the `-malign-branch*` options (the manual's branch-alignment padding; not measured),
+`-mlfence-after-load=` and `-mlfence-before-ret=` (measured: inserted instructions) and
+`-mlfence-before-indirect-branch=` (the manual's; not measured); and directives before the block
+such as `.bundle_align_mode` (bundle padding: `tests/inline-asm/corpus.json`'s
 `outside-contract-bundle-align`) or `.code16`/`.code32`. GCC passes `as` only `--64`, and
 `--gdwarf-5` for `-g`, never `-O`, and emits none of those directives in 64-bit code. Inside
 a template nothing else can add padding: `parseTemplate` refuses every directive (`.align`,

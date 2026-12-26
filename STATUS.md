@@ -2860,13 +2860,16 @@ this library at `076f3f98` (the milestone-13 split):
   its own section that is not weak, which `as` resolves, the new `Ref.relaxable`), with the new
   `ErrorKind.nonAllocEntry` (CLI exit 4). GNU `ld` 2.46-3ubuntu2.2, the hosted runner's (Ubuntu's
   2.46 with PR ld/34444), refuses each such relocation outside allocated and debugging
-  sections (`relocation ... in non-alloc section`; black box, every kind measured);
-  upstream 2.46 makes no GOT slot or TLS entry for a reference from a non-allocated section,
-  stops with an internal error where it needs one, and links the rest (initial-exec and
-  general-dynamic to a local-binding symbol in an executable, local-exec, `@dtpoff` words, a call
-  to a function of the link), for which the refusal is conservative, as it is for `@tpoff` and
-  `@dtpoff` in `.gdb_index`, the one debugging section a program can name. Direct references
-  stay accepted. The section rule is the core's, shared with AArch64:
+  sections (`relocation ... in non-alloc section`; black box, on that build, every tested input);
+  upstream 2.46 stops with an internal error on a GOT load and on initial-exec and general-dynamic
+  to a global symbol or under `-shared`, fails a local-dynamic sequence against libc's resolver
+  (`unresolvable R_X86_64_PLT32 relocation`), and links the other cases of the link oracle
+  (initial-exec and general-dynamic to a local-binding symbol in an executable, local-exec,
+  `@dtpoff` words, a call to a function of the link, a local-dynamic sequence with a locally bound
+  resolver), for which the refusal is conservative, as it is for `@dtpoff` words and `PLT32` calls
+  in `.gdb_index`, the one debugging section a program can name, and for `@tpoff` words there in an
+  executable (under `-shared` both builds fail an assertion). Direct references stay accepted. The
+  section rule is the core's, shared with AArch64:
   `VerifiedAsm.SectionName.makesEntries` and `SectionName.entryIssue`, which replaces
   `AArch64Asm.Interface.entryIssue` (now `s.name.entryIssue`; the message is unchanged). What is
   refused is per architecture, as `ld` is: AArch64 now accepts initial-exec in an executable to a

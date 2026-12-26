@@ -34,32 +34,33 @@ link model `LinkCore` (`VerifiedAsm.Link.Core`).
   offset: `th.block (M.module l) + M.dtpoff l = th.tp + M.tpoff l` whenever `M.tpoff l = some o`,
   for the selected definition. It is stated for exactly those definitions; a dynamic-only
   definition's block is the loader's choice, and only the module view describes it.
-* **Lazy allocation and unloading** (`ThreadTls.Extends`): a dynamic-only module's block need
-  not exist in a thread until the thread first reaches it, through the TLS descriptor resolver or
-  `__tls_get_addr`, which allocates it. The same slow path may also bring a stale thread up to
-  date after a `dlclose` and free the blocks of modules that are no longer loaded, and a later
-  `dlopen` may reuse such a module's id for a different module (black box, glibc 2.42 under
-  QEMU: the thread's first allocating access after the `dlclose`, to any module, frees the
-  unloaded module's block, and the next TLS module `dlopen`ed gets its id). So a thread's later
-  state extends its earlier one only on the modules *live* across the step: the same thread
-  pointer, and every live module's block at the same address
-  (`withBlock` adds one). For a link model, the live modules include its own (`LinkCore.Loaded`,
-  the modules of the definitions it selects): the unit's references bind to them, and the
-  dynamic linker does not unload a module that a loaded module depends on, so they stay loaded,
-  under the same ids. Extending on them keeps every address the thread had in the model
-  (`Extends.tlsAddr`) and keeps `ThreadTls.Wf` (`Wf.extend`); other modules' blocks may go or
-  change.
+* **Lazy allocation and unloading** (`ThreadTls.Extends`): a dynamic-only module's block need not
+  exist in a thread until the thread first reaches it, through the TLS descriptor resolver or
+  `__tls_get_addr`, which allocates it. The same slow path may also bring a stale thread up to date
+  after a `dlclose` and free the blocks of modules that are no longer loaded, and a later `dlopen`
+  may reuse such a module's id for a different module (black box, glibc 2.42 under QEMU: the next
+  TLS module `dlopen`ed after a `dlclose` gets the unloaded module's id, and the unloaded module's
+  block was freed at the thread's first allocating access after that reuse, whether to the new
+  module or to another newly loaded one; an allocating access between the `dlclose` and the reuse
+  did not free it). So a thread's later state extends its earlier one only on the modules *live*
+  across the step: the same thread pointer, and every live module's block at the same address
+  (`withBlock` adds one). For a link model, the live modules include its own (`LinkCore.Loaded`, the
+  modules of the definitions it selects): the unit's references bind to them, and the dynamic linker
+  does not unload a module that a loaded module depends on, so they stay loaded, under the same ids.
+  Extending on them keeps every address the thread had in the model (`Extends.tlsAddr`) and keeps
+  `ThreadTls.Wf` (`Wf.extend`); other modules' blocks may go or change.
 * **Instances** (`ThreadTls.Current`): a module id is not a module. A definition carries the
-  generation of its module's instance (`TlsDef.gen`), and each of a thread's blocks the
-  generation it was allocated for (`ThreadTls.inst`). A block for an id that a newer instance
-  reuses is stale: glibc frees it rather than use it (black box, glibc 2.42: after the reuse, the
-  new module's first access gets a fresh block holding its own initial image, and the old block
-  is freed). The generations are the model's numbering. **Assumption:** that glibc tells a
-  reused id's instances apart as this numbering does is not measured; what is measured is the
-  effect above, and that the DTV's word 0 is a counter that rises at each `dlopen` or `dlclose`
-  of a TLS module. The thread's blocks are *current* for a model when each block of a module of the
-  model's definitions is for that
-  definition's instance; extending keeps a block's instance.
+  generation of its module's instance (`TlsDef.gen`), and each of a thread's blocks the generation
+  it was allocated for (`ThreadTls.inst`). A block for an id that a newer instance reuses is stale:
+  glibc frees it rather than use it (black box, glibc 2.42: after the reuse, the new module's first
+  access gets a fresh block holding its own initial image, and the old block is freed). The
+  generations are the model's numbering. **Assumption:** that glibc tells a reused id's instances
+  apart as this numbering does is not measured; what is measured is the effect above, and that the
+  thread's DTV word 0 is a counter that an allocating access brings up to date, by one for each
+  `dlopen` or `dlclose` of a TLS module since (for modules in dynamic TLS it does not change at the
+  `dlopen` or `dlclose` itself). The thread's blocks are *current* for a model when each block of a
+  module of the model's definitions is for that definition's instance; extending keeps a block's
+  instance.
 
 Like the other loader assumptions, `ThreadTls.Wf` and the thread pointer's value in the machine
 state (`%fs` base, `tpidr_el0`) are hypotheses of the theorems that need them.
@@ -212,11 +213,12 @@ theorem Wf.interpose {th : ThreadTls} {M : LinkCore D addr} (h : th.Wf M) (l : K
       simpa [LinkCore.tlsAddr, LinkCore.module, LinkCore.dtpoff, LinkCore.interpose_sel, e]
         using this
 
-/-- **The thread's blocks are current** for the model: every block the thread has for a module
-of the model's definitions was allocated for that definition's instance (`th.inst m = M.gen l`),
-not for an unloaded instance whose id the model's module reuses. glibc frees such a stale block
-on the thread's next allocating access, and the new instance's first access gets a fresh block
-(black box, glibc 2.42 under QEMU); `Current` says the abstract thread records no such block. -/
+/-- **The thread's blocks are current** for the model: every block the thread has for a module of
+the model's definitions was allocated for that definition's instance (`th.inst m = M.gen l`), not
+for an unloaded instance whose id the model's module reuses. glibc freed such a stale block at the
+thread's first allocating access after the reuse, and the new instance's first access got a fresh
+block (black box, glibc 2.42 under QEMU); `Current` says the abstract thread records no such block.
+-/
 def Current (th : ThreadTls) (M : LinkCore D addr) : Prop :=
   ∀ l m b, M.module l = some m → th.block m = some b → th.inst m = M.gen l
 
