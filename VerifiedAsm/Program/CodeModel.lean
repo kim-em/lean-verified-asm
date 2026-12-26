@@ -252,9 +252,11 @@ fails an assertion under every code model, and the initial-exec and descriptor l
 reference (x86-64: `ErrorKind.nonAllocEntry`, from `Check.entryError?`; AArch64:
 `SectionName.entryIssue`'s message, from its `Interface`'s reference and TLS rules). What each
 refuses is the architecture's, as `ld` is. x86-64's `ld` from 2.46-3ubuntu2.2 on (Ubuntu's 2.46
-with PR ld/34444) refuses every GOT, PLT and TLS relocation from a non-allocated,
-non-debugging section, local-exec and `@dtpoff` included, and the x86-64 checker refuses all of
-them (`X86Asm.Ref.gotPltTls`). AArch64's `ld` rewrites initial-exec in an executable to
+with PR ld/34444) refuses every GOT, PLT and TLS relocation kind measured from a non-allocated,
+non-debugging section, local-exec and `@dtpoff` included (black box, each of the kinds the
+checker's references produce, and `GOT64`, `GOTOFF64` and the TLS descriptor pair, under
+`-shared`, `-pie` and `-no-pie`), and the x86-64 checker refuses all of them
+(`X86Asm.Ref.gotPltTls`). AArch64's `ld` rewrites initial-exec in an executable to
 local-exec, with no entry, for every name that resolves within it, of which the checker exempts
 the ones not preemptible there (`AArch64Asm.Interface.ieExeExempt`); local-exec and direct
 references stay allowed there. A non-allocated section is never loaded, so its code never runs,

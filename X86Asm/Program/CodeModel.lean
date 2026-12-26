@@ -334,21 +334,27 @@ here that is not weak). Conservatively, a branch with an addend and a `jrcxz` to
 keep a PC-relative relocation, count too.
 
 From a non-allocated section other than a debugging one, `ld` refuses all of them. From
-2.46-3ubuntu2.2 on (H.J. Lu's "x86: Check invalid GOT/PLT/TLS relocations", PR ld/34444, in
-Ubuntu's 2.46 security update), it reports `relocation R_X86_64_... against symbol ... in
-non-alloc section` for every such relocation in a section that is neither allocated nor
-debugging (BFD's `SEC_DEBUGGING`:
-the prefixes `.debug`, `.zdebug`, `.gnu.debuglto_.debug_`, `.gnu.linkonce.wi.`, `.line` and
-`.stab`, and `.gdb_index`). Upstream 2.46 itself creates GOT slots and TLS entries only for
-allocated sections' relocations: with none it stops with an internal error
+2.46-3ubuntu2.2 on (Ubuntu's 2.46 security update, with PR ld/34444), it reports `relocation
+R_X86_64_... against symbol ... in non-alloc section` for each such relocation measured in a
+section that is neither allocated nor debugging (black box, `ld -shared`, `-pie` and `-no-pie`,
+to a global and to a hidden symbol: `REX_GOTPCRELX`, `PLT32` from `call` and `jmp`, `GOTTPOFF`,
+`TLSGD`, `TLSLD`, `TPOFF32`, `TPOFF64`, `DTPOFF32`, `DTPOFF64`, the TLS descriptor pair, `GOT64`
+and `GOTOFF64`; `R_X86_64_64` and `PC32` link). The debugging sections, measured the same way
+with `@dtpoff` and `@tpoff` words and a `PLT32` call, are those whose names start with `.debug`,
+`.zdebug`, `.gnu.debuglto_.debug_`, `.gnu.linkonce.wi.`, `.line` or `.stab`, and the exact name
+`.gdb_index`, in a section group or not (`.gdb_index.x`, `.gnu.debuglto_.foo`,
+`.gnu.linkonce.wix`, `.my_debug_info` and `.comment.x` are refused). Upstream 2.46 itself makes
+no GOT slot or TLS entry for a reference from a non-allocated section: with no allocated
+reference that needs the same entry, it stops with an internal error
 (`elf64-x86-64.c:3727`, `:4714`) or an assertion (`:5022`, `@tpoff` under `-shared`), and
 links the rest. The rule takes the newer `ld`'s, and is conservative for the older one: an
 initial-exec or general-dynamic access to a symbol of local binding in an executable, a
 local-exec one, a `@dtpoff` word and a `PLT32` branch to a defined function link there (link
 oracle, `nonAllocCases`). It is conservative for `.gdb_index` too, the only debugging section a
 program can name (`Check.reservedPrefixes` reserves the prefixes), which the newer `ld`'s ban
-skips: there it links what upstream 2.46 links, `@tpoff` and `@dtpoff` words and a `PLT32` call
-to a function of the link among them. This is the entry rule's predicate only: the code model's
+skips: there it links what upstream 2.46 links, `@dtpoff` words and a `PLT32` call to a function
+of the link among them, and `@tpoff` words in an executable (under `-shared` both builds fail an
+assertion). This is the entry rule's predicate only: the code model's
 rules come first (`Check.refError?`), so a folded `jmp` to a preemptible global is still
 `preemptibleDirect`. -/
 def Ref.gotPltTls (si : SymInfo) (r : Ref) : Bool :=

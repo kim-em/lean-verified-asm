@@ -453,7 +453,8 @@ python3 -I "$check" retarget "$pie" "$tmp/rela-moved" rela 0 || bad "jump_check.
 jrun "$tmp/rela.log" "dynrel:1" dynrel "writes .LJT0" -- tables "$tmp/rela-moved" "$inv" "$cases" on objdump
 grep -qE ' [1-9][0-9]* relocations read \([^)]*DT_RELA[,)]' "$pie.check" || bad "jump_check.py read no DT_RELA relocation in $pie: $(tail -n 1 "$pie.check")"
 relr=$out/sw-on-relr
-# An ld without AArch64 DT_RELR (before 2.43) ignores the option, saying so: its output must then
+# An ld without AArch64 DT_RELR (2.42: black box, it warns and writes DT_RELA; 2.45.1 and 2.46
+# write DT_RELR) ignores the option, saying so: its output must then
 # have no DT_RELR, and the moved DT_RELA relocation above is the control.
 nrelr=0
 if traced ld "$relr.err" cc ${Tl[@]+"${Tl[@]}"} -pie -Wl,-z,text -Wl,-z,pack-relative-relocs "${ldflags[@]}" -o "$relr" \

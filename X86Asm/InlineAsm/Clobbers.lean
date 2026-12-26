@@ -90,7 +90,9 @@ of the check's contract since the check sees neither:
 The object
 writer lays blocks out so. GNU `as` does when it runs with its default options and reaches the
 block in its default state; anything that makes it pad or re-encode is outside the contract,
-whether an option or earlier source. Examples (not a complete list): the options `-O*` (`-O1`
+whether an option or earlier source. Examples (not a complete list; each option is in the GNU
+`as` manual's x86 options and `as --help`, and the effects given were measured with `objdump -d`,
+2.46 and 2.46-3ubuntu2.2): the options `-O*` (`-O1`
 shortens `movq $0, %rax` from seven bytes to five), `-malign-branch*` and
 `-mbranches-within-32B-boundaries` (padding that depends on the block's offset in its
 section) and `-mlfence-*` (inserted instructions); and directives before the block such as

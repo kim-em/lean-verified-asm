@@ -986,7 +986,9 @@ window the code model guarantees for the section (for a 4-byte PC-relative data 
 `l + a - .`, `R_AARCH64_PREL32`, to a label of a section that is not mergeable, only `l` itself:
 its value is a difference, whose signed 32-bit range `ld` checks, and a jump table's entry
 `.Lcase_k + 4k - .` puts `l + a` past the end of `l`'s section when `.Lcase_k` is near it,
-with `4k` cancelled by the place, `.LJT + 4k`; `ld` does not range-check `PREL64`, and a
+with `4k` cancelled by the place, `.LJT + 4k`; `ld` does not range-check `PREL64`, which AAELF64
+gives no overflow check (black box, 2.42, 2.45.1 and 2.46: `.8byte far - .` with a difference
+past `2^63` or below `-2^63` links silently, wrapped modulo `2^64`), and a
 mergeable section's label plus an addend is outside what the link model describes), and for a weak definition `|a|` is also at
 most `Check.addendBound` (a strong definition in another object replaces it, and `as` writes the
 relocation against the symbol, so the address follows that definition: black box); to a common
@@ -1485,9 +1487,11 @@ lists are the same in the `-no-pie`, `-pie` and `-shared` scripts of 2.42 and 2.
 (`ld --verbose`). Any other `SHF_TLS` name is either matched by an earlier rule of the script
 and mapped outside the segment (Codex's round 7: `.stub` goes in the output `.text`, which then
 has `SHF_TLS`, and with a `.rodata` between it and `.tdata` the link fails, black box 2.42 and
-2.46) or an orphan, which `ld` places after `.tdata` in link order (Codex's round 6: a `NOBITS`
-one before one with contents shares its addresses, or gives the `PT_TLS` `p_filesz >
-p_memsz`). The structural checker gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and
+2.46) or an orphan, which `ld` places after `.tdata` and before `.tbss`, in input order, wherever
+the input puts it (black box, 2.42, 2.45.1 and 2.46, `-static` and `-shared`: a `NOBITS` orphan
+before one with contents gets the same address, writable or read-only, so their objects share
+storage, and two read-only ones with no `.tdata` give the `PT_TLS` `p_filesz > p_memsz`). The
+structural checker gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and
 `.tbss`'s flags (`familyFlagsOk`), so every TLS section is allocated and writable, has no merge
 or execute flag, and is `NOBITS` exactly when it is in `.tbss`. -/
 def tlsSectionName (n : String) : Bool :=
@@ -1519,16 +1523,20 @@ def tcommonIssue : String :=
 
 /-- The names GNU `ld` defines itself, each with how it treats a global or weak definition of the
 program (`linkerNameErrors`). `_TLS_MODULE_BASE_`, `_DYNAMIC` and `__GNU_EH_FRAME_HDR` are `ld`'s
-own (black box, 2.42 and 2.46, `-no-pie`, `-pie` and `-shared`, each with and without
-`--eh-frame-hdr`): it replaces a weak definition of each; a strong `_TLS_MODULE_BASE_` is a
-multiple definition; a strong `_DYNAMIC` is one in a `-pie` or `-shared` link and is replaced
+own (black box, 2.42, 2.45.1 and 2.46, `-no-pie`, `-pie` and `-shared`, each with and without
+`--eh-frame-hdr`, the program's definition at a label of `.data` beside a `.tdata`, unwind data
+and a PLT call, and its value read with `readelf -s`): it replaces a weak definition of each; a
+strong `_TLS_MODULE_BASE_` is a multiple definition; a strong `_DYNAMIC` is one in a `-pie` or
+`-shared` link and is replaced
 without a diagnostic in a dynamically linked `-no-pie` one; and `__GNU_EH_FRAME_HDR` is `ld`'s
 only under `--eh-frame-hdr`, which GCC's driver passes to every dynamic link, a strong one then a
 multiple definition. The other names `ld` synthesises outside `PROVIDE` keep the program's
 definition, weak or strong, in every one of those links: `__ehdr_start`, and `__start_X` and
 `__stop_X` for a section `X` (probed with `foo`); their imports are refused by
 `reservedNamespace`. AArch64's `ld` never defines `_PROCEDURE_LINKAGE_TABLE_`, whose string the
-binaries hold for other targets (its import is an undefined reference, even with a PLT). The others are the symbols the default executable scripts, `-no-pie`
+binaries hold for other targets (the same probes: a definition is kept, and an import is an
+undefined reference in an executable, even with a PLT, and an undefined dynamic import in a
+shared object). The others are the symbols the default executable scripts, `-no-pie`
 and `-pie`, of 2.42 and 2.46 (`ld --verbose`) assign unconditionally, not by `PROVIDE` or
 `PROVIDE_HIDDEN`; the assignment replaces a definition of the program, weak or strong, without
 a diagnostic (black box, both versions and both modes; `-shared` scripts only `PROVIDE` them).
@@ -1565,7 +1573,8 @@ in which GNU `ld` defines names of its own, as an open family, so that a TLS imp
 bind silently to `ld`'s non-TLS address (`linkerTlsIssue`). Black box, 2.42 and 2.46: an
 initial-exec access to an imported hidden TLS `__ehdr_start`, or `__start_foo`/`__stop_foo`
 beside a section `foo`, links and reads outside the TLS block; and `ld` makes `__start_X` and
-`__stop_X` for every section `X` with a C identifier's name (the binaries' `__start_%s`).
+`__stop_X` for every section `X` with a C identifier's name (the GNU `ld` manual's
+`__start_SECNAME` and `__stop_SECNAME`, and the binaries' `__start_%s`).
 
 Not `_` and an uppercase letter (Codex's round 14; C++'s `_Z…` and Rust v0's `_R…` mangled names
 are ordinary TLS objects). There a TLS import risks no silently wrong binary but for the names in

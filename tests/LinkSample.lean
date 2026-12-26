@@ -738,10 +738,10 @@ it, and what GNU `ld` must do with it, linked alone by the script (`-no-pie`, `-
 * `"may-link-nodtpmod"`: the same, and when it links, with no `R_X86_64_DTPMOD64`.
 
 The refused cases' references are GOT, PLT and TLS ones. GNU `ld` 2.46-3ubuntu2.2 (Ubuntu's
-2.46 with H.J. Lu's "x86: Check invalid GOT/PLT/TLS relocations", PR ld/34444) refuses every
-one: `relocation R_X86_64_... against symbol ... in non-alloc section`. Upstream 2.46 creates
-GOT slots and TLS entries only for allocated sections' relocations, so it fails where one is
-needed (`"fail"`): a GOT load (an internal error, `elf64-x86-64.c:3727`), initial-exec and
+2.46 with PR ld/34444) refuses every one: `relocation R_X86_64_... against symbol ... in
+non-alloc section`. Upstream 2.46 makes no GOT slot or TLS entry for a reference from a
+non-allocated section, so it fails where one is needed and no allocated reference makes it
+(`"fail"`): a GOT load (an internal error, `elf64-x86-64.c:3727`), initial-exec and
 general-dynamic to a global symbol, a hidden one included, or under `-shared` (`:4714`), and a
 local-dynamic sequence against libc's resolver (`unresolvable R_X86_64_PLT32 relocation`). It
 links the rest (`"may-link"`): initial-exec and general-dynamic to a symbol of local binding in

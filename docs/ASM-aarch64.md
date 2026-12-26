@@ -493,8 +493,10 @@ the form has no encoding, and the encoder refuses it (`unencodable: no encoding 
 One accepted form is printed as its word instead of its text: a single store-exclusive (`stxr`,
 `stlxr` and their byte and halfword forms) whose status register is `wzr` and whose base is
 `sp`. The Arm ARM permits it (the status register may not be the base unless the base is
-`sp`), but GNU `as` 2.42 to 2.46 compare the register numbers, both 31, and warn
-"unpredictable: identical base and status registers", an error under `--fatal-warnings`.
+`sp`), but GNU `as` (2.42, 2.45.1 and 2.46) warns "unpredictable: identical base and status
+registers", an error under `--fatal-warnings`, for every single store-exclusive whose status and
+base register numbers are equal, 31 included (black box: `stxr w1, x2, [x1]` and `stxr wzr, x1,
+[sp]` warn, `stxr w2, x1, [sp]` does not; the pair `stxp wzr, x1, x2, [sp]` is silent).
 `AArch64Asm.AArch64.printInstr` writes it as `.inst 0xc81f7fe1` with Kraken's text in a comment
 (`// stxr wzr, x1, [sp]`), unless the stored register is a zero register too (`stxr wzr, xzr,
 [sp]`): that is a status register equal to the stored one, CONSTRAINED UNPREDICTABLE, which
@@ -983,7 +985,9 @@ These also apply under every code model:
   mergeable, only `l` itself does: the word's value is a difference, whose signed 32-bit range
   `ld` checks (black box, 2.42, 2.45.1, 2.46), and a jump table's entry `.Lcase_k + 4k - .` (the
   place is `.LJT + 4k`, so `4k` cancels) has `l + A` past the end of `l`'s section when
-  `.Lcase_k` is near it. An 8-byte one (`PREL64`, which `ld` does not range-check) and one to a
+  `.Lcase_k` is near it. An 8-byte one (`PREL64`, which AAELF64 gives no overflow check and `ld`
+  does not range-check: black box, 2.42, 2.45.1, 2.46, a `.8byte far - .` whose difference is past
+  `2^63` or below `-2^63` links silently, wrapped modulo `2^64`) and one to a
   mergeable section keep the bound on `l + A`. For a weak definition,
   `|A| ≤ 2^22` as well: a strong definition in another object of the link replaces it, and `as`
   writes the relocation against the symbol, not the section, so the address follows that
@@ -1207,11 +1211,12 @@ unit may (an exported definition, which that unit's checker cannot see):
   `.tcommon` are names a custom section cannot take). Any other name is either matched by an
   earlier rule and mapped outside the segment (black box, 2.42 and 2.46: an allocated TLS
   `.stub` goes in the output `.text`, which becomes TLS, and with a `.rodata` between it and
-  `.tdata` the link fails) or an orphan, placed after `.tdata` in link order (black box, 2.42,
-  2.45.1 and 2.46: a `NOBITS` orphan before one with contents gets the same addresses when
-  writable, so their objects share storage, and gives the `PT_TLS` `p_filesz > p_memsz` when
-  read-only). The structural checker gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and
-  `.tbss`'s flags (`familyFlagsOk`), so every TLS section is also allocated (`ld` links a
+  `.tdata` the link fails) or an orphan, placed after `.tdata` and before `.tbss`, in input
+  order, wherever the input puts it (black box, 2.42, 2.45.1 and 2.46, `-static` and `-shared`:
+  a `NOBITS` orphan before one with contents gets the same address, writable or read-only, so
+  their objects share storage, and two read-only ones with no `.tdata` give the `PT_TLS`
+  `p_filesz > p_memsz`). The structural checker gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s
+  and `.tbss`'s flags (`familyFlagsOk`), so every TLS section is also allocated (`ld` links a
   non-allocated one into the `PT_TLS` with no memory size: black box, 2.42 and 2.46, `p_filesz >
   p_memsz`), writable, neither mergeable nor executable, and `NOBITS` exactly when in `.tbss`,
   the segment's tail. In probes of up to three TLS sections of every type, flags and kind of
@@ -1241,12 +1246,13 @@ unit may (an exported definition, which that unit's checker cannot see):
   start, `_DYNAMIC`, at `.dynamic` in a dynamically linked output, and `__GNU_EH_FRAME_HDR`, at
   `.eh_frame_hdr` under `--eh-frame-hdr` (GCC's driver passes it to every dynamic link), which
   replace a weak definition while a strong one is a multiple definition (a strong `_DYNAMIC` is
-  replaced in a non-PIE executable; black box, 2.42 and 2.46, `-no-pie`, `-pie` and `-shared`,
-  with and without `--eh-frame-hdr`). The other names `ld` synthesises outside the scripts,
-  `__ehdr_start`, and `__start_X` and `__stop_X` for a section `X`, keep the program's
+  replaced in a non-PIE executable; black box, 2.42, 2.45.1 and 2.46, `-no-pie`, `-pie` and
+  `-shared`, with and without `--eh-frame-hdr`). The other names `ld` synthesises outside the
+  scripts, `__ehdr_start`, and `__start_X` and `__stop_X` for a section `X`, keep the program's
   definition, weak or strong, in each of those links, so they are not refused here (their
   imports are, below); AArch64's `ld` never defines `_PROCEDURE_LINKAGE_TABLE_` (a definition
-  is kept, and an import is an undefined reference, even with a PLT); and the
+  is kept, and an import is an undefined reference in an executable, even with a PLT, and an
+  undefined dynamic import in a shared object); and the
   symbols the default executable scripts (`-no-pie` and `-pie`, 2.42 and 2.46) assign
   unconditionally, `_edata`, `__bss_start`, `__bss_start__`, `_bss_end__`, `__bss_end__`,
   `__end__` and `_end`, whose assignment replaces a definition, weak or strong, silently (black
@@ -1268,7 +1274,8 @@ unit may (an exported definition, which that unit's checker cannot see):
     The rule asks what an import risks, by probe, not by naming convention. A TLS reference
     whose link fails is harmless; one that links to `ld`'s own non-TLS address is a silently
     wrong binary. `__` is refused as a family: `ld` makes `__start_X` and `__stop_X` for every
-    section `X` with a C identifier's name (the binaries' `__start_%s`), and an initial-exec
+    section `X` with a C identifier's name (the GNU `ld` manual's `__start_SECNAME`, and the
+    binaries' `__start_%s`), and an initial-exec
     access to an imported hidden `__ehdr_start`, or `__start_foo`/`__stop_foo` beside a section
     `foo`, links and reads outside the TLS block (2.42 and 2.46). `_` and an uppercase letter is
     not (Codex's rounds 13 and 14: C++'s `_Z…` and Rust v0's `_R…` mangled names are ordinary
@@ -1635,17 +1642,26 @@ other words, so their images do not meet it, and they are not covered.
 
 **Platform assumption: the loader's memory on glibc.** `Lp` is a set of bytes, not of blocks. It
 must cover every byte that the TLS descriptor resolver and its callees may write, other than the
-stack below `sp`. The callees include `_dl_tlsdesc_dynamic`, `__tls_get_addr`'s slow path,
-`_dl_update_slotinfo`, `malloc` (with `tcache_init`) and `free`. The bytes covered are:
+stack below `sp`. What they write was measured black box, under QEMU with glibc 2.42: the TCB and
+DTV words read through `tpidr_el0`, `malloc` and `free` interposed in the main program, and a
+`-d exec` trace mapped onto the symbol tables of the shipped `ld.so` and `libc.so.6`. A first call
+for a module in dynamic TLS runs the loader's `__tls_get_addr` and its slow path, libc's mutex
+calls and `malloc`, and on a thread's first allocation the allocator's per-thread setup and a new
+heap; a second call runs only the resolver's entry point. The bytes covered are:
 - the thread's TCB;
-- its DTV (the DTV pointer in the TCB, `dtv[0].counter` and every entry) and any DTV it replaces;
+- its DTV (the DTV pointer in TCB word 0, the counter in the DTV's word 0, which rises at each
+  `dlopen` or `dlclose` of a TLS module and is written in place, and every entry) and any DTV it
+  replaces (measured: the first access that needs a module id past the DTV's room moves it to a
+  `malloc`ed copy and rewrites TCB word 0);
 - the bytes of the TLS blocks it allocates, initialises or frees (those of modules loaded since
-  the thread last updated, and of unloaded modules);
+  the thread last updated, and of unloaded modules, which are freed at the thread's next
+  allocating access, not at `dlclose`);
 - runtime-private TLS variables that it or its callees write, even in a block that is already
-  current, such as libc's allocator state (glibc 2.39's `tcache`, which `tcache_init` sets on the
-  thread's first `malloc`);
+  current, such as libc's allocator state (measured: a thread's first `malloc` writes libc's own
+  TLS block);
 - the allocator's metadata and free memory;
-- the loader's own data (the slot-info list, its lock and generation counter).
+- the loader's own data: a lock and its module bookkeeping. This item is an assumption: those
+  bytes were not located.
 
 The bytes of current blocks that the caller owns, its own TLS variables, are not written. So they
 may lie outside `Lp`, in the caller's frame, as `TlsDescEntry` requires of them.
@@ -1678,7 +1694,10 @@ under 2.43, 1184 under 2.42), for a module in dynamic TLS. Bytes changed are a l
 touched, so the allowance is about 3.4 times a lower bound. The TLS harness (step 20.12, "Testing
 on AArch64") measures it on every configuration it runs, and fails above the allowance: 1200
 bytes under glibc 2.42 and 1208 under 2.43 (QEMU) for a `dlopen`ed module, the accessor's
-16-byte frame included, and only that frame for a module in static TLS.
+16-byte frame included, and only that frame for a module in static TLS. A separate probe (glibc
+2.42 under QEMU, the 8 KiB below the entry `sp` filled with a pattern) found a first call
+changing 912 bytes, the lowest at `sp - 928`, in the main thread, 1048 bytes, the lowest at
+`sp - 1088`, in a new thread, and a second call 24 bytes.
 
 `LinkModel.resolver` is Kraken's AArch64
 `SymbolResolver` (`:got:` from `got`, `:gottprel:` from `gottprel`, `:tlsdesc:` from `tlsdesc`,
@@ -3124,7 +3143,9 @@ writes its source; the script assembles, links and runs, every program bounded b
   and no `TEXTREL`), and the two links' `ld` argument vectors must be equal. They are captured as
   `ld` receives them, NUL-separated, by a wrapper first on `gcc`'s `-B` path (as `ld.bfd`, with `-fuse-ld=bfd`) that then runs the
   real `ld`, so nothing is parsed: the real `ld`, on the twin's real output, shows the mode.
-  The pairs' controls: `-pie` followed by `--no-pie`, by `-G` (which `ld` takes as `--shared`),
+  The pairs' controls: `-pie` followed by `--no-pie`, by `-G` (which `ld` takes as `--shared`
+  when no number follows it: black box, 2.42, 2.45.1 and 2.46, `ld -pie -G` and `ld -pie -G x.o`
+  write a shared object, `ld -pie -G 8` a PIE),
   and by `--unique` (its argument optional) and `--no-pie`, must each be caught by the twin's
   kind; an rpath holding ` -pie ` must change nothing; and a flag given to the refused link
   alone must fail the argument vectors' comparison, and only it; the pair spelled with `#` before

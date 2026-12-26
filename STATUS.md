@@ -2859,9 +2859,9 @@ this library at `076f3f98` (the milestone-13 split):
   a global symbol, which `as` emits as `R_X86_64_PLT32`, but for a `jmp` or `jcc` to a label of
   its own section that is not weak, which `as` resolves, the new `Ref.relaxable`), with the new
   `ErrorKind.nonAllocEntry` (CLI exit 4). GNU `ld` 2.46-3ubuntu2.2, the hosted runner's (Ubuntu's
-  2.46 with PR ld/34444, "x86: Check invalid GOT/PLT/TLS relocations"), refuses each such
-  relocation outside allocated and debugging sections (`relocation ... in non-alloc section`);
-  upstream 2.46 creates GOT slots and TLS entries only for allocated sections' relocations,
+  2.46 with PR ld/34444), refuses each such relocation outside allocated and debugging
+  sections (`relocation ... in non-alloc section`; black box, every kind measured);
+  upstream 2.46 makes no GOT slot or TLS entry for a reference from a non-allocated section,
   stops with an internal error where it needs one, and links the rest (initial-exec and
   general-dynamic to a local-binding symbol in an executable, local-exec, `@dtpoff` words, a call
   to a function of the link), for which the refusal is conservative, as it is for `@tpoff` and
