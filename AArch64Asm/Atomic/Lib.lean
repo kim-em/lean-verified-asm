@@ -832,13 +832,14 @@ as one premise, `LibSpec.BuffersOk sp s lim A R`, about the flat, untagged regio
 **Platform assumption: a generic load's object is writable.** GCC's libatomic serves a generic
 `__atomic_load` of 9 to 15 bytes whose object fits in an aligned 16-byte word (and a smaller one
 whose smallest aligned word holding it is 16 bytes) with a 16-byte access to that word. Measured
-black box under `qemu-aarch64` (step 20.20b, GCC 14's and GCC 15.2's builds, `Link.widenWidth`),
-on a core without LSE2 (the CPU models `cortex-a53`, `-a55`, `-a57`, `-a72`, `-a76` and `a64fx`)
-that access is `ldaxp` then `stxp` of the word, and an object on a read-only page faults,
-although the call only reads it. On a core with LSE2, and on `neoverse-n1`, it is `ldar` then
-`ldp`, and only reads. Kraken has no page permissions (`Owned` says only that the bytes exist),
-so this is the caller's obligation on hardware, for every generic load (the simple and honest
-rule): the object must be in writable memory. The load contract (`Link.LoadRet`) carries it, as x86-64's 16-byte loads do. -/
+black box under `qemu-aarch64` (step 20.20b, GCC 14's and GCC 15.2's builds, `Link.widenWidth`), on
+the CPU models without LSE2 other than `neoverse-n1` (`cortex-a53`, `-a55`, `-a57`, `-a72`, `-a76`
+and `a64fx`) that access is `ldaxp` then `stxp` of the word, and an object on a read-only page
+faults, although the call only reads it. On a core with LSE2, and on `neoverse-n1`, it is `ldar`
+then `ldp`, and only reads. Kraken has no page permissions (`Owned` says only that the bytes exist),
+so this is the caller's obligation on hardware, for every generic load (the simple and honest rule):
+the object must be in writable memory. The load contract (`Link.LoadRet`) carries it, as x86-64's
+16-byte loads do. -/
 
 /-- The `m` bytes from `a` and the `k` bytes from `b` are disjoint, as flat untagged addresses
 (`Nat`s below `2 ^ 56`, so no wrap); an empty span is disjoint from everything. -/

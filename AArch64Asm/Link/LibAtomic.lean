@@ -35,9 +35,10 @@ call boundary. This is milestone 20, step 20.19b, the AArch64 counterpart of
 
 The contracts are never hypotheses of the theorems, only premises of the inner implication. The
 statements hold whatever libatomic does, and say what follows if it does what its documentation
-says. That GCC's libatomic does meet them is tested, not proved: step 20.20b measured the
-object's footprint, the exact copies of the other operands and the pairing of the exclusives
-black box; the stack use and the rest of the runtime's footprint remain to be measured.
+says. That GCC's libatomic does meet them is tested in part, not proved: step 20.20b measured
+the object's footprint and the exact copies of the other operands black box, and checked the
+pairing of the exclusives in the ways listed below (`widenWidth` says how). The stack use and the
+rest of the runtime's footprint remain to be measured.
 
 **The clobbers** (`libClobbers`): `x0`–`x18`, `x30`, NZCV and the exclusive monitor. On Linux
 `x18` is caller-saved, AAPCS64 §6.1.1.
@@ -51,15 +52,23 @@ black box; the stack use and the rest of the runtime's footprint remain to be me
   memory at the entry (`LibReady`). Then a faithful libatomic, run in Kraken, meets it:
   * Kraken makes bytes UNKNOWN only at a store-exclusive whose reservation is not the
     store's exact access. "Exact" means the same address, size, number of registers (`pair`) and
-    TagChecked property (`Reservation`). Every store-exclusive libatomic executes, in its
-    lock-free paths and in the mutex code, follows its own load-exclusive in the same loop
-    iteration. The two use the same base register, so the same address and TagChecked property,
-    and the same size and register count (`ldxr`/`stxr`, `ldxp`/`stxp`). This is tested black
-    box (step 20.20b), for the builds `gcc14And15Widths` names: in the disassembly of each,
-    every store-exclusive is preceded, in its function and with no memory access between, by a
-    load-exclusive with the same base register, size and pair form; and in traced single-threaded
-    calls under QEMU every store-exclusive executed, glibc's mutex code included, had the address
-    and size of the load-exclusive before it. The caller's reservation
+    TagChecked property (`Reservation`). **Platform assumption, not proved:** every
+    store-exclusive libatomic executes, in its lock-free paths and in the mutex code, follows its
+    own load-exclusive in the same loop iteration, with the same base register, so the same
+    address and TagChecked property, and the same size and register count (`ldxr`/`stxr`,
+    `ldxp`/`stxp`). Step 20.20b checked parts of it black box, for the builds `gcc14And15Widths`
+    names:
+    * statically, in the disassembly of each build: every store-exclusive is preceded, in its
+      function and with no memory access between, by a load-exclusive with the same base
+      register, size and pair form. This does not show that every run-time path pairs them;
+    * in the instruction traces (`widenWidth` gives their bounds), filtered to libatomic's code:
+      every store-exclusive to the object had the address and width of the load-exclusive
+      before it;
+    * process-wide, glibc's mutex code included, for three calls only (a locked 24-byte store, a
+      locked 12-byte compare-exchange and a 12-byte load), on `cortex-a57` and `neoverse-n2`,
+      with the toolchain's glibc 2.42 under both builds: every store-exclusive had the address,
+      size and pair form of the load-exclusive before it.
+    No check observed the TagChecked property. The caller's reservation
     at entry, or an UNKNOWN monitor, is replaced by that load-exclusive before any
     store-exclusive. So every store-exclusive is the exact match, `exclusive_pass`, which stores
     known bytes or fails with no data change. LSE leaves the monitor alone.
@@ -73,9 +82,11 @@ black box; the stack use and the rest of the runtime's footprint remain to be me
       object of 1, 2, 4, 8 or 16 bytes is accessed exactly, without the lock. Any other object of
       fewer than 16 bytes is accessed, without the lock, as the first aligned word that holds it
       among the widths the entry point tries in the build, in order (`LibRuntime.widths`: 4, 8
-      and 16, less those it lacks; a 9-byte load inside an aligned 16-byte word reads the word,
-      and on a core without LSE2 writes it back with `stxp`; a 3-byte load at a multiple of 4
-      reads 4 bytes). Every other call takes the lock and copies exactly the object's bytes. The
+      and 16, less those it lacks; a 3-byte load at a multiple of 4 reads 4 bytes; a 9-byte load
+      inside an aligned 16-byte word reads the word, and writes it back with `stxp` on the
+      measured CPU models without LSE2 other than `neoverse-n1`; a store, an exchange or a
+      successful compare-exchange writes the word back, and a failed compare-exchange only reads
+      it). Every other call takes the lock and copies exactly the object's bytes. The
       other operands (expected, desired, value, result) are always read or written exactly. So
       the object's footprint (`WideSpan`) is that word where libatomic widens (`widenWidth`, the
       footprint measured black box in step 20.20b, with the widths of the build, which
@@ -86,7 +97,8 @@ black box; the stack use and the rest of the runtime's footprint remain to be me
       object is not widened, `pd` may be empty (`PadOk.of_not_widens`, `PadOk.of_size`).
 
     Under `MemApart` no known byte is UNKNOWN, so each such write erases nothing. A widened write
-    stores back the bytes it read around the object, which the sequential model sees unchanged.
+    (where a path writes at all) stores back the bytes it read around the object, which the
+    sequential model sees unchanged.
 
   **The caller owns the padding.** Where it widens, libatomic really does read and write the
   bytes around the object in its aligned block, so a contract that asked only for the object's
@@ -369,22 +381,37 @@ widen, and the access is to the object's `n` bytes exactly. Only the object is e
 every other operand is copied exactly.
 
 This is the footprint measured black box in step 20.20b, for the two builds `gcc14And15Widths`
-names. Each generic entry point was called once per run under `qemu-aarch64`, on the CPU models
-`cortex-a57` (no LSE), `neoverse-n1` (LSE), `neoverse-n2` (LSE2) and `max`, for every size from 1
-to 32 and every address modulo 16, single-threaded. The runs traced every executed instruction
-with its registers, put the object and the operands against `PROT_NONE` and read-only pages,
-surrounded them with pattern bytes, and interposed `pthread_mutex_lock`, `memcpy` and `memcmp`.
-An aligned object of 1, 2, 4, 8 or 16 bytes is accessed exactly, without the lock. Any other
-object of fewer than 16 bytes, if some width of `ws` has an aligned word holding all of it
-(`r + n ≤ N`, `r = mptr % N`), is accessed as the first such word, without the lock: a load reads
-it, and a store, an exchange or a compare-exchange accesses the whole word with a load-exclusive
-and a store-exclusive, or an LSE compare-and-swap, which writes the bytes around the object back
-as it read them. A load of a 16-byte word is `ldaxp` then `stxp` on a core without LSE2, so it
-writes, and `ldar` then `ldp` on one with LSE2 (and on `neoverse-n1`, which libatomic picks out
-by its `MIDR_EL1`), so it only reads. Every other call, including every call of 17 to 32 bytes,
-takes a `pthread_mutex` and copies exactly the object's `n` bytes
-(`memcpy`, and `memcmp` for a compare-exchange). An exchange whose result and value buffers are
-the same pointer goes through a stack buffer, in the reservation, and otherwise copies directly.
+names, under `qemu-aarch64` on the CPU models `cortex-a57` (no LSE), `neoverse-n1` (LSE),
+`neoverse-n2` (LSE2) and `max`, single-threaded, each run one sequentially consistent call of a
+generic entry point (compare-exchange both succeeding and failing). Two sweeps:
+* **instruction traces**: sizes 1 to 16, 17, 24 and 32, every address modulo 16, the object and
+  the operands on writable pages, every executed instruction of libatomic's code with its
+  registers, so every access to the object and the operands with its address and width;
+* **fault, pattern and interposition sweep**: sizes 1 to 32, every address modulo 16, the object
+  and the operands flush against or near `PROT_NONE` pages, the object also on a read-only page,
+  pattern bytes around every buffer, and `pthread_mutex_lock`, `memcpy` and `memcmp` interposed.
+
+What they showed, in both builds and on every CPU model:
+* An aligned object of 1, 2, 4, 8 or 16 bytes is accessed exactly, without the lock (traces). An
+  aligned 16-byte load, like a widened one below, writes its word back on `cortex-a57`.
+* Any other object of fewer than 16 bytes, if some width of `ws` has an aligned word holding all
+  of it (`r + n ≤ N`, `r = mptr % N`), is accessed as the first such word, without the lock
+  (traces). A load only reads a 4- or 8-byte word. A 16-byte word it reads with `ldaxp` then
+  `stxp`, so it writes the word back, on `cortex-a57`, and with `ldar` then `ldp`, so it only
+  reads, on `neoverse-n1`, `neoverse-n2` and `max`. A store, an exchange or a successful
+  compare-exchange reads the word and writes it back whole with `ldxr`/`stxr`; a failed
+  compare-exchange only reads it. No pattern byte around the object changed (both sweeps), so
+  each write back stored the bytes around the object as it read them.
+* Every other call, including every call of 17 to 32 bytes, takes a `pthread_mutex` once and
+  copies exactly the object's `n` bytes (`memcpy`, and `memcmp` for a compare-exchange: the
+  sweep), with no instruction of libatomic's own touching the object (the traces, at the sizes
+  traced).
+* The other operands are read or written exactly (traces; no fault against `PROT_NONE` and no
+  changed pattern byte in the sweep).
+* An exchange called with the same pointer as result and value buffer went through a stack
+  buffer, in the reservation (a separate run, locked 12- and 24-byte exchanges); with separate
+  buffers, which the generic-call contract requires, it copies directly.
+
 Which widths an entry point tries depends on the build and the entry point, so they are a
 parameter, `ws`, which leaves out the widths the entry point does not try. The generic calls of
 `Atomic.Lib` never have a size of 1, 2, 4, 8 or 16, but the definition covers them.
@@ -406,14 +433,16 @@ def WideSpan (ws : List Nat) (p : BitVec 64) (n : Nat) (k : BitVec 64) : Prop :=
   | some N => p.toNat / N * N ≤ k.toNat ∧ k.toNat < p.toNat / N * N + N
   | none => p.toNat ≤ k.toNat ∧ k.toNat < p.toNat + n
 
-/-- **The widths measured for GCC 14's and GCC 15.2's libatomic on AArch64**, for each generic
-entry point, in order: 4, 8 and 16 for a load, and 4 and 8 for a store, an exchange and a
+/-- **The widths measured for GCC 14's and GCC 15.2's libatomic on AArch64**, for each generic entry
+point, in order: 4, 8 and 16 for a load, and 4 and 8 for a store, an exchange and a
 compare-exchange, which take the lock where a load uses the 16-byte word (for an aligned 12-byte
-object, say). The builds are Ubuntu noble's `libatomic1` 14.2.0-4ubuntu2~24.04.2 (GCC 14, the
-hosted arm runner's) and the Arm GNU Toolchain 15.2.rel1's (GCC 15.2). Step 20.20b measured both
-black box, under `qemu-aarch64` on the CPU models `cortex-a57`, `neoverse-n1`, `neoverse-n2` and
-`max`, single-threaded (`widenWidth`): the two builds agree on every CPU model. No theorem of
-this module depends on it; it is one value of `LibRuntime.widths`. -/
+object, say). Those three never widen a smaller object to 16 bytes, but an aligned 16-byte object
+they access exactly, without the lock (a compare-exchange with `caspal` on an LSE core). The builds
+are Ubuntu noble's `libatomic1` 14.2.0-4ubuntu2~24.04.2 (GCC 14, the hosted arm runner's) and the
+Arm GNU Toolchain 15.2.rel1's (GCC 15.2). Step 20.20b measured both black box, under `qemu-aarch64`
+on the CPU models `cortex-a57`, `neoverse-n1`, `neoverse-n2` and `max`, single-threaded
+(`widenWidth`): the two builds agree on every CPU model. No theorem of this module depends on it; it
+is one value of `LibRuntime.widths`. -/
 def gcc14And15Widths : LibOp → List Nat
   | .load => [4, 8, 16]
   | .store | .exchange | .compareExchange => [4, 8]
@@ -492,8 +521,9 @@ theorem PadOk.of_not_widens {ws : List Nat} {obj : BitVec 64} {ps : List (BitVec
   have := k.isLt
   omega
 
-/-- A size of 16 or more is never widened: an aligned 16-byte object is accessed exactly without
-the lock, and every other call of 16 bytes or more takes the lock and copies exactly. -/
+/-- A size of 16 or more is never widened (`widenWidth` is `none` for every `n ≥ 16`). In the
+measured builds an aligned 16-byte object is accessed exactly without the lock, and every other
+call of 16 to 32 bytes took the lock and copied exactly. -/
 theorem PadOk.of_size {ws : List Nat} {obj : BitVec 64} {ps : List (BitVec 64)} {n : Nat}
     (pd : Mem 64) (h : 16 ≤ n) : PadOk ws obj ps n pd :=
   PadOk.of_not_widens pd (by simp [widenWidth, h])
@@ -543,10 +573,11 @@ abbrev RetFlag (t' : MachineData) (ok : Bool) : Prop :=
 
 /-- **`__atomic_load(n, obj, ret, order)`**: with the object at `x1` holding `bs`, the `n` bytes at
 `ret` (`x2`) get `bs`. The object stays owned, holding `bs`. **Platform assumption:** the object
-must be in writable memory: on a core without LSE2, libatomic serves a load whose aligned word is
-16 bytes with an `ldaxp`/`stxp` of that word, so on a read-only page it faults (measured black
-box, step 20.20b; `Atomic.Lib`, "a generic load's object is writable"). Ownership is the model's
-only notion of writability. -/
+must be in writable memory: on the measured CPU models without LSE2 other than `neoverse-n1`,
+libatomic serves a load whose aligned word is 16 bytes with an `ldaxp`/`stxp` of that word, so on
+a read-only page it faults; on `neoverse-n1` and those with LSE2 it only reads (measured black
+box, step 20.20b; `Atomic.Lib`, "a generic load's object is writable"). The requirement holds for
+every core, the portable rule. Ownership is the model's only notion of writability. -/
 def LoadRet (rt : LibRuntime) (pd : Mem 64) (A : Nat) (bs : List UInt8)
     (F : Mem 64 → Prop) (ra : Int64)
     (t t' : MachineState) : Prop :=

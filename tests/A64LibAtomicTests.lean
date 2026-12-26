@@ -38,7 +38,8 @@ alone, and on the call-boundary theorems of `AArch64Asm.Link.LibAtomic` (step 20
   object's value), and from `nvState` itself;
 * two 12-byte calls in a row (`cas_twice`), for every build whose compare-exchange widths are
   among 4, 8 and 16 (`CasWidths`, which `gcc14And15Widths` meets): the object widened where the
-  build's compare-exchange tries 16 bytes, with the padding next to it, and an aligned desired
+  widths parameter lets a compare-exchange widen to 16 bytes (a model fixture; neither measured
+  build does), with the padding next to it, and an aligned desired
   buffer with no bytes around it; the second call's premises, padding and thread pointer
   included, met from the first call's return alone;
 * the widths, per entry point and build (`Link.widenWidth`, `Link.gcc14And15Widths`), on examples;
@@ -488,15 +489,15 @@ end NonVacuity
   object (`cas_end_to_end_equal`), `false` when it does not (`cas_end_to_end_unequal`), and
   `cas_nvState` starts from `nvState` itself.
 * **12 bytes, with padding, two calls in a row** (`twCall`, `twSpec`): the object at `[sp]`, the
-  expected value at `[sp, #16]` and the desired value at `[sp, #32]`, for every build
-  `CasWidths` allows. Where the build's compare-exchange tries 16 bytes, libatomic widens
-  the object to its aligned 16-byte word (`Link.widenWidth`: 12 bytes fit in no aligned 4- or
-  8-byte word), and `[sp + 12, sp + 16)` is the padding `twPd`, next to the object. Where it
-  does not (`gcc14And15Widths`), the call copies exactly, and `twPd` is the caller's bytes
-  beside the object, framed exactly all the same. Only the object is widened: the desired
-  buffer is aligned too, and memory ends with it, at `sp + 44`, with no bytes around it. The
-  runtime's footprint is the 4 bytes at `sp + 28`, owned with any contents, and its thread
-  pointer `nvState`'s `TPIDR_EL0`.
+  expected value at `[sp, #16]` and the desired value at `[sp, #32]`, for every build `CasWidths`
+  allows. Where the widths parameter lets the compare-exchange widen to 16 bytes (a model fixture,
+  not a measured build), the model widens the object to its aligned 16-byte word (`Link.widenWidth`:
+  12 bytes fit in no aligned 4- or 8-byte word), and `[sp + 12, sp + 16)` is the padding `twPd`,
+  next to the object. Where it does not (`gcc14And15Widths`), the call copies exactly, and `twPd` is
+  the caller's bytes beside the object, framed exactly all the same. Only the object is widened: the
+  desired buffer is aligned too, and memory ends with it, at `sp + 44`, with no bytes around it. The
+  runtime's footprint is the 4 bytes at `sp + 28`, owned with any contents, and its thread pointer
+  `nvState`'s `TPIDR_EL0`.
   The unit is two calls: the first sees it as `LibCall.unit [] 0xFE8 rest`, the second as
   `LibCall.unit pre 0xFCC []`, the same code (`twUnit2_eq`). In `cas_twice`, from every return
   of the first call, the second call's premises (`BuffersOk`, `LibReady`, `MemApart`) are met
@@ -797,14 +798,17 @@ theorem cas_end_to_end_unequal :
 def twSpec : LibSpec := .compareExchange 12 ⟨.SP, 0⟩ ⟨.SP, 16⟩ ⟨.SP, 32⟩ .seqCst .acquire
 #guard accepted (.call twSpec)
 
--- A build whose compare-exchange tries 16 bytes widens the object, at `sp`. The desired
--- buffer, at `sp + 32`, is as aligned, but only the object is ever widened, so it needs no bytes
--- around it. `gcc14And15Widths` has no 16-byte compare-exchange, and copies the object exactly.
+-- A widths parameter whose compare-exchange may widen to 16 bytes (a model fixture; neither
+-- measured build has it) widens the object, at `sp`. The desired buffer, at `sp + 32`, is as
+-- aligned, but only the object is ever widened, so it needs no bytes around it.
+-- `gcc14And15Widths` never widens a compare-exchange to 16 bytes (an exact aligned 16-byte one is
+-- lock-free, but this object has 12), so the call copies the object exactly.
 #guard widenWidth [4, 8, 16] nvSp 12 == some 16 && widenWidth [4, 8, 16] (nvSp + 32) 12 == some 16
 #guard widenWidth (gcc14And15Widths .compareExchange) nvSp 12 == none
 
-/-- The builds the 12-byte fixture holds for: the compare-exchange's widths are among 4, 8 and 16,
-the widths a libatomic build can widen to. -/
+/-- The widths parameters the 12-byte fixture holds for: the compare-exchange's widths are among 4,
+8 and 16. The measured `gcc14And15Widths` (4 and 8) is one; 16 is a model fixture, a width neither
+measured build widens a compare-exchange to. -/
 def CasWidths (ws : LibOp → List Nat) : Prop := ∀ N ∈ ws .compareExchange, N = 4 ∨ N = 8 ∨ N = 16
 
 example : CasWidths gcc14And15Widths := by unfold CasWidths gcc14And15Widths; decide
@@ -890,9 +894,9 @@ def twRt (ws : LibOp → List Nat) : LibRuntime :=
   { stack := 4096, state := twSt, tp := 0, widths := ws }
 
 /-- The padding: the 4 bytes at `sp + 12`, between the object's end and the end of its aligned
-16-byte word, which libatomic's widened access reads and writes back where the build widens it.
-Where the build does not (`gcc14And15Widths`), they are the caller's bytes beside the object,
-framed and returned exactly all the same. -/
+16-byte word, which the widened access reads and writes back where the widths parameter widens it (a
+model fixture). Where it does not (`gcc14And15Widths`, the measured widths), they are the caller's
+bytes beside the object, framed and returned exactly all the same. -/
 def twPd : Mem 64 := (List.replicate 4 0).At (nvSp + 12)
 
 /-- The frame after the buffers; the caller's other memory `F` is empty. -/
@@ -1035,7 +1039,8 @@ def ldSpec : LibSpec := .load 3 ⟨.SP, 0⟩ ⟨.SP, 8⟩ .acquire
 -- boundary but not an 8-byte one; the 16-byte word when they cross that too.
 #guard widenWidth [4, 8, 16] nvSp 3 == some 4 && widenWidth [4, 8, 16] (nvSp + 2) 3 == some 8 &&
   widenWidth [4, 8, 16] (nvSp + 6) 3 == some 16 && widenWidth [4, 8, 16] (nvSp + 15) 3 == none
--- A build whose load does not try 4 bytes widens the same load to 8 bytes, over the UNKNOWN bytes.
+-- A model fixture, not a measured build: with the widths `[8, 16]` the model widens the same
+-- load to 8 bytes, over the UNKNOWN bytes.
 #guard widenWidth [8, 16] nvSp 3 == some 8
 
 /-- The builds the 3-byte load fixture holds for: the load tries 4 bytes first, as

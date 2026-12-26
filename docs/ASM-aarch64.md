@@ -5007,8 +5007,8 @@ call, it is proved at the call boundary:
   entry's argument registers) leaves the caller's buffers as the operation specifies, in terms
   of `s`. The contracts are premises of the inner implication only: the theorems hold whatever
   libatomic does. That GCC's libatomic meets them is tested in part (20.20b: the object's
-  footprint, the exact operand copies and the exclusives' pairing, measured black box), not
-  proved. The
+  footprint and the exact operand copies measured black box, the exclusives' pairing checked in
+  part), not proved. The
   `*_exists` theorems show each contract can be met from every entry the call reaches, so no
   implication is vacuous. Tests instantiate `cas_through` end to end, with both flag
   outcomes and two calls in a row, and `load_through` for a 3-byte load in which every part of
@@ -5019,39 +5019,59 @@ call, it is proved at the call boundary:
 * **The UNKNOWN bytes are unchanged**, and no byte is both known and UNKNOWN before and after
   (`MemApart`, a premise beside `BuffersOk`, not part of it). Kraken makes bytes UNKNOWN only
   at a store-exclusive whose reservation is not its exact access (address, size, pair and
-  TagChecked), and every store-exclusive libatomic executes follows its own load-exclusive; and
-  it erases an UNKNOWN byte only by storing to it. So the contract is required only of a callee
+  TagChecked), and every store-exclusive libatomic executes follows its own load-exclusive (a
+  platform assumption, checked in part: below); and it erases an UNKNOWN byte only by storing
+  to it. So the contract is required only of a callee
   whose write footprint is known memory at the entry. Only the atomic object's access is ever
   widened; the expected, desired, value and result buffers are copied exactly. The object's
   footprint (`WideSpan`) is measured black box (step 20.20b; how is below). An aligned access of
   1, 2, 4, 8 or 16 bytes is exact and takes no lock. Otherwise an object of fewer than 16 bytes is
   accessed, without the lock, as the first aligned word that holds all of it among the widths the
-  entry point tries in the library's build (`widenWidth`, with the widths `LibRuntime.widths op`):
-  a 3-byte object at a multiple of 4 is read and written as its 4-byte word, so the padding is the
-  one byte up to `obj + 4`, and a 9-byte object inside an aligned 16-byte word is read as that
-  word, and on a core without LSE2 written back (`ldaxp`/`stxp`). Every other call, including
-  every call of 17 bytes or more, takes libatomic's lock and copies exactly, so its footprint is
-  the object alone and the padding may be empty (`PadOk.of_not_widens`, `PadOk.of_size`); an
-  exchange whose result and value buffers alias goes through a stack buffer. The widths depend on
-  the entry point and the build: in both builds measured an aligned 12-byte load uses the 16-byte
-  word, while a store, an exchange or a compare-exchange of it takes the lock
-  (`gcc14And15Widths`: a load tries 4, 8 and 16; the others 4 and 8).
+  entry point tries in the library's build (`widenWidth`, with the widths `LibRuntime.widths op`).
+  A load only reads a 4- or 8-byte word: a 3-byte load at a multiple of 4 reads its 4-byte word,
+  so the padding is the one byte up to `obj + 4`. A store, an exchange or a successful
+  compare-exchange reads the word and writes it back whole (`ldxr`/`stxr`); a failed
+  compare-exchange only reads it. A 9-byte load inside an aligned 16-byte word reads that word,
+  and writes it back (`ldaxp`/`stxp`) on `cortex-a57`; on `neoverse-n1`, `neoverse-n2` and `max`
+  it only reads (`ldar`/`ldp`). Every other call measured, including every call of 17 to 32
+  bytes, takes libatomic's lock and copies exactly, so its footprint is the object alone and the
+  padding may be empty (`PadOk.of_not_widens`, `PadOk.of_size`). An exchange called with the same
+  pointer as its result and value buffers went through a stack buffer; the generic-call contract
+  requires separate buffers, and with them it copies directly. The widths depend on the entry
+  point and the build: in both builds measured an aligned 12-byte load uses the 16-byte word,
+  while a store, an exchange or a compare-exchange of it takes the lock (`gcc14And15Widths`: a
+  load tries 4, 8 and 16; the others 4 and 8). Those three never widen a smaller object to 16
+  bytes, but access an aligned 16-byte one exactly without the lock (`caspal` for a
+  compare-exchange on an LSE core).
   - **How it was measured.** Two builds: Ubuntu noble's `libatomic1` 14.2.0-4ubuntu2~24.04.2
     (GCC 14, the hosted arm runner's) and the Arm GNU Toolchain 15.2.rel1's (GCC 15.2). Each ran
     under `qemu-aarch64` on the CPU models `cortex-a57` (no LSE), `neoverse-n1` (LSE),
-    `neoverse-n2` (LSE2) and `max`, single-threaded, with each generic entry point called at every
-    size from 1 to 32 and every address modulo 16. The runs traced every executed instruction
-    with its registers, put the object and the operands against `PROT_NONE` and read-only pages,
-    surrounded them with pattern bytes, and interposed `pthread_mutex_lock`, `memcpy` and
-    `memcmp`. Every traced call of both builds, on every CPU model, has the footprint
-    `widenWidth` gives at `gcc14And15Widths`; no padding byte changed; the other operands were
-    accessed exactly; and every store-exclusive had the address and size of the load-exclusive
-    before it (also checked in each build's disassembly). Not covered: hardware, contention and
-    retry paths, and builds other than these two.
-  - **Writability.** On a core without LSE2 (and not `neoverse-n1`, which libatomic picks out by
-    its `MIDR_EL1`), a load whose aligned word is 16 bytes writes the word back, so its object on
-    a read-only page faults; on a core with LSE2 it only reads. The load contract still requires
-    the object writable, the portable rule.
+    `neoverse-n2` (LSE2) and `max`, single-threaded, each run one sequentially consistent call
+    of a generic entry point, in two sweeps:
+    - **instruction traces** of libatomic's code with its registers: sizes 1 to 16, 17, 24 and
+      32, every address modulo 16, object and operands on writable pages. Every traced call of
+      both builds, on every CPU model, has the footprint `widenWidth` gives at
+      `gcc14And15Widths`, and the other operands are accessed exactly;
+    - **fault, pattern and interposition sweep**: sizes 1 to 32, every address modulo 16, the
+      object and the operands flush against or near `PROT_NONE` pages, the object also on a
+      read-only page, pattern bytes around every buffer, and `pthread_mutex_lock`, `memcpy` and
+      `memcmp` interposed. No access faulted against `PROT_NONE`, no pattern byte changed, and
+      every locked call took the lock once and copied exactly `n` bytes.
+  - **The exclusives' pairing** is a platform assumption, checked in part: statically, every
+    store-exclusive in each build's disassembly follows a load-exclusive with the same base
+    register, size and pair form; in the traces, every store-exclusive to the object had the
+    address and width of the load-exclusive before it; and process-wide, glibc's mutex code
+    included, for three calls only (a locked 24-byte store, a locked 12-byte compare-exchange, a
+    12-byte load) on `cortex-a57` and `neoverse-n2` with the toolchain's glibc 2.42, every
+    store-exclusive had the address, size and pair form of the load-exclusive before it. No
+    check observed the TagChecked property.
+  - **Not covered:** hardware, contention and retry paths, other memory orders, and builds other
+    than these two.
+  - **Writability.** On the CPU models without LSE2 other than `neoverse-n1` (`cortex-a53`,
+    `-a55`, `-a57`, `-a72`, `-a76`, `a64fx`), a load whose aligned word is 16 bytes writes the
+    word back, so its object on a read-only page faults; on `neoverse-n1`, which libatomic picks
+    out by its `MIDR_EL1`, and on the models with LSE2 it only reads. The load contract still
+    requires the object writable, the portable rule.
   - The tests hold for every build they can, under a stated condition on the widths
     (`CasWidths`, `LoadWidths`), which `gcc14And15Widths` meets.
 * **The runtime** is a parameter, `LibRuntime`: its stack use; its whole footprint outside the
