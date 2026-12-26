@@ -986,7 +986,9 @@ window the code model guarantees for the section (for a 4-byte PC-relative data 
 `l + a - .`, `R_AARCH64_PREL32`, to a label of a section that is not mergeable, only `l` itself:
 its value is a difference, whose signed 32-bit range `ld` checks, and a jump table's entry
 `.Lcase_k + 4k - .` puts `l + a` past the end of `l`'s section when `.Lcase_k` is near it,
-with `4k` cancelled by the place, `.LJT + 4k`; `ld` does not range-check `PREL64`, and a
+with `4k` cancelled by the place, `.LJT + 4k`; AAELF64 gives `PREL64` no overflow check, and the
+tested `ld` builds linked one out of range wrapped (`docs/ASM-aarch64.md`, "Other link facts,
+measured"), and a
 mergeable section's label plus an addend is outside what the link model describes), and for a weak definition `|a|` is also at
 most `Check.addendBound` (a strong definition in another object replaces it, and `as` writes the
 relocation against the symbol, so the address follows that definition: black box); to a common
@@ -1445,10 +1447,11 @@ def tlsLocErrors (p : Program) : List Error := Id.run do
 /-- The lower bound the unit shows on `TPREL(S + A)` for a strong or local definition of `l` here
 (at offset `o` of its section at the layout `L`): `max(16, a_s) + o + A`, where `a_s` is the
 alignment the program guarantees the section (`Names.align`). AArch64's TLS block starts 16 bytes
-after the thread pointer (SYSVABI64's variant I, its TCB), GNU `ld` places the segment's first
-byte at `TPREL` `max(16, p_align)` with `p_align` at least `a_s` (black box, 2.42, 2.45.1, 2.46),
-and the section is at or after the segment's start, at a multiple of `a_s`. It is exact only when
-the section starts the segment and nothing else raises its alignment.
+after the thread pointer (SYSVABI64's variant I, its TCB), the segment's first byte is at
+`TPREL` `max(16, p_align)` (measured for `p_align` up to `2^8`: `docs/ASM-aarch64.md`, "Other link
+facts, measured") with `p_align` at least `a_s`, and the section is at or after the segment's start,
+at a multiple of `a_s`. It is exact only when the section starts the segment and nothing else raises
+its alignment.
 For a definition in a mergeable section, only `16 + A`: `ld` may merge its entries, so its input
 offset is not kept (black box, a `.tdata.m` with `SHF_MERGE` whose two equal entries `ld`
 merged, `TPREL` 16 for the second), but the TLS block still starts 16 bytes past the thread
@@ -1485,11 +1488,13 @@ lists are the same in the `-no-pie`, `-pie` and `-shared` scripts of 2.42 and 2.
 (`ld --verbose`). Any other `SHF_TLS` name is either matched by an earlier rule of the script
 and mapped outside the segment (Codex's round 7: `.stub` goes in the output `.text`, which then
 has `SHF_TLS`, and with a `.rodata` between it and `.tdata` the link fails, black box 2.42 and
-2.46) or an orphan, which `ld` places after `.tdata` in link order (Codex's round 6: a `NOBITS`
-one before one with contents shares its addresses, or gives the `PT_TLS` `p_filesz >
-p_memsz`). The structural checker gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and
-`.tbss`'s flags (`familyFlagsOk`), so every TLS section is allocated and writable, has no merge
-or execute flag, and is `NOBITS` exactly when it is in `.tbss`. -/
+2.46) or an orphan. The checker refuses every orphan name, whatever its layout: among the
+orphan layouts measured are ones where two objects share storage and one where the `PT_TLS` has
+`p_filesz > p_memsz` (`docs/ASM-aarch64.md`, "Orphan TLS sections, measured"). The structural
+checker gives
+`.tdata.*` and `.tbss.*` exactly `.tdata`'s and `.tbss`'s flags (`familyFlagsOk`), so every TLS
+section is allocated and writable, has no merge or execute flag, and is `NOBITS` exactly when it is
+in `.tbss`. -/
 def tlsSectionName (n : String) : Bool :=
   [".tdata", ".tbss"].any fun f => n == f || n.startsWith (f ++ ".")
 
@@ -1517,23 +1522,18 @@ def tcommonIssue : String :=
     flags, so its objects get TLS addresses (an ordinary one may be outside every loaded \
     segment); use another name (.bss.* for zero-initialised data, .tbss.* for TLS)"
 
-/-- The names GNU `ld` defines itself, each with how it treats a global or weak definition of the
-program (`linkerNameErrors`). `_TLS_MODULE_BASE_`, `_DYNAMIC` and `__GNU_EH_FRAME_HDR` are `ld`'s
-own (black box, 2.42 and 2.46, `-no-pie`, `-pie` and `-shared`, each with and without
-`--eh-frame-hdr`): it replaces a weak definition of each; a strong `_TLS_MODULE_BASE_` is a
-multiple definition; a strong `_DYNAMIC` is one in a `-pie` or `-shared` link and is replaced
-without a diagnostic in a dynamically linked `-no-pie` one; and `__GNU_EH_FRAME_HDR` is `ld`'s
-only under `--eh-frame-hdr`, which GCC's driver passes to every dynamic link, a strong one then a
-multiple definition. The other names `ld` synthesises outside `PROVIDE` keep the program's
-definition, weak or strong, in every one of those links: `__ehdr_start`, and `__start_X` and
-`__stop_X` for a section `X` (probed with `foo`); their imports are refused by
-`reservedNamespace`. AArch64's `ld` never defines `_PROCEDURE_LINKAGE_TABLE_`, whose string the
-binaries hold for other targets (its import is an undefined reference, even with a PLT). The others are the symbols the default executable scripts, `-no-pie`
-and `-pie`, of 2.42 and 2.46 (`ld --verbose`) assign unconditionally, not by `PROVIDE` or
-`PROVIDE_HIDDEN`; the assignment replaces a definition of the program, weak or strong, without
-a diagnostic (black box, both versions and both modes; `-shared` scripts only `PROVIDE` them).
-The `PROVIDE` names yield to a definition (`providedNames`). The core reserves
-`_GLOBAL_OFFSET_TABLE_` (`Check.reservedNames`). -/
+/-- The names whose global or weak definitions the checker refuses, each with the reason its
+diagnostic gives (`linkerNameErrors`). The list is the checker's choice. It holds the names for
+which the tested GNU `ld` builds, in at least one tested link, used their own value instead of the
+program's or refused the program's: `_TLS_MODULE_BASE_`, `_DYNAMIC`, `__GNU_EH_FRAME_HDR`,
+`_edata`, `__bss_start` and `_end`. It also holds the other names that the default `-no-pie` and
+`-pie` scripts of 2.42 and 2.46 (`ld --verbose`) assign outside `PROVIDE`. The definitions are
+refused in every link, also in the links where the tested builds kept them. The evidence, by name,
+link and flag, is in `docs/ASM-aarch64.md`, "Names GNU `ld` defines, measured". The names whose
+definitions every tested link kept (`__ehdr_start`, `__start_foo`, `__stop_foo`, `end`,
+`_PROCEDURE_LINKAGE_TABLE_`) are not in the list. TLS imports of names starting with `__` are
+refused by `reservedNamespace`, and those of the `PROVIDE` names by `providedNames`. The core
+reserves `_GLOBAL_OFFSET_TABLE_` (`Check.reservedNames`). -/
 def linkerNames : List (String × String) :=
   [("_TLS_MODULE_BASE_", "at the TLS segment's start (it replaces a weak definition, and a strong \
       one is a multiple definition)"),
@@ -1560,23 +1560,25 @@ def providedNames : List String :=
    "__init_array_end", "__fini_array_start", "__fini_array_end", "__rela_iplt_start",
    "__rela_iplt_end"]
 
-/-- Whether `l` starts with `__`: the part of the C implementation's reserved namespace (C11 7.1.3)
-in which GNU `ld` defines names of its own, as an open family, so that a TLS import of one may
-bind silently to `ld`'s non-TLS address (`linkerTlsIssue`). Black box, 2.42 and 2.46: an
-initial-exec access to an imported hidden TLS `__ehdr_start`, or `__start_foo`/`__stop_foo`
-beside a section `foo`, links and reads outside the TLS block; and `ld` makes `__start_X` and
-`__stop_X` for every section `X` with a C identifier's name (the binaries' `__start_%s`).
+/-- Whether `l` starts with `__`. The checker refuses a TLS import of every such name
+(`linkerTlsIssue`), a conservative choice: GNU `ld` defines some names of this form itself, as
+non-TLS addresses, so a TLS import of one may bind silently to `ld`'s address. Black box, 2.42 and
+2.46: an initial-exec access to an imported hidden TLS `__ehdr_start`, or `__start_foo`/`__stop_foo`
+beside a section `foo`, links and reads outside the TLS block. The tested builds defined `__start_`
+and `__stop_` names for the sections `foo` and `9foo` when referenced, and gave undefined references
+for `.foo` and `foo.bar` (see `docs/ASM-aarch64.md`, "Names GNU `ld` defines, measured"). Refusing
+the whole family means the checker need not know which names a given link defines.
 
-Not `_` and an uppercase letter (Codex's round 14; C++'s `_Z…` and Rust v0's `_R…` mangled names
-are ordinary TLS objects). There a TLS import risks no silently wrong binary but for the names in
-the tables: every `_` and uppercase string of the 2.42 and 2.46 binaries (295, BFD linked in
-statically), taken as an initial-exec import that no input defines, beside `.tdata` and unwind
-data, linked `-no-pie`, `-pie` (both `--eh-frame-hdr`) and `-shared`, statically and against a
-shared library with a PLT call, gives an undefined-reference error in the executables, and an
-undefined dynamic import in the shared object, except for `_GLOBAL_OFFSET_TABLE_` (the core
-reserves it), and `_DYNAMIC` and `_TLS_MODULE_BASE_` (`linkerNames`). Another input's non-TLS
-definition is an error too ("TLS reference … mismatches non-TLS definition", both versions), and
-the only `ld` name format with one `_` is `_binary_%s_%s`, for `-b binary` inputs, lowercase. -/
+Names starting with `_` and an uppercase letter are not refused as a family (Codex's round 14;
+C++'s `_Z…` and Rust v0's `_R…` mangled names are ordinary TLS objects); `linkerNames` and
+`providedNames` list the ones the checker refuses. The tested inputs among them are the 295 `_`
+and uppercase strings of the 2.42 and 2.46 binaries (BFD linked in statically), each taken as an
+initial-exec import that no input defines, beside `.tdata` and unwind data, linked `-no-pie`,
+`-pie` (both `--eh-frame-hdr`) and `-shared`, statically and against a shared library with a PLT
+call. Each gave an undefined-reference error in the executables, and an undefined dynamic import
+in the shared object, except for `_GLOBAL_OFFSET_TABLE_` (the core reserves it), and `_DYNAMIC`
+and `_TLS_MODULE_BASE_` (`linkerNames`). Another input's non-TLS definition was an error too
+("TLS reference … mismatches non-TLS definition", both versions). -/
 def reservedNamespace (l : Kraken.Label) : Bool :=
   match l.toList with
   | '_' :: '_' :: _ => true

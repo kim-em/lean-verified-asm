@@ -899,11 +899,10 @@ def descAt (k : Nat) (s s' : String) : List AArch64Asm.Item :=
     ["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv",
       ".tlsdesccall tl; blr x1"].zipIdx.map fun (t, k) =>
       s!"sections[0].items[{k + 3}]: {t}: not in {Interface.tlsSeqText .generalDynamic}"
--- No linker-created entry from a non-allocated section (Codex's round 5): GNU ld makes GOT
--- slots, initial-exec slots and descriptors only for allocated sections' relocations (black
--- box, 2.46: with no allocated reference to create it, the descriptor's and the initial-exec
--- loads fail `ld -shared`, "relocation truncated to fit", also 2.42; a GOT load fails an
--- assertion under every code model). Refused at each such item; local-exec, which needs no
+-- No linker-created entry from a non-allocated section (Codex's round 5), the checker's policy
+-- (black box, 2.42 and 2.46, with no allocated reference to the same name: the descriptor's and
+-- the initial-exec loads failed `ld -shared`, "relocation truncated to fit"; 2.46: a GOT load
+-- failed an assertion under every code model). Refused at each such item; local-exec, which needs no
 -- entry, is accepted there, and so is initial-exec in an executable to a name that is not
 -- preemptible there (`ieExeExempt`), and the same sequences in an allocated code section are
 -- accepted.
@@ -912,7 +911,7 @@ def nxs (items : List AArch64Asm.Item) (alloc : Bool := false) : AArch64Asm.Sect
 #guard tlsErrs (tgt .pic) (tprog [] [nxs (desc "tv")]) ==
   ["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv",
     ".tlsdesccall tv; blr x1"].zipIdx.map fun (t, k) =>
-    s!"sections[3].items[{k}]: {t}: a TLS descriptor reference to \"tv\" from the non-allocated section .nx: GNU ld creates GOT slots and TLS descriptors only for allocated sections' relocations, so it links only if an allocated reference creates the same entry (code there is never loaded, so it never runs; keep the access in an allocated section)"
+    s!"sections[3].items[{k}]: {t}: a TLS descriptor reference to \"tv\" from the non-allocated section .nx: refused, since code there is never loaded, so it never runs (keep the access in an allocated section)"
 #guard tlsVerdicts (tprog [] [nxs (desc "tv")]) == [false, false, false] &&
   tlsVerdicts (tprog [] [nxs (desc "tv") true]) == [false, false, true] &&
   tlsVerdicts (tprog [] [nxs (ie "tv")]) == [true, true, false] &&
@@ -939,8 +938,8 @@ def nxs (items : List AArch64Asm.Item) (alloc : Bool := false) : AArch64Asm.Sect
   verdicts (prog [] [nxs (got "g")]) == [false, false, false] &&
   verdicts (prog [] [nxs (got "g") true]) == [true, true, true] &&
   tlsErrs (tgt .pie) (prog [] [nxs (got "g")]) ==
-    ["sections[2].items[0]: adrp x0, :got:g: a GOT reference to \"g\" from the non-allocated section .nx: GNU ld creates GOT slots and TLS descriptors only for allocated sections' relocations, so it links only if an allocated reference creates the same entry (code there is never loaded, so it never runs; keep the access in an allocated section)",
-     "sections[2].items[1]: ldr x0, [x0, :got_lo12:g]: a GOT reference to \"g\" from the non-allocated section .nx: GNU ld creates GOT slots and TLS descriptors only for allocated sections' relocations, so it links only if an allocated reference creates the same entry (code there is never loaded, so it never runs; keep the access in an allocated section)"]
+    ["sections[2].items[0]: adrp x0, :got:g: a GOT reference to \"g\" from the non-allocated section .nx: refused, since code there is never loaded, so it never runs (keep the access in an allocated section)",
+     "sections[2].items[1]: ldr x0, [x0, :got_lo12:g]: a GOT reference to \"g\" from the non-allocated section .nx: refused, since code there is never loaded, so it never runs (keep the access in an allocated section)"]
 -- A lone TLS instruction: not in a sequence.
 #guard tlsErrs (tgt .pic) (tprog ((desc "tv").drop 2 |>.take 1)) ==
   ["sections[0].items[3]: add x0, x0, :tlsdesc_lo12:tv: not in a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs xT, tpidr_el0; add xD, x0, xT` or `add xD, xT, x0` (consecutive but for comments, xT not x0: the resolver's convention fixes x0 and x1, and GNU ld rewrites the first four instructions)"]

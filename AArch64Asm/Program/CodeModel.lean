@@ -397,9 +397,9 @@ checker, `AArch64Asm.Interface.checkCodeModel`); the forms of each instruction a
   "Platform assumption: initial-exec offsets");
 * no descriptor access from a non-allocated section, nor an initial-exec one but in an
   executable to a name that is not preemptible there (`SectionName.entryIssue`, as for the GOT
-  forms; `Interface.ieExeExempt`): GNU `ld` creates their slots and descriptors only for
-  allocated sections' relocations, and in an executable rewrites initial-exec to local-exec for
-  a name that resolves within it;
+  forms; `Interface.ieExeExempt`): with no allocated reference needing the same entry, GNU `ld`
+  failed to link such accesses, and in the tested executables it rewrote initial-exec to
+  local-exec for names that resolve within them (docs/ASM-aarch64.md, "Thread-local access");
 * a descriptor only under `pic` (`descriptorExe`: GNU `ld` relaxes a descriptor in an executable,
   to initial-exec or local-exec, so the linked words are not the sequence's, and
   `CodeModel.kindOk` allows the descriptor kinds only under `pic`), and not to a name the unit

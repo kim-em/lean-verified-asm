@@ -737,18 +737,12 @@ it, and what GNU `ld` must do with it, linked alone by the script (`-no-pie`, `-
 * `"may-link"`: link, or fail reporting `in non-alloc section`;
 * `"may-link-nodtpmod"`: the same, and when it links, with no `R_X86_64_DTPMOD64`.
 
-The refused cases' references are GOT, PLT and TLS ones. GNU `ld` 2.46-3ubuntu2.2 (Ubuntu's
-2.46 with H.J. Lu's "x86: Check invalid GOT/PLT/TLS relocations", PR ld/34444) refuses every
-one: `relocation R_X86_64_... against symbol ... in non-alloc section`. Upstream 2.46 creates
-GOT slots and TLS entries only for allocated sections' relocations, so it fails where one is
-needed (`"fail"`): a GOT load (an internal error, `elf64-x86-64.c:3727`), initial-exec and
-general-dynamic to a global symbol, a hidden one included, or under `-shared` (`:4714`), and a
-local-dynamic sequence against libc's resolver (`unresolvable R_X86_64_PLT32 relocation`). It
-links the rest (`"may-link"`): initial-exec and general-dynamic to a symbol of local binding in
-an executable, which it rewrites to local-exec, local-exec, `@dtpoff` words, a call to a hidden
-function of the unit, and a local-dynamic sequence with the resolver a hidden function of the
-unit (`ld-local-get-addr`), which gets no TLS pair at all (no `R_X86_64_DTPMOD64`), where the same
-sequence in `.text` gets one (`ld-local-get-addr-text`). The accepted controls are direct
+The refused cases' references are GOT, PLT and TLS ones. Ubuntu's 2.46-3ubuntu2.2 build of GNU
+`ld` failed every one with `relocation R_X86_64_... against symbol ... in non-alloc section`.
+Upstream 2.46 failed the `"fail"` cases and linked the `"may-link"` ones, `ld-local-get-addr` with
+no `R_X86_64_DTPMOD64`, where the same sequence in `.text` (`ld-local-get-addr-text`) got one.
+Each case's outcome on each build is in `docs/ASM-x86_64.md`, "Non-allocated references,
+measured". The accepted controls are direct
 references to a local object, a call to a local function, and a `jmp` and a `jcc` to a hidden
 function of the non-allocated section itself, which `as` resolves (`jmp-hidden`). -/
 def nonAllocCases : List (String × CodeModel × Bool × X86Asm.Program × Bool × String) :=
@@ -790,8 +784,8 @@ def nonAllocCases : List (String × CodeModel × Bool × X86Asm.Program × Bool 
   let callIn (f : String) (b : Binding) (v : Visibility := .default) : X86Asm.Program :=
     { sections := secs [callRel (.label f)] true (fn f [ret]),
       symbols := base ++ [{ name := "__tls_get_addr", type := .function }, fnSym f b v] }
-  -- Refused, failing with every `ld`: a GOT load, under every code model; initial-exec and
-  -- general-dynamic to a global (and to a hidden global) everywhere, and to a symbol of local
+  -- Refused, failing with both tested `ld` builds: a GOT load, under every code model;
+  -- initial-exec and general-dynamic to a global (and to a hidden global) everywhere, and to a symbol of local
   -- binding under `pic`; local-dynamic under `pic`.
   cms.map (fun (n, cm) =>
       (s!"got-{n}", cm, false, prog (Emit.items (CodeModel.dataLoad cm true "lx_g" .rax)), false,

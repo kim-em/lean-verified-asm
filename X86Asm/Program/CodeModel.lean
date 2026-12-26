@@ -135,11 +135,12 @@ data word (`Ref`) is classified by its field; the rules are:
 * from a non-allocated section, no GOT, PLT or TLS reference (`Ref.gotPltTls`: any modified
   symbol, and a direct branch to a global symbol, which `as` makes `R_X86_64_PLT32` unless it
   relaxes a `jcc` or `jmp` within the section), after the rules above (`entryError?`,
-  `nonAllocEntry`; the core's `SectionName.makesEntries`): GNU `ld`
-  refuses those relocations there but in debugging sections (2.46-3ubuntu2.2: `in non-alloc
-  section`; upstream 2.46
-  fails where it would need a GOT slot or TLS entry, since it creates them only for allocated
-  sections' relocations). `Program.makesEntries_of_checkLink` states the rule.
+  `nonAllocEntry`; the core's `SectionName.makesEntries`). The two tested GNU `ld` builds differ
+  there: Ubuntu's 2.46-3ubuntu2.2 build failed every tested input with such a reference in a
+  non-debugging section, while
+  upstream 2.46 linked some, such as a `PLT32` call to a hidden function (`docs/ASM-x86_64.md`,
+  "Non-allocated references, measured"); the rule refuses them for both.
+  `Program.makesEntries_of_checkLink` states the rule.
 
 `@GOTPCREL` is allowed everywhere else. The rules are about references as written; the relocations
 actually emitted are checked against the same code model by `Program.checkLink`
@@ -333,24 +334,17 @@ a direct branch to a global or weak symbol, which `as` emits as `R_X86_64_PLT32`
 here that is not weak). Conservatively, a branch with an addend and a `jrcxz` to a global, which
 keep a PC-relative relocation, count too.
 
-From a non-allocated section other than a debugging one, `ld` refuses all of them. From
-2.46-3ubuntu2.2 on (H.J. Lu's "x86: Check invalid GOT/PLT/TLS relocations", PR ld/34444, in
-Ubuntu's 2.46 security update), it reports `relocation R_X86_64_... against symbol ... in
-non-alloc section` for every such relocation in a section that is neither allocated nor
-debugging (BFD's `SEC_DEBUGGING`:
-the prefixes `.debug`, `.zdebug`, `.gnu.debuglto_.debug_`, `.gnu.linkonce.wi.`, `.line` and
-`.stab`, and `.gdb_index`). Upstream 2.46 itself creates GOT slots and TLS entries only for
-allocated sections' relocations: with none it stops with an internal error
-(`elf64-x86-64.c:3727`, `:4714`) or an assertion (`:5022`, `@tpoff` under `-shared`), and
-links the rest. The rule takes the newer `ld`'s, and is conservative for the older one: an
-initial-exec or general-dynamic access to a symbol of local binding in an executable, a
-local-exec one, a `@dtpoff` word and a `PLT32` branch to a defined function link there (link
-oracle, `nonAllocCases`). It is conservative for `.gdb_index` too, the only debugging section a
-program can name (`Check.reservedPrefixes` reserves the prefixes), which the newer `ld`'s ban
-skips: there it links what upstream 2.46 links, `@tpoff` and `@dtpoff` words and a `PLT32` call
-to a function of the link among them. This is the entry rule's predicate only: the code model's
-rules come first (`Check.refError?`), so a folded `jmp` to a preemptible global is still
-`preemptibleDirect`. -/
+The checker refuses all of them from a non-allocated section, whatever its name, for both
+tested GNU `ld` builds, which differ there. Ubuntu's 2.46-3ubuntu2.2 build failed every tested
+input with one outside a debugging section, with `relocation R_X86_64_... against symbol ... in
+non-alloc section`. Upstream 2.46 linked some of them, such as a `PLT32` call to a hidden
+function, `@dtpoff` words and local-exec in an executable, and stopped with an internal error or
+another diagnostic on others. The rows are in `docs/ASM-x86_64.md`, "Non-allocated references,
+measured" and "Debugging sections, measured". Where a build links the input, the refusal is
+conservative: in particular in `.gdb_index`, the only debugging-section name a program can use
+(`Check.reservedPrefixes` reserves the others' prefixes), where both builds linked `@dtpoff` words
+and a `PLT32` call. This is the entry rule's predicate only: the code model's rules come first
+(`Check.refError?`), so a folded `jmp` to a preemptible global is still `preemptibleDirect`. -/
 def Ref.gotPltTls (si : SymInfo) (r : Ref) : Bool :=
   r.mod.isSome || (r.branch && si.global && !(r.relaxable && si.here && !si.weak))
 

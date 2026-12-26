@@ -559,14 +559,13 @@ def nameErrors {A : Arch} (p : VerifiedAsm.Program A) : List CheckError :=
 /-- The word of a single store-exclusive whose status register is `wzr` and whose base is
 `sp`, both register 31 (`stxr`, `stlxr` and their byte and halfword forms); `none` for every
 other instruction. The Arm ARM's overlap condition for the status register and the base is
-`s == n && n != 31`, so the form is well defined and the encoder accepts it, but GNU `as` (2.42
-to 2.46) compares the register numbers and warns "unpredictable: identical base and status
-registers", an error under `--fatal-warnings`. A stored zero register as well (`stxr wzr, xzr,
-[sp]`) is excluded: the status register is then the stored register, which is CONSTRAINED
-UNPREDICTABLE, so the encoder refuses it and its text, which `as` refuses too, is printed rather
-than a word `as` would take silently (Codex's round 2). The pairs (`stxp`, `stlxp`) and the other
-forms of milestone 20 with `wzr`/`xzr` beside `sp` assemble without a warning, and are never
-printed as words. -/
+`s == n && n != 31`, so the form is well defined and the encoder accepts it, but the tested GNU
+`as` builds warn on its text, an error under `--fatal-warnings` (`docs/ASM-aarch64.md`,
+"Store-exclusive warnings, measured"), so the printer writes the word instead. A stored zero
+register as well (`stxr wzr, xzr, [sp]`) is excluded: the status register is then the stored
+register, which is CONSTRAINED UNPREDICTABLE, so the encoder refuses it and its text is printed
+rather than a word (Codex's round 2). The pairs (`stxp`, `stlxp`) and every other instruction are
+printed as text, never as words. -/
 def statusZrSpWord? : Instr → Option Nat
   | ⟨w, .STXR st s a⟩ => word (if w = .W64 then 3 else 2) 0 st s a
   | ⟨_, .STXRB st s a⟩ => word 0 0 st s a

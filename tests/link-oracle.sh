@@ -249,11 +249,10 @@ else outside "plt untyped import, untyped provider: does not link: $(head -1 oc-
 # R_X86_64_DTPMOD64 at the address lx_ld's leaq reaches: the local-dynamic pair's module slot);
 # fail (exits nonzero; aborting, upstream 2.46 may leave a partial output); may-link (links, or
 # fails reporting "in non-alloc section"); may-link-nodtpmod (the same, and when it links, with no
-# R_X86_64_DTPMOD64). The diagnostics differ by version: 2.46-3ubuntu2.2 (Ubuntu's 2.46 with PR ld/34444)
-# reports "relocation R_X86_64_... against symbol ... in non-alloc section" for every refused
-# case; upstream 2.46 an internal error (elf64-x86-64.c:3727 for a GOT load, :4714 for
-# initial-exec and general-dynamic) or "unresolvable R_X86_64_PLT32 relocation" (local-dynamic
-# against libc's __tls_get_addr), and links the may-link cases. The oracle binary checked that
+# R_X86_64_DTPMOD64). The two tested builds differ (docs/ASM-x86_64.md, "Non-allocated
+# references, measured"): Ubuntu's 2.46-3ubuntu2.2 build failed every refused case with
+# "relocation R_X86_64_... against symbol ... in non-alloc section"; upstream 2.46 failed the
+# fail cases and linked the may-link ones. The oracle binary checked that
 # the checker accepts exactly the link and link-dtpmod cases.
 nna=0; nfail=0; nmay=0
 while IFS=$'\t' read -r name cm want; do

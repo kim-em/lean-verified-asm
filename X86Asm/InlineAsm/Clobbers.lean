@@ -87,16 +87,16 @@ of the check's contract since the check sees neither:
 * *the layout*: the block's items are laid out with nothing between them, each at the length
   the encoder gives it (`itemSize?`, for the context-free items of `lengthContextFree`).
 
-The object
-writer lays blocks out so. GNU `as` does when it runs with its default options and reaches the
-block in its default state; anything that makes it pad or re-encode is outside the contract,
-whether an option or earlier source. Examples (not a complete list): the options `-O*` (`-O1`
-shortens `movq $0, %rax` from seven bytes to five), `-malign-branch*` and
-`-mbranches-within-32B-boundaries` (padding that depends on the block's offset in its
-section) and `-mlfence-*` (inserted instructions); and directives before the block such as
-`.bundle_align_mode` (bundle padding: `tests/inline-asm/corpus.json`'s
-`outside-contract-bundle-align`) or `.code16`/`.code32`. GCC passes `as` only `--64`, and
-`--gdwarf-5` for `-g`, never `-O`, and emits none of those directives in 64-bit code. Inside
+The object writer lays blocks out so, and GNU `as` is assumed to when it runs with its default
+options and reaches the block in its default state. Anything that makes it pad or re-encode is
+outside the contract, whether an option or earlier source. Examples, not a complete list: the
+options that changed a sample's bytes in `docs/ASM-x86_64.md`, "`as` options, measured" (`-O1`,
+`-O2`, `-Os`, `-mbranches-within-32B-boundaries`, `-malign-branch-boundary=32` alone or with
+`-malign-branch=jmp` and `-malign-branch-prefix-size=0`, and the `-mlfence-*` values that insert
+instructions); and directives before the block such as `.bundle_align_mode` (bundle
+padding: `tests/inline-asm/corpus.json`'s `outside-contract-bundle-align`) or `.code16`/`.code32`.
+In the GCC invocations measured there, GCC passed `as` none of these options unless `-Wa,` gave
+one. Inside
 a template nothing else can add padding: `parseTemplate` refuses every directive (`.align`,
 `.p2align`, `.nops`, `.fill`, …) and label; among items given directly, an alignment leaves the
 layout unknown (`itemSize?`), as does Kraken's `nopalign` pseudo-instruction (which the encoder

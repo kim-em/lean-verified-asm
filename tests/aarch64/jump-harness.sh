@@ -453,8 +453,9 @@ python3 -I "$check" retarget "$pie" "$tmp/rela-moved" rela 0 || bad "jump_check.
 jrun "$tmp/rela.log" "dynrel:1" dynrel "writes .LJT0" -- tables "$tmp/rela-moved" "$inv" "$cases" on objdump
 grep -qE ' [1-9][0-9]* relocations read \([^)]*DT_RELA[,)]' "$pie.check" || bad "jump_check.py read no DT_RELA relocation in $pie: $(tail -n 1 "$pie.check")"
 relr=$out/sw-on-relr
-# An ld without AArch64 DT_RELR (before 2.43) ignores the option, saying so: its output must then
-# have no DT_RELR, and the moved DT_RELA relocation above is the control.
+# An ld that prints `-z pack-relative-relocs ignored` (2.42 did, and wrote DT_RELA; 2.45.1 and
+# 2.46 wrote DT_RELR: docs/ASM-aarch64.md, "Other link facts, measured") must then write no
+# DT_RELR, and the moved DT_RELA relocation above is the control.
 nrelr=0
 if traced ld "$relr.err" cc ${Tl[@]+"${Tl[@]}"} -pie -Wl,-z,text -Wl,-z,pack-relative-relocs "${ldflags[@]}" -o "$relr" \
     "$out/driver.o" "$out/fns.o" "$out/ref.o" "$tmp/trampoline.o" "$out/sw-on.o"; then
