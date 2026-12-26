@@ -35,68 +35,63 @@ call boundary. This is milestone 20, step 20.19b, the AArch64 counterpart of
 
 The contracts are never hypotheses of the theorems, only premises of the inner implication. The
 statements hold whatever libatomic does, and say what follows if it does what its documentation
-says. That GCC's libatomic does meet them is tested (20.20b), not proved.
+says. That GCC's libatomic meets them is a platform assumption, not proved; the black-box runs that
+check parts of it are listed in `docs/ASM-aarch64.md`, "libatomic's footprint, measured".
 
 **The clobbers** (`libClobbers`): `x0`–`x18`, `x30`, NZCV and the exclusive monitor. On Linux
 `x18` is caller-saved, AAPCS64 §6.1.1.
 
-* **The monitor is unconstrained** at the return. libatomic's lock-free paths use `ldxr`/`stxr`
-  and `ldxp`/`stxp`, and its lock path takes a `pthread_mutex`. A path that exits after a failed
-  compare in a load-exclusive loop leaves the monitor marked by libatomic's own access, and a
-  successful store-exclusive opens it.
+* **The monitor is unconstrained** at the return. In Kraken a load-exclusive the callee runs sets
+  the reservation and a store-exclusive clears it, so the return may find the caller's
+  reservation, one the callee's own code set, or none; the contract says nothing about which.
 * **The UNKNOWN bytes are unchanged**, and no byte is both known and UNKNOWN before and after
   (`MemApart`). The contract asks this only of a callee whose whole write footprint is known
   memory at the entry (`LibReady`). Then a faithful libatomic, run in Kraken, meets it:
   * Kraken makes bytes UNKNOWN only at a store-exclusive whose reservation is not the
     store's exact access. "Exact" means the same address, size, number of registers (`pair`) and
-    TagChecked property (`Reservation`). Every store-exclusive libatomic executes, in its
-    lock-free paths and in the mutex code, follows its own load-exclusive in the same loop
-    iteration. The two use the same base register, so the same address and TagChecked property,
-    and the same size and register count (`ldxr`/`stxr`, `ldxp`/`stxp`). The caller's reservation
-    at entry, or an UNKNOWN monitor, is replaced by that load-exclusive before any
-    store-exclusive. So every store-exclusive is the exact match, `exclusive_pass`, which stores
-    known bytes or fails with no data change. LSE leaves the monitor alone.
+    TagChecked property (`Reservation`). **Platform assumption:** every store-exclusive libatomic
+    executes, in its lock-free paths and in the mutex code, follows its own load-exclusive in the
+    same loop iteration, with the same address, TagChecked property, size and register count, and
+    the caller's reservation at entry, or an UNKNOWN monitor, is replaced by that load-exclusive
+    before any store-exclusive. Then every store-exclusive is the exact match, `exclusive_pass`,
+    which stores known bytes or fails with no data change. LSE leaves the monitor alone. The runs
+    that check parts of this are listed in `docs/ASM-aarch64.md`, "libatomic's footprint, measured".
   * Kraken removes an UNKNOWN byte only by a store to it (`MachineData.write`). libatomic writes
     only to:
     * its stack reservation (owned);
     * the runtime's footprint outside the stack, the buffers and the object's padding
       (`LibRuntime.state`, owned), which is also all it reads there: the lock table, the C
       library's state, the thread's descriptor found through `TPIDR_EL0` (`LibRuntime.tp`);
-    * the buffers, with the bytes around the object that a widened access covers. For an object
-      of fewer than 16 bytes, the lock-free paths access the first aligned word that holds it
-      among the widths the entry point supports in the build, tried in order
-      (`LibRuntime.widths`: 4, 8 and 16, less those it lacks; a 9-byte load inside an aligned
-      16-byte word is an `ldxp`/`stxp` of the word; a 3-byte load at a multiple of 4 reads 4
-      bytes). Every other call takes the lock and copies exactly the object's bytes. The other
-      operands (expected, desired, value, result) are always read or written exactly. So the
-      object's footprint (`WideSpan`) is that word where libatomic widens (`widenWidth`, from
-      GCC's `libatomic/gload.c`, `gstore.c`, `gexch.c` and `gcas.c`; step 20.20b must confirm it,
-      and the widths of the build, of which `gcc15Widths` is our reading), and the object alone
-      otherwise, and every other operand's is the operand alone. `LibReady`
-      requires each byte of the object's footprint to be in a buffer or in the padding `pd`
-      (`PadOk`), which every contract's memory holds as `Eq pd`, so they are known. Where the
-      object is not widened, `pd` may be empty (`PadOk.of_not_widens`, `PadOk.of_size`).
+    * the buffers, and the object's footprint (`WideSpan`): the aligned word `widenWidth` gives at
+      the build's widths (`LibRuntime.widths`), where it widens, and the object alone otherwise.
+      Every other operand's footprint is the operand alone. That this is libatomic's footprint is a
+      platform assumption, checked by the runs listed in `docs/ASM-aarch64.md`, "libatomic's
+      footprint, measured". `LibReady` requires each byte of the object's footprint to be in a
+      buffer or in the padding `pd` (`PadOk`), which every contract's memory holds as `Eq pd`, so
+      they are known. Where the object is not widened, `pd` may be empty (`PadOk.of_not_widens`,
+      `PadOk.of_size`).
 
-    Under `MemApart` no known byte is UNKNOWN, so each such write erases nothing. A widened write
-    stores back the bytes it read around the object, which the sequential model sees unchanged.
+    Under `MemApart` no known byte is UNKNOWN, so each such write erases nothing. Where
+    libatomic writes the widened word, the assumption is that it stores back the bytes around
+    the object as it read them, which the sequential model sees unchanged.
 
-  **The caller owns the padding.** Where it widens, libatomic really does read and write the
-  bytes around the object in its aligned block, so a contract that asked only for the object's
-  `n` bytes would be false of it. The honest contract makes the caller own, and the model know,
-  the whole `WideSpan`, padding included. The alternative, letting bytes inside the span become
-  UNKNOWN (`unknown` a clobber), would weaken every caller's result for a behaviour libatomic
-  never has: its store-exclusives always match exactly. On hardware the padding is on the
-  object's page, so it is mapped whenever the object is.
+  **The caller owns the padding.** Where the model widens, libatomic may read the bytes around
+  the object in its aligned word, and on some paths write them back, so a contract that asked
+  only for the object's `n` bytes could be false of it. The contract makes the caller own, and
+  the model know, the whole `WideSpan`, padding included. The alternative, letting bytes inside
+  the span become UNKNOWN (`unknown` a clobber), would weaken every caller's result, under the
+  assumption above that libatomic's store-exclusives match exactly. On hardware the padding is on
+  the object's page, so it is mapped whenever the object is.
 
-  **The padding is its own frame, returned unchanged.** Every contract's memory is the buffers,
-  then `Eq pd ⋆ (rt.state ⋆ F)`: the padding `pd` exactly, separate from the buffers, the stack
-  reservation, the runtime's state and the caller's frame `F`. libatomic writes the padding back
-  as it read it, so every return gives `Eq pd` back, and a caller can meet `LibReady` for the next
-  call from the last one's result (`A64LibAtomicTests`, "Two calls in a row"). The five parts,
-  the reservation, the buffers, `pd`, `rt.state` and `F`, are pairwise disjoint by definition,
-  and together they are the whole memory (`frame_parts`, `LibRet.frame`), so `rt.state` never
-  holds the padding. A test meets a contract with all five non-empty (`A64LibAtomicTests`, "A
-  3-byte load").
+  **The padding is its own frame, returned unchanged.** Every contract's memory is the buffers, then
+  `Eq pd ⋆ (rt.state ⋆ F)`: the padding `pd` exactly, separate from the buffers, the stack
+  reservation, the runtime's state and the caller's frame `F`. Under the assumption that libatomic
+  leaves the padding as it read it, every return gives `Eq pd` back, and a caller can meet
+  `LibReady` for the next call from the last one's result (`A64LibAtomicTests`, "Two calls in a
+  row"). The five parts, the reservation, the buffers, `pd`, `rt.state` and `F`, are pairwise
+  disjoint by definition, and together they are the whole memory (`frame_parts`, `LibRet.frame`), so
+  `rt.state` never holds the padding. A test meets a contract with all five non-empty
+  (`A64LibAtomicTests`, "A 3-byte load").
 
   **The runtime's memory is an invariant.** `rt.state` holds again at every return, of whatever
   bytes the runtime leaves there: libatomic and the C library may change their lock words and
@@ -357,51 +352,37 @@ theorem libCall_through (c : LibCall) (pre rest : Code) (off : Int64)
 /-- **The width of libatomic's widened access to the `n`-byte atomic object at `p`** (`mptr`), if
 it widens, for an entry point that tries the widths `ws` in that order (`LibRuntime.widths`): the
 first `N` of `ws` whose aligned `N`-byte word holds the whole object; `none` if it does not
-widen, and the access is to the object's `n` bytes exactly. Only the object is ever widened:
-every other operand is copied exactly.
+widen, and the access is to the object's `n` bytes exactly. Only the object is widened: every
+other operand's footprint is the operand alone.
 
-This follows GCC's libatomic, read from the GCC 15.2.0 sources: `libatomic/gload.c`, the
-`LARGER(N)` macro (lines 58–65) and the size switch of `libat_load` (lines 74–90); `gstore.c`
-(`libat_store`), `gexch.c` (`libat_exchange`) and `gcas.c` (`libat_compare_exchange`) have the
-same switch. For a size of 3, 5–7 or 9–15, the switch enters at `L4`, `L8` or `L16` (`case 3:
-L4: LARGER (4)`, `case 5 ... 7: L8: LARGER (8)`, `case 9 ... 15: L16: LARGER (16)`), and falls
-through to the larger `N`s. `LARGER(N)` takes the aligned `N`-byte word when the entry point
-supports that width in the build and the word holds the whole object (`r + n <= N`, `r = mptr &
-(N - 1)`), and accesses that whole word: an atomic load, then, for a store, an exchange or a
-compare-exchange, a compare-exchange loop on it, which on AArch64
-(`config/linux/aarch64/host-config.h`) is `ldxr`/`stxr`, `ldxp`/`stxp`, `casp` or an LSE2/LSE128
-form. Which widths an entry point supports depends on the build and on the entry point, so they
-are a parameter, `ws`, which leaves out the widths the entry point does not support. A size of
-1, 2, 4 or 8 is accessed exactly when the object is aligned (`EXACT(N)`), and otherwise enters
-`LARGER` at the next width up (`goto L4`, `L8`, `L16`), where its own width cannot hold it. If no
-width of `ws` holds the object, and for every size of 16 or more, the call takes the lock
-(`libat_lock_n`, `config/posix/lock.c`) and copies exactly the `n` bytes (`memcpy`; an exchange
-goes through a stack buffer, in the reservation). The generic calls of `Atomic.Lib` never have a
-size of 1, 2, 4, 8 or 16, but the definition covers them.
+An aligned object of 1, 2, 4, 8 or 16 bytes, and every object of 16 bytes or more, is not
+widened. The generic calls of `Atomic.Lib` never have a size of 1, 2, 4, 8 or 16, but the
+definition covers them. Which widths an entry point tries depends on the build and the entry
+point, so they are a parameter, `ws`.
 
-**Platform assumption, to be confirmed by step 20.20b:** this case split, read from the source,
-is the footprint of the real library, with `ws` the widths its build supports for the entry
-point. -/
+**Platform assumption, not proved:** at the build's widths, this is the footprint of the real
+library's access to the object. The black-box runs that check it are listed in
+`docs/ASM-aarch64.md`, "libatomic's footprint, measured". -/
 def widenWidth (ws : List Nat) (p : BitVec 64) (n : Nat) : Option Nat :=
   if n = 0 ∨ 16 ≤ n ∨ ((n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 8) ∧ p.toNat % n = 0) then none
   else ws.find? fun N => p.toNat % N + n ≤ N
 
 /-- **The bytes libatomic's access to the `n`-byte atomic object at `p` may touch** (`k` among
 them), for an entry point that tries the widths `ws`: the aligned word of `widenWidth ws p n`
-bytes holding the object where libatomic widens the access, and exactly the object's `n` bytes
+bytes holding the object where the model widens the access, and exactly the object's `n` bytes
 otherwise. -/
 def WideSpan (ws : List Nat) (p : BitVec 64) (n : Nat) (k : BitVec 64) : Prop :=
   match widenWidth ws p n with
   | some N => p.toNat / N * N ≤ k.toNat ∧ k.toNat < p.toNat / N * N + N
   | none => p.toNat ≤ k.toNat ∧ k.toNat < p.toNat + n
 
-/-- **The widths we believe Ubuntu's AArch64 build of GCC 15.2.0's libatomic
-(`15.2.0-4ubuntu4`) tries**, for each generic entry point, in order: 4, 8 and 16 for a load, and
-4 and 8 for a store, an exchange and a compare-exchange, which take the lock where a load uses
-the 16-byte helper (for an aligned 12-byte object, say). **This is an assumption, not a fact**:
-it is the build step 20.20b must measure and confirm. No theorem of this module depends on it;
-it is one value of `LibRuntime.widths`. -/
-def gcc15Widths : LibOp → List Nat
+/-- **The widths for GCC 14's and GCC 15.2's libatomic on AArch64**, for each generic entry point,
+in order: 4, 8 and 16 for a load, and 4 and 8 for a store, an exchange and a compare-exchange. The
+builds are Ubuntu noble's `libatomic1` 14.2.0-4ubuntu2~24.04.2 (GCC 14) and the Arm GNU Toolchain
+15.2.rel1's (GCC 15.2). That these are their widths is a platform assumption, checked by the
+black-box runs listed in `docs/ASM-aarch64.md`, "libatomic's footprint, measured". No theorem of
+this module depends on it; it is one value of `LibRuntime.widths`. -/
+def gcc14And15Widths : LibOp → List Nat
   | .load => [4, 8, 16]
   | .store | .exchange | .compareExchange => [4, 8]
 
@@ -428,10 +409,9 @@ def gcc15Widths : LibOp → List Nat
   has that the runtime reads, besides the PAuth keys, which a call also preserves and which need
   no particular value.
 
-* `widths`: for each generic entry point, the widths `N` of the aligned words its `LARGER(N)`
-  paths may widen the object to, in the order it tries them (`widenWidth`). This depends on the
-  build; `gcc15Widths` is the one we believe Ubuntu's GCC 15.2.0 build has, which step 20.20b
-  must confirm.
+* `widths`: for each generic entry point, the widths `N` of the aligned words it may widen the
+  object to, in the order it tries them (`widenWidth`). This depends on the build;
+  `gcc14And15Widths` is the value for GCC 14's and GCC 15.2's builds.
 
 **`state` is an invariant, not fixed memory.** Every contract asks that `state` hold again at
 the return, of whatever bytes the runtime leaves there then: the runtime may change them (a lock
@@ -441,9 +421,9 @@ keep bytes exactly only where they frame them by equality: the padding `pd`, the
 outputs the operation writes.
 
 The fields are parameters here, not values: step 20.20b must measure, for GCC's libatomic, the
-stack an entry point uses (`stack`), the memory it reads or writes outside the stack, the
-buffers and the padding (`state`'s footprint, reads as well as writes), and the widths each entry
-point widens to (`widths`), so that a caller can choose `A` and the frame to meet `LibReady`. -/
+stack an entry point uses (`stack`) and the memory it reads or writes outside the stack, the
+buffers and the padding (`state`'s footprint, reads as well as writes), so that a caller can
+choose `A` and the frame to meet `LibReady`. -/
 structure LibRuntime where
   /-- The most stack below `sp` an entry point uses. -/
   stack : Nat
@@ -459,8 +439,8 @@ structure LibRuntime where
 /-- **The padding is framed**: every byte libatomic's access to the `n`-byte object at `obj` may
 touch, for an entry point that tries the widths `ws` (`WideSpan`), is in the object, in one of
 the other buffers at `ps`, or in the padding `pd`.
-Only the object is ever widened: the other operands (the expected, desired, value and result
-buffers) are read or written exactly, `n` bytes each (`widenWidth`). The padding is a separate part
+Only the object is widened: the other operands' footprints (the expected, desired, value and
+result buffers) are their `n` bytes each (`widenWidth`). The padding is a separate part
 of every contract's memory (`Eq pd`, beside the buffers, the reservation and the runtime's
 state), returned unchanged, so a caller that met this for one call meets it for the next. -/
 def PadOk (ws : List Nat) (obj : BitVec 64) (ps : List (BitVec 64)) (n : Nat) (pd : Mem 64) :
@@ -479,8 +459,7 @@ theorem PadOk.of_not_widens {ws : List Nat} {obj : BitVec 64} {ps : List (BitVec
   have := k.isLt
   omega
 
-/-- A size of 16 or more is never widened: every call of 17 bytes or more takes the lock and
-copies exactly. -/
+/-- A size of 16 or more is never widened: `widenWidth` is `none` for every `n ≥ 16`. -/
 theorem PadOk.of_size {ws : List Nat} {obj : BitVec 64} {ps : List (BitVec 64)} {n : Nat}
     (pd : Mem 64) (h : 16 ≤ n) : PadOk ws obj ps n pd :=
   PadOk.of_not_widens pd (by simp [widenWidth, h])
@@ -530,9 +509,8 @@ abbrev RetFlag (t' : MachineData) (ok : Bool) : Prop :=
 
 /-- **`__atomic_load(n, obj, ret, order)`**: with the object at `x1` holding `bs`, the `n` bytes at
 `ret` (`x2`) get `bs`. The object stays owned, holding `bs`. **Platform assumption:** the object
-must be in writable memory, since libatomic may serve the load with an `ldxp`/`stxp` of the
-aligned 16-byte word around it (`Atomic.Lib`, "a generic load's object is writable"). Ownership is
-the model's only notion of writability. -/
+must be in writable memory (`Atomic.Lib`, "a generic load's object is writable"). Ownership is the
+model's only notion of writability. -/
 def LoadRet (rt : LibRuntime) (pd : Mem 64) (A : Nat) (bs : List UInt8)
     (F : Mem 64 → Prop) (ra : Int64)
     (t t' : MachineState) : Prop :=

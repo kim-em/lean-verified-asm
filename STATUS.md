@@ -2825,6 +2825,15 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **`AArch64Asm.Link.gcc15Widths` is now `Link.gcc14And15Widths`.** Breaking for code naming it;
+  no alias, since nothing has shipped. The value is unchanged: a load tries 4, 8 and 16, a store,
+  an exchange and a compare-exchange 4 and 8, for Ubuntu noble's `libatomic1`
+  14.2.0-4ubuntu2~24.04.2 (GCC 14) and the Arm GNU Toolchain 15.2.rel1's
+  (GCC 15.2). It stays a platform assumption. The source citations in the libatomic docstrings are
+  gone: each docstring states the model, and the black-box runs that check it are one table in
+  `docs/ASM-aarch64.md`, "libatomic's footprint, measured". No definition's meaning or theorem
+  statement changes.
+
 - **The instruction write set moved to `X86Asm.Footprint` (issue #155).** Breaking for code
   naming it: `X86Asm.InlineAsm.effects`, `opEffects`, `avxEffects`, `Effects` and `MemWrite`
   (and `mmIndex`, `avxIndex`, `allReg64`) are now `X86Asm.Footprint.effects` and so on, in

@@ -2108,12 +2108,12 @@ type (ws : List Nat) (p : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (n
 
 == Link.widenWidth
 aarch64  AArch64Asm.Link.LibAtomic
-only aarch64: AArch64's width of libatomic's widened access to the object, if it widens (GCC's libatomic `LARGER(N)`)
+only aarch64: AArch64's width of libatomic's widened access to the object, if it widens (a platform assumption)
 type (ws : List Nat) (p : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (n : Nat) : Option Nat
 
-== Link.gcc15Widths
+== Link.gcc14And15Widths
 aarch64  AArch64Asm.Link.LibAtomic
-only aarch64: AArch64's widths assumed for GCC 15.2.0's libatomic, one value of `LibRuntime.widths` (an assumption, which step 20.20b measures)
+only aarch64: AArch64's widths for GCC 14's and GCC 15.2's libatomic (a platform assumption), one value of `LibRuntime.widths`
 type : Atomic.LibOp → List Nat
 
 == Link.callerSaved

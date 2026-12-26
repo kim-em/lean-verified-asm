@@ -36,18 +36,18 @@ alone, and on the call-boundary theorems of `AArch64Asm.Link.LibAtomic` (step 20
   never widened, so with no padding, once with equal and once with unequal inputs (the flag is
   `true` and the object gets the desired value, or `false` and the expected buffer gets the
   object's value), and from `nvState` itself;
-* two 12-byte calls in a row (`cas_twice`), for every build whose compare-exchange widths are
-  among 4, 8 and 16 (`CasWidths`, which `gcc15Widths` meets): the object widened where the
-  build has the 16-byte helper, with the padding next to it, and an aligned desired buffer with
-  no bytes around it; the second call's premises, padding and thread pointer included, met from
-  the first call's return alone;
-* the widths, per entry point and build (`Link.widenWidth`, `Link.gcc15Widths`), on examples;
+* two 12-byte calls in a row (`cas_twice`), for every build whose compare-exchange widths are among
+  4, 8 and 16 (`CasWidths`, which `gcc14And15Widths` meets): the object widened where the widths
+  parameter lets a compare-exchange widen to 16 bytes (a model fixture, not `gcc14And15Widths`),
+  with the padding next to it, and an aligned desired buffer with no bytes around it; the second
+  call's premises, padding and thread pointer included, met from the first call's return alone;
+* the widths, per entry point and build (`Link.widenWidth`, `Link.gcc14And15Widths`), on examples;
 * a 3-byte load through libatomic end to end (`load_end_to_end`, `Link.load_through` then
   `Link.loadRet_exists`), for every build whose load tries 4 bytes first (`LoadWidths`, which
-  `gcc15Widths` meets): libatomic widens it to its aligned 4-byte word, so the padding is the
+  `gcc14And15Widths` meets): the model widens it to its aligned 4-byte word, so the padding is the
   one byte up to `obj + 4`, with UNKNOWN memory right after it, and every part of the contract's
-  memory (the reservation, the buffers, the padding, the runtime's footprint and the caller's
-  frame) is non-empty and disjoint from the others (`ld_parts`, through `Link.frame_parts`);
+  memory (the reservation, the buffers, the padding, the runtime's footprint and the caller's frame)
+  is non-empty and disjoint from the others (`ld_parts`, through `Link.frame_parts`);
 * the libatomic route (`Atomic.libRoute`, step 20.20a) with every premise met, for the 24-byte
   compare-exchange (`route_nv`).
 -/
@@ -478,25 +478,25 @@ end NonVacuity
 `cf_cas`, for two compare-exchanges:
 
 * **24 bytes, no padding** (`nvCall`, `nvSpec`, with `nv_buffersOk`'s layout): the buffers at
-  `[sp]`, `[sp, #24]` and `[sp, #48]`. A call of 17 bytes or more takes libatomic's lock and
-  copies exactly (`Link.widenWidth`), in every build, so the padding `pd` is empty
-  (`PadOk.of_size`), and so are
-  the runtime's footprint and `F` here: memory is exactly `nv_buffersOk`'s, the reservation
-  and the 72 bytes of buffers. The unit is the call alone (`LibCall.unit [] 0xFE8 []`), laid out
+  `[sp]`, `[sp, #24]` and `[sp, #48]`. The model never widens a size of 16 or more
+  (`Link.widenWidth`, for every widths parameter), so the padding `pd` is empty (`PadOk.of_size`),
+  and so are the runtime's footprint and `F` here: memory is exactly `nv_buffersOk`'s, the
+  reservation and the 72 bytes of buffers. The unit is the call alone (`LibCall.unit [] 0xFE8 []`),
+  laid out
   from `0x1000` at 4 bytes an instruction: six setup instructions, then the `bl` at `0x1018`, to
   `0x2000`. The flag is the one the inputs determine: `true` when the expected value equals the
   object (`cas_end_to_end_equal`), `false` when it does not (`cas_end_to_end_unequal`), and
   `cas_nvState` starts from `nvState` itself.
 * **12 bytes, with padding, two calls in a row** (`twCall`, `twSpec`): the object at `[sp]`, the
-  expected value at `[sp, #16]` and the desired value at `[sp, #32]`, for every build
-  `CasWidths` allows. Where the build's compare-exchange has the 16-byte helper, libatomic widens
-  the object to its aligned 16-byte word (`Link.widenWidth`: 12 bytes fit in no aligned 4- or
-  8-byte word), and `[sp + 12, sp + 16)` is the padding `twPd`, next to the object. Where it
-  does not (`gcc15Widths`), the call copies exactly, and `twPd` is the caller's bytes beside the
-  object, framed exactly all the same. Only the object is widened: the desired buffer is aligned
-  too, and memory ends with it, at `sp + 44`, with no bytes around it. The runtime's footprint
-  is the 4 bytes at `sp + 28`, owned with any contents, and its thread pointer `nvState`'s
-  `TPIDR_EL0`.
+  expected value at `[sp, #16]` and the desired value at `[sp, #32]`, for every build `CasWidths`
+  allows. Where the widths parameter lets the compare-exchange widen to 16 bytes (a model fixture,
+  not `gcc14And15Widths`), the model widens the object to its aligned 16-byte word
+  (`Link.widenWidth`: 12 bytes fit in no aligned 4- or 8-byte word), and `[sp + 12, sp + 16)` is the
+  padding `twPd`, next to the object. Where it does not (`gcc14And15Widths`), the modelled span is
+  the object alone, and `twPd` is the caller's bytes beside the object, framed exactly all the same.
+  Only the object is widened: the desired buffer is aligned too, and memory ends with it, at `sp +
+  44`, with no bytes around it. The runtime's footprint is the 4 bytes at `sp + 28`, owned with any
+  contents, and its thread pointer `nvState`'s `TPIDR_EL0`.
   The unit is two calls: the first sees it as `LibCall.unit [] 0xFE8 rest`, the second as
   `LibCall.unit pre 0xFCC []`, the same code (`twUnit2_eq`). In `cas_twice`, from every return
   of the first call, the second call's premises (`BuffersOk`, `LibReady`, `MemApart`) are met
@@ -797,17 +797,19 @@ theorem cas_end_to_end_unequal :
 def twSpec : LibSpec := .compareExchange 12 ⟨.SP, 0⟩ ⟨.SP, 16⟩ ⟨.SP, 32⟩ .seqCst .acquire
 #guard accepted (.call twSpec)
 
--- A build whose compare-exchange has the 16-byte helper widens the object, at `sp`. The desired
--- buffer, at `sp + 32`, is as aligned, but only the object is ever widened, so it needs no bytes
--- around it. `gcc15Widths` has no 16-byte compare-exchange, and copies the object exactly.
+-- A widths parameter whose compare-exchange may widen to 16 bytes (a model fixture, not
+-- `gcc14And15Widths`) widens the object, at `sp`. The desired buffer, at `sp + 32`, is as
+-- aligned, but only the object is widened, so it needs no bytes around it.
+-- `gcc14And15Widths` does not widen this 12-byte compare-exchange, so its footprint is the object.
 #guard widenWidth [4, 8, 16] nvSp 12 == some 16 && widenWidth [4, 8, 16] (nvSp + 32) 12 == some 16
-#guard widenWidth (gcc15Widths .compareExchange) nvSp 12 == none
+#guard widenWidth (gcc14And15Widths .compareExchange) nvSp 12 == none
 
-/-- The builds the 12-byte fixture holds for: the compare-exchange's widths are among 4, 8 and 16,
-as GCC's `LARGER` has them. -/
+/-- The widths parameters the 12-byte fixture holds for: the compare-exchange's widths are among 4,
+8 and 16. `gcc14And15Widths` (4 and 8) is one; 16 is a model fixture, not the widths of either
+build `gcc14And15Widths` names. -/
 def CasWidths (ws : LibOp → List Nat) : Prop := ∀ N ∈ ws .compareExchange, N = 4 ∨ N = 8 ∨ N = 16
 
-example : CasWidths gcc15Widths := by unfold CasWidths gcc15Widths; decide
+example : CasWidths gcc14And15Widths := by unfold CasWidths gcc14And15Widths; decide
 example : CasWidths fun _ => [4, 8, 16] := by unfold CasWidths; decide
 
 theorem tw_buffersOk : twSpec.BuffersOk nvState 0x8000 4096 (Owned 72 nvSp) where
@@ -890,9 +892,10 @@ def twRt (ws : LibOp → List Nat) : LibRuntime :=
   { stack := 4096, state := twSt, tp := 0, widths := ws }
 
 /-- The padding: the 4 bytes at `sp + 12`, between the object's end and the end of its aligned
-16-byte word, which libatomic's widened access reads and writes back where the build widens it.
-Where the build does not (`gcc15Widths`), they are the caller's bytes beside the object, framed
-and returned exactly all the same. -/
+16-byte word. Where the widths parameter widens the compare-exchange to 16 bytes (a model
+fixture), they are in the object's footprint; where it does not (`gcc14And15Widths`), they are
+the caller's bytes beside the object. Either way the fixture owns them and every return gives
+them back unchanged. -/
 def twPd : Mem 64 := (List.replicate 4 0).At (nvSp + 12)
 
 /-- The frame after the buffers; the caller's other memory `F` is empty. -/
@@ -1016,7 +1019,7 @@ theorem cas_twice (hw : CasWidths ws) {cur ex de : List UInt8} (h1 : cur.length 
 /-! ### A 3-byte load: every part of the frame non-empty, UNKNOWN memory after the padding
 
 `ldCall` loads the 3 bytes at `[sp]` into `[sp, #8]`, in every build whose load tries 4 bytes
-first (`LoadWidths`; `gcc15Widths` does). GCC's `LARGER(4)` serves it with the aligned 4-byte
+first (`LoadWidths`; `gcc14And15Widths` does). The model widens it to the aligned 4-byte
 word at `sp` (`widenWidth [4, 8, 16] nvSp 3 = some 4`), so the padding `ldPd` is exactly the
 one byte at `sp + 3`, up to `obj + 4`. The 4 bytes right after it, at `sp + 4`, are UNKNOWN: in
 `unknownMem` and not in the known memory, so `MemApart` holds. Every part of the contract's
@@ -1031,18 +1034,19 @@ unchanged. -/
 def ldSpec : LibSpec := .load 3 ⟨.SP, 0⟩ ⟨.SP, 8⟩ .acquire
 #guard accepted (.call ldSpec)
 
--- `LARGER(4)` at a multiple of 4; `LARGER(8)` when the 3 bytes cross a 4-byte boundary but not
--- an 8-byte one; `LARGER(16)` when they cross that too.
+-- The aligned 4-byte word at a multiple of 4; the 8-byte word when the 3 bytes cross a 4-byte
+-- boundary but not an 8-byte one; the 16-byte word when they cross that too.
 #guard widenWidth [4, 8, 16] nvSp 3 == some 4 && widenWidth [4, 8, 16] (nvSp + 2) 3 == some 8 &&
   widenWidth [4, 8, 16] (nvSp + 6) 3 == some 16 && widenWidth [4, 8, 16] (nvSp + 15) 3 == none
--- A build without the 4-byte helper widens the same load to 8 bytes, over the UNKNOWN bytes.
+-- A model fixture, not `gcc14And15Widths`: with the widths `[8, 16]` the model widens the same
+-- load to 8 bytes, over the UNKNOWN bytes.
 #guard widenWidth [8, 16] nvSp 3 == some 8
 
-/-- The builds the 3-byte load fixture holds for: the load tries 4 bytes first, as `gcc15Widths`
-does. -/
+/-- The builds the 3-byte load fixture holds for: the load tries 4 bytes first, as
+`gcc14And15Widths` does. -/
 def LoadWidths (ws : LibOp → List Nat) : Prop := ∃ r, ws .load = 4 :: r
 
-example : LoadWidths gcc15Widths := ⟨_, rfl⟩
+example : LoadWidths gcc14And15Widths := ⟨_, rfl⟩
 
 /-- The widened word ends at `obj + 4`: the 16-byte rule of the aligned block would have reached
 the UNKNOWN bytes at `sp + 4`. -/

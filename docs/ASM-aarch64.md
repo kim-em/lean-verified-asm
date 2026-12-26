@@ -4978,10 +4978,10 @@ lists, characterised by `libCall_isOk_iff`.
   space. A buffer below the stack (an allocation under a fixed-size stack's limit, say) goes
   through a general-purpose register base, and the premise above keeps it clear of the
   inactive stack.
-* **Platform assumption: a generic load's object is writable.** GCC's libatomic may serve a
-  9- to 15-byte `__atomic_load` whose object fits an aligned 16-byte word through its 16-byte
-  path, which on baseline Armv8-A writes the word back with `stxp`. So the object of every
-  generic load must be in writable memory; Kraken has no page permissions, and the load
+* **Platform assumption: a generic load's object is writable.** libatomic may serve a generic
+  load with an access that writes back the aligned word around the object, which the black-box
+  runs observed on some CPU models ("libatomic's footprint, measured", below). So the object of
+  every generic load must be in writable memory; Kraken has no page permissions, and the load
   contract (`Link.LoadRet`) carries this as an assumption, with the object owned.
 * **What `libCall` refuses statically**, beyond sizes and orders: buffers on the same base less
   than `n` apart, an `sp`-based buffer below `sp`, `k` buffers of `n` bytes with
@@ -5006,7 +5006,8 @@ call, it is proved at the call boundary:
   the entry point's contract (`LoadRet`, `StoreRet`, `ExchangeRet`, `CasRet`, stated with the
   entry's argument registers) leaves the caller's buffers as the operation specifies, in terms
   of `s`. The contracts are premises of the inner implication only: the theorems hold whatever
-  libatomic does. That GCC's libatomic meets them is tested (20.20b), not proved. The
+  libatomic does. That GCC's libatomic meets them is a platform assumption, not proved; the
+  black-box runs that check parts of it are below. The
   `*_exists` theorems show each contract can be met from every entry the call reaches, so no
   implication is vacuous. Tests instantiate `cas_through` end to end, with both flag
   outcomes and two calls in a row, and `load_through` for a 3-byte load in which every part of
@@ -5015,29 +5016,19 @@ call, it is proved at the call boundary:
   NZCV and the exclusive monitor, which is unconstrained at the return. The flag is
   `RetFlag`, the low byte of `w0`.
 * **The UNKNOWN bytes are unchanged**, and no byte is both known and UNKNOWN before and after
-  (`MemApart`, a premise beside `BuffersOk`, not part of it). Kraken makes bytes UNKNOWN only
-  at a store-exclusive whose reservation is not its exact access (address, size, pair and
-  TagChecked), and every store-exclusive libatomic executes follows its own load-exclusive; and
-  it erases an UNKNOWN byte only by storing to it. So the contract is required only of a callee
-  whose write footprint is known memory at the entry. Only the atomic object's access is ever
-  widened; the expected, desired, value and result buffers are copied exactly. The object's
-  footprint (`WideSpan`) follows GCC's libatomic (GCC 15.2.0 `libatomic/gload.c`, the macro
-  `LARGER(N)` at lines 58–65 and the size switch of `libat_load` at lines 74–90, and the same
-  switch in `gstore.c`, `gexch.c` and `gcas.c`). An aligned access of 1, 2, 4, 8 or 16 bytes is
-  exact. Otherwise an object of fewer than 16 bytes is accessed as the first aligned word that
-  holds all of it among the widths the entry point supports in the library's build, tried in
-  order (`widenWidth`, with the widths `LibRuntime.widths op`): with 4, 8 and 16, a 3-byte object
-  at a multiple of 4 is read and written as its 4-byte word, so the padding is the one byte up
-  to `obj + 4`, and a 9-byte object inside an aligned 16-byte word is an `ldxp`/`stxp` of that
-  word. Every other call, including every call of 17 bytes or more, takes libatomic's lock and
-  copies exactly, so its footprint is the object alone and the padding may be empty
-  (`PadOk.of_not_widens`, `PadOk.of_size`). The widths depend on the entry point and the build:
-  in Ubuntu's AArch64 GCC 15.2.0 build an aligned 12-byte load uses the 16-byte helper, while a
-  store, an exchange or a compare-exchange of it takes the lock. `gcc15Widths` (a load tries 4,
-  8 and 16; the others 4 and 8) is our reading of that build, an assumption, not a fact. Step
-  20.20b must measure the widths and confirm this case split against the real library. The
-  tests hold for every build they can, under a stated condition on the widths
-  (`CasWidths`, `LoadWidths`), which `gcc15Widths` meets.
+  (`MemApart`, a premise beside `BuffersOk`, not part of it). Kraken makes bytes UNKNOWN only at a
+  store-exclusive whose reservation is not its exact access (address, size, pair and TagChecked),
+  and, a platform assumption, every store-exclusive libatomic executes follows its own
+  load-exclusive; and it erases an UNKNOWN byte only by storing to it. So the contract is required
+  only of a callee whose write footprint is known memory at the entry. Only the atomic object's
+  footprint is widened; the expected, desired, value and result buffers' footprints are those
+  buffers. The object's footprint (`WideSpan`) is the aligned word `widenWidth` gives at the build's
+  widths (`LibRuntime.widths op`) where it widens, and the object alone otherwise; a size of 16 or
+  more is never widened, so the padding may be empty (`PadOk.of_not_widens`, `PadOk.of_size`).
+  `gcc14And15Widths` (a load tries 4, 8 and 16; a store, an exchange and a compare-exchange 4 and 8)
+  is the value for the two builds below. That this is libatomic's footprint and widths, and that its
+  exclusives pair, are platform assumptions. The tests hold for every build they can, under a stated
+  condition on the widths (`CasWidths`, `LoadWidths`), which `gcc14And15Widths` meets.
 * **The runtime** is a parameter, `LibRuntime`: its stack use; its whole footprint outside the
   stack, the buffers and the object's padding, everything it reads or writes there, held at the
   entry (the lock table,
@@ -5053,24 +5044,58 @@ call, it is proved at the call boundary:
   `Eq pd ⋆ (rt.state ⋆ F)`: the padding exactly, framed apart from the buffers, the reservation,
   the runtime's private memory and the caller's frame `F`, and returned unchanged, so the
   caller meets `LibReady` for its next call from the last one's result (a test makes two calls
-  in a row). **`rt.state` is an invariant**: it holds again at every return, of whatever bytes
-  the runtime leaves there (its lock words, the C library's bookkeeping), and the contracts do
-  not say those bytes come back as they were. The bytes kept exactly are those framed by
-  equality: `pd`, `F` where the caller states it as an equality, the UNKNOWN bytes, and the
-  buffers other than the outputs the operation writes. Where it widens, the caller owns the padding because libatomic really does touch
-  it. The padding is not part of `rt.state`. Separation makes every contract's five parts, the
-  reservation, the buffers, `pd`, `rt.state` and `F`, pairwise disjoint by definition, with the
+  in a row). **`rt.state` is an invariant**: it holds again at every return, of whatever bytes the
+  runtime leaves there (its lock words, the C library's bookkeeping), and the contracts do not say
+  those bytes come back as they were. The bytes kept exactly are those framed by equality: `pd`, `F`
+  where the caller states it as an equality, the UNKNOWN bytes, and the buffers other than the
+  outputs the operation writes. Where the model widens, the caller owns the padding, which libatomic
+  may touch. The padding is not part of `rt.state`. Separation makes every contract's five parts,
+  the reservation, the buffers, `pd`, `rt.state` and `F`, pairwise disjoint by definition, with the
   memory exactly their union (`frame_parts`, `LibRet.frame`), and the 3-byte load test meets a
   contract with each of them non-empty. `LibRuntime`'s fields are parameters; step 20.20b must
-  measure them for GCC's libatomic (the stack an entry point uses, the memory it reads or
-  writes outside the stack, the buffers and the padding, reads as well as writes, and the
-  widths each entry point widens to).
+  measure them for GCC's libatomic (the stack an entry point uses, and the memory it reads or writes
+  outside the stack, the buffers and the padding, reads as well as writes). The widths are
+  `gcc14And15Widths` for the two builds, a platform assumption.
 * **Applying it to a linked image** needs what `Link.call_correct` documents. The site target
   `T` is the one decoded from the linked `bl`. `Veneer` must model the routing taken: a direct
   `bl`, a linker veneer, or a PLT entry whose slot is already resolved (`-z now`, or after the
   first call), not a lazy first call, which runs the dynamic linker's resolver, and not a PAC
   PLT. With a canonical PLT binding in a non-PIC executable, `a` is the stub (`Veneer.refl`),
   and the stub followed by the function is the callee that must meet the contract from `a`.
+
+
+### libatomic's footprint, measured
+
+Step 20.20b ran two builds black box: Ubuntu noble's `libatomic1` 14.2.0-4ubuntu2~24.04.2 (GCC 14),
+extracted from its package, and the Arm GNU Toolchain 15.2.rel1's (GCC 15.2). Every run is
+single-threaded, under `qemu-aarch64` 11.1.4 user mode, with the toolchain's glibc 2.42. In the
+sweep harness (every row but the same-pointer exchange's), each run is one sequentially consistent
+call of `__atomic_load`, `__atomic_store`, `__atomic_exchange` or `__atomic_compare_exchange` (both
+outcomes), and the value and desired buffers are on read-only pages. "The four models" are the QEMU
+CPU models `cortex-a57` (no LSE), `neoverse-n1` (LSE), `neoverse-n2` (LSE2) and `max`. "The traced
+sizes" are 1 to 16, 17, 24 and 32, at every address modulo 16, with the object, result and expected
+buffers on writable pages and every operand 16-byte aligned.
+
+| Observation | Check | Sizes, layouts, CPU models | Builds | Result |
+|---|---|---|---|---|
+| The object accesses of libatomic's own instructions | Instruction trace of libatomic's code, with registers | The traced sizes; the four models | Both | In every lock-free call the accesses span exactly the word `widenWidth` gives at `gcc14And15Widths`, or exactly the object where it does not widen; locked calls make none (12,160 calls) |
+| Which of those accesses write | Instruction trace | As above | Both | Of the calls the model widens, stores, exchanges and successful compare-exchanges write the word (`ldxr`/`stxr`); failed compare-exchanges and 4- or 8-byte loads only read. A load of a 16-byte word writes it (`ldaxp`/`stxp`) on `cortex-a57` and only reads it (`ldar`/`ldp`) on the other three |
+| The operand accesses of libatomic's own instructions | Instruction trace | As above | Both | Within each operand's `n` bytes |
+| Which calls take the lock | Instruction trace, interposed `pthread_mutex_lock`/`unlock` | As above | Both | Lock-free exactly for an aligned 1-, 2-, 4-, 8- or 16-byte object and where the model widens; otherwise one lock and one unlock |
+| The copies a locked call makes | Interposed `memcpy`/`memcmp` log (addresses and lengths passed, not the instructions those routines run) | Sizes 1 to 32, every address modulo 16, six layouts; the four models | Both | Every call of 17 to 32 bytes took the lock. Each locked call passed the object and the operands at offset 0 with length `n`. A locked exchange logs object to result, then value to object; on a writable object, in the runs that did not fault, both copies completed, and on a read-only object the second faulted. Lock-free calls also pass non-buffer addresses (a 3-byte exchange on `neoverse-n2` passes one to each of its `memcpy` calls) |
+| An exchange whose result and value are the same pointer | Interposed `memcpy` log, in a separate harness: two exchanges in one process, the shared buffer writable | Locked 12- and 24-byte exchanges; `neoverse-n2` | Both | Copied object to a non-buffer address, value to object, then that address to the shared buffer. Overlapping, unequal buffers were not tested; the generic-call contract requires separate buffers |
+| Guard-page faults and net byte changes (accesses to accessible bytes around the object are not detected) | Fault and pattern sweep | Sizes 1 to 32, every address modulo 16; the object flush against, or 1 to 15 bytes from, a `PROT_NONE` page on either side; the operands flush against `PROT_NONE` on either side; pattern bytes on every buffer's page; the four models | Both | No guard-page fault; after the call no byte outside the object and the outputs differed from before; the outputs right |
+| An object on a read-only page | Fault sweep | Sizes 1 to 32, every address modulo 16; the four models | Both | A load faults exactly where its word is 16 bytes, on `cortex-a57` only. A failed compare-exchange faults at an aligned 16-byte object on `cortex-a57`, and on the other three at an aligned 1-, 2-, 4-, 8- or 16-byte object (QEMU treats `casal`/`caspal` as a write). Stores, exchanges and successful compare-exchanges always fault |
+| The load's write-back across more cores | Extra CPU probe: one aligned 12-byte load, object on a read-only page | `cortex-a53`, `-a55`, `-a57`, `-a72`, `-a76`, `-a78ae`, `-a710`, `a64fx`, `neoverse-n1`, `-n2`, `-v1`, `max` | Both | Faults on `cortex-a53`, `-a55`, `-a57`, `-a72`, `-a76` and `a64fx`; no fault on the others |
+| How the 16-byte load is chosen | Static disassembly of the selector | Arm build's `.so` | Arm | With HWCAP `USCAT` (LSE2), a routine other than the `ldaxp`/`stxp` one (the `ldar`/`ldp` one, or another chosen by further HWCAP and ID-register bits). Without `USCAT`, the `ldar`/`ldp` routine only when HWCAP has both `ATOMICS` and `CPUID` and `MIDR_EL1`, masked to clear its revision, variant and architecture fields, equals `0x4100d0c0` (implementer Arm, part `0xd0c`, `neoverse-n1`'s); otherwise the `ldaxp`/`stxp` routine |
+| Store-exclusives in the code | Static disassembly, grouped by `objdump`'s labels (the Ubuntu `.so` is stripped, so its labels are not function bounds) | All 180 store-exclusives of each `.so` | Both | Each follows, with no memory instruction between, a load-exclusive with the same base register, size and pair form. This does not show every run-time path |
+| Store-exclusives executed on the object | Instruction trace | The traced sizes; the four models | Both | Each had the address and width of the load-exclusive before it |
+| Store-exclusives executed anywhere | Whole-process trace, exclusives decoded from their encodings | A locked 24-byte store, a locked 12-byte compare-exchange and a 12-byte load; `cortex-a57` and `neoverse-n2` | Both (glibc 2.42 for each) | Each had the address, size and pair form of the load-exclusive before it |
+
+Not covered: hardware, contention and retry paths, memory orders other than sequentially
+consistent, sizes above 32, the TagChecked property, the C library's other builds, and builds of
+libatomic other than these two. The record, with the commands and their output, is kept outside
+the repository with the 20.20b runs.
 
 ## Inline atomic blocks
 
