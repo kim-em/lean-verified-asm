@@ -121,8 +121,8 @@ ABI or of `ld` it models (see the module documentation and `Check.layout`):
   instruction; the field, for a data word): the psABI's distance limit;
 * `tlsStatic`: a static TLS offset (`@tpoff`) is in `[-(2 ^ 31 - tlsStatic), 0]`. GNU `ld`
   computes it as the symbol's module offset less the static TLS size it subtracts,
-  `align_up(p_vaddr + p_memsz, p_align) - p_vaddr` for the `PT_TLS` segment (`elf_x86_64_tpoff`,
-  `bfd_elf_final_link`): x86-64's TLS variant II, where the block lies just below the thread
+  `align_up(p_vaddr + p_memsz, p_align) - p_vaddr` for the `PT_TLS` segment (measured black
+  box: the link oracle's `tpAlignSample`): x86-64's TLS variant II, where the block lies just below the thread
   pointer (the TCB), at an address aligned to `p_align`. So the premise is that this size, at
   least `p_memsz` and `align_up(p_memsz, p_align)` for an aligned start, is at most
   `2 ^ 31 - tlsStatic`;

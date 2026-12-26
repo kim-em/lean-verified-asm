@@ -172,10 +172,8 @@ namespace Check
   output's `PT_TLS` segment, a whole-link property: other objects' TLS sections add to its size
   and alignment, so the checker cannot see either.
   * Static offsets (`tlsStatic`): `ld` computes `x@tpoff` as `x`'s module offset less the static
-    TLS size it subtracts, `align_up(p_vaddr + p_memsz, p_align) - p_vaddr` (`elf_x86_64_tpoff`: `tls_size`, which
-    `bfd_elf_final_link` computes as the TLS end rounded up to the alignment of the first TLS
-    section, less its start, and `bfd_elf_tls_setup` makes that the largest TLS section
-    alignment; x86-64 GNU/Linux has no further static TLS alignment). That is variant II: the
+    TLS size it subtracts, `align_up(p_vaddr + p_memsz, p_align) - p_vaddr` (measured black
+    box: the link oracle's `tpAlignSample` and `tests/LinkSample.lean`). That is variant II: the
     block lies just below the thread pointer, the TCB, which is aligned to `p_align`. The
     contract: that size is at most `2 ^ 31 - 2 ^ 22`, so a static offset is in
     `[-(2 ^ 31 - 2 ^ 22), 0]`. It is `align_up(p_memsz, p_align)` when the segment starts
