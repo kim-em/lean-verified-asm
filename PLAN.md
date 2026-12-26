@@ -1535,7 +1535,18 @@ one.
   - `Const.loadFloat` loads the specified bits;
   - `Jump.table` jumps to the indexed label, in relative form on both
     architectures and also in absolute form on x86-64;
-  - the sequential contract of every atomic block.
+  - the sequential contract of every atomic block. On AArch64 only, also:
+    every request the checked constructor accepts reaches its contract
+    by one route, whose precondition and postcondition are the
+    operation's named ones (shown satisfiable), with its roles and
+    clobbers; the emitted instructions are an independently written
+    shape table's (the mapping of *Verified building blocks* and
+    `atomicsabi64`'s 128-bit rows), from which the feature requirements
+    and the first feature instruction's byte offset follow; the roster
+    of requests is complete against the C11 order rules, each key
+    accepted; and the modelled bytes of a checked program are the
+    block's instructions, at the layout its contract runs under, and the
+    contract holds for those decoded instructions.
 - **Encoder.** `Decode` inverts `Encode`. The checker accepts a form
   exactly when encoding succeeds and the form's features are enabled. On
   AArch64 this includes the round trip of the logical-immediate
@@ -1628,7 +1639,31 @@ for `lock`, and the AAPCS64 classifier for the System V one.
    - **Instances.** For every instruction and every operand form it
      supports, generate instances: exhaustively for registers, and
      randomly for immediates and displacements, including boundary
-     values.
+     values. The AArch64 ordered, exclusive and atomic forms and the
+     barriers (milestone 20) are the exception. For them the
+     exhaustive claims are Lean theorems:
+     - the public decoder's result over each whole encoding class,
+       reserved fields and the neighbouring classes' dispatch
+       included;
+     - for every typed instruction, the checker's acceptance,
+       refusal, feature requirement and exact word.
+
+     Until those theorems land, an executable check covers the
+     barrier class and the `casp` class with `Rt2` fixed, word by
+     word. Against GNU, the oracle runs a fixed list of at most 256
+     directed cases, kept in the test file with each one's expected
+     checker verdict and, per tool, its expected exit status and
+     diagnostic:
+     - one accepted instance per form;
+     - register 31 as `sp` and as the zero register;
+     - `casp` pairs;
+     - each feature on and off;
+     - the exclusives `as` warns about;
+     - the `.inst` fallback;
+     - the dispatch neighbours.
+
+     Each concrete case a review finds joins that list, or becomes a
+     Lean fixture if it is a raw word.
    - **Text path.** Print the instances and assemble them with `as
      --fatal-warnings` for the architecture. Disassemble with `objdump -dr` and read the
      relocations with `readelf -r`. The decoded instructions, branch
@@ -1699,39 +1734,72 @@ for `lock`, and the AAPCS64 classifier for the System V one.
        against the documented allowance in each configuration. The
        measurement is the deepest changed byte below `sp`, a lower bound
        on the stack depth the resolver touches.
-   - **Atomics.** Multi-threaded counters and compare-exchange loops for
-     every operation and memory order, as smoke tests. Atomicity alone
-     doesn't show the ordering is right, so add order-sensitive tests on
-     both architectures, for every baseline and feature-gated path:
-     release/acquire message passing (a flag published with release, read
-     with acquire, must see the data) and a store-buffering litmus test
-     that sequentially consistent operations must forbid. These can detect
-     dropped acquire or release bits on AArch64 hardware, which reorders
-     far more than x86-64 does, wherever the hardware shows the reordering
-     they look for. On AArch64:
-     - **The hosted hardware job is the authoritative gate** for the
-       order-sensitive tests. It checks from `/proc/cpuinfo` that each
-       feature path ran natively. A path the CPU lacks is reported as not
-       run, never as passed. A message-passing test gates only in a run
-       that also observes the allowed relaxed message-passing reordering
-       on that machine. Otherwise its result is informational, the job
-       says so, and so do mutation results for that family, which are
-       always reported, not gated.
-     - **A local merge gate** (decision 5) counts the 1- to 8-byte
-       sequentially consistent store-buffering tests only under a
-       qualified QEMU. That is QEMU 11.1.4, or another version recorded in
-       `docs/ASM-aarch64.md` after the same store-buffering litmus shows
-       the allowed relaxed outcome and no forbidden one. QEMU 10.2.1 shows
-       the forbidden outcome, and does not qualify. Local message-passing
-       runs, and every local 16-byte litmus run, are functional coverage
-       only.
-     - **The narrow blocks** are also compared with GCC's code for every
-       operation, order and path. The 16-byte blocks are compared with
-       `atomicsabi64`'s applicable baseline and FEAT_LSE rows, and with
-       the recorded derivations for the rest, because the sampled GCC
-       versions call libatomic for every 16-byte operation. Their races
-       run only against peers known to be compatible: these blocks and
-       inline exclusive-pair or `casp` sequences.
+   - **Atomics.** Multi-threaded counters and compare-exchange loops, as
+     smoke tests: on x86-64 for every operation and memory order, and on
+     AArch64 as the contended counters below. Atomicity alone doesn't
+     show the ordering is right, so add order-sensitive tests on both
+     architectures: release/acquire message passing (a flag published
+     with release, read with acquire, must see the data) and a
+     store-buffering litmus test that sequentially consistent operations
+     must forbid. These can detect dropped acquire or release bits on
+     AArch64 hardware, which reorders far more than x86-64 does, wherever
+     the hardware shows the reordering they look for. On AArch64 the
+     exhaustive claims are proofs (*Proofs*), and the tests cover the
+     boundaries the proofs cannot reach: GNU tools, the loader, a C
+     caller, QEMU and the hardware. Each test states in its own file its
+     fixed roster, the cases each target requires, its finite acceptance
+     criterion, its timeouts, its trusted base and its stopping rule. Each
+     verdict has its exit status (pass, failed, not evidence), and one
+     known-bad fixture per verdict path must produce its verdict and
+     status. A required case that is missing, partial, stale or timed out
+     is not evidence and fails the run. On AArch64:
+     - **Narrow ABI and execution.** 87 function checks: one function per
+       width (1, 2, 4 and 8 bytes) and per distinct lowering family (21
+       families a width), and the three fence families, called from a
+       separately compiled C caller under each family's C prototype:
+       exact full-register results where the family has one, exact
+       objects, compare-exchange match and mismatch with the expected
+       slot and its neighbours checked, every weak attempt checked before
+       it is retried, and subword canaries. Separately, 5 contended
+       counters (the exclusive and LSE `fetch_add`, the exclusive and LSE
+       compare-exchange increment loops at 8 bytes, and the exclusive
+       `fetch_add` at 1 byte between canaries), with per-thread completion
+       counts, compare-exchange successes counted apart from attempts, a
+       fixed call count and an exact, nonzero final value. One feature trap, an LSE block under QEMU's `cortex-a53` at
+       the byte offset the proofs give, has a positive control on a model
+       with LSE. The hosted hardware job runs the batch and the counters
+       natively, checking from `/proc/cpuinfo` that each feature path ran,
+       and the trap and its control under QEMU; the local gate runs all of
+       it under QEMU.
+     - **Ordering: the hosted hardware job is the only gate.** At 8 bytes:
+       message passing for baseline and `rcpc` load/store, exclusive and
+       LSE read-modify-write, and fences (`str data; dmb ish; str flag`
+       against `ldr flag; dmb ishld; ldr data`); store buffering for
+       sequentially consistent load/store, exclusive and LSE exchange, and
+       sequentially consistent fences. Each case and its matched relaxed
+       control run a fixed budget on a fixed CPU pair, with a wall-clock
+       timeout, after a known-answer run of the same kernels and tally
+       that also observes each kernel's order of access. A
+       case passes with no forbidden outcome and an observed allowed
+       outcome in its control. Any forbidden outcome fails. A
+       message-passing case whose control observed nothing is reported
+       insensitive and is informational, and the job says so; a
+       store-buffering case whose control observed nothing fails. A
+       feature path the CPU lacks fails the job, since the hosted job
+       requires both. QEMU runs are functional evidence only, never
+       ordering evidence, so a local merge (decision 5) does not satisfy
+       this gate.
+     - **16 bytes.** The same function checks on both paths. Tearing runs
+       against peers known to be compatible (these blocks and inline
+       exclusive-pair or `casp` sequences): two writers, each completing
+       a fixed number of stores that alternate two full-width patterns,
+       and two readers loading until both writers finish, which count
+       only if every writer completed and every reader observed both
+       patterns. A plain-pair control shows whether the CPU can tear (a
+       CPU with FEAT_LSE2 cannot, and the result says so). Ordering at 16
+       bytes is message passing (store16 release, load16 acquire) and
+       store buffering (seq_cst store16 and load16), on both paths, under
+       the rule above.
    - **Dynamic stack.** VLAs allocated in a loop don't grow the stack.
      `alloca` memory survives until return. Unwinding works through
      dynamic frames, and large allocations probe every page.
@@ -1756,16 +1824,42 @@ for `lock`, and the AAPCS64 classifier for the System V one.
        hardware or emulation with PAC enabled (skipped with a note
        otherwise).
      - A stack-smashing test triggers `__stack_chk_fail`.
-4. **Building-block invariants.** A property test, checked by running each
-   block under Kraken's semantics, of three things:
+4. **Building-block invariants.** Checked by running each block under
+   Kraken's semantics, except where a proof is named:
    - no block touches a register, a flag or, on AArch64, the exclusive
      monitor outside its declared clobbers;
    - for the atomic and TLS blocks, no memory is written outside the
-     block's allowed spans. Performed writes are told apart from
-     permission checks. Both outcomes of each choice that changes what is
-     written are explored, and for a failed `cas` or `casp`, each
-     outcome's performed span is checked exactly: the whole access when it
-     writes back, nothing when it does not;
+     block's allowed spans. On x86-64 this is the property test: performed
+     writes are told apart from permission checks, and both outcomes of
+     each choice that changes what is written are explored. On AArch64 it is
+     proved over Kraken's raw effects: on every prefix, no performed
+     write lies outside the allowed spans, and on each relevant exit,
+     under the effect choice that leads to it, the performed spans are
+     exact. A write is performed when, within its instruction's own
+     completed effect path, no branch node and no overlapping write
+     requirement follows it, and no `exclusive_pass false` precedes it
+     (Kraken's permission convention). So a failed store-exclusive's
+     final write requirement under `Access.check` is a permission
+     check, not a write, while a failed `cas` or `casp` that writes
+     back, whose path has no `exclusive_pass`, performs its write. The
+     rule is applied only to completed single-instruction paths of the
+     roster's blocks under their contracts' premises: an unmapped plain
+     store, for example, can make its write requirement and then be
+     rejected, and a store-exclusive with an open or mismatched monitor
+     can take `Access.check` with no `exclusive_pass` label. A failed
+     store-exclusive performs no write under either choice. A weak
+     exclusive compare-exchange that fails spuriously writes only the
+     expected slot (the observed value, unchanged). An LSE
+     compare-exchange mismatch writes the expected slot under both
+     write-back choices, and the object only under write-back; for a
+     failed `cas` or `casp`, the object span is the whole access when it
+     writes back and nothing when it does not. For a call, the raw
+     claims cover the caller's own instructions and a write-free
+     veneer premise; across the TLS resolver or the libatomic callee,
+     which are opaque, the claims are only what their return contracts
+     give (no write outside the resolver's loader memory and stack
+     allowance, and the callee's separation post), not a bound on
+     writes made and undone before the return;
    - the CFI matches the frame description.
 5. **Peephole.** A differential test under Kraken's semantics, on random
    instruction sequences and their optimised versions, compared through the
