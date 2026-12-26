@@ -831,10 +831,10 @@ as one premise, `LibSpec.BuffersOk sp s lim A R`, about the flat, untagged regio
 
 **Platform assumption: a generic load's object is writable.** libatomic may serve a generic
 `__atomic_load` with an access that writes back the aligned word around the object, so a load's
-object on a read-only page can fault, although the call only reads it. The black-box runs listed
-in `docs/ASM-aarch64.md`, "libatomic calls", observed this on some CPU models. Kraken has no page
-permissions (`Owned` says only that the bytes exist), so this is the caller's obligation on
-hardware, for every generic load (the simple and honest rule): the object must be in writable
+object on a read-only page can fault, although the call only reads it. The black-box runs listed in
+`docs/ASM-aarch64.md`, "libatomic's footprint, measured", observed this on some CPU models. Kraken
+has no page permissions (`Owned` says only that the bytes exist), so this is the caller's obligation
+on hardware, for every generic load (the simple and honest rule): the object must be in writable
 memory. The load contract (`Link.LoadRet`) carries it, as x86-64's 16-byte loads do. -/
 
 /-- The `m` bytes from `a` and the `k` bytes from `b` are disjoint, as flat untagged addresses

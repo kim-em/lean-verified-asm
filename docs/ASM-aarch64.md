@@ -5066,15 +5066,15 @@ call, it is proved at the call boundary:
 
 ### libatomic's footprint, measured
 
-Step 20.20b ran two builds black box: Ubuntu noble's `libatomic1` 14.2.0-4ubuntu2~24.04.2 (GCC
-14, the hosted arm runner's) and the Arm GNU Toolchain 15.2.rel1's (GCC 15.2). Each run is one
-sequentially consistent call of `__atomic_load`, `__atomic_store`, `__atomic_exchange` or
-`__atomic_compare_exchange` (both outcomes), single-threaded, under `qemu-aarch64` 11.1.4 user
-mode, with the toolchain's glibc 2.42. The value and desired buffers are always on read-only
-pages. "The four models" are the QEMU CPU models `cortex-a57` (no LSE), `neoverse-n1` (LSE),
-`neoverse-n2` (LSE2) and `max`. "The traced sizes" are 1 to 16, 17, 24 and 32, at every address
-modulo 16, with the object, result and expected buffers on writable pages and every operand
-16-byte aligned.
+Step 20.20b ran two builds black box: Ubuntu noble's `libatomic1` 14.2.0-4ubuntu2~24.04.2 (GCC 14),
+extracted from its package, and the Arm GNU Toolchain 15.2.rel1's (GCC 15.2). Every run is
+single-threaded, under `qemu-aarch64` 11.1.4 user mode, with the toolchain's glibc 2.42. In the
+sweep harness (every row but the same-pointer exchange's), each run is one sequentially consistent
+call of `__atomic_load`, `__atomic_store`, `__atomic_exchange` or `__atomic_compare_exchange` (both
+outcomes), and the value and desired buffers are on read-only pages. "The four models" are the QEMU
+CPU models `cortex-a57` (no LSE), `neoverse-n1` (LSE), `neoverse-n2` (LSE2) and `max`. "The traced
+sizes" are 1 to 16, 17, 24 and 32, at every address modulo 16, with the object, result and expected
+buffers on writable pages and every operand 16-byte aligned.
 
 | Observation | Check | Sizes, layouts, CPU models | Builds | Result |
 |---|---|---|---|---|
@@ -5082,12 +5082,12 @@ modulo 16, with the object, result and expected buffers on writable pages and ev
 | Which of those accesses write | Instruction trace | As above | Both | Of the calls the model widens, stores, exchanges and successful compare-exchanges write the word (`ldxr`/`stxr`); failed compare-exchanges and 4- or 8-byte loads only read. A load of a 16-byte word writes it (`ldaxp`/`stxp`) on `cortex-a57` and only reads it (`ldar`/`ldp`) on the other three |
 | The operand accesses of libatomic's own instructions | Instruction trace | As above | Both | Within each operand's `n` bytes |
 | Which calls take the lock | Instruction trace, interposed `pthread_mutex_lock`/`unlock` | As above | Both | Lock-free exactly for an aligned 1-, 2-, 4-, 8- or 16-byte object and where the model widens; otherwise one lock and one unlock |
-| The copies a locked call makes | Interposed `memcpy`/`memcmp` log (addresses and lengths passed, not the instructions those routines run) | Sizes 1 to 32, every address modulo 16, six layouts; the four models | Both | Every call of 17 to 32 bytes took the lock. Each locked call passed the object and the operands at offset 0 with length `n`. The locked 12- and 24-byte exchanges with separate result and value buffers copied object to result, then value to object. Lock-free calls also pass stack addresses (a 3-byte exchange on `neoverse-n2` passes them to both its `memcpy` calls) |
-| An exchange whose result and value are the same pointer | Interposed `memcpy` log | Locked 12- and 24-byte exchanges; `neoverse-n2` | Both | Copied through a stack buffer. Overlapping, unequal buffers were not tested; the generic-call contract requires separate buffers |
-| No access outside the buffers | Fault and pattern sweep | Sizes 1 to 32, every address modulo 16; the object flush against, or 1 to 15 bytes from, a `PROT_NONE` page on either side; the operands flush against `PROT_NONE` on either side; pattern bytes on every buffer's page; the four models | Both | No fault; no byte outside the object and the outputs changed; the outputs right |
+| The copies a locked call makes | Interposed `memcpy`/`memcmp` log (addresses and lengths passed, not the instructions those routines run) | Sizes 1 to 32, every address modulo 16, six layouts; the four models | Both | Every call of 17 to 32 bytes took the lock. Each locked call passed the object and the operands at offset 0 with length `n`. A locked exchange logs object to result, then value to object; on a writable object, in the runs that did not fault, both copies completed, and on a read-only object the second faulted. Lock-free calls also pass non-buffer addresses (a 3-byte exchange on `neoverse-n2` passes one to each of its `memcpy` calls) |
+| An exchange whose result and value are the same pointer | Interposed `memcpy` log, in a separate harness: two exchanges in one process, the shared buffer writable | Locked 12- and 24-byte exchanges; `neoverse-n2` | Both | Copied object to a non-buffer address, value to object, then that address to the shared buffer. Overlapping, unequal buffers were not tested; the generic-call contract requires separate buffers |
+| Guard-page faults and net byte changes (accesses to accessible bytes around the object are not detected) | Fault and pattern sweep | Sizes 1 to 32, every address modulo 16; the object flush against, or 1 to 15 bytes from, a `PROT_NONE` page on either side; the operands flush against `PROT_NONE` on either side; pattern bytes on every buffer's page; the four models | Both | No guard-page fault; after the call no byte outside the object and the outputs differed from before; the outputs right |
 | An object on a read-only page | Fault sweep | Sizes 1 to 32, every address modulo 16; the four models | Both | A load faults exactly where its word is 16 bytes, on `cortex-a57` only. A failed compare-exchange faults at an aligned 16-byte object on `cortex-a57`, and on the other three at an aligned 1-, 2-, 4-, 8- or 16-byte object (QEMU treats `casal`/`caspal` as a write). Stores, exchanges and successful compare-exchanges always fault |
 | The load's write-back across more cores | Extra CPU probe: one aligned 12-byte load, object on a read-only page | `cortex-a53`, `-a55`, `-a57`, `-a72`, `-a76`, `-a78ae`, `-a710`, `a64fx`, `neoverse-n1`, `-n2`, `-v1`, `max` | Both | Faults on `cortex-a53`, `-a55`, `-a57`, `-a72`, `-a76` and `a64fx`; no fault on the others |
-| How the 16-byte load is chosen | Static disassembly of the selector | Arm build's `.so` | Arm | The read-only routine is taken when HWCAP has `USCAT` (LSE2), or for one `MIDR_EL1` value (`neoverse-n1`'s, in QEMU) |
+| How the 16-byte load is chosen | Static disassembly of the selector | Arm build's `.so` | Arm | With HWCAP `USCAT` (LSE2), a routine other than the `ldaxp`/`stxp` one (the `ldar`/`ldp` one, or another chosen by further HWCAP and ID-register bits). Without `USCAT`, the `ldar`/`ldp` routine only when HWCAP has both `ATOMICS` and `CPUID` and `MIDR_EL1`, masked to clear its revision, variant and architecture fields, equals `0x4100d0c0` (implementer Arm, part `0xd0c`, `neoverse-n1`'s); otherwise the `ldaxp`/`stxp` routine |
 | Store-exclusives in the code | Static disassembly, grouped by `objdump`'s labels (the Ubuntu `.so` is stripped, so its labels are not function bounds) | All 180 store-exclusives of each `.so` | Both | Each follows, with no memory instruction between, a load-exclusive with the same base register, size and pair form. This does not show every run-time path |
 | Store-exclusives executed on the object | Instruction trace | The traced sizes; the four models | Both | Each had the address and width of the load-exclusive before it |
 | Store-exclusives executed anywhere | Whole-process trace, exclusives decoded from their encodings | A locked 24-byte store, a locked 12-byte compare-exchange and a 12-byte load; `cortex-a57` and `neoverse-n2` | Both (glibc 2.42 for each) | Each had the address, size and pair form of the load-exclusive before it |

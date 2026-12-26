@@ -492,11 +492,11 @@ end NonVacuity
   allows. Where the widths parameter lets the compare-exchange widen to 16 bytes (a model fixture,
   not `gcc14And15Widths`), the model widens the object to its aligned 16-byte word
   (`Link.widenWidth`: 12 bytes fit in no aligned 4- or 8-byte word), and `[sp + 12, sp + 16)` is the
-  padding `twPd`, next to the object. Where it does not (`gcc14And15Widths`), the call copies
-  exactly, and `twPd` is the caller's bytes beside the object, framed exactly all the same. Only the
-  object is widened: the desired buffer is aligned too, and memory ends with it, at `sp + 44`, with
-  no bytes around it. The runtime's footprint is the 4 bytes at `sp + 28`, owned with any contents,
-  and its thread pointer `nvState`'s `TPIDR_EL0`.
+  padding `twPd`, next to the object. Where it does not (`gcc14And15Widths`), the modelled span is
+  the object alone, and `twPd` is the caller's bytes beside the object, framed exactly all the same.
+  Only the object is widened: the desired buffer is aligned too, and memory ends with it, at `sp +
+  44`, with no bytes around it. The runtime's footprint is the 4 bytes at `sp + 28`, owned with any
+  contents, and its thread pointer `nvState`'s `TPIDR_EL0`.
   The unit is two calls: the first sees it as `LibCall.unit [] 0xFE8 rest`, the second as
   `LibCall.unit pre 0xFCC []`, the same code (`twUnit2_eq`). In `cas_twice`, from every return
   of the first call, the second call's premises (`BuffersOk`, `LibReady`, `MemApart`) are met
