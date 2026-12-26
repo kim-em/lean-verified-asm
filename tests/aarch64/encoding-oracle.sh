@@ -355,26 +355,86 @@ if ! as "$tmp/refused-ok.s" -o "$tmp/refused-ok.o" 2> "$tmp/refused-ok.err"; the
 fi
 x nm "$tmp/refused-ok.o" > "$tmp/refused-syms.txt"
 objdump -drz --no-show-raw-insn -w "$tmp/refused-ok.o" > "$tmp/dis_refused.txt" || { echo "FAIL: objdump failed on refused-ok.o"; exit 1; }
+# The CONSTRAINED UNPREDICTABLE exclusives (refused, and rejected above as warnings): without
+# --fatal-warnings, as warns at every line and assembles each, and the decoder must refuse every
+# word (`refusals`).
+u="$tmp/unpredictable"
+nu=$(grep -c "^	" "$u.s")
+ust=0; as "$u.s" -o "$u.o" 2> "$u.err" || ust=$?
+if [ $ust -ne 0 ] || [ "$nu" -eq 0 ]; then
+  echo "FAIL: as exits $ust on unpredictable.s ($nu samples)"; head -5 "$u.err"; exit 1
+fi
+for i in $(grep -n "^	" "$u.s" | cut -d: -f1); do
+  grep -q "unpredictable.s:$i: Warning:" "$u.err" ||
+    { echo "FAIL: as assembles $(sed -n "${i}p" "$u.s" | sed 's/^\t//') without a warning"; fail=1; }
+done
+x objcopy -O binary --only-section=.text "$u.o" "$u.bin"
+# The literal spellings at the dispatch boundary (gen's boundary.s, instructions Kraken has no
+# constructor for): as assembles each, with --fatal-warnings, and `refusals` checks the words
+# and that the decoder refuses each.
+b="$tmp/boundary"
+if ! as --fatal-warnings "$b.s" -o "$b.o" 2> "$b.err"; then
+  echo "FAIL: as rejects boundary.s:"; head -5 "$b.err"; exit 1
+fi
+x objcopy -O binary --only-section=.text "$b.o" "$b.bin"
 "$exe" refusals "$mode" "$seed" "$tmp" || fail=1
 
 # The printer's rules (instrIssues, step 15.2) on the accepted samples.
 "$exe" issues "$mode" "$seed" || fail=1
 
-# Feature-gated forms: as rejects each without `.arch_extension pauth`.
-n=$(($(wc -l < "$tmp/gated.s") - 1))
-for g in retaa retab; do
-  grep -qx "	$g" "$tmp/gated.s" || { echo "FAIL: gated.s has no $g"; fail=1; }
-done
-[ $n -eq 2 ] || { echo "FAIL: gated.s has $n samples, not 2"; fail=1; }
-gst=0; as --fatal-warnings "$tmp/gated.s" -o "$tmp/g.o" 2> "$tmp/g.err" || gst=$?
-[ $gst -eq 1 ] || { echo "FAIL: as exits $gst on gated.s, not 1"; fail=1; }
-f0=$fail
-for i in $(seq 2 $((n + 1))); do
-  if ! grep -q "gated.s:$i: \(Error\|Warning\):" "$tmp/g.err"; then
-    echo "FAIL: as accepts a feature-gated form without its directive: $(sed -n "${i}p" "$tmp/gated.s")"; fail=1
+# Feature-gated forms: as rejects each without its feature's `.arch_extension` (gated-F.s has
+# every other feature's), at every sample line.
+# gated-F-on.s, the same lines after F's own `.arch_extension` alone, is the positive control: as
+# must assemble it to the checker's words with F alone (gated-F-on.bin).
+for spec in "pauth:retaa retab" \
+    "lse:ldadd ldaddalb ldclrah ldeorl ldsetal swp swpalb casb cash cas casal casp caspal" \
+    "rcpc:ldaprb ldaprh ldapr"; do
+  f=${spec%%:*}; g="$tmp/gated-$f.s"
+  lines=$(grep -n "^	" "$g" | cut -d: -f1)
+  n=$(echo "$lines" | grep -c .)
+  for mn in ${spec#*:}; do
+    grep -qE "^	$mn( |\$)" "$g" || { echo "FAIL: gated-$f.s has no $mn"; fail=1; }
+  done
+  gst=0; as --fatal-warnings "$g" -o "$tmp/g.o" 2> "$tmp/g.err" || gst=$?
+  [ $gst -eq 1 ] || { echo "FAIL: as exits $gst on gated-$f.s, not 1"; fail=1; }
+  f0=$fail
+  for i in $lines; do
+    if ! grep -q "gated-$f.s:$i: Error: selected processor does not support" "$tmp/g.err"; then
+      echo "FAIL: as accepts a feature-gated form without .arch_extension $f: $(sed -n "${i}p" "$g")"; fail=1
+    fi
+  done
+  if ! as --fatal-warnings "$tmp/gated-$f-on.s" -o "$tmp/g-on.o" 2> "$tmp/g-on.err"; then
+    echo "FAIL: as rejects gated-$f-on.s, after .arch_extension $f alone:"; head -5 "$tmp/g-on.err"; fail=1
+  else
+    x objcopy -O binary --only-section=.text "$tmp/g-on.o" "$tmp/g-on.bin"
+    cmp -s "$tmp/g-on.bin" "$tmp/gated-$f-on.bin" ||
+      { echo "FAIL: as's words for gated-$f-on.s differ from the checker's with $f alone"; fail=1; }
   fi
+  [ $fail -eq $f0 ] && echo "a64-encoding-oracle: as rejects all $n feature-gated samples without .arch_extension $f, and assembles them after it alone to the checker's words"
 done
-[ $fail -eq $f0 ] && echo "a64-encoding-oracle: as rejects all $n feature-gated samples without .arch_extension pauth"
+
+# The accepted instances printed as their word (`.inst`, AArch64.printInstr: a store-exclusive
+# with status wzr and base sp): as warns of each one's mnemonic (inst.s), which
+# --fatal-warnings makes a rejection, and, without it, assembles each to that word
+# (inst-words.s).
+nw=$(grep -c "^	" "$tmp/inst.s")
+ist=0; as "$tmp/inst.s" -o "$tmp/inst.o" 2> "$tmp/inst.err" || ist=$?
+f0=$fail
+if [ "$nw" -eq 0 ]; then
+  echo "FAIL: no accepted instance is printed as its word"; fail=1
+elif [ $ist -ne 0 ] || ! as --fatal-warnings "$tmp/inst-words.s" -o "$tmp/inst-words.o" 2> "$tmp/inst-words.err"; then
+  echo "FAIL: as rejects inst.s (exit $ist) or inst-words.s:"; head -5 "$tmp/inst.err" "$tmp/inst-words.err"; fail=1
+else
+  for i in $(grep -n "^	" "$tmp/inst.s" | cut -d: -f1); do
+    grep -q "inst.s:$i: Warning: unpredictable: identical base and status registers" "$tmp/inst.err" ||
+      { echo "FAIL: as assembles $(sed -n "${i}p" "$tmp/inst.s" | sed 's/^\t//') without a warning, so its word need not be printed"; fail=1; }
+  done
+  x objcopy -O binary --only-section=.text "$tmp/inst.o" "$tmp/inst.bin"
+  x objcopy -O binary --only-section=.text "$tmp/inst-words.o" "$tmp/inst-words.bin"
+  cmp -s "$tmp/inst.bin" "$tmp/inst-words.bin" ||
+    { echo "FAIL: as's words for the mnemonics differ from the printed words"; fail=1; }
+fi
+[ $fail -eq $f0 ] && echo "a64-encoding-oracle: as warns of all $nw instances printed as their word, and assembles each mnemonic to the word printed"
 
 [ $fail -eq 0 ] && echo "a64-encoding-oracle ($mode, $(as --version | head -1 | sed -E 's/\([^)]*\)//g' | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)): ok"
 exit $fail

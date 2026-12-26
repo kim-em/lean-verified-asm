@@ -2697,10 +2697,12 @@ That includes every bitmask pattern (5334 at 64 bits and 1302 at 32, defined fro
 run and rotation, not from the encoder, in hexadecimal and both decimal spellings), every
 `(immr, imms)` at 32 bits (and at 64 in large mode), every `tbz` bit, condition, prefetch
 operation and register-branch register, and literal displacements at both ends of each branch
-field. Each sample is printed with Kraken's printer and sorted by `checkInstr` (every feature
-on):
+field. Each sample is printed with the repository's printer (`AArch64.printInstr`: Kraken's
+text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorted by
+`checkInstr` (every feature on):
 
-* **Accepted** samples are assembled (`as --fatal-warnings`, after `.arch_extension pauth`):
+* **Accepted** samples are assembled (`as --fatal-warnings`, after the `.arch_extension` of
+  `pauth`, `lse` and `rcpc`):
   - the word and the relocations must equal the encoder's fragment exactly (there are no
     alternative encodings). Branch and `adr` targets at local labels are resolved at `as`'s
     addresses; `adrp` and `:lo12:` of a local label are a relocation against `.text`, as `as`
@@ -2742,6 +2744,39 @@ on):
     must link them as without it, to `ext`'s own slot, with no slot holding `ext+8` (why the
     checker refuses an addend; the fixture ends with a flagless `.note.GNU-stack`, and its image
     must be a static executable in the loader's view);
+  - the ordered, exclusive and atomic accesses and the barriers (milestone 20, step 20.6, the
+    forms of step 20.5) are a fixed roster of directed cases instead, the same in both modes,
+    each with its expected verdict; their exhaustive claims are left to Lean theorems about the
+    decoder and the checker (step 20.6b). The roster has one case per form of an inventory of
+    step 20.5's 153 forms (by constructor, size, width, operation, ordering and `dmb` option,
+    its option lists checked complete by exhaustive matches, and Kraken's `Operation` checked to
+    have the 136 constructors it was written against), register 31 as `sp` and as the zero
+    register, the `casp` pairs (valid ones, `x30` with `xzr` and identical pairs among them,
+    and each invalid kind), the CONSTRAINED UNPREDICTABLE exclusives with their legal twins,
+    the store-exclusives printed as their word, and the supported neighbours where the
+    decoder's masks meet (`prfm` and `ldr` with a register offset, `ldur`, `stp`, `nop`,
+    `cash`), with every instruction a review cited. Each case is accepted
+    (and assembled, compared and disassembled like every accepted sample), or refused as
+    invalid operands, which `as` must reject with the case's own `Error:` diagnostic at its
+    line, or refused as an overlap the Arm ARM makes CONSTRAINED UNPREDICTABLE (a
+    store-exclusive's status register equal to a transferred register or to its base, a
+    load-exclusive pair into one register twice), which `as` must warn of with the case's own
+    `Warning:`, and, assembled again without `--fatal-warnings`, give the word of the case's own
+    fields, which the decoder must refuse. Which exclusives overlap is decided from the
+    registers by the Arm ARM's rules, written out in the oracle, not by the checker, which must
+    refuse each as `unencodable` under every feature list. The single store-exclusives with
+    status `wzr` and base `sp` (permitted, but `as` warns) are printed as their word, `.inst`,
+    with Kraken's text in a comment: `as` must warn at every such line and, without
+    `--fatal-warnings`, give exactly the printed words. Spellings Kraken has no instruction for
+    at the boundary of the forms' classes (`ldsmax`, `clrex #0`, `dsb ish`, `isb`) are
+    assembled as text, under `--fatal-warnings`, to their words, which the decoder must refuse. At build time, kernel `decide` checks the decoder on every word a review cited and
+    on the dispatch neighbours, and the checker on the cited feature and operand cases, and
+    `#guard`s check the roster's completeness and the printer's `.inst` rule. Two classes are
+    checked whole, in Lean, with no tool, until step 20.6b's theorems replace them: the barrier
+    class, all 4096 words of `11010101000000110011 CRm op2 Rt`, which the decoder must accept
+    exactly as `dmb` with a named option and as the canonical `clrex`; and `casp`, all 2^18
+    words of `0 sz 001000 0 L 1 Rs o0 11111 Rn Rt`, which it must accept exactly when `Rs` and
+    `Rt` are even, as the `casp` of those fields that the checker encodes back to the word;
   - the TLS forms (milestone 20, step 20.7: every kind of the encoder's table, of `ext` and
     `ext2`, at both widths of `add`, and the local-exec ones with addends of both signs and
     both shapes, `s+a` and `s-a`, as Kraken prints them) are
@@ -2825,8 +2860,23 @@ on):
   call, a literal load or `:lo12:` with `lsl #12`, its relocation with its symbol and addend. A
   rejection is `as` exiting 1 with an `Error:` (or, being fatal, a `Warning:`) at the sample's
   line; anything else fails. Any other sample `as` accepts is a gap, and fails.
-* **Feature-gated** forms (`retaa`, `retab`): `as` must reject them without
-  `.arch_extension pauth`, and the checker without `pauth`.
+* **Feature-gated** forms (`retaa` and `retab` for `pauth`; for `lse` and `rcpc`, every
+  accepted case of the roster whose constructor needs the feature, so every form of the
+  inventory that needs one): `as` must reject each, with `Error: selected processor does not
+  support` at its line, after `.arch armv8-a` and every other
+  feature's `.arch_extension` but not its own, and assemble the same lines after `.arch
+  armv8-a` and its own alone to the words the checker gives with that feature alone. Under
+  every feature list, every list of length 0 to 4 over the three features in every order and
+  with repeats (121, `[]` included, since the command line keeps the list it is given, and a
+  repeated entry must not stand in for a missing one), the checker
+  must refuse each gated form, and
+  every accepted case of the roster, with `featureDisabled f` exactly when the list
+  lacks the feature `f` the form needs (read from its constructor: none for the barriers,
+  ordered accesses and exclusives), and otherwise accept it as one word with no fixup, the word
+  it gives with every feature. The same round trip holds for every word the decoder accepts,
+  wherever the oracle meets it (the roster's words and the whole barrier and `casp` classes): under exactly the lists with the feature its reading needs, the
+  checker gives that word back, one word with no fixup, and under the others refuses it as
+  `featureDisabled`.
 * **The printer's rules**: `instrIssues` must accept every accepted sample.
 * **The decoder**: every fully resolved word (ours, `as`'s at each placement, and `ld`'s) must
   decode to `normalise` of the sample.
