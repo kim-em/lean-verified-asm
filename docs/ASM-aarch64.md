@@ -1166,9 +1166,8 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
   sequence's (`CodeModel.kindOk` allows the descriptor kinds only under `pic` too);
 * no descriptor access from a non-allocated section, nor an initial-exec one but in an
   executable to a name that is not preemptible there (`SectionName.entryIssue`, as for the GOT
-  forms): GNU `ld` makes their slots and descriptors only for allocated sections'
-  relocations, and with no allocated reference to create one, `ld -shared` fails with
-  `relocation truncated to fit` (black box, 2.42 and 2.46: the descriptor fixture's `lib_tv`
+  forms): with no allocated reference that needs the same slot or descriptor, `ld -shared` fails
+  with `relocation truncated to fit` (black box, 2.42 and 2.46: the descriptor fixture's `lib_tv`
   moved to a non-allocated section). Local-exec needs no entry and is accepted there, and so is
   initial-exec in an executable to a name that is not preemptible there
   (`Interface.ieExeExempt`): a definition of the unit, with any binding, or a non-weak import

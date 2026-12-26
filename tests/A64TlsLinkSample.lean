@@ -186,9 +186,10 @@ non-allocated executable section `.nx`), whether `check` accepts it, and what GN
 with it, linked alone (against `libtlsneg.so`, which defines `lx_d`; with mode `nopie-def` or
 `pie-def` also with `nonAllocDef`, a regular object defining `lx_w`): `"link"`; `"link-refused"`,
 links although the checker refuses it (a conservative refusal); or fail with the listed
-diagnostic. `ld` creates GOT slots and descriptors only for allocated sections' relocations, but
-in an executable it rewrites initial-exec to local-exec for every name that resolves within the
-executable, which needs no slot: the unit's definitions with any binding, and imports another
+diagnostic. With no allocated reference that needs the same entry, `ld` fails to link a GOT or
+descriptor reference from a non-allocated section (black box), but in an executable it rewrites
+initial-exec to local-exec for every name that resolves within the executable, which needs no slot:
+the unit's definitions with any binding, and imports another
 regular object defines. The checker exempts the names that are not preemptible there
 (`Interface.ieExeExempt`): its definitions and its non-weak imports with non-default visibility;
 a default-visible import may

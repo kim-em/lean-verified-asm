@@ -268,10 +268,9 @@ def SectionName.makesEntries (sec : SectionName) : Bool := sec.flags.alloc
 (`SectionName.makesEntries`), if it is: `what` names the reference. -/
 def SectionName.entryIssue (sec : SectionName) (what : String) : Option String :=
   if sec.makesEntries then none else
-  some s!"{what} from the non-allocated section {sec.name}: GNU ld creates GOT slots and TLS \
-    descriptors only for allocated sections' relocations, so it links only if an allocated \
-    reference creates the same entry (code there is never loaded, so it never runs; keep the \
-    access in an allocated section)"
+  some s!"{what} from the non-allocated section {sec.name}: with no allocated reference that \
+    needs the same GOT slot or TLS descriptor, GNU ld fails to link it (code there is never \
+    loaded, so it never runs; keep the access in an allocated section)"
 
 theorem SectionName.entryIssue_eq_none {sec : SectionName} {what : String} :
     sec.entryIssue what = none ↔ sec.makesEntries = true := by
